@@ -11650,4 +11650,364 @@ public sealed class IvStockCountLedgerAuthorityTests : IAsyncLifetime
         Assert.True(posted.Succeeded, posted.ErrorMessage);
         return (line.Id, line.BalLocId);
     }
+
+    [Theory]
+    [InlineData("MR", 110, 10, 0, 200, false, 1)]
+    [InlineData("MR", 110, 25, -15, 180, false, 2)]
+    [InlineData("MR", 110, 10, 0, 200, true, 1)]
+    [InlineData("GR", 110, 15, -5, 200, false, 1)]
+    public async Task Standard_receipt_before_count_with_later_issues_posts_rolls_back_and_reposts(
+        string trxType, decimal countedQty, decimal receiptQty,
+        decimal expectedAdjustment, decimal expectedFinalValue, bool useScrap, int issueCount)
+    {
+        var (lineId, pileId) = await PostStandardCountForMovementAsync(countedQty);
+        var laterBatches = new List<int>();
+        for (var i = 0; i < issueCount; i++)
+        {
+            if (useScrap)
+            {
+                var scrap = InventoryLedgerTestFixture.CreateScrap(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+                var later = await scrap.SaveNewAsync(new IvScrapSaveRequest
+                {
+                    TrxDate = FixedToday.AddDays(1),
+                    Lines = [new IvScrapLineRequest { FromBalLocId = pileId, ICode = "A100",
+                        FrWarehouse = "MAIN", FrLocation = "BIN1", FrLotNo = string.Empty,
+                        Quantity = 10m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE",
+                        UnitPrice = 2m, Reason = "DAMAGED" }]
+                });
+                Assert.True(later.Succeeded, later.ErrorMessage);
+                Assert.True((await scrap.PostAsync([later.BatchNo])).Succeeded);
+                laterBatches.Add(later.BatchNo);
+            }
+            else
+            {
+                var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+                var later = await SaveIssueBeforeCountAsync(issue, pileId, 10m, FixedToday.AddDays(1));
+                Assert.True((await issue.PostAsync([later])).Succeeded);
+                laterBatches.Add(later);
+            }
+        }
+
+        var initialQty = countedQty - 10m * issueCount;
+        var initialAdj = countedQty - 100m;
+        if (trxType == "GR")
+        {
+            await SeedCountPoAsync("PO-STD-ISS", "SUP-STD-I", 4m);
+            var gr = CreateGrServiceForCountTest(FixedToday.AddDays(1), new QaPhysicalHoldAuthorizationService());
+            var draft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
+            {
+                TrxType = IvTrxTypes.GoodsReceive,
+                TrxDate = FixedToday.AddDays(-1).AddHours(12),
+                RefNo = "STD-GR-CNT-ISS",
+                Lines = [new IvGoodsReceiptLineRequest { PoNo = "PO-STD-ISS", PoRelNo = 1, PoLineNo = 1,
+                    ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = receiptQty }]
+            });
+            Assert.True(draft.Succeeded, draft.ErrorMessage);
+            for (var cycle = 0; cycle < 2; cycle++)
+            {
+                var p = await gr.PostAsync([draft.BatchNo]);
+                Assert.True(p.Succeeded, p.ErrorMessage);
+                await AssertStateAsync(draft.BatchNo, IvBatchStatuses.Posted, expectedAdjustment, expectedFinalValue, expectedPoRecv: receiptQty);
+                var r = await gr.RollbackAsync([draft.BatchNo]);
+                Assert.True(r.Succeeded, r.ErrorMessage);
+                await AssertStateAsync(draft.BatchNo, IvBatchStatuses.New, initialAdj, initialQty * 2m, expectedPoRecv: 0m);
+            }
+        }
+        else
+        {
+            var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+            var draft = await SaveReceiptBeforeCountAsync(receipt, receiptQty, 5m);
+            for (var cycle = 0; cycle < 2; cycle++)
+            {
+                var p = await receipt.PostAsync([draft]);
+                Assert.True(p.Succeeded, p.ErrorMessage);
+                await AssertStateAsync(draft, IvBatchStatuses.Posted, expectedAdjustment, expectedFinalValue);
+                var r = await receipt.RollbackAsync([draft]);
+                Assert.True(r.Succeeded, r.ErrorMessage);
+                await AssertStateAsync(draft, IvBatchStatuses.New, initialAdj, initialQty * 2m);
+            }
+        }
+
+        async Task AssertStateAsync(int draftBatch, string status, decimal adjustment, decimal value, decimal? expectedPoRecv = null)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(initialQty, (await db.IvBalLocs.SingleAsync()).StdQty);
+            var state = await db.StockCostStates.SingleAsync();
+            Assert.Equal((initialQty, value), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(status, (await db.IvTrxBatches.SingleAsync(b => b.BatchNo == draftBatch)).BatchStatus);
+            Assert.Equal(countedQty, (await db.IvStockCountLines.SingleAsync(l => l.Id == lineId)).PhysicalQty);
+            var active = (await StockCountGenerationResolver.ResolveActiveAsync(db, "DEMO", "HQ", [lineId]))[lineId];
+            Assert.Equal(adjustment, active.SignedAdjustmentQty);
+            var histories = await db.IvTrxHistories.Where(h => laterBatches.Contains(h.BatchNo) && h.EntryRole == "ORIGINAL").ToArrayAsync();
+            Assert.Equal(issueCount, histories.Length);
+            var issueFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", histories);
+            Assert.All(histories, h => Assert.Equal(20m, issueFacts[h.Id].Sum(f => f.CostAmount)));
+            if (expectedPoRecv.HasValue)
+                Assert.Equal(expectedPoRecv.Value, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-STD-ISS" && d.Line == 1)).RecvQty);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public async Task Standard_and_fifo_receipt_before_count_keep_disabled_or_unsupported_later_tail_blocked(
+        bool laterReceipt, bool crossMonth, bool isFifo)
+    {
+        var (lineId, pileId) = isFifo
+            ? await PostFifoCountForMovementAsync(110m)
+            : await PostStandardCountForMovementAsync(110m);
+        var laterDate = crossMonth ? new DateTime(FixedToday.Year, FixedToday.Month, 1).AddMonths(1) : FixedToday.AddDays(1);
+        if (laterReceipt)
+        {
+            var later = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+            var saved = await later.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = FixedToday.AddDays(1),
+                Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN",
+                    ToLocation = "BIN1", Quantity = 10m, UnitPrice = 2m, PriceConfirmed = true,
+                    Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ" }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            Assert.True((await later.PostAsync([saved.BatchNo])).Succeeded);
+        }
+        else
+        {
+            var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, laterDate, enableBackdatedReplay: true);
+            var later = await SaveIssueBeforeCountAsync(issue, pileId, 10m, laterDate);
+            Assert.True((await issue.PostAsync([later])).Succeeded);
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, laterDate,
+            enableBackdatedReplay: laterReceipt || crossMonth);
+        var draft = await SaveReceiptBeforeCountAsync(receipt, 10m, 5m);
+        int roots, facts, generations;
+        decimal balance, value;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            roots = await db.StockPostings.CountAsync();
+            facts = await db.StockValuationFacts.CountAsync();
+            generations = await db.StockCountReplayGenerations.CountAsync();
+            balance = (await db.IvBalLocs.SingleAsync()).StdQty;
+            value = (await db.StockCostStates.SingleAsync()).InventoryValue;
+        }
+        var blocked = await receipt.PostAsync([draft]);
+        Assert.False(blocked.Succeeded);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(roots, await check.StockPostings.CountAsync());
+        Assert.Equal(facts, await check.StockValuationFacts.CountAsync());
+        Assert.Equal(generations, await check.StockCountReplayGenerations.CountAsync());
+        Assert.Equal(balance, (await check.IvBalLocs.SingleAsync()).StdQty);
+        Assert.Equal(value, (await check.StockCostStates.SingleAsync()).InventoryValue);
+        Assert.Equal(IvBatchStatuses.New, (await check.IvTrxBatches.SingleAsync(b => b.BatchNo == draft)).BatchStatus);
+        Assert.Equal(10m, (await StockCountGenerationResolver.ResolveActiveAsync(check, "DEMO", "HQ", [lineId]))[lineId].SignedAdjustmentQty);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Standard_and_fifo_receipt_before_count_with_later_issue_rollback_respect_quality_hold(bool isFifo)
+    {
+        var (lineId, pileId) = isFifo
+            ? await PostFifoCountForMovementAsync(110m)
+            : await PostStandardCountForMovementAsync(110m);
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+        var later = await SaveIssueBeforeCountAsync(issue, pileId, 60m, FixedToday.AddDays(1));
+        Assert.True((await issue.PostAsync([later])).Succeeded);
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday.AddDays(1),
+            enableBackdatedReplay: true, qaPhysical: new QaPhysicalHoldAuthorizationService());
+        var draft = await SaveReceiptBeforeCountAsync(receipt, 25m, 5m);
+        var posted = await receipt.PostAsync([draft]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await SeedCountQaHoldAsync(pileId, 45m);
+
+        int roots, facts, generations;
+        decimal postedValue;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            roots = await db.StockPostings.CountAsync();
+            facts = await db.StockValuationFacts.CountAsync();
+            generations = await db.StockCountReplayGenerations.CountAsync();
+            postedValue = (await db.StockCostStates.SingleAsync()).InventoryValue;
+        }
+        var blocked = await receipt.RollbackAsync([draft]);
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("quality hold", blocked.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(roots, await db.StockPostings.CountAsync());
+            Assert.Equal(facts, await db.StockValuationFacts.CountAsync());
+            Assert.Equal(generations, await db.StockCountReplayGenerations.CountAsync());
+            Assert.Equal((50m, postedValue),
+                ((await db.IvBalLocs.SingleAsync()).StdQty, (await db.StockCostStates.SingleAsync()).InventoryValue));
+            Assert.Equal(-15m, (await StockCountGenerationResolver.ResolveActiveAsync(db, "DEMO", "HQ", [lineId]))[lineId].SignedAdjustmentQty);
+            (await db.QaPhysicalHolds.SingleAsync()).ReservedBaseQty = 25m;
+            await db.SaveChangesAsync();
+        }
+        var rolled = await receipt.RollbackAsync([draft]);
+        Assert.True(rolled.Succeeded, rolled.ErrorMessage);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal((50m, isFifo ? 145m : 100m),
+            ((await check.IvBalLocs.SingleAsync()).StdQty, (await check.StockCostStates.SingleAsync()).InventoryValue));
+        Assert.Equal(10m, (await StockCountGenerationResolver.ResolveActiveAsync(check, "DEMO", "HQ", [lineId]))[lineId].SignedAdjustmentQty);
+        Assert.Equal(25m, (await check.QaPhysicalHolds.SingleAsync()).ReservedBaseQty);
+    }
+
+    [Theory]
+    [InlineData("MR", 110, 25, 5, -15, 200, 145, 60, 0, false)]
+    [InlineData("MR", 110, 10, 5, 0, 25, 145, 60, 45, false)]
+    [InlineData("MR", 135, 25, 4, 10, 14, 364, 130, 0, true)]
+    [InlineData("GR", 110, 25, 4, -15, 175, 145, 60, 0, false)]
+    public async Task Fifo_receipt_before_count_reprices_later_issues_on_post_rollback_and_repost(
+        string trxType, decimal countedQty, decimal receiptQty, decimal receiptPrice,
+        decimal expectedAdj, decimal expectedFinalValue, decimal expectedLastIssueCost,
+        decimal issue1Qty, decimal issue2Qty, bool useScrap)
+    {
+        var (lineId, pileId) = await PostFifoCountForMovementAsync(countedQty);
+        var laterBatches = new List<int>();
+        var issueQtys = issue2Qty > 0m ? new[] { issue1Qty, issue2Qty } : new[] { issue1Qty };
+        foreach (var q in issueQtys)
+        {
+            if (useScrap)
+            {
+                var scrap = InventoryLedgerTestFixture.CreateScrap(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+                var later = await scrap.SaveNewAsync(new IvScrapSaveRequest
+                {
+                    TrxDate = FixedToday.AddDays(1),
+                    Lines = [new IvScrapLineRequest { FromBalLocId = pileId, ICode = "A100",
+                        FrWarehouse = "MAIN", FrLocation = "BIN1", FrLotNo = string.Empty,
+                        Quantity = q, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE",
+                        UnitPrice = 2m, Reason = "DAMAGED" }]
+                });
+                Assert.True(later.Succeeded, later.ErrorMessage);
+                Assert.True((await scrap.PostAsync([later.BatchNo])).Succeeded);
+                laterBatches.Add(later.BatchNo);
+            }
+            else
+            {
+                var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+                var later = await SaveIssueBeforeCountAsync(issue, pileId, q, FixedToday.AddDays(1));
+                Assert.True((await issue.PostAsync([later])).Succeeded);
+                laterBatches.Add(later);
+            }
+        }
+
+        decimal initialQty = countedQty - issueQtys.Sum();
+        decimal initialAdj = countedQty - 100m;
+        decimal initialValue;
+        decimal initialLastIssueCost;
+        var lastLaterBatch = laterBatches[^1];
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            initialValue = (await db.StockCostStates.SingleAsync()).InventoryValue;
+            var lastHist = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == lastLaterBatch && h.EntryRole == "ORIGINAL");
+            var lastFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [lastHist]);
+            initialLastIssueCost = StockLedgerPrecision.Money(lastFacts[lastHist.Id].Sum(f => f.CostAmount));
+        }
+
+        if (trxType == "GR")
+        {
+            await SeedCountPoAsync("PO-FIFO-ISS", "SUP-FIFO-I", receiptPrice);
+            var gr = CreateGrServiceForCountTest(FixedToday.AddDays(1), new QaPhysicalHoldAuthorizationService());
+            var draft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
+            {
+                TrxType = IvTrxTypes.GoodsReceive,
+                TrxDate = FixedToday.AddDays(-1).AddHours(12),
+                RefNo = "FIFO-GR-CNT-ISS",
+                Lines = [new IvGoodsReceiptLineRequest { PoNo = "PO-FIFO-ISS", PoRelNo = 1, PoLineNo = 1,
+                    ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = receiptQty }]
+            });
+            Assert.True(draft.Succeeded, draft.ErrorMessage);
+            for (var cycle = 0; cycle < 2; cycle++)
+            {
+                var p = await gr.PostAsync([draft.BatchNo]);
+                Assert.True(p.Succeeded, p.ErrorMessage);
+                await AssertFifoStateAsync(draft.BatchNo, IvBatchStatuses.Posted, expectedAdj, expectedFinalValue, expectedLastIssueCost, expectedPoRecv: receiptQty);
+                var r = await gr.RollbackAsync([draft.BatchNo]);
+                Assert.True(r.Succeeded, r.ErrorMessage);
+                await AssertFifoStateAsync(draft.BatchNo, IvBatchStatuses.New, initialAdj, initialValue, initialLastIssueCost, expectedPoRecv: 0m);
+            }
+        }
+        else
+        {
+            var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+            var draft = await SaveReceiptBeforeCountAsync(receipt, receiptQty, receiptPrice);
+            for (var cycle = 0; cycle < 2; cycle++)
+            {
+                var p = await receipt.PostAsync([draft]);
+                Assert.True(p.Succeeded, p.ErrorMessage);
+                await AssertFifoStateAsync(draft, IvBatchStatuses.Posted, expectedAdj, expectedFinalValue, expectedLastIssueCost);
+                var r = await receipt.RollbackAsync([draft]);
+                Assert.True(r.Succeeded, r.ErrorMessage);
+                await AssertFifoStateAsync(draft, IvBatchStatuses.New, initialAdj, initialValue, initialLastIssueCost);
+            }
+        }
+
+        async Task AssertFifoStateAsync(int draftBatch, string status, decimal adj, decimal val, decimal lastIssueCost, decimal? expectedPoRecv = null)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(initialQty, (await db.IvBalLocs.SingleAsync()).StdQty);
+            var state = await db.StockCostStates.SingleAsync();
+            Assert.Equal((initialQty, val), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(status, (await db.IvTrxBatches.SingleAsync(b => b.BatchNo == draftBatch)).BatchStatus);
+            var layers = await db.StockFifoLayers.ToListAsync();
+            Assert.Equal(initialQty, StockLedgerPrecision.Quantity(layers.Sum(l => l.RemainingQty)));
+            Assert.Equal(val, StockLedgerPrecision.Money(layers.Sum(l => l.RemainingValue)));
+            var activeCount = (await StockCountGenerationResolver.ResolveActiveAsync(db, "DEMO", "HQ", [lineId]))[lineId];
+            Assert.Equal(adj, activeCount.SignedAdjustmentQty);
+            if (adj == 0m) Assert.Null(activeCount.AdjustmentHistoryId);
+            var lastHist = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == lastLaterBatch && h.EntryRole == "ORIGINAL");
+            var lastFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [lastHist]);
+            Assert.Equal(lastIssueCost, StockLedgerPrecision.Money(lastFacts[lastHist.Id].Sum(f => f.CostAmount)));
+            if (expectedPoRecv.HasValue)
+                Assert.Equal(expectedPoRecv.Value, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-FIFO-ISS" && d.Line == 1)).RecvQty);
+        }
+    }
+
+    private async Task SeedCountPoAsync(string poNo, string suppCode, decimal unitPrice)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        db.PoSuppliers.Add(new PoSupplier
+        {
+            CompanyCode = InventoryLedgerTestFixture.CompanyCode, BranchCode = InventoryLedgerTestFixture.BranchCode,
+            SuppCode = suppCode, SuppName = "Count Issue Supplier", Currency = "MYR", GlCode = "AP001",
+            IsActive = true, RowVersion = Guid.NewGuid().ToByteArray()
+        });
+        db.PoOrders.Add(new PoOrder
+        {
+            CompanyCode = InventoryLedgerTestFixture.CompanyCode, BranchCode = InventoryLedgerTestFixture.BranchCode,
+            PoNo = poNo, PoRelNo = 1, PoDate = FixedToday.AddDays(-5),
+            Status = PoOrderStatuses.New, VendCode = suppCode, VendName = "Count Issue Supplier",
+            CurCode = "MYR", OneTime = false, FinClosed = false
+        });
+        db.PoOrderDetails.Add(new PoOrderDetail
+        {
+            CompanyCode = InventoryLedgerTestFixture.CompanyCode, BranchCode = InventoryLedgerTestFixture.BranchCode,
+            PoNo = poNo, PoRelNo = 1, Line = 1, ICode = "A100", IDesc = "Item A", OneTime = false,
+            PoQty = 50m, PoPurQty = 50m, RecvQty = 0m, ReturnQty = 0m, BalanceQty = 50m,
+            OverRecvQty = 0m, InvoicedQty = 0m, StdUom = "EA", PurchaseUom = "EA", PackSz = 1m,
+            PoUnitPrice = unitPrice, Amount = 50m * unitPrice, NetAmount = 50m * unitPrice, CurCode = "MYR"
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private IvGoodsReceiptService CreateGrServiceForCountTest(DateTime today, QaPhysicalHoldAuthorizationService qa)
+    {
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true, qaPhysical: qa);
+        return new IvGoodsReceiptService(
+            _factory, tenant, access.Object, new RunningNumberService(),
+            new FixedCurrentDateService(today),
+            new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
+            new IvStockTransactionRepository(), new IvStockPostingRepository(),
+            posting, NullLogger<IvGoodsReceiptService>.Instance,
+            approval: TestDisabledProcurementApprovalGuard.Instance);
+    }
 }

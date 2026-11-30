@@ -89,6 +89,8 @@ param(
     [switch]$CostChangingReceiptBeforeCountReplay,
     [switch]$ReceiptBeforeCountThenIssueReplay,
     [switch]$GoodsReceiptBeforeCountThenIssueReplay,
+    [switch]$StandardGoodsReceiptBeforeCountThenIssueReplay,
+    [switch]$FifoGoodsReceiptBeforeCountThenIssueReplay,
     [switch]$SubconWacReplay,
     [switch]$SubconStandardReplay,
     [switch]$SubconFifoReplay,
@@ -174,6 +176,8 @@ try {
         elseif ($CostChangingReceiptBeforeCountReplay) { 'SqlServer_cost_changing_receipt_before_count_posts_and_rolls_back_atomically' }
         elseif ($ReceiptBeforeCountThenIssueReplay) { 'SqlServer_receipt_before_count_reprices_later_issue_atomically' }
         elseif ($GoodsReceiptBeforeCountThenIssueReplay) { 'SqlServer_goods_receipt_before_count_reprices_later_issue_and_po_atomically' }
+        elseif ($StandardGoodsReceiptBeforeCountThenIssueReplay) { 'SqlServer_standard_goods_receipt_before_count_replays_later_issue_and_po_atomically' }
+        elseif ($FifoGoodsReceiptBeforeCountThenIssueReplay) { 'SqlServer_fifo_goods_receipt_before_count_reprices_later_issue_and_po_atomically' }
         elseif ($PartlyConsumedNoteReplay) { 'SqlServer_partly_consumed_purchase_note_replays_later_issue' }
         elseif ($PartlyConsumedNoteIssueRollback) { 'SqlServer_issue_rollback_reprices_partly_consumed_purchase_note' }
         elseif ($PurchaseCdnConsumedGuard) { 'SqlServer_issue_rollback_rejects_fully_consumed_later_note' }

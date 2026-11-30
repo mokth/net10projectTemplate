@@ -11,6 +11,16 @@ namespace ErpWeb.Core.StockLedger;
 internal sealed record StockReplayFifoSingleCountProof(
     int HeaderId, int LineId, long GenerationId, string Fingerprint);
 
+internal sealed record StockReplayFifoCountLaterIssuePlan(
+    int HistoryId,
+    StockReplayEventKey IssueKey,
+    decimal Quantity,
+    decimal OldValue,
+    decimal NewValue,
+    IReadOnlyList<StockReplayFifoConsumptionPosition> PreviousConsumptions,
+    IReadOnlyList<StockReplayFifoIssueAllocation> NewAllocations,
+    bool Changed);
+
 internal sealed record StockReplayFifoSingleCountPlan(
     string CompanyCode,
     string BranchCode,
@@ -29,6 +39,7 @@ internal sealed record StockReplayFifoSingleCountPlan(
     StockReplayFifoHistoricalPool BeforeCandidate,
     StockReplayFifoSingleCountProof Proof,
     StockReplayEventKey CountKey,
+    DateTime LastEffectiveAt,
     decimal OldSignedAdjustmentQty,
     decimal NewSignedAdjustmentQty,
     decimal NewCountValue,
@@ -36,6 +47,7 @@ internal sealed record StockReplayFifoSingleCountPlan(
     long? RemovedLayerId,
     IReadOnlyList<StockReplayFifoIssueAllocation> CandidateAllocations,
     IReadOnlyList<StockReplayFifoIssueAllocation> NewCountAllocations,
+    IReadOnlyList<StockReplayFifoCountLaterIssuePlan> LaterIssues,
     IReadOnlyList<StockReplayFifoLayerPosition> FinalLayers,
     decimal FinalItemQuantity,
     decimal FinalItemValue,
@@ -66,7 +78,9 @@ internal static class StockReplayFifoSingleCountReplay
         var laterEvents = isRemoval ? physicalRemoval!.LaterEvents : physicalInsert!.LaterEvents;
         var currentPileQty = isRemoval ? physicalRemoval!.CurrentQuantity : physicalInsert!.CurrentQuantity;
         var finalPileQty = isRemoval ? physicalRemoval!.Projection.FinalQuantity : physicalInsert!.Projection.FinalQuantity;
-        if (quantity <= 0m || laterEvents.Count != 1 || currentPileQty != finalPileQty)
+        if (quantity <= 0m || laterEvents.Count == 0 || currentPileQty != finalPileQty)
+            return null;
+        if (laterEvents.Count > 1 && (!isReceipt || laterEvents.Count > 100))
             return null;
 
         var movement = laterEvents[0];
@@ -76,6 +90,59 @@ internal static class StockReplayFifoSingleCountReplay
             || movement.Key.EffectiveAt.Year != candidateKey.EffectiveAt.Year
             || movement.Key.EffectiveAt.Month != candidateKey.EffectiveAt.Month)
             return null;
+
+        var laterIssueEvents = laterEvents.Skip(1).ToArray();
+        var laterIssueIds = new int[laterIssueEvents.Length];
+        var laterIssueKeySet = new HashSet<StockReplayEventKey>();
+        for (var i = 0; i < laterIssueEvents.Length; i++)
+        {
+            var ev = laterIssueEvents[i];
+            var prevKey = i == 0 ? movement.Key : laterIssueEvents[i - 1].Key;
+            if (ev.EventId is <= 0 or > int.MaxValue || ev.SignedDelta >= 0m
+                || ev.AbsoluteCountQty is not null
+                || ev.Key.CompareTo(prevKey) <= 0
+                || ev.Key.EffectiveAt.Year != candidateKey.EffectiveAt.Year
+                || ev.Key.EffectiveAt.Month != candidateKey.EffectiveAt.Month)
+                return null;
+            laterIssueIds[i] = checked((int)ev.EventId);
+            laterIssueKeySet.Add(ev.Key);
+        }
+        if (laterIssueIds.Distinct().Count() != laterIssueIds.Length)
+            return null;
+        if (laterIssueEvents.Length > 0
+            && await IvPeriodCloseGuard.EnsureOpenAsync(
+                db, companyCode, branchCode, laterIssueEvents[^1].Key.EffectiveAt, cancellationToken) is not null)
+            return null;
+
+        Dictionary<int, IvTrxHistory> laterHistoryById = new();
+        IReadOnlyDictionary<int, IReadOnlyList<StockValuationFact>> laterActiveFactsById =
+            new Dictionary<int, IReadOnlyList<StockValuationFact>>();
+        if (laterIssueIds.Length > 0)
+        {
+            var laterHistories = await db.IvTrxHistories.AsNoTracking().Where(h =>
+                    laterIssueIds.Contains(h.Id)
+                    && h.CompanyCode == companyCode && h.BranchCode == branchCode
+                    && h.ICode == itemCode
+                    && h.FromBalLocId == balLocId && h.ToBalLocId == null
+                    && (h.TrxType == IvTrxTypes.MiscellaneousIssue || h.TrxType == IvTrxTypes.Scrap)
+                    && h.EntryRole == "ORIGINAL" && h.LedgerVersion == 2
+                    && h.ValuationStatus == StockValuationStatuses.Valued
+                    && h.BatchStatus == IvBatchStatuses.Posted
+                    && h.StockPostingId > 0)
+                .ToArrayAsync(cancellationToken);
+            if (laterHistories.Length != laterIssueIds.Length)
+                return null;
+            laterHistoryById = laterHistories.ToDictionary(h => h.Id);
+            for (var i = 0; i < laterIssueEvents.Length; i++)
+            {
+                var ev = laterIssueEvents[i];
+                var h = laterHistoryById[laterIssueIds[i]];
+                if (h.FrStdQty != -ev.SignedDelta || h.ToStdQty is > 0m || h.TrxDtTime != ev.Key.EffectiveAt)
+                    return null;
+            }
+            laterActiveFactsById = await StockReplayValuationGenerationResolver.ResolveAsync(
+                db, companyCode, branchCode, laterHistories, cancellationToken);
+        }
 
         var generation = await db.StockCountReplayGenerations.AsNoTracking().SingleOrDefaultAsync(g =>
             g.Id == -movement.EventId && g.CompanyCode == companyCode && g.BranchCode == branchCode,
@@ -143,8 +210,11 @@ internal static class StockReplayFifoSingleCountReplay
             db, companyCode, branchCode, itemCode, laterFacts, cancellationToken);
         if (neutralized is null)
             return null;
+        var allowedLaterHistoryIds = new HashSet<int>(laterIssueIds);
+        if (generation.AdjustmentHistoryId is int adjHistoryId)
+            allowedLaterHistoryIds.Add(adjHistoryId);
         if (laterFacts.Any(f => !neutralized.Contains(f.Id)
-                && f.InventoryHistoryId != generation.AdjustmentHistoryId))
+                && (f.InventoryHistoryId is not int historyId || !allowedLaterHistoryIds.Contains(historyId))))
             return null;
 
         var snapshot = await StockReplayFifoActiveLayerReader.ReadAsync(
@@ -152,7 +222,8 @@ internal static class StockReplayFifoSingleCountReplay
         if (snapshot.Layers.Any(l => l.AccumulatedAdjustment != 0m
                 || l.SalesReturn is not null || l.ProductionReturn is not null
                 || l.ReceiptKey is { } rKey && rKey.CompareTo(movement.Key) > 0)
-            || snapshot.ActiveConsumptions.Any(c => c.IssueKey.CompareTo(movement.Key) > 0))
+            || snapshot.ActiveConsumptions.Any(c => c.IssueKey.CompareTo(movement.Key) > 0
+                && (!c.DepletesPool || !laterIssueKeySet.Contains(c.IssueKey))))
             return null;
 
         var beforeCandidate = StockReplayFifoLayerRewinder.RewindBefore(snapshot, candidateKey);
@@ -161,13 +232,15 @@ internal static class StockReplayFifoSingleCountReplay
             if (beforeCandidate.LaterReceipts.Any(l =>
                     l.ReceiptKey != candidateKey && l.ReceiptKey != movement.Key)
                 || beforeCandidate.LaterConsumptions.Any(c =>
-                    c.IssueKey != candidateKey && c.IssueKey != movement.Key))
+                    c.IssueKey != candidateKey && c.IssueKey != movement.Key
+                    && !laterIssueKeySet.Contains(c.IssueKey)))
                 return null;
         }
         else
         {
             if (beforeCandidate.LaterReceipts.Any(l => l.ReceiptKey != movement.Key)
-                || beforeCandidate.LaterConsumptions.Any(c => c.IssueKey != movement.Key))
+                || beforeCandidate.LaterConsumptions.Any(c =>
+                    c.IssueKey != movement.Key && !laterIssueKeySet.Contains(c.IssueKey)))
                 return null;
         }
 
@@ -203,7 +276,7 @@ internal static class StockReplayFifoSingleCountReplay
             if (removedLayers.Length != 1
                 || removedLayers[0].OriginalQuantity != quantity
                 || beforeCandidate.LaterConsumptions.Any(c => c.LayerId == removedLayers[0].LayerId
-                    && c.IssueKey != movement.Key))
+                    && c.IssueKey != movement.Key && !laterIssueKeySet.Contains(c.IssueKey)))
                 return null;
             removedLayerId = removedLayers[0].LayerId;
         }
@@ -266,10 +339,69 @@ internal static class StockReplayFifoSingleCountReplay
             finalLayers = allocated.Layers.ToList();
         }
 
+        var laterIssuePlans = new List<StockReplayFifoCountLaterIssuePlan>(laterIssueEvents.Length);
+        for (var i = 0; i < laterIssueEvents.Length; i++)
+        {
+            var ev = laterIssueEvents[i];
+            var historyId = laterIssueIds[i];
+            var history = laterHistoryById[historyId];
+            var issueQty = -ev.SignedDelta;
+            var previousCons = snapshot.ActiveConsumptions
+                .Where(c => c.IssueKey == ev.Key)
+                .OrderBy(c => c.SplitOrdinal).ThenBy(c => c.ConsumptionId)
+                .ToArray();
+            if (previousCons.Length == 0 || previousCons.Any(c => !c.DepletesPool)
+                || StockLedgerPrecision.Quantity(previousCons.Sum(c => c.Quantity)) != issueQty)
+                return null;
+            if (!laterActiveFactsById.TryGetValue(historyId, out var activeFactsRaw))
+                return null;
+            var activeFacts = activeFactsRaw.OrderBy(f => f.SplitOrdinal).ToArray();
+            var expectedMoveCode = StockReplayFifoInventoryIssueKinds.MovementCode(history.TrxType);
+            if (activeFacts.Length != previousCons.Length
+                || activeFacts.Any(f => f.CostMethod != StockCostMethods.Fifo
+                    || f.ValuationSource != StockValuationSources.Fifo
+                    || f.MovementCode != expectedMoveCode
+                    || f.Direction != -1
+                    || f.FromBalLocId != balLocId
+                    || f.EffectiveAt != ev.Key.EffectiveAt
+                    || f.TransactionCurrency is not null
+                    || f.TransactionCostAmount is not null
+                    || f.ExchangeRate is not null
+                    || f.BaseCostAmount != f.CostAmount)
+                || activeFacts.Select(f => (f.StockPostingId, f.ValuationVersion)).Distinct().Count() != 1)
+                return null;
+            var byFact = previousCons.ToDictionary(c => c.IssueFactId);
+            if (byFact.Count != activeFacts.Length
+                || activeFacts.Any(f => !byFact.TryGetValue(f.Id, out var c)
+                    || f.SplitOrdinal != c.SplitOrdinal
+                    || f.BaseQty != c.Quantity
+                    || f.CostAmount != c.Value))
+                return null;
+
+            var allocated = StockReplayFifoLayerAllocator.AllocateIssue(finalLayers, ev.Key, issueQty);
+            var oldShape = previousCons.Select(c => (c.LayerId, c.Quantity, c.Value))
+                .OrderBy(x => x.LayerId).ToArray();
+            var newShape = allocated.Allocations.Select(a => (a.LayerId, a.Quantity, a.Value))
+                .OrderBy(x => x.LayerId).ToArray();
+            var changed = !oldShape.SequenceEqual(newShape);
+            laterIssuePlans.Add(new StockReplayFifoCountLaterIssuePlan(
+                historyId, ev.Key, issueQty,
+                StockLedgerPrecision.Money(previousCons.Sum(c => c.Value)),
+                allocated.TotalValue,
+                previousCons,
+                allocated.Allocations,
+                changed));
+            finalLayers = allocated.Layers.ToList();
+        }
+
         var finalItemQty = StockLedgerPrecision.Quantity(finalLayers.Sum(l => l.RemainingQuantity));
         var finalItemVal = StockLedgerPrecision.Money(finalLayers.Sum(l => l.RemainingValue));
         if (finalItemQty != snapshot.CurrentQuantity)
             throw Invalid("FIFO single-pile count replay does not conserve item quantity.");
+
+        var lastEffectiveAt = laterIssueEvents.Length == 0
+            ? movement.Key.EffectiveAt
+            : laterIssueEvents[^1].Key.EffectiveAt;
 
         var proofHash = StockPostingFingerprint.Create(new
         {
@@ -281,7 +413,8 @@ internal static class StockReplayFifoSingleCountReplay
             GenerationId = generation.Id, generation.PreviousGenerationId, generation.AnchorPostingId,
             generation.AnchorPostingSequence, generation.WritePostingId, generation.SignedAdjustmentQty,
             quantity, receiptValue, candidateKey, removingOwnerId,
-            BasisId = basis?.Id, FallbackUnitCost = basis?.FrozenFallbackUnitCost
+            BasisId = basis?.Id, FallbackUnitCost = basis?.FrozenFallbackUnitCost,
+            LaterIssues = laterIssueEvents.Select(e => new { e.EventId, e.Key, e.SignedDelta }).ToArray()
         }).SourceSnapshotHash;
 
         var physicalPlanHash = isRemoval ? physicalRemoval!.PlanHash : physicalInsert!.PlanHash;
@@ -290,7 +423,9 @@ internal static class StockReplayFifoSingleCountReplay
             proofHash, snapshot.SnapshotHash, physicalPlanHash,
             newSignedAdj, newCountValue, finalItemQty, finalItemVal,
             removedLayerId, CandidateAllocations = candidateAllocations,
-            NewCountAllocations = newCountAllocations, FinalLayers = finalLayers
+            NewCountAllocations = newCountAllocations,
+            LaterIssues = laterIssuePlans,
+            FinalLayers = finalLayers
         }, new { }).RequestFingerprint;
 
         return new StockReplayFifoSingleCountPlan(
@@ -298,8 +433,8 @@ internal static class StockReplayFifoSingleCountReplay
             candidateKey, quantity, receiptValue, effectiveBaseUom,
             physicalInsert, physicalRemoval, removingOwnerId, snapshot, beforeCandidate,
             new StockReplayFifoSingleCountProof(line.StockCountId, line.Id, generation.Id, proofHash),
-            movement.Key, movement.SignedDelta, newSignedAdj, newCountValue, newCountUsedFallback,
-            removedLayerId, candidateAllocations, newCountAllocations, finalLayers,
+            movement.Key, lastEffectiveAt, movement.SignedDelta, newSignedAdj, newCountValue, newCountUsedFallback,
+            removedLayerId, candidateAllocations, newCountAllocations, laterIssuePlans, finalLayers,
             finalItemQty, finalItemVal, fullFingerprint);
     }
 
@@ -377,8 +512,85 @@ internal static class StockReplayFifoSingleCountReplay
         var layersById = layers.ToDictionary(l => l.Id);
 
         var writtenFacts = new List<StockValuationFact>();
+        var reversedByLayer = new Dictionary<long, (decimal Qty, decimal Value)>();
+        void AddReversedConsumption(long layerId, decimal qty, decimal value)
+        {
+            var cur = reversedByLayer.GetValueOrDefault(layerId);
+            reversedByLayer[layerId] = (
+                StockLedgerPrecision.Quantity(cur.Qty + qty),
+                StockLedgerPrecision.Money(cur.Value + value));
+        }
 
-        // 3. Reverse old count valuation/layer/consumptions (postingLineNo = 2) FIRST so removed MR layers restore cleanly.
+        // 3a. Reverse changed later MI/SC issues FIRST so any consumption of the old positive count layer
+        // or the removed receipt layer is cleanly restored before those layers are closed.
+        var changedLaterIssues = plan.LaterIssues.Where(i => i.Changed).ToArray();
+        var pendingLaterReplacements = new List<(StockReplayFifoCountLaterIssuePlan Issue, StockValuationFact Template, int ReplacementLineNo)>(changedLaterIssues.Length);
+        for (var idx = 0; idx < changedLaterIssues.Length; idx++)
+        {
+            var laterIssue = changedLaterIssues[idx];
+            var reversalLineNo = checked(4 + idx * 2);
+            var replacementLineNo = checked(5 + idx * 2);
+            var issueHistory = await db.IvTrxHistories.AsNoTracking().SingleOrDefaultAsync(h =>
+                h.Id == laterIssue.HistoryId && h.CompanyCode == context.CompanyCode
+                && h.BranchCode == context.BranchCode, cancellationToken);
+            if (issueHistory is null || issueHistory.ICode != plan.ItemCode
+                || !(issueHistory.TrxType == IvTrxTypes.MiscellaneousIssue || issueHistory.TrxType == IvTrxTypes.Scrap)
+                || issueHistory.EntryRole != "ORIGINAL" || issueHistory.LedgerVersion != 2
+                || issueHistory.BatchStatus != IvBatchStatuses.Posted
+                || issueHistory.ValuationStatus != StockValuationStatuses.Valued
+                || issueHistory.FromBalLocId != plan.BalLocId || issueHistory.ToBalLocId is not null
+                || issueHistory.FrStdQty != laterIssue.Quantity || issueHistory.ToStdQty is > 0m
+                || issueHistory.TrxDtTime != laterIssue.IssueKey.EffectiveAt)
+                throw Invalid($"FIFO later issue {laterIssue.HistoryId} changed before single-count replay.");
+            var issueActiveFacts = (await StockReplayValuationGenerationResolver.ResolveAsync(
+                db, context.CompanyCode, context.BranchCode, [issueHistory], cancellationToken))[laterIssue.HistoryId]
+                .OrderBy(f => f.SplitOrdinal).ToArray();
+            var prevByFact = laterIssue.PreviousConsumptions.ToDictionary(c => c.IssueFactId);
+            if (issueActiveFacts.Length != laterIssue.PreviousConsumptions.Count
+                || issueActiveFacts.Any(f => !prevByFact.TryGetValue(f.Id, out var c)
+                    || f.SplitOrdinal != c.SplitOrdinal || f.BaseQty != c.Quantity || f.CostAmount != c.Value)
+                || issueActiveFacts.Select(f => (f.StockPostingId, f.ValuationVersion)).Distinct().Count() != 1)
+                throw Invalid($"FIFO later issue {laterIssue.HistoryId} active generation changed.");
+            var activeFactIds = issueActiveFacts.Select(f => f.Id).ToArray();
+            var persistedCons = await db.StockFifoLayerConsumptions.AsNoTracking()
+                .Where(c => activeFactIds.Contains(c.IssueValuationFactId))
+                .ToArrayAsync(cancellationToken);
+            if (persistedCons.Length != laterIssue.PreviousConsumptions.Count
+                || persistedCons.Any(c => !laterIssue.PreviousConsumptions.Any(p =>
+                    p.ConsumptionId == c.Id && p.IssueFactId == c.IssueValuationFactId
+                    && p.LayerId == c.FifoLayerId && p.Quantity == c.ConsumedQty
+                    && p.Value == c.ConsumedValue && p.SplitOrdinal == c.SplitOrdinal)))
+                throw Invalid($"FIFO later issue {laterIssue.HistoryId} consumption evidence changed.");
+
+            var issueReversals = await StockReplayValuationReversalWriter.AppendAsync(
+                context, laterIssue.HistoryId,
+                issueActiveFacts.Select((f, splitIdx) => new StockReplayValuationReversalLine(
+                    f.Id, reversalLineNo, splitIdx)).ToArray(),
+                cancellationToken);
+            writtenFacts.AddRange(issueReversals);
+            var revByFactId = issueReversals.ToDictionary(r => r.ReversesValuationFactId!.Value);
+            var revNow = DateTime.UtcNow;
+            foreach (var oldCons in laterIssue.PreviousConsumptions)
+            {
+                db.StockFifoLayerConsumptions.Add(new StockFifoLayerConsumption
+                {
+                    CompanyCode = context.CompanyCode,
+                    BranchCode = context.BranchCode,
+                    IssueValuationFact = revByFactId[oldCons.IssueFactId],
+                    FifoLayerId = oldCons.LayerId,
+                    ConsumedQty = oldCons.Quantity,
+                    ConsumedValue = oldCons.Value,
+                    SplitOrdinal = oldCons.SplitOrdinal,
+                    ReversesConsumptionId = oldCons.ConsumptionId,
+                    CreatedAtUtc = revNow,
+                    CreatedBy = context.UserId
+                });
+                AddReversedConsumption(oldCons.LayerId, oldCons.Quantity, oldCons.Value);
+            }
+            pendingLaterReplacements.Add((laterIssue, issueActiveFacts[0], replacementLineNo));
+        }
+
+        // 3b. Reverse old count valuation/layer/consumptions (postingLineNo = 2) so removed MR layers restore cleanly.
         long? closedOldCountLayerId = null;
         if (oldGeneration.AdjustmentHistoryId is int oldCountHistoryId)
         {
@@ -402,8 +614,10 @@ internal static class StockReplayFifoSingleCountReplay
                 if (oldActiveFacts.Length != 1)
                     throw Invalid("Old positive FIFO count has ambiguous valuation facts.");
                 var oldCountLayer = layers.SingleOrDefault(l => l.OriginValuationFactId == oldActiveFacts[0].Id);
-                if (oldCountLayer is null || oldCountLayer.RemainingQty != oldCountLayer.OriginalQty
-                    || oldCountLayer.RemainingValue != oldCountLayer.OriginalValue)
+                var revOldCount = oldCountLayer is null ? default : reversedByLayer.GetValueOrDefault(oldCountLayer.Id);
+                if (oldCountLayer is null
+                    || StockLedgerPrecision.Quantity(oldCountLayer.RemainingQty + revOldCount.Qty) != oldCountLayer.OriginalQty
+                    || StockLedgerPrecision.Money(oldCountLayer.RemainingValue + revOldCount.Value) != oldCountLayer.OriginalValue)
                     throw Invalid("Old positive FIFO count layer is consumed or missing.");
                 oldCountLayer.RemainingQty = 0m;
                 oldCountLayer.RemainingValue = 0m;
@@ -437,6 +651,7 @@ internal static class StockReplayFifoSingleCountReplay
                         CreatedAtUtc = DateTime.UtcNow,
                         CreatedBy = context.UserId
                     });
+                    AddReversedConsumption(oldCons.FifoLayerId, oldCons.ConsumedQty, oldCons.ConsumedValue);
                 }
             }
         }
@@ -520,6 +735,10 @@ internal static class StockReplayFifoSingleCountReplay
         else if (plan.IsRemoval && plan.IsReceipt)
         {
             var removedLayer = layersById[plan.RemovedLayerId!.Value];
+            var revRemoved = reversedByLayer.GetValueOrDefault(removedLayer.Id);
+            if (StockLedgerPrecision.Quantity(removedLayer.RemainingQty + revRemoved.Qty) != removedLayer.OriginalQty
+                || StockLedgerPrecision.Money(removedLayer.RemainingValue + revRemoved.Value) != removedLayer.OriginalValue)
+                throw Invalid("Removed FIFO receipt layer still has unreversed consumptions.");
             var origHistId = checked((int)plan.PhysicalRemoval!.RemovedActiveEvent.EventId);
             var removals = await StockReplayValuationReversalWriter.AppendAsync(
                 context, origHistId,
@@ -636,6 +855,7 @@ internal static class StockReplayFifoSingleCountReplay
         }
 
         // 5. Write replacement count valuation & layer/consumptions (postingLineNo = 3).
+        StockFifoLayer? insertedNewCountLayer = null;
         if (newGeneration.AdjustmentHistoryId is int newCountHistoryId)
         {
             var countHistory = await db.IvTrxHistories.SingleAsync(h => h.Id == newCountHistoryId, cancellationToken);
@@ -653,7 +873,7 @@ internal static class StockReplayFifoSingleCountReplay
                     valSource, baseCurrency);
                 db.StockValuationFacts.Add(fact);
                 var projectedNewCount = plan.FinalLayers.Single(l => l.LayerId == NewCountLayerPlaceholderId);
-                db.StockFifoLayers.Add(new StockFifoLayer
+                insertedNewCountLayer = new StockFifoLayer
                 {
                     CompanyCode = context.CompanyCode,
                     BranchCode = context.BranchCode,
@@ -675,7 +895,8 @@ internal static class StockReplayFifoSingleCountReplay
                     LotId = fact.LotId,
                     LotNo = fact.LotNo,
                     Status = projectedNewCount.Status
-                });
+                };
+                db.StockFifoLayers.Add(insertedNewCountLayer);
                 writtenFacts.Add(fact);
             }
             else
@@ -706,6 +927,83 @@ internal static class StockReplayFifoSingleCountReplay
                 }
             }
             countHistory.ValuationStatus = StockValuationStatuses.Valued;
+            if (insertedNewCountLayer is not null && pendingLaterReplacements.Count > 0)
+                await db.SaveChangesAsync(cancellationToken);
+        }
+
+        // 5b. Write replacement valuation facts & layer consumptions for each changed later MI/SC issue.
+        if (pendingLaterReplacements.Count > 0)
+        {
+            var repNow = DateTime.UtcNow;
+            foreach (var (laterIssue, template, replacementLineNo) in pendingLaterReplacements)
+            {
+                var originalFactId = template.OriginalValuationFactId ?? template.Id;
+                var version = checked(template.ValuationVersion + 1);
+                for (var ordinal = 0; ordinal < laterIssue.NewAllocations.Count; ordinal++)
+                {
+                    var alloc = laterIssue.NewAllocations[ordinal];
+                    var resolvedLayerId = alloc.LayerId == CandidateLayerPlaceholderId
+                        ? insertedCandidateLayer!.Id
+                        : alloc.LayerId == NewCountLayerPlaceholderId
+                            ? insertedNewCountLayer!.Id
+                            : alloc.LayerId;
+                    var replacement = new StockValuationFact
+                    {
+                        CompanyCode = template.CompanyCode,
+                        BranchCode = template.BranchCode,
+                        LedgerEpochId = template.LedgerEpochId,
+                        StockPostingId = context.Posting.Id,
+                        PostingLineNo = replacementLineNo,
+                        SplitOrdinal = ordinal,
+                        SourceLineId = template.SourceLineId,
+                        SourceDocumentType = template.SourceDocumentType,
+                        SourceDocumentId = template.SourceDocumentId,
+                        SourceDocumentNo = template.SourceDocumentNo,
+                        SourceDocumentLine = template.SourceDocumentLine,
+                        EffectiveAt = template.EffectiveAt,
+                        BusinessDate = template.BusinessDate,
+                        PeriodKey = template.PeriodKey,
+                        ItemCode = template.ItemCode,
+                        WarehouseCode = template.WarehouseCode,
+                        LocationCode = template.LocationCode,
+                        LotId = template.LotId,
+                        LotNo = template.LotNo,
+                        ItemStatus = template.ItemStatus,
+                        BaseUom = template.BaseUom,
+                        MovementCode = template.MovementCode,
+                        Direction = -1,
+                        BaseQty = alloc.Quantity,
+                        CostMethod = StockCostMethods.Fifo,
+                        UnitCost = alloc.UnitCost,
+                        CostAmount = alloc.Value,
+                        BaseCurrency = template.BaseCurrency,
+                        BaseCostAmount = alloc.Value,
+                        ValuationSource = StockValuationSources.Fifo,
+                        ValuationStatus = StockValuationStatuses.Valued,
+                        ValuationVersion = version,
+                        InventoryHistoryId = laterIssue.HistoryId,
+                        FromBalLocId = template.FromBalLocId,
+                        ToBalLocId = template.ToBalLocId,
+                        OriginalValuationFactId = originalFactId,
+                        CreatedAtUtc = repNow,
+                        CreatedBy = context.UserId
+                    };
+                    db.StockValuationFacts.Add(replacement);
+                    db.StockFifoLayerConsumptions.Add(new StockFifoLayerConsumption
+                    {
+                        CompanyCode = context.CompanyCode,
+                        BranchCode = context.BranchCode,
+                        IssueValuationFact = replacement,
+                        FifoLayerId = resolvedLayerId,
+                        ConsumedQty = alloc.Quantity,
+                        ConsumedValue = alloc.Value,
+                        SplitOrdinal = ordinal,
+                        CreatedAtUtc = repNow,
+                        CreatedBy = context.UserId
+                    });
+                    writtenFacts.Add(replacement);
+                }
+            }
         }
 
         // 6. Apply exact final positions to all pre-existing non-archived FIFO layers and update StockCostState.
@@ -760,12 +1058,14 @@ internal static class StockReplayFifoSingleCountReplay
                 != StockLedgerPrecision.Money(plan.FinalItemValue - plan.Snapshot.CurrentValue))
             throw Invalid("FIFO single-count replay failed layer or value reconciliation.");
 
-        var required = new List<int>(2);
+        var required = new List<int>(2 + changedLaterIssues.Length);
         if (!plan.IsRemoval)
             required.Add(candidateHistory.Id);
         if (newGeneration.AdjustmentHistoryId is int activeCountHistory)
             required.Add(activeCountHistory);
-        return required;
+        foreach (var changed in changedLaterIssues)
+            required.Add(changed.HistoryId);
+        return required.Distinct().ToArray();
     }
 
     private static StockValuationFact BuildCountAdjustmentFact(

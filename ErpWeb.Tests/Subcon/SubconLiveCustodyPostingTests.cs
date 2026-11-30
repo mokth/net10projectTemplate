@@ -2149,10 +2149,13 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         await AssertStockAndValueAsync(mainQty: 100m, subconQty: 0m, expectedValue: 500m, method: "WAC");
     }
 
-    [Fact]
-    public async Task Receipt_before_count_does_not_cross_or_strand_later_subcon_dispatch()
+    [Theory]
+    [InlineData("WAC")]
+    [InlineData("STANDARD")]
+    [InlineData("FIFO")]
+    public async Task Receipt_before_count_does_not_cross_or_strand_later_subcon_dispatch(string method)
     {
-        await SeedCostMethodAndOpeningStockAsync("WAC", openingDate: Today.AddDays(-3));
+        await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
         var (svc, _, _) = CreateServices();
         await EnableLiveCustodyPolicyAsync(svc);
         var count = InventoryLedgerTestFixture.CreateStockCount(_factory, Today, enableBackdatedReplay: true);
@@ -2199,7 +2202,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             Assert.Equal(mainQty, main.StdQty);
             Assert.Equal(subconQty, custody?.StdQty ?? 0m);
             var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
-            Assert.Equal((90m, 450m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal((90m, method == "FIFO" ? 630m : 450m), (state.OnHandBaseQty, state.InventoryValue));
         }
     }
 

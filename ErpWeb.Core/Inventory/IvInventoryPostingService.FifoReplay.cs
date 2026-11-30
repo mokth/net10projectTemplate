@@ -77,7 +77,7 @@ public sealed partial class IvInventoryPostingService
         var physical = await StockReplayInventoryCandidatePlanner.BuildSingleAsync(
             read, companyCode, branchCode, authority.BalLocId,
             authority.EffectiveAt, authority.Quantity, cancellationToken);
-        if (physical.LaterEvents.Count == 1
+        if (physical.LaterEvents.Count > 0
             && physical.LaterEvents[0].Key.ClassPriority == StockReplayEventKey.CountClass)
             return await TryPostFifoSingleCountMrAsync(
                 companyCode, branchCode, batchNo, receiptType, authority,
@@ -342,7 +342,7 @@ public sealed partial class IvInventoryPostingService
             read, companyCode, branchCode, original.ToBalLocId.Value,
             removed, cancellationToken);
         PoInvoice? singleCountInvoice = null;
-        if (physical.LaterEvents.Count == 1
+        if (physical.LaterEvents.Count > 0
             && physical.LaterEvents[0].Key.ClassPriority == StockReplayEventKey.CountClass)
         {
             if (goodsReceipt)

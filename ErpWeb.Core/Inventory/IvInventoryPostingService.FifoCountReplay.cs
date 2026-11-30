@@ -83,7 +83,7 @@ public sealed partial class IvInventoryPostingService
             return IvInventoryPostingBatchResult.Fail(batchNo, lockedClosed);
         }
         await StockReplayFifoIssueRepricingWriter.ValidateFifoPolicyAsync(
-            context, authority.EffectiveAt.Date, plan.CountKey.EffectiveAt.Date, cancellationToken);
+            context, authority.EffectiveAt.Date, plan.LastEffectiveAt.Date, cancellationToken);
         var countPermit = await StockReplayPhysicalPlanner.PrepareCountCorrectionsWithinRootAsync(
             context, physical, cancellationToken);
         var required = await StockReplayFifoSingleCountReplay.ApplyAsync(
@@ -141,6 +141,10 @@ public sealed partial class IvInventoryPostingService
             || lockedPile.StdQty != physical.CurrentQuantity
             || !lockedPile.RowVersion.SequenceEqual(physical.BalanceRowVersion))
             return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt stock balance changed before rollback.");
+        var qaNext = lockedPile.StdQty - original.ToStdQty!.Value;
+        if (qaNext >= 0m && await _qaPhysical.AssertRemainingCoversHoldsAsync(write,
+                companyCode, branchCode, lockedPile.Id, qaNext, cancellationToken) is string qaPreHoldErr)
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaPreHoldErr);
         if (await _qaPhysical.AssertRemainingCoversHoldsAsync(write,
                 companyCode, branchCode, lockedPile.Id, physical.Projection.FinalQuantity, cancellationToken) is string qaHoldErr)
             return IvInventoryPostingBatchResult.Fail(batchNo, qaHoldErr);
@@ -188,7 +192,7 @@ public sealed partial class IvInventoryPostingService
             return IvInventoryPostingBatchResult.Fail(batchNo, lockedClosed);
         }
         await StockReplayFifoIssueRepricingWriter.ValidateFifoPolicyAsync(
-            context, owner.EffectiveAt.Date, plan.CountKey.EffectiveAt.Date, cancellationToken);
+            context, owner.EffectiveAt.Date, plan.LastEffectiveAt.Date, cancellationToken);
         var countPermit = await StockReplayPhysicalPlanner.PrepareCountCorrectionsWithinRootAsync(
             context, physical, cancellationToken);
         var required = await StockReplayFifoSingleCountReplay.ApplyAsync(
@@ -362,7 +366,7 @@ public sealed partial class IvInventoryPostingService
             return IvInventoryPostingBatchResult.Fail(batchNo, lockedClosed);
         }
         await StockReplayFifoIssueRepricingWriter.ValidateFifoPolicyAsync(
-            context, owner.EffectiveAt.Date, plan.CountKey.EffectiveAt.Date, cancellationToken);
+            context, owner.EffectiveAt.Date, plan.LastEffectiveAt.Date, cancellationToken);
         var countPermit = await StockReplayPhysicalPlanner.PrepareCountCorrectionsWithinRootAsync(
             context, physical, cancellationToken);
         var required = await StockReplayFifoSingleCountReplay.ApplyAsync(

@@ -102,6 +102,15 @@ public sealed partial class IvInventoryPostingService
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, "The stock count is busy. Retry posting.");
         }
+        var lockedBatch = await _posting.LockBatchForUpdateAsync(
+            write, companyCode, branchCode, batchNo, cancellationToken);
+        if (lockedBatch is null || lockedBatch.Id != batch.Id
+            || lockedBatch.TrxType != receiptType
+            || lockedBatch.BatchStatus != IvBatchStatuses.New)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt changed. Retry posting.");
+        }
         if (await RejectReversedProductionReceiptAsync(write, companyCode, branchCode,
                 batchNo, receiptType, rollback: false, cancellationToken) is { } reversedProduction)
             return reversedProduction;
@@ -636,6 +645,15 @@ public sealed partial class IvInventoryPostingService
         {
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, "The stock count is busy. Retry rollback.");
+        }
+        var preLockedBatch = await _posting.LockBatchForUpdateAsync(
+            write, companyCode, branchCode, batchNo, cancellationToken);
+        if (preLockedBatch is null || preLockedBatch.Id != batch.Id
+            || preLockedBatch.TrxType != receiptType
+            || preLockedBatch.BatchStatus != IvBatchStatuses.Posted)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The posted receipt changed. Retry rollback.");
         }
         if (await RejectReversedProductionReceiptAsync(write, companyCode, branchCode,
                 batchNo, receiptType, rollback: true, cancellationToken) is { } reversedProduction)
