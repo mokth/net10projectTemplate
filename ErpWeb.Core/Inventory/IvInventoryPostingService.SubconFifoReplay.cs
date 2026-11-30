@@ -22,7 +22,7 @@ public sealed partial class IvInventoryPostingService
         if (sourceLater.Count != 0 || destinationLater.Count != 0) return (null, ordinaryError);
 
         // A custody return may land in a new or empty pile while an unrelated
-        // company pile owns the sole later issue. Discover every affected item
+        // company pile owns the later issues. Discover every affected item
         // pile, including count-only activity, before accepting that exception.
         var itemPiles = db.IvBalLocs.AsNoTracking().Where(b => b.CompanyCode == companyCode
             && b.BranchCode == branchCode && b.ICode == itemCode).Select(b => b.Id);
@@ -53,61 +53,81 @@ public sealed partial class IvInventoryPostingService
                 pile.Id, candidateKey, cancellationToken);
             observed.Add((pile, events));
         }
-        var active = observed.SelectMany(x => x.Events.Select(e => (x.Pile, Event: e))).ToArray();
-        if (active.Length != 1 || active[0].Event.EventId is <= 0 or > int.MaxValue
-            || active[0].Event.AbsoluteCountQty is not null)
-            return (null, "Backdated FIFO Subcontract replay supports one later independent Inventory issue; other later stock activity remains blocked.");
-        var independent = active[0];
-        var historyId = checked((int)independent.Event.EventId);
-        var issue = await db.IvTrxHistories.AsNoTracking().SingleOrDefaultAsync(h => h.Id == historyId, cancellationToken);
-        if (issue is null || independent.Pile.StdQty < 0m || IvQty.Round(independent.Pile.StdQty) != independent.Pile.StdQty
-            || independent.Pile.LotId is not null || !string.IsNullOrWhiteSpace(independent.Pile.LotNo)
-            || issue.TrxType != IvTrxTypes.MiscellaneousIssue
-            || issue.FromBalLocId != independent.Pile.Id || issue.ToBalLocId is not null
-            || issue.FrStdUom != independent.Pile.StdUom || issue.FromLotId != independent.Pile.LotId
-            || !SameWacTransferSlicePart(issue.FrWarehouse, independent.Pile.WhCode)
-            || !SameWacTransferSlicePart(issue.FrLocation, independent.Pile.LocCode)
-            || !SameWacTransferSlicePart(issue.FrLotNo, independent.Pile.LotNo)
-            || !SameWacTransferSlicePart(issue.IStatus, independent.Pile.IStatus))
+        var active = observed.SelectMany(x => x.Events.Select(e => (x.Pile, Event: e)))
+            .OrderBy(x => x.Event.Key).ToArray();
+        if (active.Length is 0 or > 100 || active.Select(x => x.Pile.Id).Distinct().Count() != 1
+            || active.Any(x => x.Event.EventId is <= 0 or > int.MaxValue || x.Event.AbsoluteCountQty is not null))
+            return (null, "Backdated FIFO Subcontract replay supports up to 100 later independent Inventory issues on one stock pile; other later stock activity remains blocked.");
+        var independentPile = active[0].Pile;
+        if (independentPile.StdQty < 0m || IvQty.Round(independentPile.StdQty) != independentPile.StdQty
+            || independentPile.LotId is not null || !string.IsNullOrWhiteSpace(independentPile.LotNo))
+            return (null, ordinaryError);
+        var ids = active.Select(x => checked((int)x.Event.EventId)).ToArray();
+        if (ids.Distinct().Count() != ids.Length) return (null, ordinaryError);
+        var issues = await db.IvTrxHistories.AsNoTracking().Where(h => ids.Contains(h.Id)).ToArrayAsync(cancellationToken);
+        if (issues.Length != ids.Length || issues.Any(issue => issue.TrxType != IvTrxTypes.MiscellaneousIssue
+            || issue.FromBalLocId != independentPile.Id || issue.ToBalLocId is not null
+            || issue.FrStdUom != independentPile.StdUom || issue.FromLotId != independentPile.LotId
+            || !SameWacTransferSlicePart(issue.FrWarehouse, independentPile.WhCode)
+            || !SameWacTransferSlicePart(issue.FrLocation, independentPile.LocCode)
+            || !SameWacTransferSlicePart(issue.FrLotNo, independentPile.LotNo)
+            || !SameWacTransferSlicePart(issue.IStatus, independentPile.IStatus)))
             return (null, ordinaryError);
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode,
-                independent.Event.Key.EffectiveAt, cancellationToken) is string closed)
+                active[0].Event.Key.EffectiveAt, cancellationToken) is string closed)
             return (null, closed);
         var checkedTail = await CheckSimpleFifoTransferTailAsync(db, companyCode, branchCode, itemCode,
-            candidateKey, independent.Pile.Id, destinationPileId: null, [independent.Event], [], cancellationToken);
+            candidateKey, independentPile.Id, destinationPileId: null, active.Select(x => x.Event).ToArray(), [], cancellationToken);
         if (checkedTail is not null) return (null, checkedTail);
-        var owner = await db.StockPostings.AsNoTracking().SingleAsync(p => p.Id == issue.StockPostingId, cancellationToken);
-        var batch = await db.IvTrxBatches.AsNoTracking().SingleAsync(b => b.CompanyCode == companyCode
-            && b.BranchCode == branchCode && b.BatchNo == issue.BatchNo, cancellationToken);
-        if (owner.CompanyCode != companyCode || owner.BranchCode != branchCode
-            || owner.LedgerEpochId != issue.LedgerEpochId || owner.DocumentRevision != issue.DocumentRevision
-            || batch.DeletedAtUtc is not null || batch.ForceCloseDate is not null)
+        if (issues.Any(issue => issue.StockPostingId is not > 0)) return (null, ordinaryError);
+        var ownerIds = issues.Select(issue => issue.StockPostingId!.Value).Distinct().ToArray();
+        var batchNumbers = issues.Select(issue => issue.BatchNo).Distinct().ToArray();
+        var owners = await db.StockPostings.AsNoTracking().Where(p => ownerIds.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id, cancellationToken);
+        var batches = await db.IvTrxBatches.AsNoTracking().Where(b => b.CompanyCode == companyCode
+                && b.BranchCode == branchCode && batchNumbers.Contains(b.BatchNo))
+            .ToDictionaryAsync(b => b.BatchNo, cancellationToken);
+        if (owners.Count != ownerIds.Length || batches.Count != batchNumbers.Length
+            || issues.Any(issue => !owners.TryGetValue(issue.StockPostingId!.Value, out var owner)
+                || owner.CompanyCode != companyCode || owner.BranchCode != branchCode
+                || owner.LedgerEpochId != issue.LedgerEpochId || owner.DocumentRevision != issue.DocumentRevision
+                || !batches.TryGetValue(issue.BatchNo, out var batch)
+                || batch.DeletedAtUtc is not null || batch.ForceCloseDate is not null))
             return (null, ordinaryError);
-        var facts = (await StockReplayValuationGenerationResolver.ResolveAsync(db, companyCode, branchCode,
-                [issue], cancellationToken))[issue.Id]
-            .OrderBy(f => f.PostingLineNo).ThenBy(f => f.SplitOrdinal).Select(f => new
+        var facts = await StockReplayValuationGenerationResolver.ResolveAsync(db, companyCode, branchCode, issues, cancellationToken);
+        var issueById = issues.ToDictionary(issue => issue.Id);
+        var evidence = active.Select(x =>
+        {
+            var issue = issueById[checked((int)x.Event.EventId)];
+            var owner = owners[issue.StockPostingId!.Value];
+            var batch = batches[issue.BatchNo];
+            return new
             {
-                f.Id, f.StockPostingId, f.InventoryHistoryId, f.OriginalValuationFactId, f.LedgerEpochId,
-                f.PostingLineNo, f.SplitOrdinal, f.Direction, f.BaseQty, f.CostAmount, f.BaseCostAmount,
-                f.CostMethod, f.ValuationSource, f.EffectiveAt, f.FromBalLocId, f.ToBalLocId
-            }).ToArray();
+                Issue = new { issue.Id, issue.BatchNo, issue.TrxLineNo, issue.DocumentRevision, issue.StockPostingId,
+                    issue.LedgerEpochId, issue.TrxDtTime, issue.FrStdQty, issue.FrStdUom, issue.FromBalLocId,
+                    issue.ToBalLocId, issue.ValuationStatus },
+                Owner = new { owner.Id, owner.LedgerEpochId, owner.PostingSequence, owner.SourceModule,
+                    owner.SourceDocumentType, owner.SourceDocumentId, owner.SourceDocumentNo, owner.DocumentRevision,
+                    owner.PostingRole, owner.CommandType, owner.EffectiveAt, owner.SealedAtUtc },
+                Batch = new { batch.Id, batch.BatchNo, batch.TrxType, batch.TrxDtTime, batch.BatchStatus,
+                    batch.DeletedAtUtc, batch.ForceCloseDate },
+                Facts = facts[issue.Id].OrderBy(f => f.PostingLineNo).ThenBy(f => f.SplitOrdinal).Select(f => new
+                {
+                    f.Id, f.StockPostingId, f.InventoryHistoryId, f.OriginalValuationFactId, f.LedgerEpochId,
+                    f.PostingLineNo, f.SplitOrdinal, f.Direction, f.BaseQty, f.CostAmount, f.BaseCostAmount,
+                    f.CostMethod, f.ValuationSource, f.EffectiveAt, f.FromBalLocId, f.ToBalLocId
+                }).ToArray()
+            };
+        }).ToArray();
         var fingerprint = StockPostingFingerprint.Create(new
         {
             companyCode, branchCode, itemCode, candidateKey, sourcePileId, destinationPileId,
-            Issue = new { issue.Id, issue.BatchNo, issue.TrxLineNo, issue.DocumentRevision, issue.StockPostingId,
-                issue.LedgerEpochId, issue.TrxDtTime, issue.FrStdQty, issue.FrStdUom, issue.FromBalLocId,
-                issue.ToBalLocId, issue.ValuationStatus },
-            Owner = new { owner.Id, owner.LedgerEpochId, owner.PostingSequence, owner.SourceModule,
-                owner.SourceDocumentType, owner.SourceDocumentId, owner.SourceDocumentNo, owner.DocumentRevision,
-                owner.PostingRole, owner.CommandType, owner.EffectiveAt, owner.SealedAtUtc },
-            Batch = new { batch.Id, batch.BatchNo, batch.TrxType, batch.TrxDtTime, batch.BatchStatus,
-                batch.DeletedAtUtc, batch.ForceCloseDate },
-            Facts = facts,
+            Issues = evidence,
             Piles = observed.Select(x => new { x.Pile.Id, x.Pile.StdQty, x.Pile.RowVersion,
                 x.Pile.WhCode, x.Pile.LocCode, x.Pile.LotId, x.Pile.LotNo, x.Pile.IStatus,
                 x.Pile.StdUom, x.Events }).ToArray()
         }, new { }).RequestFingerprint;
-        return (new SubconFifoIndependentTailEvidence(fingerprint, independent.Event.Key.EffectiveAt), null);
+        return (new SubconFifoIndependentTailEvidence(fingerprint, active[^1].Event.Key.EffectiveAt), null);
     }
 
     private async Task<IvInventoryPostingBatchResult> PostPreparedSubconFifoTransferAsync(
