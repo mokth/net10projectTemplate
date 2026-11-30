@@ -707,11 +707,187 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Backdated_subcon_replay_refuses_closed_period_or_cross_month_tail_atomically(bool crossMonth)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Backdated_standard_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts(
+        bool receiveBack, bool existingDestination)
     {
-        await SeedCostMethodAndOpeningStockAsync("WAC", openingDate: Today.AddDays(-10));
+        await SeedCostMethodAndOpeningStockAsync("STANDARD", openingDate: Today.AddDays(-10));
+        if (receiveBack && !existingDestination)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            db.IvLocations.Add(new IvLocation { CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
+                WarehouseCode = "MAIN", LocCode = "BIN2", LocDesc = "Main Bin 2", IsActive = true, RowVersion = [1] });
+            await db.SaveChangesAsync();
+        }
+        var (svc, _, _) = CreateServices(enableBackdatedReplay: true);
+        await EnableLiveCustodyPolicyAsync(svc);
+        SubconDispatchDto? previous = null;
+        if (receiveBack || existingDestination)
+        {
+            previous = await SaveAndPostDispatchAtAsync(svc, Today.AddDays(-8), receiveBack ? 20m : 1m);
+            if (!receiveBack)
+            {
+                var undone = await svc.RollbackDispatchAsync(new SubconKeyCommand { DocNo = previous.DocNo, RowVersion = previous.RowVersion });
+                Assert.True(undone.Succeeded, undone.ErrorMessage);
+            }
+        }
+        var issueBatch = await PostLaterIssueForSubconReplayAsync();
+        SubconReceiptDto? receipt = null;
+        SubconDispatchDto? dispatch = null;
+        if (receiveBack)
+        {
+            var draft = await svc.SaveReceiptDraftAsync(new SubconReceiptSaveCommand
+            {
+                TrxDate = Today.AddDays(-5), SupplierCode = "SUP01",
+                Lines = [new SubconReceiptLineSaveCommand { LineNo = 1, DispatchDocNo = previous!.DocNo,
+                    DispatchLineNo = 1, Qty = 10m, ToWarehouseCode = existingDestination ? null : "MAIN",
+                    ToLocationCode = existingDestination ? null : "BIN2" }]
+            });
+            Assert.True(draft.Succeeded, draft.ErrorMessage);
+            receipt = draft.Receipt!;
+        }
+        else
+        {
+            var draft = await svc.SaveDispatchDraftAsync(new SubconDispatchSaveCommand
+            {
+                TrxDate = Today.AddDays(-5), Mode = SubconModes.Inventory, SupplierCode = "SUP01",
+                Lines = [new SubconDispatchLineSaveCommand { LineNo = 1, ItemCode = "A100", Uom = "EA",
+                    Qty = 20m, WarehouseCode = "MAIN", LocationCode = "BIN1" }]
+            });
+            Assert.True(draft.Succeeded, draft.ErrorMessage);
+            dispatch = draft.Dispatch!;
+        }
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            var post = receiveBack
+                ? await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = receipt!.DocNo, RowVersion = receipt.RowVersion })
+                : await svc.PostDispatchAsync(new SubconKeyCommand { DocNo = dispatch!.DocNo, RowVersion = dispatch.RowVersion });
+            Assert.True(post.Succeeded, post.ErrorMessage);
+            await AssertStateAsync(receiveBack ? 80m : 70m, receiveBack ? 10m : 20m,
+                receiveBack ? post.Receipt!.PostedTrxBatchNo : post.Dispatch!.PostedTrxBatchNo);
+            var rolled = receiveBack
+                ? await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = post.Receipt!.DocNo, RowVersion = post.Receipt.RowVersion })
+                : await svc.RollbackDispatchAsync(new SubconKeyCommand { DocNo = post.Dispatch!.DocNo, RowVersion = post.Dispatch.RowVersion });
+            Assert.True(rolled.Succeeded, rolled.ErrorMessage);
+            await AssertStateAsync(receiveBack ? 70m : 90m, receiveBack ? 20m : 0m, null);
+            if (receiveBack) receipt = rolled.Receipt!; else dispatch = rolled.Dispatch!;
+        }
+
+        async Task AssertStateAsync(decimal expectedMain, decimal expectedCustody, int? transferBatch)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var main = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "MAIN").Select(b => b.StdQty).ToArrayAsync();
+            Assert.Equal(expectedMain, main.Sum());
+            Assert.Equal(expectedCustody, await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "SUBCON").Select(b => b.StdQty).SingleAsync());
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((90m, 450m), (state.OnHandBaseQty, state.InventoryValue));
+            var allocations = await db.SubconCustodyAllocations.Where(a => a.IsActive).ToArrayAsync();
+            Assert.Equal(expectedCustody, allocations.Sum(a => a.DispatchedBaseQty - a.ReturnedBaseQty));
+            var issue = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == issueBatch && h.EntryRole == "ORIGINAL");
+            var active = await StockReplayValuationGenerationResolver.ResolveAsync(db, _scope.CompanyCode, _scope.BranchCode!, [issue]);
+            Assert.Equal(50m, active[issue.Id].Sum(f => f.CostAmount));
+            if (transferBatch is int batch)
+            {
+                var transfer = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == batch && h.EntryRole == "ORIGINAL");
+                var facts = await StockReplayValuationGenerationResolver.ResolveAsync(db, _scope.CompanyCode, _scope.BranchCode!, [transfer]);
+                Assert.Equal(2, facts[transfer.Id].Count);
+                Assert.All(facts[transfer.Id], fact =>
+                {
+                    Assert.Equal(StockCostMethods.Standard, fact.CostMethod);
+                    Assert.Equal(receiveBack ? 50m : 100m, fact.CostAmount);
+                });
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Backdated_standard_subcon_transfer_uses_the_event_date_cost_revision()
+    {
+        await SeedCostMethodAndOpeningStockAsync("STANDARD", openingDate: Today.AddDays(-10));
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.ItemStandardCostRevisions.SingleAsync()).EffectiveTo = Today;
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 8m, effectiveFrom: Today);
+        }
+        var (svc, _, _) = CreateServices(enableBackdatedReplay: true);
+        await EnableLiveCustodyPolicyAsync(svc);
+        var issueBatch = await PostLaterIssueForSubconReplayAsync();
+        var draft = await svc.SaveDispatchDraftAsync(new SubconDispatchSaveCommand
+        {
+            TrxDate = Today.AddDays(-5), Mode = SubconModes.Inventory, SupplierCode = "SUP01",
+            Lines = [new SubconDispatchLineSaveCommand { LineNo = 1, ItemCode = "A100", Uom = "EA",
+                Qty = 20m, WarehouseCode = "MAIN", LocationCode = "BIN1" }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        var posted = await svc.PostDispatchAsync(new SubconKeyCommand { DocNo = draft.Dispatch!.DocNo, RowVersion = draft.Dispatch.RowVersion });
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var issue = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == issueBatch && h.EntryRole == "ORIGINAL");
+            var transfer = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == posted.Dispatch!.PostedTrxBatchNo && h.EntryRole == "ORIGINAL");
+            var facts = await StockReplayValuationGenerationResolver.ResolveAsync(db, _scope.CompanyCode, _scope.BranchCode!, [issue, transfer]);
+            Assert.Equal(80m, facts[issue.Id].Sum(f => f.CostAmount));
+            Assert.Equal(2, facts[transfer.Id].Count);
+            Assert.All(facts[transfer.Id], f => Assert.Equal(100m, f.CostAmount));
+            var state = await db.StockCostStates.SingleAsync();
+            Assert.Equal((90m, 420m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+        var rolled = await svc.RollbackDispatchAsync(new SubconKeyCommand { DocNo = posted.Dispatch!.DocNo, RowVersion = posted.Dispatch.RowVersion });
+        Assert.True(rolled.Succeeded, rolled.ErrorMessage);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(90m, (await check.IvBalLocs.SingleAsync(b => b.WhCode == "MAIN")).StdQty);
+        Assert.Equal(0m, (await check.IvBalLocs.SingleAsync(b => b.WhCode == "SUBCON")).StdQty);
+        Assert.Equal(420m, (await check.StockCostStates.SingleAsync()).InventoryValue);
+    }
+
+    [Theory]
+    [InlineData("WAC")]
+    [InlineData("STANDARD")]
+    public async Task Backdated_subcon_replay_respects_disabled_feature_atomically(string costMethod)
+    {
+        await SeedCostMethodAndOpeningStockAsync(costMethod, openingDate: Today.AddDays(-10));
+        var (svc, _, _) = CreateServices(enableBackdatedReplay: false);
+        await EnableLiveCustodyPolicyAsync(svc);
+        await PostLaterIssueForSubconReplayAsync();
+        var draft = await svc.SaveDispatchDraftAsync(new SubconDispatchSaveCommand
+        {
+            TrxDate = Today.AddDays(-5), Mode = SubconModes.Inventory, SupplierCode = "SUP01",
+            Lines = [new SubconDispatchLineSaveCommand { LineNo = 1, ItemCode = "A100", Uom = "EA",
+                Qty = 20m, WarehouseCode = "MAIN", LocationCode = "BIN1" }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        async Task<(int Roots, int Facts, int Links, int Allocations, decimal Main, decimal Value)> SnapshotAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.SubconPostingLinks.CountAsync(), await db.SubconCustodyAllocations.CountAsync(),
+                await db.IvBalLocs.Where(b => b.WhCode == "MAIN").Select(b => b.StdQty).SingleAsync(),
+                (await db.StockCostStates.SingleAsync()).InventoryValue);
+        }
+        var before = await SnapshotAsync();
+        var blocked = await svc.PostDispatchAsync(new SubconKeyCommand
+        {
+            DocNo = draft.Dispatch!.DocNo, RowVersion = draft.Dispatch.RowVersion
+        });
+        Assert.False(blocked.Succeeded);
+        Assert.Equal(before, await SnapshotAsync());
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(0, await check.IvBalLocs.CountAsync(b => b.WhCode == "SUBCON"));
+        Assert.Equal(SubconStatuses.New, (await check.SubconDispatches.SingleAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData("WAC", false)]
+    [InlineData("WAC", true)]
+    [InlineData("STANDARD", false)]
+    [InlineData("STANDARD", true)]
+    public async Task Backdated_subcon_replay_refuses_closed_period_or_cross_month_tail_atomically(string costMethod, bool crossMonth)
+    {
+        await SeedCostMethodAndOpeningStockAsync(costMethod, openingDate: Today.AddDays(-10));
         var (svc, _, _) = CreateServices(enableBackdatedReplay: true);
         await EnableLiveCustodyPolicyAsync(svc);
         var later = crossMonth ? new DateTime(Today.Year, Today.Month, 1).AddMonths(1) : Today;
@@ -754,10 +930,12 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         Assert.Equal(SubconStatuses.New, (await check.SubconDispatches.SingleAsync()).Status);
     }
 
-    [Fact]
-    public async Task Backdated_subcon_receive_back_rollback_respects_quality_holds()
+    [Theory]
+    [InlineData("WAC")]
+    [InlineData("STANDARD")]
+    public async Task Backdated_subcon_receive_back_rollback_respects_quality_holds(string costMethod)
     {
-        await SeedCostMethodAndOpeningStockAsync("WAC", openingDate: Today.AddDays(-10));
+        await SeedCostMethodAndOpeningStockAsync(costMethod, openingDate: Today.AddDays(-10));
         var (svc, _, _) = CreateServices(enableBackdatedReplay: true, qaPhysical: new QaPhysicalHoldAuthorizationService());
         await EnableLiveCustodyPolicyAsync(svc);
         var dispatch = await SaveAndPostDispatchAtAsync(svc, Today.AddDays(-8), 20m);

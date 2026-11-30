@@ -133,7 +133,21 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         await _coordinator.CompleteReplayInTransactionAsync(context, result.ReplayActiveHistoryIds, cancellationToken);
         if (result.SubconReplayVerification is { } verification)
         {
-            if (verification.Plan.NewDestinationAuthority is { } newDestination && verification.NewDestinationId is int destinationId)
+            if (verification.Plan.CostMethod == StockCostMethods.Standard)
+            {
+                var standardTail = verification.Plan.StandardTail
+                    ?? throw InvalidStandardTransfer("The verified Standard Cost tail is missing.");
+                if (verification.Plan.NewDestinationAuthority is { } standardNew && verification.NewDestinationId is int standardDestinationId)
+                    await VerifyNewDestPostedWacOrStandardTransferAsync(context, verification.Plan.Source, standardDestinationId,
+                        standardNew, StockCostMethods.Standard, standardTail.CurrentQuantity, standardTail.CurrentValue,
+                        verification.HistoryId, verification.Amount, cancellationToken);
+                else
+                    await VerifyPostedStandardTransferAsync(context, verification.Plan.Source,
+                        verification.Plan.Destination ?? throw InvalidStandardTransfer("The verified destination is missing."),
+                        verification.Plan.Authority ?? throw InvalidStandardTransfer("The verified draft is missing."),
+                        standardTail, verification.HistoryId, verification.Amount, cancellationToken);
+            }
+            else if (verification.Plan.NewDestinationAuthority is { } newDestination && verification.NewDestinationId is int destinationId)
                 await VerifyNewDestPostedWacOrStandardTransferAsync(context, verification.Plan.Source, destinationId,
                     newDestination, StockCostMethods.MovingAverage, verification.Plan.Tail.CurrentQuantity,
                     verification.Plan.Tail.CurrentValue, verification.HistoryId, verification.Amount, cancellationToken);
@@ -3226,7 +3240,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             var method = await db.StockCostStates.AsNoTracking().Where(s =>
                 s.CompanyCode == companyCode && s.BranchCode == branchCode && s.ItemCode == history[0].ICode)
                 .Select(s => s.CostMethod).SingleOrDefaultAsync(cancellationToken);
-            if (method != StockCostMethods.MovingAverage)
+            if (method is not (StockCostMethods.MovingAverage or StockCostMethods.Standard))
                 return UnsupportedHistoricalInventoryRollback(batchNo, IvTrxTypes.StockTransfer);
             try
             {
@@ -3235,6 +3249,12 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 if (active[history[0].Id].Any(f => f.StockPostingId != history[0].StockPostingId))
                     return IvInventoryPostingBatchResult.Fail(batchNo,
                         "A Subcontract transfer with corrected valuation needs a supported correction replay.");
+                if (method == StockCostMethods.Standard)
+                {
+                    postingContext.CostMethod = StockCostMethods.Standard;
+                    return await RollBackStandardTransferWithinRootAsync(postingContext, batchNo, batch.Id,
+                        history[0].Id, cancellationToken);
+                }
                 return await RollBackWacTransferWithinRootAsync(postingContext, batchNo, batch.Id, history[0].Id,
                     cancellationToken, allowIndependentPiles: true);
             }

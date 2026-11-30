@@ -702,9 +702,31 @@ public sealed partial class IvInventoryPostingService
             root.CostMethod = StockCostMethods.Standard;
         if (root is null || root.CostMethod != StockCostMethods.Standard)
             throw InvalidStandardTransfer("Standard transfer rollback needs an active root.");
+        var result = await RollBackStandardTransferWithinRootAsync(root, batchNo,
+            candidate.Id, prior[0].Id, cancellationToken);
+        if (!result.Succeeded)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return result;
+        }
+        await _coordinator!.CompleteReplayInTransactionAsync(root,
+            result.ReplayActiveHistoryIds!, cancellationToken);
+        postingScope.MarkCompleted();
+        await tx.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<IvInventoryPostingBatchResult> RollBackStandardTransferWithinRootAsync(
+        StockPostingContext root, int batchNo, int expectedBatchId, int expectedHistoryId,
+        CancellationToken cancellationToken)
+    {
+        root.EnsureUnsealed();
+        var db = root.Db;
+        var companyCode = root.CompanyCode;
+        var branchCode = root.BranchCode;
         var batch = await _posting.LockBatchForUpdateAsync(db,
             companyCode, branchCode, batchNo, cancellationToken);
-        if (batch is null || batch.Id != candidate.Id
+        if (batch is null || batch.Id != expectedBatchId
             || batch.BatchStatus != IvBatchStatuses.Posted
             || batch.TrxType != IvTrxTypes.StockTransfer
             || batch.DeletedAtUtc is not null || batch.ForceCloseDate is not null)
@@ -712,7 +734,6 @@ public sealed partial class IvInventoryPostingService
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode,
                 branchCode, batch.TrxDtTime, cancellationToken) is string closed)
         {
-            await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, closed);
         }
         var details = await _posting.LoadDetailsForBatchAsync(db,
@@ -720,7 +741,7 @@ public sealed partial class IvInventoryPostingService
         var current = await _posting.LoadHistoryForBatchAsync(db,
             companyCode, branchCode, batchNo, cancellationToken);
         if (details.Count != 1 || current.Count != 1
-            || current[0].Id != prior[0].Id
+            || current[0].Id != expectedHistoryId
             || ValidateTrHistoryIntegrity(details, current,
                 companyCode, branchCode, batchNo) is not null)
             throw InvalidStandardTransfer("The transfer detail or history changed.");
@@ -870,7 +891,6 @@ public sealed partial class IvInventoryPostingService
             db, companyCode, branchCode, batchNo, sourcePlan, destPlan, cancellationToken);
         if (qaError is not null)
         {
-            await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
         }
 
@@ -905,8 +925,6 @@ public sealed partial class IvInventoryPostingService
                 new StockReplayValuationReversalLine(f.Id, 1, i,
                     reversal.Id)).ToArray(), cancellationToken);
         reversal.ValuationStatus = StockValuationStatuses.Reversed;
-        await _coordinator!.CompleteReplayInTransactionAsync(root,
-            [], cancellationToken);
         var finalState = await db.StockCostStates.AsNoTracking().SingleAsync(s =>
             s.CompanyCode == companyCode && s.BranchCode == branchCode
             && s.ItemCode == history.ICode, cancellationToken);
@@ -915,10 +933,11 @@ public sealed partial class IvInventoryPostingService
             || source.StdQty + destination.StdQty
                 != sourcePlan.CurrentQuantity + destPlan.CurrentQuantity)
             throw InvalidStandardTransfer("The removed Standard transfer changed its item pool.");
-        postingScope.MarkCompleted();
-        await tx.CommitAsync(cancellationToken);
-        return IvInventoryPostingBatchResult.Ok(batchNo,
-            batch.RollbackOperationId ?? Guid.Empty);
+        return new IvInventoryPostingBatchResult
+        {
+            Succeeded = true, BatchNo = batchNo, OperationId = batch.RollbackOperationId,
+            ReplayActiveHistoryIds = []
+        };
     }
 
     private static StockLedgerException InvalidStandardTransfer(string message) =>

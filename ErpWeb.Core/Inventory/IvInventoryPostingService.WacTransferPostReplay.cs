@@ -7,7 +7,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ErpWeb.Core.Inventory;
 
-/// <summary>A transaction-bound replay plan prepared for one Subcontract custody transfer.</summary>
+/// <summary>
+/// A transaction-bound Subcontract custody replay plan. The historical type name is
+/// retained for callers; the plan may contain WAC or Standard Cost evidence.
+/// </summary>
 public sealed class SubconWacTransferReplayPlan
 {
     internal SubconWacTransferReplayPlan() { }
@@ -17,7 +20,10 @@ public sealed class SubconWacTransferReplayPlan
     internal StockReplayPhysicalPlan? Destination { get; init; }
     internal StockReplayFifoTransferDraftAuthority? Authority { get; init; }
     internal IvInventoryPostingService.NewDestTransferAuthority? NewDestinationAuthority { get; init; }
+    internal string CostMethod { get; init; } = StockCostMethods.MovingAverage;
     internal StockReplayWacFinancialTail Tail { get; init; } = null!;
+    internal StockReplayStandardFinancialTail? StandardTail { get; init; }
+    internal EffectiveStandardCost? StandardRevision { get; init; }
     internal string Fingerprint { get; init; } = null!;
 }
 
@@ -40,7 +46,7 @@ public sealed partial class IvInventoryPostingService
                 batchNo, IvTrxTypes.StockTransfer, cancellationToken)).RequiresReplay)
             return (null, null);
 
-        const string unsupported = "Backdated Subcontract replay currently supports one non-lot WAC transfer.";
+        const string unsupported = "Backdated Subcontract replay currently supports one non-lot WAC or Standard Cost transfer.";
         var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode && b.BatchNo == batchNo
             && b.TrxType == IvTrxTypes.StockTransfer && b.BatchStatus == IvBatchStatuses.New, cancellationToken);
@@ -53,7 +59,7 @@ public sealed partial class IvInventoryPostingService
         var detail = details[0];
         var state = await db.StockCostStates.AsNoTracking().SingleOrDefaultAsync(s =>
             s.CompanyCode == companyCode && s.BranchCode == branchCode && s.ItemCode == detail.ICode, cancellationToken);
-        if (state?.CostMethod != StockCostMethods.MovingAverage)
+        if (state?.CostMethod is not (StockCostMethods.MovingAverage or StockCostMethods.Standard))
             return (null, unsupported);
         var destinations = await db.IvBalLocs.AsNoTracking().Where(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode && b.ICode == detail.ICode
@@ -73,6 +79,19 @@ public sealed partial class IvInventoryPostingService
                     resolved.Authority.SourceBalLocId, resolved.Authority.EffectiveAt, -resolved.Authority.Quantity, cancellationToken);
                 if (StockReplayFifoTransferTailGuard.ChangesPhysicalTail(newSource))
                     return (null, "A later physical movement changes under the backdated Subcontract transfer.");
+                if (state.CostMethod == StockCostMethods.Standard)
+                {
+                    var standard = await ReadStandardNewDestTransferTailAsync(db, resolved.Authority, newSource, cancellationToken);
+                    if (standard.Error is not null || standard.Tail is null || standard.Projection is null || standard.Revision is null)
+                        return (null, standard.Error ?? unsupported);
+                    return (new SubconWacTransferReplayPlan
+                    {
+                        Db = db, Transaction = transaction, Source = newSource, NewDestinationAuthority = resolved.Authority,
+                        CostMethod = StockCostMethods.Standard, StandardTail = standard.Tail, StandardRevision = standard.Revision,
+                        Fingerprint = NewDestStandardTransferFingerprint(newSource, resolved.Authority,
+                            standard.Tail, standard.Projection, standard.Revision)
+                    }, null);
+                }
                 var tail = await ReadWacNewDestTransferTailAsync(db, resolved.Authority, newSource, cancellationToken);
                 if (tail.Error is not null || tail.Tail is null || tail.Projection is null)
                     return (null, tail.Error ?? unsupported);
@@ -88,6 +107,19 @@ public sealed partial class IvInventoryPostingService
                 batch.TrxDtTime, detail.FrStdQty.Value, cancellationToken);
             var authority = await StockReplayFifoTransferDraftAuthorityReader.ReadAsync(db,
                 companyCode, branchCode, batchNo, source.BalLocId, destination.BalLocId, cancellationToken);
+            if (state.CostMethod == StockCostMethods.Standard)
+            {
+                var standard = await ReadStandardTransferInsertionTailAsync(db, authority, source, destination, cancellationToken);
+                if (standard.Error is not null || standard.Tail is null || standard.Projection is null || standard.Revision is null)
+                    return (null, standard.Error ?? unsupported);
+                return (new SubconWacTransferReplayPlan
+                {
+                    Db = db, Transaction = transaction, Source = source, Destination = destination, Authority = authority,
+                    CostMethod = StockCostMethods.Standard, StandardTail = standard.Tail, StandardRevision = standard.Revision,
+                    Fingerprint = StandardTransferFingerprint(source, destination, authority,
+                        standard.Tail, standard.Projection, standard.Revision)
+                }, null);
+            }
             var prepared = await ReadWacTransferInsertionTailAsync(db, authority, source, destination,
                 cancellationToken, allowIndependentPiles: true);
             if (prepared.Error is not null || prepared.Tail is null || prepared.Projection is null)
@@ -108,6 +140,10 @@ public sealed partial class IvInventoryPostingService
         StockPostingContext root, AppDbContext db, int batchNo,
         SubconWacTransferReplayPlan plan, CancellationToken cancellationToken)
     {
+        if (plan.CostMethod == StockCostMethods.Standard)
+            return await PostPreparedSubconStandardTransferAsync(root, db, batchNo, plan, cancellationToken);
+        if (plan.CostMethod != StockCostMethods.MovingAverage)
+            throw InvalidWacTransfer("The Subcontract replay cost method is unsupported.");
         if (plan.NewDestinationAuthority is not null)
             return await PostPreparedSubconWacNewDestinationAsync(root, db, batchNo, plan, cancellationToken);
         var authority = plan.Authority ?? throw InvalidWacTransfer("The Subcontract transfer has no prepared draft.");
@@ -197,6 +233,88 @@ public sealed partial class IvInventoryPostingService
             Succeeded = true, BatchNo = batchNo, OperationId = batch.PostingOperationId,
             ReplayActiveHistoryIds = [written.HistoryId],
             SubconReplayVerification = new(plan, written.HistoryId, amount, written.DestinationBalLocId)
+        };
+    }
+
+    private async Task<IvInventoryPostingBatchResult> PostPreparedSubconStandardTransferAsync(
+        StockPostingContext root, AppDbContext db, int batchNo,
+        SubconWacTransferReplayPlan plan, CancellationToken cancellationToken)
+    {
+        var existing = plan.Authority;
+        var newDestination = plan.NewDestinationAuthority;
+        if ((existing is null) == (newDestination is null) || plan.StandardTail is null || plan.StandardRevision is null)
+            throw InvalidStandardTransfer("The Subcontract transfer has no unique Standard Cost plan.");
+        var batchId = existing?.BatchId ?? newDestination!.BatchId;
+        var revision = existing?.DocumentRevision ?? newDestination!.DocumentRevision;
+        var effectiveAt = existing?.EffectiveAt ?? newDestination!.EffectiveAt;
+        if (!ReferenceEquals(plan.Db, db) || !ReferenceEquals(plan.Transaction, db.Database.CurrentTransaction)
+            || !ReferenceEquals(root.Db, db) || root.CompanyCode != plan.Source.CompanyCode
+            || root.BranchCode != plan.Source.BranchCode || root.Epoch.Id != plan.Source.LedgerEpochId
+            || root.Posting.SourceModule != "INVENTORY" || root.Posting.SourceDocumentType != IvTrxTypes.StockTransfer
+            || root.Posting.SourceDocumentId != batchId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            || root.Posting.SourceDocumentNo != batchNo.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            || root.Posting.DocumentRevision != revision || root.Posting.PostingRole != "PRIMARY"
+            || root.Posting.EffectiveAt != effectiveAt || newDestination?.LotControl == true
+            || root.Posting.PostingSequence != plan.Source.Candidate.Key.OriginalPostingSequence)
+            throw InvalidStandardTransfer("The Subcontract transfer root differs from its prepared Standard Cost draft.");
+        root.CostMethod = StockCostMethods.Standard;
+        if (await IvPeriodCloseGuard.EnsureOpenAsync(db, root.CompanyCode, root.BranchCode,
+                effectiveAt, cancellationToken) is string closed)
+            return IvInventoryPostingBatchResult.Fail(batchNo, closed);
+        var destination = plan.Destination;
+        var pileError = newDestination is null
+            ? await LockQaTransferPilesAsync(db, root.CompanyCode, root.BranchCode, plan.Source,
+                destination ?? throw InvalidStandardTransfer("The prepared destination is missing."), cancellationToken)
+            : await LockQaSinglePileAsync(db, root.CompanyCode, root.BranchCode, plan.Source, cancellationToken);
+        if (pileError is not null) return IvInventoryPostingBatchResult.Fail(batchNo, pileError);
+        var details = await db.IvTrxBatchDetails.Where(d => d.BatchId == batchId).ToListAsync(cancellationToken);
+        var qaError = await AssertQaPhysicalFromDetailsAsync(db, root.CompanyCode, root.BranchCode,
+            IvTrxTypes.StockTransfer, batchNo, details, cancellationToken, isAuthorizedSubconCaller: true);
+        if (qaError is not null) return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
+        await StockReplayPhysicalPlanner.ValidateWithinRootAsync(root, plan.Source, cancellationToken);
+
+        int historyId;
+        int? newDestinationId = null;
+        decimal amount;
+        if (newDestination is not null)
+        {
+            var locked = await ReadNewDestTransferAuthorityAsync(db, root.CompanyCode, root.BranchCode, batchNo, cancellationToken);
+            if (locked.Error is not null || locked.Authority != newDestination)
+                throw InvalidStandardTransfer("The Subcontract destination or draft changed before posting.");
+            var current = await ReadStandardNewDestTransferTailAsync(db, newDestination, plan.Source, cancellationToken);
+            if (current.Error is not null || current.Tail is null || current.Projection is null || current.Revision is null
+                || NewDestStandardTransferFingerprint(plan.Source, newDestination, current.Tail, current.Projection, current.Revision) != plan.Fingerprint)
+                throw InvalidStandardTransfer("The Standard Cost transfer or its later history changed before posting.");
+            var written = await WriteNewDestTransferPhysicalAsync(root, plan.Source, newDestination, cancellationToken);
+            if (written.Error is not null) return IvInventoryPostingBatchResult.Fail(batchNo, written.Error);
+            historyId = written.HistoryId;
+            newDestinationId = written.DestinationBalLocId;
+            amount = await AppendNewDestStandardTransferValueAsync(root, newDestination, current.Revision,
+                historyId, written.DestinationBalLocId, written.DestinationLotId, cancellationToken);
+        }
+        else
+        {
+            if (destination is null) throw InvalidStandardTransfer("The prepared destination is missing.");
+            await StockReplayPhysicalPlanner.ValidateWithinRootAsync(root, destination, cancellationToken);
+            var currentAuthority = await StockReplayFifoTransferDraftAuthorityReader.ReadAsync(db,
+                root.CompanyCode, root.BranchCode, batchNo, plan.Source.BalLocId, destination.BalLocId, cancellationToken);
+            var current = await ReadStandardTransferInsertionTailAsync(db, currentAuthority, plan.Source, destination, cancellationToken);
+            if (currentAuthority != existing || current.Error is not null || current.Tail is null
+                || current.Projection is null || current.Revision is null
+                || StandardTransferFingerprint(plan.Source, destination, currentAuthority,
+                    current.Tail, current.Projection, current.Revision) != plan.Fingerprint)
+                throw InvalidStandardTransfer("The Standard Cost transfer or its later history changed before posting.");
+            var physical = await StockReplayFifoTransferPhysicalWriter.AppendPreparedAsync(root,
+                plan.Source, destination, currentAuthority, batchNo, cancellationToken);
+            historyId = physical.HistoryId;
+            amount = await AppendStandardTransferValueAsync(root, currentAuthority, current.Revision, historyId, cancellationToken);
+        }
+        var batch = await db.IvTrxBatches.SingleAsync(b => b.Id == batchId, cancellationToken);
+        return new IvInventoryPostingBatchResult
+        {
+            Succeeded = true, BatchNo = batchNo, OperationId = batch.PostingOperationId,
+            ReplayActiveHistoryIds = [historyId],
+            SubconReplayVerification = new(plan, historyId, amount, newDestinationId)
         };
     }
 

@@ -531,10 +531,21 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Backdated_wac_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination)
+    public Task Backdated_wac_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination) =>
+        ExerciseBackdatedCustodyReplayAsync(StockCostMethods.MovingAverage, receiveBack, existingDestination);
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task Backdated_standard_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination) =>
+        ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Standard, receiveBack, existingDestination);
+
+    private async Task ExerciseBackdatedCustodyReplayAsync(string costMethod, bool receiveBack, bool existingDestination)
     {
         if (SkipWithoutSqlServer()) return;
-        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-10));
+        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-10), costMethod);
         var (svc, adapter) = CreateLiveService(enableBackdatedReplay: true);
         await EnableLivePolicyAsync(svc);
         var previous = receiveBack || existingDestination
@@ -571,10 +582,15 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         var docNo = receiveBack ? receipt!.DocNo : dispatch!.DocNo;
         var draftVersion = receiveBack ? receipt!.RowVersion : dispatch!.RowVersion;
 
-        async Task<(decimal Main, decimal Custody, decimal Qty, decimal Value, int MainPiles, int CustodyPiles, int Roots, int Facts, int Links, int Allocations, string Status)> SnapshotAsync()
+        async Task<(decimal Main, decimal Custody, decimal Qty, decimal Value, int MainPiles, int CustodyPiles, int Roots, int Facts, string Links, string Allocations, string Status)> SnapshotAsync()
         {
             await using var db = await _factory!.CreateDbContextAsync();
             var state = await db.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
+            var links = await db.SubconPostingLinks.AsNoTracking().Where(l => l.CompanyCode == _company)
+                .OrderBy(l => l.Uid).Select(l => new { l.Uid, l.IsActive, l.ReversedByLinkId, l.StockPostingId, l.TrxBatchId }).ToArrayAsync();
+            var allocations = await db.SubconCustodyAllocations.AsNoTracking().Where(a => a.CompanyCode == _company)
+                .OrderBy(a => a.Uid).Select(a => new { a.Uid, a.IsActive, a.PostingLinkId, a.CustodyBalLocId,
+                    a.DispatchedBaseQty, a.ReturnedBaseQty, a.ConsumedBaseQty, a.ScrapBaseQty }).ToArrayAsync();
             return (await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN").SumAsync(b => b.StdQty),
                 await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "SUBCON").Select(b => (decimal?)b.StdQty).SingleOrDefaultAsync() ?? 0m,
                 state.OnHandBaseQty, state.InventoryValue,
@@ -582,12 +598,12 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
                 await db.IvBalLocs.CountAsync(b => b.CompanyCode == _company && b.WhCode == "SUBCON"),
                 await db.StockPostings.CountAsync(p => p.CompanyCode == _company),
                 await db.StockValuationFacts.CountAsync(f => f.CompanyCode == _company),
-                await db.SubconPostingLinks.CountAsync(l => l.CompanyCode == _company),
-                await db.SubconCustodyAllocations.CountAsync(a => a.CompanyCode == _company),
+                string.Join(";", links.Select(l => $"{l.Uid}:{l.IsActive}:{l.ReversedByLinkId}:{l.StockPostingId}:{l.TrxBatchId}")),
+                string.Join(";", allocations.Select(a => $"{a.Uid}:{a.IsActive}:{a.PostingLinkId}:{a.CustodyBalLocId}:{a.DispatchedBaseQty}:{a.ReturnedBaseQty}:{a.ConsumedBaseQty}:{a.ScrapBaseQty}")),
                 receiveBack ? await db.SubconReceipts.Where(r => r.CompanyCode == _company && r.DocNo == docNo).Select(r => r.Status).SingleAsync()
                     : await db.SubconDispatches.Where(d => d.CompanyCode == _company && d.DocNo == docNo).Select(d => d.Status).SingleAsync());
         }
-        async Task AssertStateAsync(decimal main, decimal custody, decimal outstanding)
+        async Task AssertStateAsync(decimal main, decimal custody, decimal outstanding, int? transferBatch = null)
         {
             await using var db = await _factory!.CreateDbContextAsync();
             var snapshot = await SnapshotAsync();
@@ -600,6 +616,17 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             var history = await db.IvTrxHistories.SingleAsync(h => h.CompanyCode == _company && h.BatchNo == issueDraft.BatchNo && h.EntryRole == "ORIGINAL");
             var facts = await StockReplayValuationGenerationResolver.ResolveAsync(db, _company, Branch, [history]);
             Assert.Equal(50m, facts[history.Id].Sum(f => f.CostAmount));
+            if (transferBatch is int batch)
+            {
+                var transfer = await db.IvTrxHistories.SingleAsync(h => h.CompanyCode == _company && h.BatchNo == batch && h.EntryRole == "ORIGINAL");
+                var transferFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, _company, Branch, [transfer]);
+                Assert.Equal(2, transferFacts[transfer.Id].Count);
+                Assert.All(transferFacts[transfer.Id], fact =>
+                {
+                    Assert.Equal(costMethod, fact.CostMethod);
+                    Assert.Equal(receiveBack ? 50m : 100m, fact.CostAmount);
+                });
+            }
         }
         async Task AssertSessionClearedAsync()
         {
@@ -634,7 +661,8 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             .WaitAsync(TimeSpan.FromSeconds(45));
         var winner = Assert.Single(posts, r => r.Succeeded);
         Assert.Single(posts, r => !r.Succeeded);
-        await AssertStateAsync(receiveBack ? 80m : 70m, receiveBack ? 10m : 20m, receiveBack ? 10m : 20m);
+        await AssertStateAsync(receiveBack ? 80m : 70m, receiveBack ? 10m : 20m, receiveBack ? 10m : 20m,
+            receiveBack ? winner.Receipt!.PostedTrxBatchNo : winner.Dispatch!.PostedTrxBatchNo);
         var postedVersion = receiveBack ? winner.Receipt!.RowVersion : winner.Dispatch!.RowVersion;
         var rollbackRequest = Guid.NewGuid();
         var beforeRollback = await SnapshotAsync();
@@ -665,7 +693,8 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         await AssertSessionClearedAsync();
     }
 
-    private async Task SeedOpeningStockWacAsync(decimal openingQty, decimal unitCost, DateTime? openingDate = null)
+    private async Task SeedOpeningStockWacAsync(decimal openingQty, decimal unitCost, DateTime? openingDate = null,
+        string costMethod = StockCostMethods.MovingAverage)
     {
         var date = openingDate ?? Today.AddDays(-1);
         await using var db = await _factory!.CreateDbContextAsync();
@@ -685,9 +714,15 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             UnitPrice = unitCost
         });
         await db.SaveChangesAsync();
-        await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db, _company, Branch);
-        await InventoryLedgerTestFixture.SeedCostStateAsync(db, "RM1", openingQty, unitCost, StockCostMethods.MovingAverage, _company, Branch);
-        await InventoryLedgerTestFixture.SeedOpeningValuationFactAsync(db, "RM1", openingQty, unitCost, date, StockCostMethods.MovingAverage, _company, Branch);
+        if (costMethod == StockCostMethods.Standard)
+        {
+            await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db, _company, Branch);
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "RM1", unitCost, _company, Branch);
+        }
+        else
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db, _company, Branch);
+        await InventoryLedgerTestFixture.SeedCostStateAsync(db, "RM1", openingQty, unitCost, costMethod, _company, Branch);
+        await InventoryLedgerTestFixture.SeedOpeningValuationFactAsync(db, "RM1", openingQty, unitCost, date, costMethod, _company, Branch);
     }
 
     private async Task EnableLivePolicyAsync(SubconApplicationService svc)
