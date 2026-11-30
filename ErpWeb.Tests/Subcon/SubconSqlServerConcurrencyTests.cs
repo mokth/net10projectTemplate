@@ -543,13 +543,14 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Standard, receiveBack, existingDestination);
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(true, false, true)]
-    public Task Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination, bool twoIssues) =>
-        ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Fifo, receiveBack, existingDestination, twoIssues);
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, false, true, true)]
+    public Task Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination, bool twoIssues, bool differentPiles) =>
+        ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Fifo, receiveBack, existingDestination, twoIssues, differentPiles);
 
     [Fact]
     public async Task Fifo_backdated_new_destination_receive_back_races_another_issue_without_lost_stock()
@@ -638,7 +639,8 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         Assert.Equal(65m, afterFacts[afterIssues.Single(h => h.BatchNo == secondIssue).Id].Sum(f => f.CostAmount));
     }
 
-    private async Task ExerciseBackdatedCustodyReplayAsync(string costMethod, bool receiveBack, bool existingDestination, bool twoIssues = false)
+    private async Task ExerciseBackdatedCustodyReplayAsync(string costMethod, bool receiveBack, bool existingDestination,
+        bool twoIssues = false, bool differentPiles = false)
     {
         if (SkipWithoutSqlServer()) return;
         await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-10), costMethod);
@@ -654,6 +656,30 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         int mainId;
         await using (var db = await _factory!.CreateDbContextAsync())
             mainId = await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN").Select(b => b.Id).SingleAsync();
+        var secondPileId = mainId;
+        if (differentPiles)
+        {
+            await using (var db = await _factory!.CreateDbContextAsync())
+            {
+                db.IvLocations.Add(new IvLocation { CompanyCode = _company, BranchCode = Branch, WarehouseCode = "MAIN",
+                    LocCode = "BIN3", LocDesc = "Other issue bin", IsActive = true });
+                await db.SaveChangesAsync();
+            }
+            var transfer = InventoryLedgerTestFixture.CreateStockTransfer(_factory!, Today.AddDays(-7), _company, Branch);
+            var transferDraft = await transfer.SaveNewAsync(new IvStockTransferSaveRequest
+            {
+                TrxDate = Today.AddDays(-7),
+                Lines = [new IvStockTransferLineRequest { LineNo = 1, ICode = "RM1", FromBalLocId = mainId,
+                    FrWarehouse = "MAIN", FrLocation = "BIN1", ToWarehouse = "MAIN", ToLocation = "BIN3",
+                    IStatus = "ACTIVE", Quantity = 20m, Uom = "PCS" }]
+            });
+            Assert.True(transferDraft.Succeeded, transferDraft.ErrorMessage);
+            var transferPost = await transfer.PostAsync([transferDraft.BatchNo]);
+            Assert.True(transferPost.Succeeded, transferPost.ErrorMessage);
+            await using var lookupDb = await _factory!.CreateDbContextAsync();
+            secondPileId = await lookupDb.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN3")
+                .Select(b => b.Id).SingleAsync();
+        }
         var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory!, Today, _company, Branch);
         var issueDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
         {
@@ -670,8 +696,8 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             var second = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
             {
                 TrxDate = Today,
-                Lines = [new IvMiscIssueLineRequest { ICode = "RM1", FromBalLocId = mainId,
-                    FrWarehouse = "MAIN", FrLocation = "BIN1", IStatus = "ACTIVE", Quantity = 20m, Uom = "PCS" }]
+                Lines = [new IvMiscIssueLineRequest { ICode = "RM1", FromBalLocId = secondPileId,
+                    FrWarehouse = "MAIN", FrLocation = differentPiles ? "BIN3" : "BIN1", IStatus = "ACTIVE", Quantity = 20m, Uom = "PCS" }]
             });
             Assert.True(second.Succeeded, second.ErrorMessage);
             var secondPost = await issue.PostAsync([second.BatchNo]);
@@ -693,22 +719,25 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         var docNo = receiveBack ? receipt!.DocNo : dispatch!.DocNo;
         var draftVersion = receiveBack ? receipt!.RowVersion : dispatch!.RowVersion;
 
-        async Task<(decimal Main, decimal Custody, decimal Qty, decimal Value, int MainPiles, int CustodyPiles, int Roots, int Facts, string Links, string Allocations, string Status)> SnapshotAsync()
+        async Task<(decimal Main, decimal Custody, decimal Qty, decimal Value, int MainPiles, int CustodyPiles, int Roots, int Facts, string MainBalances, string Links, string Allocations, string Status)> SnapshotAsync()
         {
             await using var db = await _factory!.CreateDbContextAsync();
             var state = await db.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
+            var mainPiles = await db.IvBalLocs.AsNoTracking().Where(b => b.CompanyCode == _company && b.WhCode == "MAIN")
+                .OrderBy(b => b.Id).Select(b => new { b.Id, b.LocCode, b.StdQty }).ToArrayAsync();
             var links = await db.SubconPostingLinks.AsNoTracking().Where(l => l.CompanyCode == _company)
                 .OrderBy(l => l.Uid).Select(l => new { l.Uid, l.IsActive, l.ReversedByLinkId, l.StockPostingId, l.TrxBatchId }).ToArrayAsync();
             var allocations = await db.SubconCustodyAllocations.AsNoTracking().Where(a => a.CompanyCode == _company)
                 .OrderBy(a => a.Uid).Select(a => new { a.Uid, a.IsActive, a.PostingLinkId, a.CustodyBalLocId,
                     a.DispatchedBaseQty, a.ReturnedBaseQty, a.ConsumedBaseQty, a.ScrapBaseQty }).ToArrayAsync();
-            return (await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN").SumAsync(b => b.StdQty),
+            return (mainPiles.Sum(b => b.StdQty),
                 await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "SUBCON").Select(b => (decimal?)b.StdQty).SingleOrDefaultAsync() ?? 0m,
                 state.OnHandBaseQty, state.InventoryValue,
-                await db.IvBalLocs.CountAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN"),
+                mainPiles.Length,
                 await db.IvBalLocs.CountAsync(b => b.CompanyCode == _company && b.WhCode == "SUBCON"),
                 await db.StockPostings.CountAsync(p => p.CompanyCode == _company),
                 await db.StockValuationFacts.CountAsync(f => f.CompanyCode == _company),
+                string.Join(";", mainPiles.Select(b => $"{b.Id}:{b.LocCode}:{b.StdQty}")),
                 string.Join(";", links.Select(l => $"{l.Uid}:{l.IsActive}:{l.ReversedByLinkId}:{l.StockPostingId}:{l.TrxBatchId}")),
                 string.Join(";", allocations.Select(a => $"{a.Uid}:{a.IsActive}:{a.PostingLinkId}:{a.CustodyBalLocId}:{a.DispatchedBaseQty}:{a.ReturnedBaseQty}:{a.ConsumedBaseQty}:{a.ScrapBaseQty}")),
                 receiveBack ? await db.SubconReceipts.Where(r => r.CompanyCode == _company && r.DocNo == docNo).Select(r => r.Status).SingleAsync()
@@ -725,6 +754,11 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             if (receiveBack && !existingDestination)
                 Assert.Equal(main == (twoIssues ? 40m : 80m) ? 10m : 0m, await db.IvBalLocs.Where(b => b.CompanyCode == _company
                     && b.WhCode == "MAIN" && b.LocCode == "BIN2").Select(b => b.StdQty).SingleAsync());
+            if (differentPiles)
+            {
+                Assert.Equal(30m, (await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN1")).StdQty);
+                Assert.Equal(0m, (await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN3")).StdQty);
+            }
             var allocations = await db.SubconCustodyAllocations.Where(a => a.CompanyCode == _company && a.IsActive).ToArrayAsync();
             Assert.Equal(outstanding, allocations.Sum(a => a.DispatchedBaseQty - a.ReturnedBaseQty - a.ConsumedBaseQty - a.ScrapBaseQty));
             var history = await db.IvTrxHistories.SingleAsync(h => h.CompanyCode == _company && h.BatchNo == issueDraft.BatchNo && h.EntryRole == "ORIGINAL");

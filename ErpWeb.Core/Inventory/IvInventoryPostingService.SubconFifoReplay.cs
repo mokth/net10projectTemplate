@@ -21,8 +21,8 @@ public sealed partial class IvInventoryPostingService
         if (ordinaryError is null) return (null, null);
         if (sourceLater.Count != 0 || destinationLater.Count != 0) return (null, ordinaryError);
 
-        // A custody return may land in a new or empty pile while an unrelated
-        // company pile owns the later issues. Discover every affected item
+        // A custody return may land in a new or empty pile while other company
+        // piles own the later issues. Discover every affected item
         // pile, including count-only activity, before accepting that exception.
         var itemPiles = db.IvBalLocs.AsNoTracking().Where(b => b.CompanyCode == companyCode
             && b.BranchCode == branchCode && b.ICode == itemCode).Select(b => b.Id);
@@ -55,29 +55,34 @@ public sealed partial class IvInventoryPostingService
         }
         var active = observed.SelectMany(x => x.Events.Select(e => (x.Pile, Event: e)))
             .OrderBy(x => x.Event.Key).ToArray();
-        if (active.Length is 0 or > 100 || active.Select(x => x.Pile.Id).Distinct().Count() != 1
+        if (active.Length is 0 or > 100
             || active.Any(x => x.Event.EventId is <= 0 or > int.MaxValue || x.Event.AbsoluteCountQty is not null))
-            return (null, "Backdated FIFO Subcontract replay supports up to 100 later independent Inventory issues on one stock pile; other later stock activity remains blocked.");
-        var independentPile = active[0].Pile;
-        if (independentPile.StdQty < 0m || IvQty.Round(independentPile.StdQty) != independentPile.StdQty
-            || independentPile.LotId is not null || !string.IsNullOrWhiteSpace(independentPile.LotNo))
+            return (null, "Backdated FIFO Subcontract replay supports up to 100 later independent Inventory issues; other later stock activity remains blocked.");
+        if (active.Any(x => x.Pile.StdQty < 0m || IvQty.Round(x.Pile.StdQty) != x.Pile.StdQty
+                || x.Pile.LotId is not null || !string.IsNullOrWhiteSpace(x.Pile.LotNo)))
             return (null, ordinaryError);
         var ids = active.Select(x => checked((int)x.Event.EventId)).ToArray();
         if (ids.Distinct().Count() != ids.Length) return (null, ordinaryError);
+        var pileByHistory = active.ToDictionary(x => checked((int)x.Event.EventId), x => x.Pile);
         var issues = await db.IvTrxHistories.AsNoTracking().Where(h => ids.Contains(h.Id)).ToArrayAsync(cancellationToken);
-        if (issues.Length != ids.Length || issues.Any(issue => issue.TrxType != IvTrxTypes.MiscellaneousIssue
-            || issue.FromBalLocId != independentPile.Id || issue.ToBalLocId is not null
-            || issue.FrStdUom != independentPile.StdUom || issue.FromLotId != independentPile.LotId
-            || !SameWacTransferSlicePart(issue.FrWarehouse, independentPile.WhCode)
-            || !SameWacTransferSlicePart(issue.FrLocation, independentPile.LocCode)
-            || !SameWacTransferSlicePart(issue.FrLotNo, independentPile.LotNo)
-            || !SameWacTransferSlicePart(issue.IStatus, independentPile.IStatus)))
+        if (issues.Length != ids.Length || issues.Any(issue => !pileByHistory.TryGetValue(issue.Id, out var pile)
+            || issue.TrxType != IvTrxTypes.MiscellaneousIssue
+            || issue.FromBalLocId != pile.Id || issue.ToBalLocId is not null
+            || issue.FrStdUom != pile.StdUom || issue.FromLotId != pile.LotId
+            || !SameWacTransferSlicePart(issue.FrWarehouse, pile.WhCode)
+            || !SameWacTransferSlicePart(issue.FrLocation, pile.LocCode)
+            || !SameWacTransferSlicePart(issue.FrLotNo, pile.LotNo)
+            || !SameWacTransferSlicePart(issue.IStatus, pile.IStatus)))
             return (null, ordinaryError);
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode,
                 active[0].Event.Key.EffectiveAt, cancellationToken) is string closed)
             return (null, closed);
+        var primaryPileId = active[0].Pile.Id;
+        var primaryEvents = active.Where(x => x.Pile.Id == primaryPileId).Select(x => x.Event).ToArray();
+        var otherIssues = active.Where(x => x.Pile.Id != primaryPileId).Select(x => (x.Pile.Id, x.Event)).ToArray();
         var checkedTail = await CheckSimpleFifoTransferTailAsync(db, companyCode, branchCode, itemCode,
-            candidateKey, independentPile.Id, destinationPileId: null, active.Select(x => x.Event).ToArray(), [], cancellationToken);
+            candidateKey, primaryPileId, destinationPileId: null, primaryEvents, [], cancellationToken,
+            additionalIndependentIssues: otherIssues);
         if (checkedTail is not null) return (null, checkedTail);
         if (issues.Any(issue => issue.StockPostingId is not > 0)) return (null, ordinaryError);
         var ownerIds = issues.Select(issue => issue.StockPostingId!.Value).Distinct().ToArray();

@@ -292,14 +292,19 @@ public sealed partial class IvInventoryPostingService
         int sourcePileId, int? destinationPileId,
         IReadOnlyList<StockReplayPhysicalEvent> sourceLater,
         IReadOnlyList<StockReplayPhysicalEvent> destinationLater,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<(int PileId, StockReplayPhysicalEvent Event)>? additionalIndependentIssues = null)
     {
         if (destinationPileId is null && destinationLater.Count != 0)
             return "Backdated FIFO transfer has unexpected later events on a new destination pile.";
+        if (additionalIndependentIssues is not null && (destinationPileId is not null
+                || additionalIndependentIssues.Any(x => x.PileId <= 0 || x.PileId == sourcePileId)))
+            return "Backdated FIFO transfer has invalid independent issue piles.";
         var grouped = sourceLater.Select(e => (PileId: sourcePileId, Event: e))
             .Concat(destinationPileId is int existingDestId
                 ? destinationLater.Select(e => (PileId: existingDestId, Event: e))
                 : [])
+            .Concat(additionalIndependentIssues ?? [])
             .GroupBy(x => x.Event.EventId).ToArray();
         if (grouped.Length is 0 or > 100
             || grouped.Any(g => g.Key is <= 0 or > int.MaxValue
@@ -314,6 +319,10 @@ public sealed partial class IvInventoryPostingService
         var histories = await db.IvTrxHistories.AsNoTracking()
             .Where(h => ids.Contains(h.Id))
             .ToArrayAsync(cancellationToken);
+        var independentIds = (additionalIndependentIssues ?? [])
+            .Select(x => checked((int)x.Event.EventId)).ToHashSet();
+        if (histories.Any(h => independentIds.Contains(h.Id) && h.TrxType != IvTrxTypes.MiscellaneousIssue))
+            return "A later independent FIFO movement is not an Inventory issue.";
         var legsById = grouped.ToDictionary(g => checked((int)g.Key),
             g => g.ToArray());
         bool MatchesPhysical(IvTrxHistory h)
