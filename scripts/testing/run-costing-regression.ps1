@@ -139,6 +139,8 @@ $patterns = @(
     'Standard_and_fifo_receipt_before_count_keep_disabled_or_unsupported_later_tail_blocked',
     'Standard_and_fifo_receipt_before_count_with_later_issue_rollback_respect_quality_hold',
     'Fifo_receipt_before_count_reprices_later_issues_on_post_rollback_and_repost',
+    'Outbound_issue_before_count_with_later_issues_posts_rolls_back_and_reposts',
+    'Outbound_issue_before_count_keeps_disabled_or_unsupported_later_tail_blocked',
     'Receipt_before_count_does_not_cross_or_strand_later_subcon_dispatch',
     'Issue_before_count_respects_quality_holds',
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
@@ -238,6 +240,8 @@ $required = @(
     'Standard_and_fifo_receipt_before_count_keep_disabled_or_unsupported_later_tail_blocked',
     'Standard_and_fifo_receipt_before_count_with_later_issue_rollback_respect_quality_hold',
     'Fifo_receipt_before_count_reprices_later_issues_on_post_rollback_and_repost',
+    'Outbound_issue_before_count_with_later_issues_posts_rolls_back_and_reposts',
+    'Outbound_issue_before_count_keeps_disabled_or_unsupported_later_tail_blocked',
     'Receipt_before_count_does_not_cross_or_strand_later_subcon_dispatch',
     'Issue_before_count_respects_quality_holds',
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
@@ -586,6 +590,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -GoodsReceiptBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardGoodsReceiptBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -FifoGoodsReceiptBeforeCountThenIssueReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoIssueBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconWacReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay

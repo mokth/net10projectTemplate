@@ -638,7 +638,7 @@ public sealed partial class IvInventoryPostingService
         var physical = await StockReplayInventoryCandidatePlanner.BuildSingleAsync(
             read, companyCode, branchCode, detail.FromBalLocId.Value,
             batch.TrxDtTime, -detail.FrStdQty.Value, cancellationToken);
-        if (physical.LaterEvents.Count == 1
+        if (physical.LaterEvents.Count > 0
             && physical.LaterEvents[0].Key.ClassPriority == StockReplayEventKey.CountClass)
             return await TryPostFifoSingleCountMiAsync(
                 companyCode, branchCode, batchNo, expectedTrxType, batch, detail, physical, cancellationToken);
@@ -804,7 +804,7 @@ public sealed partial class IvInventoryPostingService
         var physical = await StockReplayPhysicalPlanner.BuildRemovalAsync(
             read, companyCode, branchCode, original.FromBalLocId.Value,
             removed, cancellationToken);
-        if (physical.LaterEvents.Count == 1
+        if (physical.LaterEvents.Count > 0
             && physical.LaterEvents[0].Key.ClassPriority == StockReplayEventKey.CountClass)
             return await TryRollBackFifoSingleCountMiAsync(
                 companyCode, branchCode, batchNo, expectedTrxType, batch, original, owner, physical, cancellationToken);

@@ -191,8 +191,15 @@ public static class StockReplayWacMiRootWriter
         {
             if (!StockReplayFifoInventoryIssueKinds.IsSupportedWac(context.Posting.SourceDocumentType)
                 || countPermit.ReversedCandidateHistoryId is not null || countPermit.Lines.Length != 1
-                || plan.Tail.LaterEvents.Count != 1 || plan.Tail.LaterEvents[0].EventId != -countPermit.Lines[0].PreviousGenerationId)
+                || plan.Tail.LaterEvents.Count == 0
+                || plan.Tail.LaterEvents[0].EventId != -countPermit.Lines[0].PreviousGenerationId)
                 throw Invalid("The issue has no unique prepared count correction.");
+            if (physical.LaterEvents.Count > 1
+                && !await StockReplayWacMrRootWriter.SupportsCountThenIssuesAsync(
+                    db, context.CompanyCode, context.BranchCode, plan.ItemCode, physical.BalLocId,
+                    context.Posting.EffectiveAt, physical.LaterEvents, plan.Tail.LaterEvents,
+                    plan.Projection.LaterSteps, cancellationToken))
+                throw Invalid("The issue has unsupported movements after its stock count.");
             correctedCounts = await StockCountCorrectionHistoryWriter.AppendAsync(context, countPermit,
                 [new StockCountCorrectionPostingLines(countPermit.Lines[0].LineId, 2, 3)],
                 new RunningNumberService(), cancellationToken);

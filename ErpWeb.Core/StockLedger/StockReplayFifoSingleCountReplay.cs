@@ -78,9 +78,7 @@ internal static class StockReplayFifoSingleCountReplay
         var laterEvents = isRemoval ? physicalRemoval!.LaterEvents : physicalInsert!.LaterEvents;
         var currentPileQty = isRemoval ? physicalRemoval!.CurrentQuantity : physicalInsert!.CurrentQuantity;
         var finalPileQty = isRemoval ? physicalRemoval!.Projection.FinalQuantity : physicalInsert!.Projection.FinalQuantity;
-        if (quantity <= 0m || laterEvents.Count == 0 || currentPileQty != finalPileQty)
-            return null;
-        if (laterEvents.Count > 1 && (!isReceipt || laterEvents.Count > 100))
+        if (quantity <= 0m || laterEvents.Count == 0 || laterEvents.Count > 100 || currentPileQty != finalPileQty)
             return null;
 
         var movement = laterEvents[0];

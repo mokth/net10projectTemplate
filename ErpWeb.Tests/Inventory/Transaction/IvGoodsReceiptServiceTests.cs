@@ -4303,6 +4303,140 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await AssertStateAsync(145m, 130m, 10m, 0m);
     }
 
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, "SqlServer")]
+    public async Task SqlServer_fifo_issue_before_count_reprices_later_issue_atomically()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var policy = await db.StockCostPolicyRevisions.SingleAsync();
+            policy.CostMethod = StockCostMethods.Fifo;
+            await db.SaveChangesAsync();
+        }
+        var openingReceipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday);
+        var open1 = await openingReceipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = FixedToday.AddDays(-3), RefNo = "FIFO-ISS-CNT-OPEN1",
+            Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN",
+                ToLocation = "BIN1", Quantity = 50m, UnitPrice = 2m, PriceConfirmed = true,
+                Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ" }]
+        });
+        Assert.True(open1.Succeeded, open1.ErrorMessage);
+        Assert.True((await openingReceipt.PostAsync([open1.BatchNo])).Succeeded);
+        var open2 = await openingReceipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = FixedToday.AddDays(-2), RefNo = "FIFO-ISS-CNT-OPEN2",
+            Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN",
+                ToLocation = "BIN1", Quantity = 50m, UnitPrice = 3m, PriceConfirmed = true,
+                Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ" }]
+        });
+        Assert.True(open2.Succeeded, open2.ErrorMessage);
+        Assert.True((await openingReceipt.PostAsync([open2.BatchNo])).Succeeded);
+
+        var count = InventoryLedgerTestFixture.CreateStockCount(_factory, FixedToday, enableBackdatedReplay: true);
+        var savedCount = await count.SaveAsync(new IvStockCountSaveRequest
+        {
+            CountDate = FixedToday, WHCode = "MAIN", IncludeZeroQty = true
+        });
+        Assert.True(savedCount.Succeeded, savedCount.ErrorMessage);
+        Assert.True((await count.GenerateAsync(savedCount.Id, discardCounts: false)).Succeeded);
+        var line = Assert.Single((await count.GetAsync(savedCount.CountNo!)).Document!.Lines);
+        Assert.True((await count.SaveCountsAsync(savedCount.Id,
+            [new IvStockCountLineCountRequest { BalLocId = line.BalLocId, PhysicalQty = 90m }], null)).Succeeded);
+        Assert.True((await count.PostAsync(savedCount.Id)).Succeeded);
+
+        var issueSvc = InventoryLedgerTestFixture.CreateMiscIssue(_factory, FixedToday.AddDays(1), enableBackdatedReplay: true);
+        var laterDraft = await issueSvc.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = FixedToday.AddDays(1),
+            Lines = [new IvMiscIssueLineRequest { FromBalLocId = line.BalLocId, ICode = "A100",
+                FrWarehouse = "MAIN", FrLocation = "BIN1", Quantity = 45m, Uom = "EA",
+                IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 2m }]
+        });
+        Assert.True(laterDraft.Succeeded, laterDraft.ErrorMessage);
+        Assert.True((await issueSvc.PostAsync([laterDraft.BatchNo])).Succeeded);
+
+        var earlierDraft = await issueSvc.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = FixedToday.AddDays(-1),
+            Lines = [new IvMiscIssueLineRequest { FromBalLocId = line.BalLocId, ICode = "A100",
+                FrWarehouse = "MAIN", FrLocation = "BIN1", Quantity = 20m, Uom = "EA",
+                IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 2m }]
+        });
+        Assert.True(earlierDraft.Succeeded, earlierDraft.ErrorMessage);
+
+        async Task AssertStateAsync(decimal expectedValue, decimal expectedLaterIssueCost, decimal expectedCountAdjustment)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((45m, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(45m, (await db.IvBalLocs.SingleAsync()).StdQty);
+            var layers = await db.StockFifoLayers.ToListAsync();
+            Assert.Equal(45m, StockLedgerPrecision.Quantity(layers.Sum(l => l.RemainingQty)));
+            Assert.Equal(expectedValue, StockLedgerPrecision.Money(layers.Sum(l => l.RemainingValue)));
+            var active = (await StockCountGenerationResolver.ResolveActiveAsync(db, "DEMO", "HQ", [line.Id]))[line.Id];
+            Assert.Equal(expectedCountAdjustment, active.SignedAdjustmentQty);
+            var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == laterDraft.BatchNo && h.EntryRole == "ORIGINAL");
+            var facts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [history]);
+            Assert.Equal(expectedLaterIssueCost, StockLedgerPrecision.Money(facts[history.Id].Sum(f => f.CostAmount)));
+        }
+
+        async Task AssertSealFailureAtomicAsync(bool rollback)
+        {
+            async Task<(int Roots, int Facts, int Generations, decimal Qty, decimal Value, string Status)> SnapshotAsync()
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+                return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                    await db.StockCountReplayGenerations.CountAsync(), state.OnHandBaseQty, state.InventoryValue,
+                    (await db.IvTrxBatches.SingleAsync(b => b.BatchNo == earlierDraft.BatchNo)).BatchStatus);
+            }
+            var before = await SnapshotAsync();
+            const string constraint = "TestRejectFifoMiCountSeal";
+            await using (var db = await _factory.CreateDbContextAsync())
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] WITH NOCHECK ADD CONSTRAINT [{constraint}] CHECK ([SourceDocumentType] <> N'MI' OR [SealedAtUtc] IS NULL)");
+            try
+            {
+                var succeeded = false;
+                var error = await Record.ExceptionAsync(async () =>
+                {
+                    var result = rollback ? await issueSvc.RollbackAsync([earlierDraft.BatchNo]) : await issueSvc.PostAsync([earlierDraft.BatchNo]);
+                    succeeded = result.Succeeded;
+                });
+                Assert.True(error is not null || !succeeded, "An injected seal failure must abort the whole FIFO MI count replay.");
+            }
+            finally
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] DROP CONSTRAINT [{constraint}]");
+            }
+            Assert.Equal(before, await SnapshotAsync());
+            await using var check = await _factory.CreateDbContextAsync();
+            await check.Database.OpenConnectionAsync();
+            await using var command = check.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "SELECT SESSION_CONTEXT(N'STOCK_LEDGER_V2_POSTING_ID')";
+            Assert.True(await command.ExecuteScalarAsync() is null or DBNull);
+        }
+
+        await AssertSealFailureAtomicAsync(rollback: false);
+        var posts = await Task.WhenAll(issueSvc.PostAsync([earlierDraft.BatchNo]), issueSvc.PostAsync([earlierDraft.BatchNo]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(posts, x => x.Succeeded);
+        Assert.Single(posts, x => !x.Succeeded);
+        await AssertStateAsync(131.25m, 105m, 10m);
+        await AssertSealFailureAtomicAsync(rollback: true);
+        var rollbacks = await Task.WhenAll(issueSvc.RollbackAsync([earlierDraft.BatchNo]), issueSvc.RollbackAsync([earlierDraft.BatchNo]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(rollbacks, x => x.Succeeded);
+        Assert.Single(rollbacks, x => !x.Succeeded);
+        await AssertStateAsync(135m, 95m, -10m);
+        Assert.True((await issueSvc.PostAsync([earlierDraft.BatchNo])).Succeeded);
+        Assert.True((await issueSvc.RollbackAsync([earlierDraft.BatchNo])).Succeeded);
+        await AssertStateAsync(135m, 95m, -10m);
+    }
+
     private async Task ExerciseReceiptBeforeCountSqlAsync(decimal countedQty, decimal receiptQty,
         decimal receiptUnitCost = 2m, decimal? postValue = null,
         bool laterIssue = false, decimal? postIssueCost = null)

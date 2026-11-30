@@ -41,9 +41,9 @@ public sealed partial class IvInventoryPostingService
         if (quantity <= 0m || physical.Count == 0 || physical.Count != financial.Count
             || financial.Count != steps.Count || currentQty != finalQty)
             return null;
-        if (physical.Count > 1 && (!receipt
-            || !await SupportsStandardCountThenIssuesAsync(
-                db, company, branch, item, pileId, movementAt, physical, financial, steps, ct)))
+        if (physical.Count > 1
+            && !await SupportsStandardCountThenIssuesAsync(
+                db, company, branch, item, pileId, movementAt, physical, financial, steps, ct))
             return null;
         var movement = physical[0];
         var value = financial[0];

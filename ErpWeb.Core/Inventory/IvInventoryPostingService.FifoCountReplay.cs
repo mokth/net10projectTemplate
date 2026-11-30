@@ -41,6 +41,12 @@ public sealed partial class IvInventoryPostingService
         await new BranchStockTransactionLock().AcquireAsync(write, companyCode, branchCode, cancellationToken);
         if (!await LockCountReplaySourceAsync(write, companyCode, branchCode, plan.Proof, cancellationToken))
             return IvInventoryPostingBatchResult.Fail(batchNo, "The stock count is busy. Retry posting.");
+        var lockedMrBatch = await _posting.LockBatchForUpdateAsync(
+            write, companyCode, branchCode, batchNo, cancellationToken);
+        if (lockedMrBatch is null || lockedMrBatch.Id != authority.BatchId
+            || lockedMrBatch.TrxType != receiptType
+            || lockedMrBatch.BatchStatus != IvBatchStatuses.New)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt changed. Retry posting.");
         var lockedPlan = await StockReplayFifoSingleCountReplay.PlanAsync(
             write, companyCode, branchCode, authority.ItemCode, physical.BalLocId,
             physical.Candidate.Key, authority.Quantity, isReceipt: true, isRemoval: false,
@@ -122,6 +128,12 @@ public sealed partial class IvInventoryPostingService
         await new BranchStockTransactionLock().AcquireAsync(write, companyCode, branchCode, cancellationToken);
         if (!await LockCountReplaySourceAsync(write, companyCode, branchCode, plan.Proof, cancellationToken))
             return IvInventoryPostingBatchResult.Fail(batchNo, "The stock count is busy. Retry rollback.");
+        var lockedMrBatch = await _posting.LockBatchForUpdateAsync(
+            write, companyCode, branchCode, batchNo, cancellationToken);
+        if (lockedMrBatch is null || lockedMrBatch.Id != batch.Id
+            || lockedMrBatch.TrxType != receiptType
+            || lockedMrBatch.BatchStatus != IvBatchStatuses.Posted)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The posted receipt changed. Retry rollback.");
         var lockedPlan = await StockReplayFifoSingleCountReplay.PlanAsync(
             write, companyCode, branchCode, original.ICode, physical.BalLocId,
             physical.RemovedActiveEvent.Key, original.ToStdQty!.Value,
@@ -234,6 +246,12 @@ public sealed partial class IvInventoryPostingService
         await new BranchStockTransactionLock().AcquireAsync(write, companyCode, branchCode, cancellationToken);
         if (!await LockCountReplaySourceAsync(write, companyCode, branchCode, plan.Proof, cancellationToken))
             return IvInventoryPostingBatchResult.Fail(batchNo, "The stock count is busy. Retry posting.");
+        var lockedMiBatch = await _posting.LockBatchForUpdateAsync(
+            write, companyCode, branchCode, batchNo, cancellationToken);
+        if (lockedMiBatch is null || lockedMiBatch.Id != batch.Id
+            || lockedMiBatch.TrxType != expectedTrxType
+            || lockedMiBatch.BatchStatus != IvBatchStatuses.New)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The issue changed. Retry posting.");
         StockReplayFifoSingleCountPlan? lockedPlan;
         try
         {
@@ -274,7 +292,7 @@ public sealed partial class IvInventoryPostingService
                     "The FIFO Vendor Return PO line changed after replay planning."));
         }
         await StockReplayFifoIssueRepricingWriter.ValidateFifoPolicyAsync(
-            context, batch.TrxDtTime.Date, plan.CountKey.EffectiveAt.Date, cancellationToken);
+            context, batch.TrxDtTime.Date, plan.LastEffectiveAt.Date, cancellationToken);
         var writeDetails = await write.IvTrxBatchDetails.Where(d => d.BatchId == batch.Id).ToListAsync(cancellationToken);
         string? qaError;
         if (physical.CurrentQuantity < Math.Abs(physical.Candidate.SignedDelta))
@@ -339,6 +357,12 @@ public sealed partial class IvInventoryPostingService
         await new BranchStockTransactionLock().AcquireAsync(write, companyCode, branchCode, cancellationToken);
         if (!await LockCountReplaySourceAsync(write, companyCode, branchCode, plan.Proof, cancellationToken))
             return IvInventoryPostingBatchResult.Fail(batchNo, "The stock count is busy. Retry rollback.");
+        var lockedMiBatch = await _posting.LockBatchForUpdateAsync(
+            write, companyCode, branchCode, batchNo, cancellationToken);
+        if (lockedMiBatch is null || lockedMiBatch.Id != batch.Id
+            || lockedMiBatch.TrxType != expectedTrxType
+            || lockedMiBatch.BatchStatus != IvBatchStatuses.Posted)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The posted issue changed. Retry rollback.");
         var lockedPlan = await StockReplayFifoSingleCountReplay.PlanAsync(
             write, companyCode, branchCode, original.ICode!, original.FromBalLocId!.Value,
             physical.RemovedActiveEvent.Key, original.FrStdQty!.Value,

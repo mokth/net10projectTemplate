@@ -11,7 +11,7 @@ public sealed partial class IvInventoryPostingService
     private sealed record CountReplayProof(int HeaderId, int LineId, long GenerationId, string Fingerprint);
 
     // One movement may alter one later count without changing the final quantity.
-    // A receipt can also precede bounded Inventory issues after that count.
+    // A receipt or issue can also precede bounded Inventory issues after that count.
     // Removal must undo the exact correction made by that movement.
     private static async Task<CountReplayProof?> PlanSingleCountReplayAsync(
         AppDbContext db, string company, string branch, string item, int pileId,
@@ -24,9 +24,9 @@ public sealed partial class IvInventoryPostingService
             || financial.Count != steps.Count
             || currentQty != finalQty || !receipt && currentValue != finalValue)
             return null;
-        if (physical.Count > 1 && (!receipt
-            || !await StockReplayWacMrRootWriter.SupportsCountThenIssuesAsync(
-                db, company, branch, item, pileId, movementAt, physical, financial, steps, ct)))
+        if (physical.Count > 1
+            && !await StockReplayWacMrRootWriter.SupportsCountThenIssuesAsync(
+                db, company, branch, item, pileId, movementAt, physical, financial, steps, ct))
             return null;
         var movement = physical[0];
         var value = financial[0];
@@ -74,7 +74,8 @@ public sealed partial class IvInventoryPostingService
             HeaderVersion = line.Header.RowVersion, line.Header.Status, line.Header.CountDate,
             GenerationId = generation.Id, generation.PreviousGenerationId, generation.AnchorPostingId,
             generation.AnchorPostingSequence, generation.WritePostingId, generation.SignedAdjustmentQty,
-            quantity, movementAt, removingOwnerId
+            quantity, movementAt, removingOwnerId,
+            LaterIssues = financial.Skip(1).Select(e => new { e.EventId, e.Key, e.OldSignedQuantity, e.OldSignedValue }).ToArray()
         }).SourceSnapshotHash;
         return new(line.StockCountId, line.Id, generation.Id, fingerprint);
     }

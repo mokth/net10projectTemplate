@@ -653,6 +653,12 @@ public sealed partial class IvInventoryPostingService
             if (locked?.Fingerprint != countProof.Fingerprint)
                 return IvInventoryPostingBatchResult.Fail(batchNo, "The stock count changed. Retry posting.");
         }
+        var lockedMiBatch = await _posting.LockBatchForUpdateAsync(
+            write, companyCode, branchCode, batchNo, cancellationToken);
+        if (lockedMiBatch is null || lockedMiBatch.Id != batch.Id
+            || lockedMiBatch.TrxType != expectedTrxType
+            || lockedMiBatch.BatchStatus != IvBatchStatuses.New)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The issue changed. Retry posting.");
         if (await HasUnresolvedReversedSaleValueAsync(write, companyCode, branchCode,
                 [itemCode], batch.TrxDtTime, cancellationToken))
             return IvInventoryPostingBatchResult.Fail(batchNo,
@@ -982,6 +988,14 @@ public sealed partial class IvInventoryPostingService
             }
         }
         IvTrxBatch? lockedBatch = null;
+        if (!isReceipt)
+        {
+            lockedBatch = await _posting.LockBatchForUpdateAsync(
+                write, companyCode, branchCode, batchNo, cancellationToken);
+            if (lockedBatch is null || lockedBatch.Id != batch.Id
+                || lockedBatch.TrxType != trxType || lockedBatch.BatchStatus != IvBatchStatuses.Posted)
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The posted issue changed. Retry rollback.");
+        }
         if (isReceipt)
         {
             lockedBatch = await _posting.LockBatchForUpdateAsync(
