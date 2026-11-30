@@ -3152,6 +3152,386 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(StockCostMethods.MovingAverage, 180, 120, 130, 130)]
+    [InlineData(StockCostMethods.Standard, 120, 80, 80, 80)]
+    [InlineData(StockCostMethods.Fifo, 220, 80, 160, 100)]
+    public async Task Stock_returning_purchase_credit_note_replays_later_issue_and_repeats_rollback(
+        string costMethod,
+        decimal baselineValue,
+        decimal baselineIssueCost,
+        decimal postedValue,
+        decimal postedIssueCost)
+    {
+        var day1 = FixedToday.AddDays(-5);
+        var day2 = FixedToday.AddDays(-4);
+        var day3 = FixedToday.AddDays(-3);
+        var day4 = FixedToday.AddDays(-2);
+        var day5 = FixedToday;
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            db.StockCostPolicyRevisions.Add(new StockCostPolicyRevision
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CostMethod = costMethod,
+                EffectiveFrom = new DateTime(2026, 1, 1), Status = StockCostPolicyStatuses.Active,
+                ApprovedBy = "TEST", ApprovedAtUtc = DateTime.UtcNow, CreatedAtUtc = DateTime.UtcNow, CreatedBy = "TEST"
+            });
+            if (costMethod == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+            db.PoOrders.Add(new PoOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-RET-CDN", PoRelNo = 1, PoDate = day1,
+                Status = PoOrderStatuses.New, VendCode = "SUP01", VendName = "Supplier",
+                CurCode = "MYR", OneTime = false, FinClosed = false
+            });
+            db.PoOrderDetails.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-RET-CDN", PoRelNo = 1, Line = 1,
+                ICode = "A100", IDesc = "Item A", OneTime = false, PoQty = 10m, PoPurQty = 10m,
+                RecvQty = 0m, ReturnQty = 0m, BalanceQty = 10m, OverRecvQty = 0m, InvoicedQty = 0m,
+                StdUom = "EA", PurchaseUom = "EA", PackSz = 1m, PoUnitPrice = 10m,
+                Amount = 100m, NetAmount = 100m, CurCode = "MYR"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var branchLock = new BranchStockTransactionLock();
+        var coordinator = new StockPostingCoordinator(_factory, tenant, branchLock,
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true);
+        var gr = new IvGoodsReceiptService(_factory, tenant, access.Object, new RunningNumberService(),
+            new FixedCurrentDateService(day5), new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
+            new IvStockTransactionRepository(), new IvStockPostingRepository(), posting,
+            NullLogger<IvGoodsReceiptService>.Instance, approval: TestDisabledProcurementApprovalGuard.Instance);
+        var grDraft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.GoodsReceive, TrxDate = day1, RefNo = "GR-RET-CDN",
+            Lines = [new IvGoodsReceiptLineRequest { PoNo = "PO-RET-CDN", PoRelNo = 1, PoLineNo = 1, ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = 10m }]
+        });
+        Assert.True(grDraft.Succeeded, grDraft.ErrorMessage);
+        Assert.True((await gr.PostAsync([grDraft.BatchNo])).Succeeded);
+
+        var pi = new PoInvoiceService(_factory, tenant, access.Object, new FakePoInvoiceDocumentNumberingService(),
+            new FixedCurrentDateService(day5), new PoInvoiceRepository(), new PoOrderRepository(), new PoCdnRepository(),
+            Options.Create(new PoOrderOptions()), NullLogger<PoInvoiceService>.Instance,
+            stockCoordinator: coordinator, costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            receiptSettlements: new PurchaseReceiptCostSettlementService(), branchStockLock: branchLock,
+            configuration: new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build());
+        var piDraft = await pi.SaveNewAsync(new PoInvoiceSaveRequest
+        {
+            Type = PoInvoiceTypes.Invoice, DocDate = day2, VendorCode = "SUP01", InvNo = "SUP-PI-RETCDN",
+            Currency = "MYR", CurrRate = 1m, PriceTolerance = 20m,
+            Lines = [new PoInvoiceLineRequest { PoNo = "PO-RET-CDN", PoRelNo = 1, PoLineNo = 1, ICode = "A100", IDesc = "Item A", Qty = 10m, UnitPrice = 10m, SellingUom = "EA", TaxGroup = "SR", ItemGlCode = "GLPUR" }]
+        });
+        Assert.True(piDraft.Succeeded, piDraft.ErrorMessage);
+        var piDoc = (await pi.GetAsync(piDraft.DocNo!)).Document!;
+        Assert.True((await pi.PostAsync([new PoInvoiceKeyedRequest { DocNo = piDoc.DocNo, RowVersion = piDoc.RowVersion }])).Succeeded);
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day5, enableBackdatedReplay: true);
+        var mrDraft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day4, RefNo = "MR-RET-CDN-HIGH",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 20m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(mrDraft.Succeeded, mrDraft.ErrorMessage);
+        Assert.True((await mr.PostAsync([mrDraft.BatchNo])).Succeeded);
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Where(b => b.ICode == "A100").Select(b => b.Id).SingleAsync();
+
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+        var miDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = day5,
+            Lines = [new IvMiscIssueLineRequest
+            {
+                FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                Quantity = 8m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+            }]
+        });
+        Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
+        Assert.True((await issue.PostAsync([miDraft.BatchNo])).Succeeded);
+
+        var cdn = new PoCdnService(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
+            new RunningNumberService(), new FixedCurrentDateService(day5), new PoCdnRepository(),
+            new PoInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), posting, NullLogger<PoCdnService>.Instance,
+            stockCoordinator: coordinator, costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            cdnCostAdjustments: new PurchaseCdnCostAdjustmentService(), branchStockLock: branchLock,
+            configuration: new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build());
+        var cdnDraft = await cdn.SaveNewAsync(new PoCdnSaveRequest
+        {
+            Type = "CN", DocDate = day3, VendorCode = "SUP01", InvNo = piDoc.DocNo,
+            ReturnStock = true, Currency = "MYR", ReasonCode = "RETURN",
+            SupplierDocNo = "SUP-CN-RET-01", SupplierDocDate = day3, TaxGrCode = "SR",
+            Lines = [new PoCdnLineRequest
+            {
+                InvLineNo = 1, IsStockReturn = true, ICode = "A100", Qty = 4m, UnitPrice = 10m,
+                StdCustPSize = 1m, TaxGroup = "SR", ItemGlCode = "GLPUR",
+                PoNo = "PO-RET-CDN", PoRelNo = 1, PoLineNo = 1,
+                FromBalLocId = pileId, FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+            }]
+        });
+        Assert.True(cdnDraft.Succeeded, cdnDraft.ErrorMessage);
+
+        async Task<PoCdnKeyedRequest> CdnKeyAsync()
+        {
+            var doc = (await cdn.GetAsync(cdnDraft.DocNo!)).Document!;
+            return new PoCdnKeyedRequest { DocNo = doc.DocNo, RowVersion = doc.RowVersion };
+        }
+
+        async Task AssertLedgerAsync(decimal expectedQty, decimal expectedValue, decimal expectedIssueCost, bool posted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((expectedQty, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(expectedQty, (await db.IvBalLocs.SingleAsync(b => b.Id == pileId)).StdQty);
+            if (costMethod == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.ToListAsync();
+                Assert.Equal(expectedQty, StockLedgerPrecision.Quantity(layers.Sum(l => l.RemainingQty)));
+                Assert.Equal(expectedValue, StockLedgerPrecision.Money(layers.Sum(l => l.RemainingValue)));
+            }
+            var miHist = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == miDraft.BatchNo && h.EntryRole == "ORIGINAL");
+            var miFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [miHist]);
+            Assert.Equal(expectedIssueCost, StockLedgerPrecision.Money(miFacts[miHist.Id].Sum(f => f.CostAmount)));
+            var note = await db.PoCdns.SingleAsync(c => c.DocNo == cdnDraft.DocNo);
+            Assert.Equal(posted ? "POSTED" : "NEW", note.Status);
+            var adjs = await db.PurchaseCostAdjustments.Where(a => a.SourceDocumentNo == cdnDraft.DocNo).ToListAsync();
+            if (posted)
+            {
+                Assert.Contains(adjs, a => a.AdjustmentType == "PURCHASE_RETURN_VARIANCE" && a.ReversesAdjustmentId == null && a.InventoryAdjustmentAmount == 0m);
+                Assert.Equal(-40m, StockLedgerPrecision.Money(adjs.Sum(a => a.TotalAdjustmentAmount)));
+            }
+            else
+            {
+                Assert.Equal(0m, StockLedgerPrecision.Money(adjs.Sum(a => a.TotalAdjustmentAmount)));
+            }
+        }
+
+        await AssertLedgerAsync(12m, baselineValue, baselineIssueCost, posted: false);
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            var post = await cdn.PostAsync([await CdnKeyAsync()]);
+            Assert.True(post.Succeeded, post.ErrorMessage ?? post.Posting.FirstOrDefault()?.ErrorMessage);
+            await AssertLedgerAsync(8m, postedValue, postedIssueCost, posted: true);
+
+            var rollback = await cdn.RollbackAsync([await CdnKeyAsync()]);
+            Assert.True(rollback.Succeeded, rollback.ErrorMessage ?? rollback.Posting.FirstOrDefault()?.ErrorMessage);
+            await AssertLedgerAsync(12m, baselineValue, baselineIssueCost, posted: false);
+        }
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("cross-month")]
+    [InlineData("shortage")]
+    [InlineData("later-count")]
+    [InlineData("qa-hold")]
+    public async Task Stock_returning_purchase_credit_note_rejects_disabled_or_unsupported_tail_atomically(string scenario)
+    {
+        var day1 = FixedToday.AddDays(-5);
+        var day2 = FixedToday.AddDays(-4);
+        var day3 = FixedToday.AddDays(-3);
+        var day4 = FixedToday.AddDays(-2);
+        var day5 = scenario == "cross-month" ? new DateTime(FixedToday.Year, FixedToday.Month, 1).AddMonths(1) : FixedToday;
+        var replayEnabled = scenario != "disabled";
+
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.PoOrders.Add(new PoOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-RET-GUARD", PoRelNo = 1, PoDate = day1,
+                Status = PoOrderStatuses.New, VendCode = "SUP01", VendName = "Supplier",
+                CurCode = "MYR", OneTime = false, FinClosed = false
+            });
+            db.PoOrderDetails.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-RET-GUARD", PoRelNo = 1, Line = 1,
+                ICode = "A100", IDesc = "Item A", OneTime = false, PoQty = 10m, PoPurQty = 10m,
+                RecvQty = 0m, ReturnQty = 0m, BalanceQty = 10m, OverRecvQty = 0m, InvoicedQty = 0m,
+                StdUom = "EA", PurchaseUom = "EA", PackSz = 1m, PoUnitPrice = 10m,
+                Amount = 100m, NetAmount = 100m, CurCode = "MYR"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var branchLock = new BranchStockTransactionLock();
+        var coordinator = new StockPostingCoordinator(_factory, tenant, branchLock,
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: replayEnabled,
+            qaPhysical: scenario == "qa-hold" ? new QaPhysicalHoldAuthorizationService() : null);
+        var gr = new IvGoodsReceiptService(_factory, tenant, access.Object, new RunningNumberService(),
+            new FixedCurrentDateService(day5), new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
+            new IvStockTransactionRepository(), new IvStockPostingRepository(), posting,
+            NullLogger<IvGoodsReceiptService>.Instance, approval: TestDisabledProcurementApprovalGuard.Instance);
+        var grDraft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.GoodsReceive, TrxDate = day1, RefNo = "GR-RET-GUARD",
+            Lines = [new IvGoodsReceiptLineRequest { PoNo = "PO-RET-GUARD", PoRelNo = 1, PoLineNo = 1, ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = 10m }]
+        });
+        Assert.True(grDraft.Succeeded, grDraft.ErrorMessage);
+        Assert.True((await gr.PostAsync([grDraft.BatchNo])).Succeeded);
+
+        var pi = new PoInvoiceService(_factory, tenant, access.Object, new FakePoInvoiceDocumentNumberingService(),
+            new FixedCurrentDateService(day5), new PoInvoiceRepository(), new PoOrderRepository(), new PoCdnRepository(),
+            Options.Create(new PoOrderOptions()), NullLogger<PoInvoiceService>.Instance,
+            stockCoordinator: coordinator, costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            receiptSettlements: new PurchaseReceiptCostSettlementService(), branchStockLock: branchLock,
+            configuration: new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build());
+        var piDraft = await pi.SaveNewAsync(new PoInvoiceSaveRequest
+        {
+            Type = PoInvoiceTypes.Invoice, DocDate = day2, VendorCode = "SUP01", InvNo = "SUP-PI-RETGRD",
+            Currency = "MYR", CurrRate = 1m, PriceTolerance = 20m,
+            Lines = [new PoInvoiceLineRequest { PoNo = "PO-RET-GUARD", PoRelNo = 1, PoLineNo = 1, ICode = "A100", IDesc = "Item A", Qty = 10m, UnitPrice = 10m, SellingUom = "EA", TaxGroup = "SR", ItemGlCode = "GLPUR" }]
+        });
+        Assert.True(piDraft.Succeeded, piDraft.ErrorMessage);
+        var piDoc = (await pi.GetAsync(piDraft.DocNo!)).Document!;
+        Assert.True((await pi.PostAsync([new PoInvoiceKeyedRequest { DocNo = piDoc.DocNo, RowVersion = piDoc.RowVersion }])).Succeeded);
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Where(b => b.ICode == "A100").Select(b => b.Id).SingleAsync();
+
+        if (scenario == "shortage")
+        {
+            var earlyIssue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+            var earlyMi = await earlyIssue.SaveNewAsync(new IvMiscIssueSaveRequest
+            {
+                TrxDate = day2,
+                Lines = [new IvMiscIssueLineRequest
+                {
+                    FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                    Quantity = 8m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+                }]
+            });
+            Assert.True(earlyMi.Succeeded, earlyMi.ErrorMessage);
+            Assert.True((await earlyIssue.PostAsync([earlyMi.BatchNo])).Succeeded);
+
+            var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day5, enableBackdatedReplay: true);
+            var mrDraft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = day4, RefNo = "MR-RET-LATER",
+                Lines = [new IvMiscReceiptLineRequest
+                {
+                    ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                    UnitPrice = 10m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+                }]
+            });
+            Assert.True(mrDraft.Succeeded, mrDraft.ErrorMessage);
+            Assert.True((await mr.PostAsync([mrDraft.BatchNo])).Succeeded);
+        }
+
+        if (scenario == "later-count")
+        {
+            var count = InventoryLedgerTestFixture.CreateStockCount(_factory, day4, enableBackdatedReplay: true);
+            var savedCount = await count.SaveAsync(new IvStockCountSaveRequest { CountDate = day4, WHCode = "MAIN", IncludeZeroQty = true });
+            Assert.True(savedCount.Succeeded, savedCount.ErrorMessage);
+            Assert.True((await count.GenerateAsync(savedCount.Id, discardCounts: false)).Succeeded);
+            Assert.True((await count.SaveCountsAsync(savedCount.Id, [new IvStockCountLineCountRequest { BalLocId = pileId, PhysicalQty = 9m }], null)).Succeeded);
+            Assert.True((await count.PostAsync(savedCount.Id)).Succeeded);
+        }
+        else if (scenario != "shortage")
+        {
+            var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+            var miDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+            {
+                TrxDate = day5,
+                Lines = [new IvMiscIssueLineRequest
+                {
+                    FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                    Quantity = 2m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+                }]
+            });
+            Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
+            Assert.True((await issue.PostAsync([miDraft.BatchNo])).Succeeded);
+        }
+
+        if (scenario == "qa-hold")
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var balance = await db.IvBalLocs.SingleAsync(b => b.Id == pileId);
+            db.QaPolicies.Add(new QaPolicy
+            {
+                CompanyCode = "DEMO", Version = 1, Enabled = true, IsPublished = true,
+                PhysicalHoldEnabled = true, CreatedDate = DateTime.UtcNow, CreatedBy = "TEST"
+            });
+            var qaLine = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 7m };
+            var qaCase = new QaCase
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = "QA-RET-CDN",
+                CaseDate = day5, Status = QaCaseStatuses.Approved, SourceType = QaSourceTypes.InventoryStock,
+                CreatedDate = DateTime.UtcNow, CreatedBy = "TEST", Lines = [qaLine]
+            };
+            qaCase.PhysicalHolds.Add(new QaPhysicalHold
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = qaLine, BalLocId = pileId,
+                ItemCode = balance.ICode, WarehouseCode = balance.WhCode, LocationCode = balance.LocCode,
+                LotNo = balance.LotNo ?? string.Empty, ItemStatus = balance.IStatus, ReservedBaseQty = 7m,
+                Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold, CreatedAtUtc = DateTime.UtcNow
+            });
+            db.QaCases.Add(qaCase);
+            await db.SaveChangesAsync();
+        }
+
+        var cdn = new PoCdnService(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
+            new RunningNumberService(), new FixedCurrentDateService(day5), new PoCdnRepository(),
+            new PoInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), posting, NullLogger<PoCdnService>.Instance,
+            stockCoordinator: coordinator, costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            cdnCostAdjustments: new PurchaseCdnCostAdjustmentService(), branchStockLock: branchLock,
+            configuration: replayEnabled
+                ? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build()
+                : null);
+        var cdnDraft = await cdn.SaveNewAsync(new PoCdnSaveRequest
+        {
+            Type = "CN", DocDate = day3, VendorCode = "SUP01", InvNo = piDoc.DocNo,
+            ReturnStock = true, Currency = "MYR", ReasonCode = "RETURN",
+            SupplierDocNo = "SUP-CN-GRD-01", SupplierDocDate = day3, TaxGrCode = "SR",
+            Lines = [new PoCdnLineRequest
+            {
+                InvLineNo = 1, IsStockReturn = true, ICode = "A100", Qty = 4m, UnitPrice = 10m,
+                StdCustPSize = 1m, TaxGroup = "SR", ItemGlCode = "GLPUR",
+                PoNo = "PO-RET-GUARD", PoRelNo = 1, PoLineNo = 1,
+                FromBalLocId = pileId, FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+            }]
+        });
+        Assert.True(cdnDraft.Succeeded, cdnDraft.ErrorMessage);
+
+        async Task<(int Roots, int Facts, int Adjs, decimal Qty, decimal Value, string Status)> SnapshotAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.PurchaseCostAdjustments.CountAsync(), state.OnHandBaseQty, state.InventoryValue,
+                (await db.PoCdns.SingleAsync(c => c.DocNo == cdnDraft.DocNo)).Status);
+        }
+
+        var before = await SnapshotAsync();
+        var doc = (await cdn.GetAsync(cdnDraft.DocNo!)).Document!;
+        var result = await cdn.PostAsync([new PoCdnKeyedRequest { DocNo = doc.DocNo, RowVersion = doc.RowVersion }]);
+        Assert.False(result.Succeeded, $"Scenario '{scenario}' should have refused backdated stock-returning CN.");
+        Assert.Equal(before, await SnapshotAsync());
+    }
+
+    [Theory]
     [InlineData(8, -20)]
     [InlineData(12, 20)]
     public async Task Standard_cost_backdated_purchase_invoice_posts_and_rolls_back_before_later_issue(
@@ -4435,6 +4815,213 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.True((await issueSvc.PostAsync([earlierDraft.BatchNo])).Succeeded);
         Assert.True((await issueSvc.RollbackAsync([earlierDraft.BatchNo])).Succeeded);
         await AssertStateAsync(135m, 95m, -10m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    public async Task SqlServer_stock_returning_purchase_credit_note_replays_later_issue_atomically()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await EnsureActiveStockLedgerAsync();
+        var day1 = FixedToday.AddDays(-5);
+        var day2 = FixedToday.AddDays(-4);
+        var day3 = FixedToday.AddDays(-3);
+        var day4 = FixedToday.AddDays(-2);
+        var day5 = FixedToday;
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var policy = await db.StockCostPolicyRevisions.SingleAsync();
+            policy.CostMethod = StockCostMethods.Fifo;
+            db.PoOrders.Add(new PoOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-RET-SQL", PoRelNo = 1, PoDate = day1,
+                Status = PoOrderStatuses.New, VendCode = "SUP01", VendName = "Supplier",
+                CurCode = "MYR", OneTime = false, FinClosed = false
+            });
+            db.PoOrderDetails.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-RET-SQL", PoRelNo = 1, Line = 1,
+                ICode = "A100", IDesc = "Item A", OneTime = false, PoQty = 10m, PoPurQty = 10m,
+                RecvQty = 0m, ReturnQty = 0m, BalanceQty = 10m, OverRecvQty = 0m, InvoicedQty = 0m,
+                StdUom = "EA", PurchaseUom = "EA", PackSz = 1m, PoUnitPrice = 10m,
+                Amount = 100m, NetAmount = 100m, CurCode = "MYR"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var branchLock = new BranchStockTransactionLock();
+        var coordinator = new StockPostingCoordinator(_factory, tenant, branchLock,
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true);
+        var gr = new IvGoodsReceiptService(_factory, tenant, access.Object, new RunningNumberService(),
+            new FixedCurrentDateService(day5), new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
+            new IvStockTransactionRepository(), new IvStockPostingRepository(), posting,
+            NullLogger<IvGoodsReceiptService>.Instance, approval: TestDisabledProcurementApprovalGuard.Instance);
+        var grDraft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.GoodsReceive, TrxDate = day1, RefNo = "GR-RET-SQL",
+            Lines = [new IvGoodsReceiptLineRequest { PoNo = "PO-RET-SQL", PoRelNo = 1, PoLineNo = 1, ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = 10m }]
+        });
+        Assert.True(grDraft.Succeeded, grDraft.ErrorMessage);
+        Assert.True((await gr.PostAsync([grDraft.BatchNo])).Succeeded);
+
+        var pi = new PoInvoiceService(_factory, tenant, access.Object, new FakePoInvoiceDocumentNumberingService(),
+            new FixedCurrentDateService(day5), new PoInvoiceRepository(), new PoOrderRepository(), new PoCdnRepository(),
+            Options.Create(new PoOrderOptions()), NullLogger<PoInvoiceService>.Instance,
+            stockCoordinator: coordinator, costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            receiptSettlements: new PurchaseReceiptCostSettlementService(), branchStockLock: branchLock,
+            configuration: new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build());
+        var piDraft = await pi.SaveNewAsync(new PoInvoiceSaveRequest
+        {
+            Type = PoInvoiceTypes.Invoice, DocDate = day2, VendorCode = "SUP01", InvNo = "SUP-PI-RETSQL",
+            Currency = "MYR", CurrRate = 1m, PriceTolerance = 20m,
+            Lines = [new PoInvoiceLineRequest { PoNo = "PO-RET-SQL", PoRelNo = 1, PoLineNo = 1, ICode = "A100", IDesc = "Item A", Qty = 10m, UnitPrice = 10m, SellingUom = "EA", TaxGroup = "SR", ItemGlCode = "GLPUR" }]
+        });
+        Assert.True(piDraft.Succeeded, piDraft.ErrorMessage);
+        var piDoc = (await pi.GetAsync(piDraft.DocNo!)).Document!;
+        Assert.True((await pi.PostAsync([new PoInvoiceKeyedRequest { DocNo = piDoc.DocNo, RowVersion = piDoc.RowVersion }])).Succeeded);
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day5, enableBackdatedReplay: true);
+        var mrDraft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day4, RefNo = "MR-RET-SQL",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 20m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(mrDraft.Succeeded, mrDraft.ErrorMessage);
+        Assert.True((await mr.PostAsync([mrDraft.BatchNo])).Succeeded);
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Where(b => b.ICode == "A100").Select(b => b.Id).SingleAsync();
+
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+        var miDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = day5,
+            Lines = [new IvMiscIssueLineRequest
+            {
+                FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                Quantity = 8m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+            }]
+        });
+        Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
+        Assert.True((await issue.PostAsync([miDraft.BatchNo])).Succeeded);
+
+        PoCdnService CreateCdnService() => new(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
+            new RunningNumberService(), new FixedCurrentDateService(day5), new PoCdnRepository(),
+            new PoInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), posting, NullLogger<PoCdnService>.Instance,
+            stockCoordinator: coordinator, costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            cdnCostAdjustments: new PurchaseCdnCostAdjustmentService(), branchStockLock: branchLock,
+            configuration: new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build());
+
+        var cdn = CreateCdnService();
+        var cdnDraft = await cdn.SaveNewAsync(new PoCdnSaveRequest
+        {
+            Type = "CN", DocDate = day3, VendorCode = "SUP01", InvNo = piDoc.DocNo,
+            ReturnStock = true, Currency = "MYR", ReasonCode = "RETURN",
+            SupplierDocNo = "SUP-CN-SQL-01", SupplierDocDate = day3, TaxGrCode = "SR",
+            Lines = [new PoCdnLineRequest
+            {
+                InvLineNo = 1, IsStockReturn = true, ICode = "A100", Qty = 4m, UnitPrice = 10m,
+                StdCustPSize = 1m, TaxGroup = "SR", ItemGlCode = "GLPUR",
+                PoNo = "PO-RET-SQL", PoRelNo = 1, PoLineNo = 1,
+                FromBalLocId = pileId, FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+            }]
+        });
+        Assert.True(cdnDraft.Succeeded, cdnDraft.ErrorMessage);
+
+        async Task<PoCdnKeyedRequest> CdnKeyAsync()
+        {
+            var doc = (await cdn.GetAsync(cdnDraft.DocNo!)).Document!;
+            return new PoCdnKeyedRequest { DocNo = doc.DocNo, RowVersion = doc.RowVersion };
+        }
+
+        async Task AssertStateAsync(decimal expectedQty, decimal expectedValue, decimal expectedIssueCost, bool posted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((expectedQty, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(expectedQty, (await db.IvBalLocs.SingleAsync(b => b.Id == pileId)).StdQty);
+            var layers = await db.StockFifoLayers.ToListAsync();
+            Assert.Equal(expectedQty, StockLedgerPrecision.Quantity(layers.Sum(l => l.RemainingQty)));
+            Assert.Equal(expectedValue, StockLedgerPrecision.Money(layers.Sum(l => l.RemainingValue)));
+            var miHist = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == miDraft.BatchNo && h.EntryRole == "ORIGINAL");
+            var miFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [miHist]);
+            Assert.Equal(expectedIssueCost, StockLedgerPrecision.Money(miFacts[miHist.Id].Sum(f => f.CostAmount)));
+            var note = await db.PoCdns.SingleAsync(c => c.DocNo == cdnDraft.DocNo);
+            Assert.Equal(posted ? "POSTED" : "NEW", note.Status);
+            var adjs = await db.PurchaseCostAdjustments.Where(a => a.SourceDocumentNo == cdnDraft.DocNo).ToListAsync();
+            Assert.Equal(posted ? -40m : 0m, StockLedgerPrecision.Money(adjs.Sum(a => a.TotalAdjustmentAmount)));
+        }
+
+        async Task AssertSealFailureAtomicAsync(bool rollback)
+        {
+            async Task<(int Roots, int Facts, int Adjs, decimal Qty, decimal Value, string Status)> SnapshotAsync()
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+                return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                    await db.PurchaseCostAdjustments.CountAsync(), state.OnHandBaseQty, state.InventoryValue,
+                    (await db.PoCdns.SingleAsync(c => c.DocNo == cdnDraft.DocNo)).Status);
+            }
+            var before = await SnapshotAsync();
+            var key = await CdnKeyAsync();
+            const string constraint = "TestRejectStockReturnCdnSeal";
+            await using (var db = await _factory.CreateDbContextAsync())
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] WITH NOCHECK ADD CONSTRAINT [{constraint}] CHECK ([SourceDocumentType] <> N'VR' OR [SealedAtUtc] IS NULL)");
+            try
+            {
+                var succeeded = false;
+                var error = await Record.ExceptionAsync(async () =>
+                {
+                    var result = rollback ? await cdn.RollbackAsync([key]) : await cdn.PostAsync([key]);
+                    succeeded = result.Succeeded;
+                });
+                Assert.True(error is not null || !succeeded, "An injected seal failure must abort the whole stock-returning CN replay.");
+            }
+            finally
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] DROP CONSTRAINT [{constraint}]");
+            }
+            Assert.Equal(before, await SnapshotAsync());
+            await using var check = await _factory.CreateDbContextAsync();
+            await check.Database.OpenConnectionAsync();
+            await using var command = check.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "SELECT SESSION_CONTEXT(N'STOCK_LEDGER_V2_POSTING_ID')";
+            Assert.True(await command.ExecuteScalarAsync() is null or DBNull);
+        }
+
+        await AssertSealFailureAtomicAsync(rollback: false);
+        var key1 = await CdnKeyAsync();
+        var posts = await Task.WhenAll(CreateCdnService().PostAsync([key1]), CreateCdnService().PostAsync([key1]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(posts, x => x.Succeeded);
+        Assert.Single(posts, x => !x.Succeeded);
+        await AssertStateAsync(8m, 160m, 100m, posted: true);
+
+        await AssertSealFailureAtomicAsync(rollback: true);
+        var key2 = await CdnKeyAsync();
+        var rollbacks = await Task.WhenAll(CreateCdnService().RollbackAsync([key2]), CreateCdnService().RollbackAsync([key2]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(rollbacks, x => x.Succeeded);
+        Assert.Single(rollbacks, x => !x.Succeeded);
+        await AssertStateAsync(12m, 220m, 80m, posted: false);
+
+        Assert.True((await cdn.PostAsync([await CdnKeyAsync()])).Succeeded);
+        await AssertStateAsync(8m, 160m, 100m, posted: true);
+        Assert.True((await cdn.RollbackAsync([await CdnKeyAsync()])).Succeeded);
+        await AssertStateAsync(12m, 220m, 80m, posted: false);
     }
 
     private async Task ExerciseReceiptBeforeCountSqlAsync(decimal countedQty, decimal receiptQty,

@@ -1735,7 +1735,8 @@ public sealed partial class PoCdnService : IPoCdnService
         IReadOnlyList<PoCdnDetail> stockLines,
         string companyCode,
         string branchCode,
-        int batchNo)
+        int batchNo,
+        int documentRevision = 1)
     {
         short trxLineNo = 1;
         foreach (var row in stockLines)
@@ -1746,6 +1747,7 @@ public sealed partial class PoCdnService : IPoCdnService
                 BranchCode = branchCode,
                 BatchNo = batchNo,
                 TrxLineNo = trxLineNo,
+                DocumentRevision = documentRevision,
                 TrxType = IvTrxTypes.VendorReturn,
                 ICode = row.ICode ?? string.Empty,
                 IDesc = TruncateOptional(row.IDesc, 200),
@@ -1932,6 +1934,22 @@ public sealed partial class PoCdnService : IPoCdnService
         return PoCdnOperationResult.OkPosting(results);
     }
 
+    private async Task<bool> IsStockReturnCdnAsync(
+        UserContext write,
+        string docNo,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(docNo))
+            return false;
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        return await db.PoCdns.AsNoTracking()
+            .Where(x => x.CompanyCode == write.CompanyCode
+                        && x.BranchCode == write.BranchCode
+                        && x.DocNo == docNo)
+            .Select(x => x.ReturnStock)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
     private async Task<PoCdnPostingItemResult> PostOneAsync(
         UserContext write,
         PoCdnKeyedRequest item,
@@ -1939,20 +1957,29 @@ public sealed partial class PoCdnService : IPoCdnService
     {
         var no = (item.DocNo ?? string.Empty).Trim();
         var replay = await PreviewCdnIssueReplayAsync(write, no, posting: true, cancellationToken);
+        var isStockReturnCandidate = replay is null
+            && await IsStockReturnCdnAsync(write, no, cancellationToken);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         StockPostingContext? activePosting = null;
         var postingCompleted = false;
+        var branchLockHeld = false;
         try
         {
             if (replay is not null)
             {
                 await _branchStockLock!.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
                 if (db.Database.IsSqlServer() && !await LockCdnReplaySourcesAsync(db, write, no, replay, cancellationToken))
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
                 }
+            }
+            else if (isStockReturnCandidate && _branchStockLock is not null)
+            {
+                await _branchStockLock.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
             }
             var cdn = await _cdns.LockForUpdateAsync(
                 db, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
@@ -2019,6 +2046,7 @@ public sealed partial class PoCdnService : IPoCdnService
             await db.Entry(cdn).Collection(x => x.Details).LoadAsync(cancellationToken);
             PoInvoice? referencedInvoice = null;
             StockPostingContext? vendorReturnLedgerContext = null;
+            IvInventoryPostingBatchResult? vendorReturnResult = null;
             if (!string.IsNullOrWhiteSpace(cdn.InvNo))
             {
                 referencedInvoice = await _invoices.LockForUpdateAsync(
@@ -2068,6 +2096,12 @@ public sealed partial class PoCdnService : IPoCdnService
             // C36/C45: an owned batch is reused only when the fingerprint still matches.
             if (cdn.ReturnStock)
             {
+                if (db.Database.IsSqlServer() && _branchStockLock is not null && !branchLockHeld)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The purchase document changed. Retry the document.");
+                }
+
                 var stockLines = cdn.Details.Where(d => d.IsStockReturn).ToList();
                 var vrBatch = await PoCdnVrLock.LockByVrRefAsync(
                     db, _postingRepo, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
@@ -2089,7 +2123,7 @@ public sealed partial class PoCdnService : IPoCdnService
                         CreatedDate = now,
                         CreatedBy = uid
                     };
-                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, batchNo);
+                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, batchNo, Math.Max(1, cdn.CostingRevision));
                     vrBatch.SourceFingerprint = PoCdnCalc.ComputeSourceFingerprint(cdn.Details);
                     db.IvTrxBatches.Add(vrBatch);
                     await db.SaveChangesAsync(cancellationToken);
@@ -2121,25 +2155,46 @@ public sealed partial class PoCdnService : IPoCdnService
                 else
                 {
                     var oldDetails = await _postingRepo.LoadDetailsForBatchAsync(db, vrBatch.Id, cancellationToken);
+                    var nextDocumentRevision = Math.Max(
+                        oldDetails.Count > 0 ? oldDetails.Max(d => d.DocumentRevision) : 1,
+                        Math.Max(1, cdn.CostingRevision));
                     db.IvTrxBatchDetails.RemoveRange(oldDetails);
                     vrBatch.Details.Clear();
-                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo);
+                    vrBatch.TrxDtTime = cdn.DocDate.Date;
+                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo, nextDocumentRevision);
                     vrBatch.SourceFingerprint = PoCdnCalc.ComputeSourceFingerprint(cdn.Details);
                     vrBatch.ModifiedDate = now;
                     vrBatch.ModifiedBy = uid;
                     await db.SaveChangesAsync(cancellationToken);
                 }
 
+                var stockReturnReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo,
+                    reversal: false, cancellationToken);
+                if (stockReturnReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, stockReturnReplay.Error);
+                }
+
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo, false,
                     vrBatch.TrxDtTime, cancellationToken);
                 if (ledger.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, ledger.Error.Message);
+                }
                 activePosting = ledger.Context;
-                var core = await _posting.PostStockOutInTransactionAsync(
-                    ledger.Context,
-                    db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
-                    IvTrxTypes.VendorReturn, cancellationToken);
+                var core = stockReturnReplay.Plan is not null
+                    ? await _posting.PostStockReturnCdnReplayInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        stockReturnReplay.Plan, cancellationToken)
+                    : await _posting.PostStockOutInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        IvTrxTypes.VendorReturn, cancellationToken);
                 if (!core.Succeeded)
                 {
                     await tx.RollbackAsync(cancellationToken);
@@ -2150,6 +2205,7 @@ public sealed partial class PoCdnService : IPoCdnService
                         no, core.ErrorMessage ?? "Vendor return post failed.");
                 }
                 vendorReturnLedgerContext = ledger.Context;
+                vendorReturnResult = core;
                 cdn.VrBatchNo = vrBatch.BatchNo;
             }
             else
@@ -2199,8 +2255,8 @@ public sealed partial class PoCdnService : IPoCdnService
 
             if (vendorReturnLedgerContext is not null)
             {
-                await _posting.CompletePostingInTransactionAsync(
-                    vendorReturnLedgerContext, cancellationToken);
+                await _posting.CompleteStockOutInTransactionAsync(
+                    vendorReturnLedgerContext, vendorReturnResult!, cancellationToken);
                 postingCompleted = true;
                 TestHookAfterStockOut?.Invoke();
             }
@@ -2548,8 +2604,10 @@ public sealed partial class PoCdnService : IPoCdnService
             .Where(x => x.CompanyCode == write.CompanyCode
                         && x.BranchCode == write.BranchCode
                         && x.BatchNo == batchNo
-                        && x.StockPostingId != null)
-            .OrderBy(x => x.StockPostingId)
+                        && x.EntryRole == "ORIGINAL"
+                        && x.StockPostingId != null
+                        && !db.IvTrxHistories.Any(r => r.ReversesHistoryId == x.Id))
+            .OrderByDescending(x => x.StockPostingId)
             .Select(x => x.StockPostingId)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -2590,20 +2648,29 @@ public sealed partial class PoCdnService : IPoCdnService
     {
         var no = (item.DocNo ?? string.Empty).Trim();
         var replay = await PreviewCdnIssueReplayAsync(write, no, posting: false, cancellationToken);
+        var isStockReturnCandidate = replay is null
+            && await IsStockReturnCdnAsync(write, no, cancellationToken);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         StockPostingContext? activePosting = null;
         var postingCompleted = false;
+        var branchLockHeld = false;
         try
         {
             if (replay is not null)
             {
                 await _branchStockLock!.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
                 if (db.Database.IsSqlServer() && !await LockCdnReplaySourcesAsync(db, write, no, replay, cancellationToken))
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
                 }
+            }
+            else if (isStockReturnCandidate && _branchStockLock is not null)
+            {
+                await _branchStockLock.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
             }
             var cdn = await _cdns.LockForUpdateAsync(
                 db, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
@@ -2665,20 +2732,44 @@ public sealed partial class PoCdnService : IPoCdnService
             if (vrBatch is not null
                 && string.Equals(vrBatch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
+                if (db.Database.IsSqlServer() && _branchStockLock is not null && !branchLockHeld)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The purchase document changed. Retry the document.");
+                }
+
+                var stockReturnReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo,
+                    reversal: true, cancellationToken);
+                if (stockReturnReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, stockReturnReplay.Error);
+                }
+
                 var primaryVendorReturnPostingId = await FindVendorReturnPostingIdAsync(
                     db, write, vrBatch.BatchNo, cancellationToken);
-                var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, write.CompanyCode!, cancellationToken);
+                var effectiveAt = stockReturnReplay.OriginalEffectiveAt
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, write.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo, true,
                     effectiveAt, cancellationToken);
                 if (ledger.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, ledger.Error.Message);
+                }
                 activePosting = ledger.Context;
-                var core = await _posting.RollBackStockOutInTransactionAsync(
-                    ledger.Context,
-                    db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
-                    IvTrxTypes.VendorReturn, cancellationToken);
+                var core = stockReturnReplay.Plan is not null
+                    ? await _posting.RollBackStockReturnCdnReplayInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        stockReturnReplay.Plan, cancellationToken)
+                    : await _posting.RollBackStockOutInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        IvTrxTypes.VendorReturn, cancellationToken);
                 if (!core.Succeeded)
                 {
                     await tx.RollbackAsync(cancellationToken);
@@ -2716,7 +2807,7 @@ public sealed partial class PoCdnService : IPoCdnService
                             ledger.Context, reversal.Adjustments, cancellationToken);
                     }
 
-                    await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                    await _posting.CompleteStockOutInTransactionAsync(ledger.Context, core, cancellationToken);
                     postingCompleted = true;
                     costingHandled = true;
                 }

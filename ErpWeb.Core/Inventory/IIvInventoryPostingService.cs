@@ -54,6 +54,7 @@ public sealed class IvInventoryPostingBatchResult
     internal IReadOnlyList<int>? ReplayActiveHistoryIds { get; init; }
     internal SubconWacTransferReplayVerification? SubconReplayVerification { get; init; }
     internal StockReplayFifoTransferRemovalPlan? SubconFifoRemovalVerification { get; init; }
+    internal StockReturnCdnFifoVerification? StockReturnCdnFifoVerification { get; init; }
 
     /// <summary>
     /// Friendly text for this batch's failure, or null when the failure is not a structured ledger
@@ -94,6 +95,26 @@ public interface IIvInventoryPostingService
         CancellationToken cancellationToken = default) => Task.FromResult<(SubconWacTransferReplayPlan?, string?)>((null, null));
 
     Task CompleteSubconTransferInTransactionAsync(StockPostingContext? context,
+        IvInventoryPostingBatchResult result, CancellationToken cancellationToken = default) =>
+        CompletePostingInTransactionAsync(context, cancellationToken);
+
+    Task<(StockReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
+        PrepareStockReturnCdnReplayInTransactionAsync(
+            AppDbContext db, string companyCode, string branchCode, int batchNo,
+            bool reversal, CancellationToken cancellationToken = default) =>
+        Task.FromResult<(StockReturnCdnReplayPlan?, DateTime?, string?)>((null, null, null));
+
+    Task<IvInventoryPostingBatchResult> PostStockReturnCdnReplayInTransactionAsync(
+        StockPostingContext? root, AppDbContext db, string companyCode, string branchCode,
+        string userId, int batchNo, StockReturnCdnReplayPlan plan, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This posting service does not support in-transaction stock-return CN/DN replay.");
+
+    Task<IvInventoryPostingBatchResult> RollBackStockReturnCdnReplayInTransactionAsync(
+        StockPostingContext? root, AppDbContext db, string companyCode, string branchCode,
+        string userId, int batchNo, StockReturnCdnReplayPlan plan, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This posting service does not support in-transaction stock-return CN/DN rollback replay.");
+
+    Task CompleteStockOutInTransactionAsync(StockPostingContext? context,
         IvInventoryPostingBatchResult result, CancellationToken cancellationToken = default) =>
         CompletePostingInTransactionAsync(context, cancellationToken);
 
