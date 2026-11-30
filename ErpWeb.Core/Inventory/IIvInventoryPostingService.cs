@@ -53,6 +53,7 @@ public sealed class IvInventoryPostingBatchResult
     public Guid? OperationId { get; init; }
     internal IReadOnlyList<int>? ReplayActiveHistoryIds { get; init; }
     internal SubconWacTransferReplayVerification? SubconReplayVerification { get; init; }
+    internal StockReplayFifoTransferRemovalPlan? SubconFifoRemovalVerification { get; init; }
 
     /// <summary>
     /// Friendly text for this batch's failure, or null when the failure is not a structured ledger

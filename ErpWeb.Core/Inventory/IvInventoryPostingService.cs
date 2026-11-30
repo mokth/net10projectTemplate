@@ -131,9 +131,22 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (context is null || _coordinator is null)
             throw new InvalidOperationException("A replay transfer needs its posting context.");
         await _coordinator.CompleteReplayInTransactionAsync(context, result.ReplayActiveHistoryIds, cancellationToken);
+        if (result.SubconFifoRemovalVerification is { } fifoRemoval)
+            await StockReplayFifoTransferReconciliationGate.VerifySealedWithinRootAsync(context, fifoRemoval, cancellationToken);
         if (result.SubconReplayVerification is { } verification)
         {
-            if (verification.Plan.CostMethod == StockCostMethods.Standard)
+            if (verification.Plan.CostMethod == StockCostMethods.Fifo)
+            {
+                if (verification.Plan.NewDestinationAuthority is { } fifoNew && verification.NewDestinationId is int fifoDestinationId)
+                    await VerifyNewDestPostedFifoTransferAsync(context, verification.Plan.Source, fifoDestinationId,
+                        fifoNew, verification.Plan.FifoProjection ?? throw InvalidSubconFifoTransfer("The FIFO projection is missing."),
+                        verification.HistoryId, cancellationToken);
+                else
+                    await StockReplayFifoTransferReconciliationGate.VerifySealedWithinRootAsync(context,
+                        verification.Plan.FifoInsertion ?? throw InvalidSubconFifoTransfer("The FIFO insertion plan is missing."),
+                        verification.HistoryId, cancellationToken);
+            }
+            else if (verification.Plan.CostMethod == StockCostMethods.Standard)
             {
                 var standardTail = verification.Plan.StandardTail
                     ?? throw InvalidStandardTransfer("The verified Standard Cost tail is missing.");
@@ -3240,7 +3253,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             var method = await db.StockCostStates.AsNoTracking().Where(s =>
                 s.CompanyCode == companyCode && s.BranchCode == branchCode && s.ItemCode == history[0].ICode)
                 .Select(s => s.CostMethod).SingleOrDefaultAsync(cancellationToken);
-            if (method is not (StockCostMethods.MovingAverage or StockCostMethods.Standard))
+            if (method is not (StockCostMethods.MovingAverage or StockCostMethods.Fifo or StockCostMethods.Standard))
                 return UnsupportedHistoricalInventoryRollback(batchNo, IvTrxTypes.StockTransfer);
             try
             {
@@ -3249,6 +3262,12 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 if (active[history[0].Id].Any(f => f.StockPostingId != history[0].StockPostingId))
                     return IvInventoryPostingBatchResult.Fail(batchNo,
                         "A Subcontract transfer with corrected valuation needs a supported correction replay.");
+                if (method == StockCostMethods.Fifo)
+                {
+                    postingContext.CostMethod = StockCostMethods.Fifo;
+                    return await RollBackSubconFifoTransferWithinRootAsync(postingContext, batchNo, batch.Id,
+                        history[0], cancellationToken);
+                }
                 if (method == StockCostMethods.Standard)
                 {
                     postingContext.CostMethod = StockCostMethods.Standard;

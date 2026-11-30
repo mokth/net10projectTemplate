@@ -274,7 +274,8 @@ internal static class InventoryLedgerTestFixture
         string itemCode,
         IReadOnlyList<FifoLayerSeed> layers,
         string company = CompanyCode,
-        string branch = BranchCode)
+        string branch = BranchCode,
+        string baseUom = "EA")
     {
         if (layers.Count == 0)
             throw new ArgumentException("At least one FIFO layer is required.", nameof(layers));
@@ -338,7 +339,7 @@ internal static class InventoryLedgerTestFixture
                 BusinessDate = layer.EffectiveAt.Date,
                 PeriodKey = layer.EffectiveAt.ToString("yyyy-MM"),
                 ItemCode = itemCode,
-                BaseUom = "EA",
+                BaseUom = baseUom,
                 MovementCode = "RECEIPT_IN",
                 Direction = 1,
                 BaseQty = layer.Qty,
@@ -366,7 +367,7 @@ internal static class InventoryLedgerTestFixture
                 CompanyCode = company,
                 BranchCode = branch,
                 ItemCode = itemCode,
-                BaseUom = "EA",
+                BaseUom = baseUom,
                 OriginValuationFactId = facts[i].Id,
                 OriginStockPostingId = posting.Id,
                 ReceiptEffectiveAt = layer.EffectiveAt,

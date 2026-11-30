@@ -730,6 +730,9 @@ public sealed class StockLedgerInfrastructureTests : IAsyncDisposable
                 Command(Guid.NewGuid()) with { EffectiveAt = countEvent.Key.EffectiveAt });
             Assert.NotNull(begin.Context);
             await StockReplayPhysicalPlanner.ValidateWithinRootAsync(begin.Context!, removal);
+            var wrongRole = await Assert.ThrowsAsync<StockLedgerException>(() =>
+                StockReplayPhysicalPlanner.BuildRemovalWithinRootAsync(begin.Context!, balance.Id, countEvent));
+            Assert.Equal(StockLedgerErrorCodes.StaleDocument, wrongRole.Error.Code);
             await coordinator.AbortInTransactionAsync(begin.Context!);
             await removalTransaction.RollbackAsync();
         }

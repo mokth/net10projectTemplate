@@ -9,7 +9,7 @@ namespace ErpWeb.Core.Inventory;
 
 /// <summary>
 /// A transaction-bound Subcontract custody replay plan. The historical type name is
-/// retained for callers; the plan may contain WAC or Standard Cost evidence.
+/// retained for callers; the plan may contain WAC, FIFO or Standard Cost evidence.
 /// </summary>
 public sealed class SubconWacTransferReplayPlan
 {
@@ -24,6 +24,9 @@ public sealed class SubconWacTransferReplayPlan
     internal StockReplayWacFinancialTail Tail { get; init; } = null!;
     internal StockReplayStandardFinancialTail? StandardTail { get; init; }
     internal EffectiveStandardCost? StandardRevision { get; init; }
+    internal StockReplayFifoTransferInsertionPlan? FifoInsertion { get; init; }
+    internal StockReplayFifoActiveLayerSnapshot? FifoSnapshot { get; init; }
+    internal StockReplayFifoTailProjection? FifoProjection { get; init; }
     internal string Fingerprint { get; init; } = null!;
 }
 
@@ -46,7 +49,7 @@ public sealed partial class IvInventoryPostingService
                 batchNo, IvTrxTypes.StockTransfer, cancellationToken)).RequiresReplay)
             return (null, null);
 
-        const string unsupported = "Backdated Subcontract replay currently supports one non-lot WAC or Standard Cost transfer.";
+        const string unsupported = "Backdated Subcontract replay currently supports one non-lot WAC, FIFO or Standard Cost transfer.";
         var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode && b.BatchNo == batchNo
             && b.TrxType == IvTrxTypes.StockTransfer && b.BatchStatus == IvBatchStatuses.New, cancellationToken);
@@ -59,7 +62,7 @@ public sealed partial class IvInventoryPostingService
         var detail = details[0];
         var state = await db.StockCostStates.AsNoTracking().SingleOrDefaultAsync(s =>
             s.CompanyCode == companyCode && s.BranchCode == branchCode && s.ItemCode == detail.ICode, cancellationToken);
-        if (state?.CostMethod is not (StockCostMethods.MovingAverage or StockCostMethods.Standard))
+        if (state?.CostMethod is not (StockCostMethods.MovingAverage or StockCostMethods.Fifo or StockCostMethods.Standard))
             return (null, unsupported);
         var destinations = await db.IvBalLocs.AsNoTracking().Where(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode && b.ICode == detail.ICode
@@ -79,6 +82,18 @@ public sealed partial class IvInventoryPostingService
                     resolved.Authority.SourceBalLocId, resolved.Authority.EffectiveAt, -resolved.Authority.Quantity, cancellationToken);
                 if (StockReplayFifoTransferTailGuard.ChangesPhysicalTail(newSource))
                     return (null, "A later physical movement changes under the backdated Subcontract transfer.");
+                if (state.CostMethod == StockCostMethods.Fifo)
+                {
+                    var fifo = await ReadFifoNewDestTransferTailAsync(db, resolved.Authority, newSource, cancellationToken);
+                    if (fifo.Error is not null || fifo.Snapshot is null || fifo.Projection is null)
+                        return (null, fifo.Error ?? unsupported);
+                    return (new SubconWacTransferReplayPlan
+                    {
+                        Db = db, Transaction = transaction, Source = newSource, NewDestinationAuthority = resolved.Authority,
+                        CostMethod = StockCostMethods.Fifo, FifoSnapshot = fifo.Snapshot, FifoProjection = fifo.Projection,
+                        Fingerprint = NewDestFifoTransferFingerprint(newSource, resolved.Authority, fifo.Snapshot, fifo.Projection)
+                    }, null);
+                }
                 if (state.CostMethod == StockCostMethods.Standard)
                 {
                     var standard = await ReadStandardNewDestTransferTailAsync(db, resolved.Authority, newSource, cancellationToken);
@@ -107,6 +122,20 @@ public sealed partial class IvInventoryPostingService
                 batch.TrxDtTime, detail.FrStdQty.Value, cancellationToken);
             var authority = await StockReplayFifoTransferDraftAuthorityReader.ReadAsync(db,
                 companyCode, branchCode, batchNo, source.BalLocId, destination.BalLocId, cancellationToken);
+            if (state.CostMethod == StockCostMethods.Fifo)
+            {
+                var fifo = await StockReplayFifoTransferInsertionPlanner.BuildDraftAsync(db,
+                    companyCode, branchCode, batchNo, source, destination, cancellationToken);
+                var error = await CheckSimpleFifoTransferTailAsync(db, companyCode, branchCode, detail.ICode!,
+                    source.Candidate.Key, source.BalLocId, destination.BalLocId, source.LaterEvents,
+                    destination.LaterEvents, cancellationToken);
+                if (error is not null) return (null, error);
+                return (new SubconWacTransferReplayPlan
+                {
+                    Db = db, Transaction = transaction, Source = source, Destination = destination, Authority = authority,
+                    CostMethod = StockCostMethods.Fifo, FifoInsertion = fifo, Fingerprint = fifo.PlanHash
+                }, null);
+            }
             if (state.CostMethod == StockCostMethods.Standard)
             {
                 var standard = await ReadStandardTransferInsertionTailAsync(db, authority, source, destination, cancellationToken);
@@ -140,6 +169,8 @@ public sealed partial class IvInventoryPostingService
         StockPostingContext root, AppDbContext db, int batchNo,
         SubconWacTransferReplayPlan plan, CancellationToken cancellationToken)
     {
+        if (plan.CostMethod == StockCostMethods.Fifo)
+            return await PostPreparedSubconFifoTransferAsync(root, db, batchNo, plan, cancellationToken);
         if (plan.CostMethod == StockCostMethods.Standard)
             return await PostPreparedSubconStandardTransferAsync(root, db, batchNo, plan, cancellationToken);
         if (plan.CostMethod != StockCostMethods.MovingAverage)

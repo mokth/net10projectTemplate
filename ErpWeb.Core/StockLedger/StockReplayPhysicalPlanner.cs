@@ -428,13 +428,32 @@ public static class StockReplayPhysicalPlanner
     /// Plans removal of a currently active physical event. The target is read back
     /// from the sealed timeline, so a caller cannot submit an invented adjustment.
     /// </summary>
-    public static async Task<StockReplayPhysicalRemovalPlan> BuildRemovalAsync(
+    public static Task<StockReplayPhysicalRemovalPlan> BuildRemovalAsync(
         AppDbContext db,
         string companyCode,
         string branchCode,
         int balLocId,
         StockReplayPhysicalEvent removedActiveEvent,
+        CancellationToken cancellationToken = default) =>
+        BuildRemovalCoreAsync(db, companyCode, branchCode, balLocId, removedActiveEvent, null, cancellationToken);
+
+    internal static Task<StockReplayPhysicalRemovalPlan> BuildRemovalWithinRootAsync(
+        StockPostingContext context, int balLocId, StockReplayPhysicalEvent removedActiveEvent,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.EnsureUnsealed();
+        if (context.Db.Database.CurrentTransaction is null || context.Posting.PostingRole != "REVERSAL"
+            || context.Posting.EffectiveAt != removedActiveEvent.Key.EffectiveAt)
+            throw Stale("The active reversal root cannot prepare this physical removal.");
+        return BuildRemovalCoreAsync(context.Db, context.CompanyCode, context.BranchCode,
+            balLocId, removedActiveEvent, context, cancellationToken);
+    }
+
+    private static async Task<StockReplayPhysicalRemovalPlan> BuildRemovalCoreAsync(
+        AppDbContext db, string companyCode, string branchCode, int balLocId,
+        StockReplayPhysicalEvent removedActiveEvent, StockPostingContext? activeRoot,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (removedActiveEvent.EventId == 0 || balLocId <= 0
@@ -468,6 +487,13 @@ public static class StockReplayPhysicalPlanner
             .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode
                 && x.SealedAtUtc != null)
             .MaxAsync(x => (long?)x.PostingSequence, cancellationToken) ?? 0L;
+        if (activeRoot is not null)
+        {
+            if (activeRoot.Epoch.Id != epochs[0].Id || watermark != activeRoot.Posting.PostingSequence
+                || watermark <= 0 || latestSealed >= watermark)
+                throw StaleWatermark("The active reversal root does not own the current branch sequence.");
+            watermark--;
+        }
         if (watermark < latestSealed)
             throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
                 "The branch sequence counter trails a sealed posting."));

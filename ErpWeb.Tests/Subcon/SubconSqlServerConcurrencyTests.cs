@@ -542,6 +542,13 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     public Task Backdated_standard_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination) =>
         ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Standard, receiveBack, existingDestination);
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination) =>
+        ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Fifo, receiveBack, existingDestination);
+
     private async Task ExerciseBackdatedCustodyReplayAsync(string costMethod, bool receiveBack, bool existingDestination)
     {
         if (SkipWithoutSqlServer()) return;
@@ -576,9 +583,10 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
                 LocCode = "BIN2", LocDesc = "Bin 2", IsActive = true });
             await db.SaveChangesAsync();
         }
+        var sendQuantity = costMethod == StockCostMethods.Fifo ? 50m : 20m;
         var receipt = receiveBack ? await SaveReceiptDraftAsync(svc, previous!.DocNo, 10m, Today.AddDays(-5),
             existingDestination ? null : "BIN2") : null;
-        var dispatch = !receiveBack ? await SaveDispatchDraftAsync(svc, 20m, Today.AddDays(-5)) : null;
+        var dispatch = !receiveBack ? await SaveDispatchDraftAsync(svc, sendQuantity, Today.AddDays(-5)) : null;
         var docNo = receiveBack ? receipt!.DocNo : dispatch!.DocNo;
         var draftVersion = receiveBack ? receipt!.RowVersion : dispatch!.RowVersion;
 
@@ -607,7 +615,10 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         {
             await using var db = await _factory!.CreateDbContextAsync();
             var snapshot = await SnapshotAsync();
-            Assert.Equal((main, custody, 90m, 450m), (snapshot.Main, snapshot.Custody, snapshot.Qty, snapshot.Value));
+            Assert.Equal((main, custody, 90m, costMethod == StockCostMethods.Fifo ? 630m : 450m),
+                (snapshot.Main, snapshot.Custody, snapshot.Qty, snapshot.Value));
+            if (costMethod == StockCostMethods.Fifo)
+                Assert.Equal(90m, await db.StockFifoLayers.Where(l => l.CompanyCode == _company && l.ItemCode == "RM1").SumAsync(l => l.RemainingQty));
             if (receiveBack && !existingDestination)
                 Assert.Equal(main == 80m ? 10m : 0m, await db.IvBalLocs.Where(b => b.CompanyCode == _company
                     && b.WhCode == "MAIN" && b.LocCode == "BIN2").Select(b => b.StdQty).SingleAsync());
@@ -620,12 +631,15 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             {
                 var transfer = await db.IvTrxHistories.SingleAsync(h => h.CompanyCode == _company && h.BatchNo == batch && h.EntryRole == "ORIGINAL");
                 var transferFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, _company, Branch, [transfer]);
-                Assert.Equal(2, transferFacts[transfer.Id].Count);
-                Assert.All(transferFacts[transfer.Id], fact =>
+                var activeTransfer = transferFacts[transfer.Id];
+                Assert.Equal(costMethod == StockCostMethods.Fifo && !receiveBack ? 3 : 2, activeTransfer.Count);
+                Assert.All(activeTransfer, fact =>
                 {
                     Assert.Equal(costMethod, fact.CostMethod);
-                    Assert.Equal(receiveBack ? 50m : 100m, fact.CostAmount);
                 });
+                var amount = receiveBack ? 50m : costMethod == StockCostMethods.Fifo ? 280m : 100m;
+                Assert.Equal(amount, activeTransfer.Where(f => f.Direction < 0).Sum(f => f.CostAmount));
+                Assert.Equal(amount, activeTransfer.Where(f => f.Direction > 0).Sum(f => f.CostAmount));
             }
         }
         async Task AssertSessionClearedAsync()
@@ -661,7 +675,8 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             .WaitAsync(TimeSpan.FromSeconds(45));
         var winner = Assert.Single(posts, r => r.Succeeded);
         Assert.Single(posts, r => !r.Succeeded);
-        await AssertStateAsync(receiveBack ? 80m : 70m, receiveBack ? 10m : 20m, receiveBack ? 10m : 20m,
+        await AssertStateAsync(receiveBack ? 80m : 90m - sendQuantity, receiveBack ? 10m : sendQuantity,
+            receiveBack ? 10m : sendQuantity,
             receiveBack ? winner.Receipt!.PostedTrxBatchNo : winner.Dispatch!.PostedTrxBatchNo);
         var postedVersion = receiveBack ? winner.Receipt!.RowVersion : winner.Dispatch!.RowVersion;
         var rollbackRequest = Guid.NewGuid();
@@ -714,6 +729,13 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             UnitPrice = unitCost
         });
         await db.SaveChangesAsync();
+        if (costMethod == StockCostMethods.Fifo)
+        {
+            await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db, _company, Branch);
+            await InventoryLedgerTestFixture.SeedFifoPoolAsync(db, "RM1",
+                [new FifoLayerSeed(40m, 5m, date.AddDays(-2)), new FifoLayerSeed(60m, 8m, date.AddDays(-1))], _company, Branch, "PCS");
+            return;
+        }
         if (costMethod == StockCostMethods.Standard)
         {
             await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db, _company, Branch);

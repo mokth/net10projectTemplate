@@ -21,6 +21,9 @@ $patterns = @(
     'Backdated_wac_receive_back_before_later_issue_posts_rolls_back_and_reposts',
     'Backdated_wac_receive_back_to_new_destination_posts_rolls_back_and_reposts',
     'Backdated_standard_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
+    'Backdated_fifo_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
+    'Backdated_fifo_subcon_send_out_preserves_multiple_cost_layers',
+    'Backdated_fifo_subcon_receive_back_to_new_destination_with_independent_issue_is_blocked_atomically',
     'Backdated_standard_subcon_transfer_uses_the_event_date_cost_revision',
     'Backdated_subcon_replay_respects_disabled_feature_atomically',
     'Backdated_subcon_replay_refuses_closed_period_or_cross_month_tail_atomically',
@@ -229,6 +232,9 @@ $required = @(
     'Backdated_wac_receive_back_before_later_issue_posts_rolls_back_and_reposts',
     'Backdated_wac_receive_back_to_new_destination_posts_rolls_back_and_reposts',
     'Backdated_standard_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
+    'Backdated_fifo_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
+    'Backdated_fifo_subcon_send_out_preserves_multiple_cost_layers',
+    'Backdated_fifo_subcon_receive_back_to_new_destination_with_independent_issue_is_blocked_atomically',
     'Backdated_standard_subcon_transfer_uses_the_event_date_cost_revision',
     'Backdated_subcon_replay_respects_disabled_feature_atomically',
     'Backdated_subcon_replay_refuses_closed_period_or_cross_month_tail_atomically',
@@ -556,6 +562,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -GoodsReceiptBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconWacReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteReplay
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteIssueRollback
         & $sqlRunner -Server $SqlServer -NoBuild -ReversedSaleLate
