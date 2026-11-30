@@ -349,6 +349,8 @@ public sealed partial class IvInventoryPostingService
             && destination.LaterEvents.Count == 0
             && tail.LaterEvents.Count == 0)
             return null;
+        if (WacTransferCountError(tail) is string countError)
+            return countError;
         var projected = StockReplayWacSimulator.SimulateRemoval(
             tail.CurrentQuantity, tail.CurrentValue,
             new StockReplayWacEvent(removed.Id,

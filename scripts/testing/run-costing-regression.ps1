@@ -29,6 +29,7 @@ $patterns = @(
     'Backdated_fifo_subcon_receive_back_with_closed_period_is_blocked_atomically',
     'Backdated_fifo_subcon_receive_back_with_independent_zero_count_is_blocked_atomically',
     'Backdated_fifo_subcon_receive_back_handles_independent_count_with_destination_issue',
+    'Backdated_non_fifo_subcon_receive_back_handles_independent_count_with_destination_issue',
     'Backdated_fifo_subcon_receive_back_with_issues_on_different_piles_posts_rolls_back_and_reposts',
     'Backdated_fifo_subcon_receive_back_rejects_mixed_destination_receipt_and_independent_issues_atomically',
     'Backdated_standard_subcon_transfer_uses_the_event_date_cost_revision',
@@ -247,6 +248,7 @@ $required = @(
     'Backdated_fifo_subcon_receive_back_with_closed_period_is_blocked_atomically',
     'Backdated_fifo_subcon_receive_back_with_independent_zero_count_is_blocked_atomically',
     'Backdated_fifo_subcon_receive_back_handles_independent_count_with_destination_issue',
+    'Backdated_non_fifo_subcon_receive_back_handles_independent_count_with_destination_issue',
     'Backdated_fifo_subcon_receive_back_with_issues_on_different_piles_posts_rolls_back_and_reposts',
     'Backdated_fifo_subcon_receive_back_rejects_mixed_destination_receipt_and_independent_issues_atomically',
     'Backdated_standard_subcon_transfer_uses_the_event_date_cost_revision',
@@ -578,7 +580,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoRace
-        & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoCount
+        & $sqlRunner -Server $SqlServer -NoBuild -SubconCount
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteReplay
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteIssueRollback
         & $sqlRunner -Server $SqlServer -NoBuild -ReversedSaleLate

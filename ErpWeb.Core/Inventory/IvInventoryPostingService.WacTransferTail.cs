@@ -9,6 +9,11 @@ namespace ErpWeb.Core.Inventory;
 
 public sealed partial class IvInventoryPostingService
 {
+    private static string? WacTransferCountError(StockReplayWacFinancialTail tail) =>
+        tail.LaterEvents.Any(e => e.AbsoluteCountQty is not null || e.Key.ClassPriority == StockReplayEventKey.CountClass)
+            ? "Backdated WAC transfer cannot cross a later stock count."
+            : null;
+
     private static async Task<string?> CheckWacTransferDescendantTailAsync(
         AppDbContext db, string companyCode, string branchCode,
         string itemCode, DateTime candidateDate,

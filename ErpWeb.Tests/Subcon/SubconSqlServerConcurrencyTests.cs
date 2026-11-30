@@ -543,14 +543,22 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Standard, receiveBack, existingDestination);
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task Fifo_custody_replay_handles_independent_count_with_destination_issue(bool rollbackTransfer, bool rollbackCount)
+    [InlineData(StockCostMethods.Fifo, false, false)]
+    [InlineData(StockCostMethods.Fifo, true, false)]
+    [InlineData(StockCostMethods.Fifo, false, true)]
+    [InlineData(StockCostMethods.Fifo, true, true)]
+    [InlineData(StockCostMethods.MovingAverage, false, false)]
+    [InlineData(StockCostMethods.MovingAverage, true, false)]
+    [InlineData(StockCostMethods.MovingAverage, false, true)]
+    [InlineData(StockCostMethods.MovingAverage, true, true)]
+    [InlineData(StockCostMethods.Standard, false, false)]
+    [InlineData(StockCostMethods.Standard, true, false)]
+    [InlineData(StockCostMethods.Standard, false, true)]
+    [InlineData(StockCostMethods.Standard, true, true)]
+    public async Task Subcon_custody_replay_handles_independent_count_with_destination_issue(string costMethod, bool rollbackTransfer, bool rollbackCount)
     {
         if (SkipWithoutSqlServer()) return;
-        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-10), StockCostMethods.Fifo);
+        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-10), costMethod);
         var (svc, _) = CreateLiveService(enableBackdatedReplay: true);
         await EnableLivePolicyAsync(svc);
         var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(-8));
@@ -630,14 +638,16 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         if (!rollbackCount)
         {
             Assert.False(result.Succeeded);
-            Assert.Contains("count", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            if (costMethod is StockCostMethods.Fifo or StockCostMethods.MovingAverage)
+                Assert.Contains("count", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(before, await SnapshotAsync());
         }
         else
         {
             Assert.True(result.Succeeded, result.ErrorMessage);
             var after = await SnapshotAsync();
-            Assert.Equal((90m, 630m, rollbackTransfer ? 0m : 10m), (after.Qty, after.Value, after.Returned));
+            Assert.Equal((90m, costMethod == StockCostMethods.Fifo ? 630m : 450m, rollbackTransfer ? 0m : 10m),
+                (after.Qty, after.Value, after.Returned));
         }
     }
 

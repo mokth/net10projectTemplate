@@ -546,6 +546,8 @@ public sealed partial class IvInventoryPostingService
         var tail = await StockReplayWacFinancialTailReader.ReadLaterAsync(db,
             source.CompanyCode, source.BranchCode, authority.ItemCode,
             key, cancellationToken);
+        if (WacTransferCountError(tail) is string countError)
+            return (null, null, countError);
         var projection = StockReplayWacSimulator.SimulateInsertion(
             tail.CurrentQuantity, tail.CurrentValue,
             new StockReplayWacEvent(source.Candidate.EventId, key,

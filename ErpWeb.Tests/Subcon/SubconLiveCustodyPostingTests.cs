@@ -755,9 +755,25 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task Backdated_fifo_subcon_receive_back_handles_independent_count_with_destination_issue(bool rollbackTransfer, bool rollbackCount)
+    public Task Backdated_fifo_subcon_receive_back_handles_independent_count_with_destination_issue(bool rollbackTransfer, bool rollbackCount) =>
+        ExerciseSubconReceiveBackWithIndependentCountAsync("FIFO", rollbackTransfer, rollbackCount);
+
+    [Theory]
+    [InlineData("WAC", false, false)]
+    [InlineData("WAC", true, false)]
+    [InlineData("WAC", false, true)]
+    [InlineData("WAC", true, true)]
+    [InlineData("STANDARD", false, false)]
+    [InlineData("STANDARD", true, false)]
+    [InlineData("STANDARD", false, true)]
+    [InlineData("STANDARD", true, true)]
+    public Task Backdated_non_fifo_subcon_receive_back_handles_independent_count_with_destination_issue(
+        string costMethod, bool rollbackTransfer, bool rollbackCount) =>
+        ExerciseSubconReceiveBackWithIndependentCountAsync(costMethod, rollbackTransfer, rollbackCount);
+
+    private async Task ExerciseSubconReceiveBackWithIndependentCountAsync(string costMethod, bool rollbackTransfer, bool rollbackCount)
     {
-        await SeedCostMethodAndOpeningStockAsync("FIFO", openingDate: Today.AddDays(-10));
+        await SeedCostMethodAndOpeningStockAsync(costMethod, openingDate: Today.AddDays(-10));
         int mainId;
         await using (var db = await _factory.CreateDbContextAsync())
         {
@@ -847,14 +863,15 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         if (!rollbackCount)
         {
             Assert.False(result.Succeeded);
-            Assert.Contains("count", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            if (costMethod is "FIFO" or "WAC")
+                Assert.Contains("count", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(before, await SnapshotAsync());
         }
         else
         {
             Assert.True(result.Succeeded, result.ErrorMessage);
             var after = await SnapshotAsync();
-            Assert.Equal((90m, 630m, rollbackTransfer ? 0m : 10m), (after.Qty, after.Value, after.Returned));
+            Assert.Equal((90m, costMethod == "FIFO" ? 630m : 450m, rollbackTransfer ? 0m : 10m), (after.Qty, after.Value, after.Returned));
         }
     }
 
