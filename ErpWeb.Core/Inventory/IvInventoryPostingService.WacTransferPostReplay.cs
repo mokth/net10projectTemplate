@@ -27,6 +27,7 @@ public sealed class SubconWacTransferReplayPlan
     internal StockReplayFifoTransferInsertionPlan? FifoInsertion { get; init; }
     internal StockReplayFifoActiveLayerSnapshot? FifoSnapshot { get; init; }
     internal StockReplayFifoTailProjection? FifoProjection { get; init; }
+    internal SubconFifoIndependentTailEvidence? FifoIndependentTail { get; init; }
     internal string Fingerprint { get; init; } = null!;
 }
 
@@ -84,13 +85,15 @@ public sealed partial class IvInventoryPostingService
                     return (null, "A later physical movement changes under the backdated Subcontract transfer.");
                 if (state.CostMethod == StockCostMethods.Fifo)
                 {
-                    var fifo = await ReadFifoNewDestTransferTailAsync(db, resolved.Authority, newSource, cancellationToken);
+                    var fifo = await ReadFifoNewDestTransferTailAsync(db, resolved.Authority, newSource, cancellationToken,
+                        allowIndependentSubconIssue: true);
                     if (fifo.Error is not null || fifo.Snapshot is null || fifo.Projection is null)
                         return (null, fifo.Error ?? unsupported);
                     return (new SubconWacTransferReplayPlan
                     {
                         Db = db, Transaction = transaction, Source = newSource, NewDestinationAuthority = resolved.Authority,
                         CostMethod = StockCostMethods.Fifo, FifoSnapshot = fifo.Snapshot, FifoProjection = fifo.Projection,
+                        FifoIndependentTail = fifo.IndependentTail,
                         Fingerprint = NewDestFifoTransferFingerprint(newSource, resolved.Authority, fifo.Snapshot, fifo.Projection)
                     }, null);
                 }
@@ -126,14 +129,15 @@ public sealed partial class IvInventoryPostingService
             {
                 var fifo = await StockReplayFifoTransferInsertionPlanner.BuildDraftAsync(db,
                     companyCode, branchCode, batchNo, source, destination, cancellationToken);
-                var error = await CheckSimpleFifoTransferTailAsync(db, companyCode, branchCode, detail.ICode!,
+                var tail = await CheckSubconFifoTransferTailAsync(db, companyCode, branchCode, detail.ICode!,
                     source.Candidate.Key, source.BalLocId, destination.BalLocId, source.LaterEvents,
                     destination.LaterEvents, cancellationToken);
-                if (error is not null) return (null, error);
+                if (tail.Error is not null) return (null, tail.Error);
                 return (new SubconWacTransferReplayPlan
                 {
                     Db = db, Transaction = transaction, Source = source, Destination = destination, Authority = authority,
-                    CostMethod = StockCostMethods.Fifo, FifoInsertion = fifo, Fingerprint = fifo.PlanHash
+                    CostMethod = StockCostMethods.Fifo, FifoInsertion = fifo, FifoIndependentTail = tail.IndependentTail,
+                    Fingerprint = fifo.PlanHash
                 }, null);
             }
             if (state.CostMethod == StockCostMethods.Standard)

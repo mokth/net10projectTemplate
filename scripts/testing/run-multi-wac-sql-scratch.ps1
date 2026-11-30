@@ -92,13 +92,14 @@ param(
     [switch]$SubconWacReplay,
     [switch]$SubconStandardReplay,
     [switch]$SubconFifoReplay,
+    [switch]$SubconFifoRace,
     [switch]$PartlyConsumedNoteReplay,
     [switch]$PartlyConsumedNoteIssueRollback,
     [switch]$PurchaseCdnConsumedGuard
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay) {
+if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this replay case on its own.' }
 }
@@ -150,7 +151,7 @@ try {
 
     [Environment]::SetEnvironmentVariable('ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION',
         "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
-    if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay) {
+    if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -162,6 +163,7 @@ try {
     $testName = if ($SubconWacReplay) { 'Backdated_wac_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
         elseif ($SubconStandardReplay) { 'Backdated_standard_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
         elseif ($SubconFifoReplay) { 'Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
+        elseif ($SubconFifoRace) { 'Fifo_backdated_new_destination_receive_back_races_another_issue_without_lost_stock' }
         elseif ($BackdatedInvoiceDepleted) { 'SqlServer_backdated_invoice_reprices_depleted_later_issue' }
         elseif ($CurrentDayCountReplay) { 'SqlServer_current_day_zero_count_anchors_once_and_rolls_back_atomically' }
         elseif ($IssueBeforeZeroCountReplay) { 'SqlServer_issue_before_zero_count_posts_and_rolls_back_atomically' }
@@ -270,7 +272,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The isolated SQL Server test failed.' }
     [xml]$result = Get-Content -LiteralPath (Join-Path $resultDirectory $resultName)
     $counts = $result.TestRun.ResultSummary.Counters
-    $expectedPassed = if ($SubconWacReplay -or $SubconStandardReplay) { 4 } elseif ($SubconFifoReplay) { 3 } else { 1 }
+    $expectedPassed = if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay) { 4 } else { 1 }
     if ([int]$counts.passed -ne $expectedPassed -or [int]$counts.failed -ne 0 -or [int]$counts.notExecuted -ne 0) {
         throw "The isolated SQL Server test did not pass all $expectedPassed expected cases."
     }

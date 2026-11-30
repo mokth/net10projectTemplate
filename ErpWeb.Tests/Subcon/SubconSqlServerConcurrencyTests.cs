@@ -545,9 +545,88 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
+    [InlineData(true, false)]
     [InlineData(true, true)]
     public Task Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination) =>
         ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Fifo, receiveBack, existingDestination);
+
+    [Fact]
+    public async Task Fifo_backdated_new_destination_receive_back_races_another_issue_without_lost_stock()
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-10), StockCostMethods.Fifo);
+        var (svc, _) = CreateLiveService(enableBackdatedReplay: true);
+        await EnableLivePolicyAsync(svc);
+        var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(-8));
+        int mainId;
+        await using (var db = await _factory!.CreateDbContextAsync())
+        {
+            mainId = await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN")
+                .Select(b => b.Id).SingleAsync();
+            db.IvLocations.Add(new IvLocation { CompanyCode = _company, BranchCode = Branch, WarehouseCode = "MAIN",
+                LocCode = "BIN2", LocDesc = "Bin 2", IsActive = true });
+            await db.SaveChangesAsync();
+        }
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory!, Today, _company, Branch);
+        async Task<int> SaveIssueAsync()
+        {
+            var saved = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+            {
+                TrxDate = Today,
+                Lines = [new IvMiscIssueLineRequest { ICode = "RM1", FromBalLocId = mainId,
+                    FrWarehouse = "MAIN", FrLocation = "BIN1", IStatus = "ACTIVE", Quantity = 10m, Uom = "PCS" }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            return saved.BatchNo;
+        }
+        var firstIssue = await SaveIssueAsync();
+        var firstPosted = await issue.PostAsync([firstIssue]);
+        Assert.True(firstPosted.Succeeded, firstPosted.ErrorMessage);
+        var secondIssue = await SaveIssueAsync();
+        var receipt = await SaveReceiptDraftAsync(svc, dispatch.DocNo, 10m, Today.AddDays(-5), "BIN2");
+        SubconResult? receiptResult = null;
+        var outcome = await RunSimultaneouslyAsync(
+            async () =>
+            {
+                receiptResult = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = receipt.DocNo, RowVersion = receipt.RowVersion });
+                return receiptResult.Succeeded;
+            },
+            async () => (await issue.PostAsync([secondIssue])).Succeeded).WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.True(outcome[1]);
+        Assert.NotNull(receiptResult);
+
+        await using (var db = await _factory!.CreateDbContextAsync())
+        {
+            var main = await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN")
+                .Select(b => b.StdQty).ToArrayAsync();
+            var custody = await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "SUBCON");
+            var state = await db.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
+            Assert.Equal(outcome[0] ? 70m : 60m, main.Sum());
+            Assert.Equal(outcome[0] ? 10m : 20m, custody.StdQty);
+            Assert.Equal((80m, 580m), (state.OnHandBaseQty, state.InventoryValue));
+            var layers = await db.StockFifoLayers.Where(l => l.CompanyCode == _company && l.ItemCode == "RM1").ToArrayAsync();
+            Assert.Equal((80m, 580m), (layers.Sum(l => l.RemainingQty), layers.Sum(l => l.RemainingValue)));
+            var allocation = await db.SubconCustodyAllocations.SingleAsync(a => a.CompanyCode == _company && a.IsActive);
+            Assert.Equal(outcome[0] ? 10m : 0m, allocation.ReturnedBaseQty);
+            Assert.Equal(outcome[0] ? SubconStatuses.Posted : SubconStatuses.New,
+                (await db.SubconReceipts.SingleAsync(r => r.CompanyCode == _company && r.DocNo == receipt.DocNo)).Status);
+            var issues = await db.IvTrxHistories.Where(h => h.CompanyCode == _company && h.EntryRole == "ORIGINAL"
+                && (h.BatchNo == firstIssue || h.BatchNo == secondIssue)).ToArrayAsync();
+            Assert.Equal(2, issues.Length);
+            var facts = await StockReplayValuationGenerationResolver.ResolveAsync(db, _company, Branch, issues);
+            Assert.All(issues, h => Assert.Equal(50m, facts[h.Id].Sum(f => f.CostAmount)));
+        }
+        if (outcome[0])
+        {
+            var blocked = await svc.RollbackReceiptAsync(new SubconKeyCommand
+                { DocNo = receipt.DocNo, RowVersion = receiptResult!.Receipt!.RowVersion });
+            Assert.False(blocked.Succeeded);
+            await using var db = await _factory!.CreateDbContextAsync();
+            Assert.Equal(10m, (await db.SubconCustodyAllocations.SingleAsync(a => a.CompanyCode == _company && a.IsActive)).ReturnedBaseQty);
+            var state = await db.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
+            Assert.Equal((80m, 580m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+    }
 
     private async Task ExerciseBackdatedCustodyReplayAsync(string costMethod, bool receiveBack, bool existingDestination)
     {

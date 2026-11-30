@@ -23,7 +23,10 @@ $patterns = @(
     'Backdated_standard_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
     'Backdated_fifo_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
     'Backdated_fifo_subcon_send_out_preserves_multiple_cost_layers',
-    'Backdated_fifo_subcon_receive_back_to_new_destination_with_independent_issue_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_two_independent_issues_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_cross_month_independent_issue_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_closed_period_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_independent_zero_count_is_blocked_atomically',
     'Backdated_standard_subcon_transfer_uses_the_event_date_cost_revision',
     'Backdated_subcon_replay_respects_disabled_feature_atomically',
     'Backdated_subcon_replay_refuses_closed_period_or_cross_month_tail_atomically',
@@ -234,7 +237,10 @@ $required = @(
     'Backdated_standard_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
     'Backdated_fifo_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts',
     'Backdated_fifo_subcon_send_out_preserves_multiple_cost_layers',
-    'Backdated_fifo_subcon_receive_back_to_new_destination_with_independent_issue_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_two_independent_issues_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_cross_month_independent_issue_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_closed_period_is_blocked_atomically',
+    'Backdated_fifo_subcon_receive_back_with_independent_zero_count_is_blocked_atomically',
     'Backdated_standard_subcon_transfer_uses_the_event_date_cost_revision',
     'Backdated_subcon_replay_respects_disabled_feature_atomically',
     'Backdated_subcon_replay_refuses_closed_period_or_cross_month_tail_atomically',
@@ -563,6 +569,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -SubconWacReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoRace
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteReplay
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteIssueRollback
         & $sqlRunner -Server $SqlServer -NoBuild -ReversedSaleLate

@@ -430,13 +430,13 @@ public sealed partial class IvInventoryPostingService
     }
 
     private static async Task<(StockReplayFifoActiveLayerSnapshot? Snapshot,
-        StockReplayFifoTailProjection? Projection, string? Error)>
+        StockReplayFifoTailProjection? Projection, SubconFifoIndependentTailEvidence? IndependentTail, string? Error)>
         ReadFifoNewDestTransferTailAsync(
             AppDbContext db, NewDestTransferAuthority authority,
-            StockReplayPhysicalPlan source, CancellationToken cancellationToken)
+            StockReplayPhysicalPlan source, CancellationToken cancellationToken, bool allowIndependentSubconIssue = false)
     {
         if (!string.IsNullOrWhiteSpace(authority.Currency))
-            return (null, null, "Backdated FIFO transfer requires company-base valuation.");
+            return (null, null, null, "Backdated FIFO transfer requires company-base valuation.");
         var snapshot = await StockReplayFifoActiveLayerReader.ReadAsync(db,
             source.CompanyCode, source.BranchCode, authority.ItemCode, cancellationToken);
         var projection = StockReplayFifoTailProjector.InsertTransfer(
@@ -447,14 +447,22 @@ public sealed partial class IvInventoryPostingService
             || projection.FinalQuantity != snapshot.CurrentQuantity
             || projection.FinalValue != snapshot.CurrentValue
             || StockReplayFifoMiRootWriter.ChangedIssues(projection).Count != 0)
-            return (null, null, "The FIFO transfer changes the item pool or a later issue.");
+            return (null, null, null, "The FIFO transfer changes the item pool or a later issue.");
+        if (allowIndependentSubconIssue)
+        {
+            var tail = await CheckSubconFifoTransferTailAsync(db,
+                source.CompanyCode, source.BranchCode, authority.ItemCode,
+                source.Candidate.Key, source.BalLocId, destinationPileId: null,
+                source.LaterEvents, destinationLater: [], cancellationToken);
+            if (tail.Error is not null) return (null, null, null, tail.Error);
+            return (snapshot, projection, tail.IndependentTail, null);
+        }
         if (await CheckSimpleFifoTransferTailAsync(db,
                 source.CompanyCode, source.BranchCode, authority.ItemCode,
                 source.Candidate.Key, source.BalLocId, destinationPileId: null,
-                source.LaterEvents, destinationLater: [],
-                cancellationToken) is string unsupported)
-            return (null, null, unsupported);
-        return (snapshot, projection, null);
+                source.LaterEvents, destinationLater: [], cancellationToken) is string unsupported)
+            return (null, null, null, unsupported);
+        return (snapshot, projection, null, null);
     }
 
     private static async Task<(StockReplayStandardFinancialTail? Tail,

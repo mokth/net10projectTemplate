@@ -718,6 +718,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
+    [InlineData(true, false)]
     [InlineData(true, true)]
     public Task Backdated_fifo_subcon_transfer_before_later_issue_posts_rolls_back_and_reposts(
         bool receiveBack, bool existingDestination) =>
@@ -728,11 +729,26 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         ExerciseBackdatedSubconTransferAsync("FIFO", false, false, sendQuantity: 50m);
 
     [Fact]
-    public Task Backdated_fifo_subcon_receive_back_to_new_destination_with_independent_issue_is_blocked_atomically() =>
-        ExerciseBackdatedSubconTransferAsync("FIFO", true, false, expectBlocked: true);
+    public Task Backdated_fifo_subcon_receive_back_with_two_independent_issues_is_blocked_atomically() =>
+        ExerciseBackdatedSubconTransferAsync("FIFO", true, false, expectBlocked: true, secondIndependentIssue: true);
+
+    [Fact]
+    public Task Backdated_fifo_subcon_receive_back_with_cross_month_independent_issue_is_blocked_atomically() =>
+        ExerciseBackdatedSubconTransferAsync("FIFO", true, false, expectBlocked: true,
+            laterIssueDate: new DateTime(Today.Year, Today.Month, 1).AddMonths(1));
+
+    [Fact]
+    public Task Backdated_fifo_subcon_receive_back_with_closed_period_is_blocked_atomically() =>
+        ExerciseBackdatedSubconTransferAsync("FIFO", true, false, expectBlocked: true, closePeriod: true);
+
+    [Fact]
+    public Task Backdated_fifo_subcon_receive_back_with_independent_zero_count_is_blocked_atomically() =>
+        ExerciseBackdatedSubconTransferAsync("FIFO", true, false, expectBlocked: true, independentZeroCount: true);
 
     private async Task ExerciseBackdatedSubconTransferAsync(
-        string costMethod, bool receiveBack, bool existingDestination, decimal sendQuantity = 20m, bool expectBlocked = false)
+        string costMethod, bool receiveBack, bool existingDestination, decimal sendQuantity = 20m,
+        bool expectBlocked = false, bool secondIndependentIssue = false, DateTime? laterIssueDate = null,
+        bool closePeriod = false, bool independentZeroCount = false)
     {
         await SeedCostMethodAndOpeningStockAsync(costMethod, openingDate: Today.AddDays(-10));
         if (receiveBack && !existingDestination)
@@ -754,7 +770,36 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
                 Assert.True(undone.Succeeded, undone.ErrorMessage);
             }
         }
-        var issueBatch = await PostLaterIssueForSubconReplayAsync();
+        var issueBatch = await PostLaterIssueForSubconReplayAsync(laterIssueDate);
+        if (secondIndependentIssue)
+            await PostLaterIssueForSubconReplayAsync();
+        if (independentZeroCount)
+        {
+            // SQLite stores decimals as text, unlike the SQL Server CHECK expression.
+            // Existing count tests use this workaround only for their SQLite fixture.
+            await using var pragma = _connection.CreateCommand();
+            pragma.CommandText = "PRAGMA ignore_check_constraints = ON";
+            await pragma.ExecuteNonQueryAsync();
+            try
+            {
+                var count = InventoryLedgerTestFixture.CreateStockCount(_factory, Today, enableBackdatedReplay: true);
+                var saved = await count.SaveAsync(new IvStockCountSaveRequest { CountDate = Today, WHCode = "MAIN", IncludeZeroQty = true });
+                Assert.True(saved.Succeeded, saved.ErrorMessage);
+                var generated = await count.GenerateAsync(saved.Id, discardCounts: false);
+                Assert.True(generated.Succeeded, generated.ErrorMessage);
+                var line = Assert.Single((await count.GetAsync(saved.CountNo!)).Document!.Lines);
+                var counted = await count.SaveCountsAsync(saved.Id,
+                    [new IvStockCountLineCountRequest { BalLocId = line.BalLocId, PhysicalQty = 70m }], null);
+                Assert.True(counted.Succeeded, counted.ErrorMessage);
+                var posted = await count.PostAsync(saved.Id);
+                Assert.True(posted.Succeeded, posted.ErrorMessage);
+            }
+            finally
+            {
+                pragma.CommandText = "PRAGMA ignore_check_constraints = OFF";
+                await pragma.ExecuteNonQueryAsync();
+            }
+        }
         SubconReceiptDto? receipt = null;
         SubconDispatchDto? dispatch = null;
         if (receiveBack)
@@ -780,13 +825,22 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             Assert.True(draft.Succeeded, draft.ErrorMessage);
             dispatch = draft.Dispatch!;
         }
+        if (closePeriod)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var first = new DateTime(Today.Year, Today.Month, 1);
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr { CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
+                PeriodFrom = first, PeriodTo = first.AddMonths(1).AddDays(-1), Status = IvPeriodCloseStatuses.Closed });
+            await db.SaveChangesAsync();
+        }
         if (expectBlocked)
         {
-            async Task<(int Roots, int Facts, int Links, int Allocations, int NewPiles, string Status)> SnapshotAsync()
+            async Task<(int Roots, int Facts, int Links, int Allocations, int CountGenerations, int NewPiles, string Status)> SnapshotAsync()
             {
                 await using var db = await _factory.CreateDbContextAsync();
                 return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
                     await db.SubconPostingLinks.CountAsync(), await db.SubconCustodyAllocations.CountAsync(),
+                    await db.StockCountReplayGenerations.CountAsync(),
                     await db.IvBalLocs.CountAsync(b => b.WhCode == "MAIN" && b.LocCode == "BIN2"),
                     (await db.SubconReceipts.SingleAsync(r => r.DocNo == receipt!.DocNo)).Status);
             }
@@ -794,7 +848,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             var blocked = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = receipt!.DocNo, RowVersion = receipt.RowVersion });
             Assert.False(blocked.Succeeded);
             Assert.Equal(before, await SnapshotAsync());
-            await AssertStateAsync(70m, 20m, null);
+            await AssertStateAsync(secondIndependentIssue ? 60m : 70m, 20m, null);
             return;
         }
         for (var cycle = 0; cycle < 2; cycle++)
@@ -820,9 +874,11 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             Assert.Equal(expectedMain, main.Sum());
             Assert.Equal(expectedCustody, await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "SUBCON").Select(b => b.StdQty).SingleAsync());
             var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
-            Assert.Equal((90m, costMethod == "FIFO" ? 630m : 450m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal((secondIndependentIssue ? 80m : 90m, costMethod == "FIFO" ? secondIndependentIssue ? 580m : 630m : 450m),
+                (state.OnHandBaseQty, state.InventoryValue));
             if (costMethod == "FIFO")
-                Assert.Equal(90m, await db.StockFifoLayers.Where(l => l.ItemCode == "A100").SumAsync(l => l.RemainingQty));
+                Assert.Equal(secondIndependentIssue ? 80m : 90m,
+                    await db.StockFifoLayers.Where(l => l.ItemCode == "A100").SumAsync(l => l.RemainingQty));
             var allocations = await db.SubconCustodyAllocations.Where(a => a.IsActive).ToArrayAsync();
             Assert.Equal(expectedCustody, allocations.Sum(a => a.DispatchedBaseQty - a.ReturnedBaseQty));
             var issue = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == issueBatch && h.EntryRole == "ORIGINAL");
@@ -976,12 +1032,20 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("WAC")]
-    [InlineData("STANDARD")]
-    [InlineData("FIFO")]
-    public async Task Backdated_subcon_receive_back_rollback_respects_quality_holds(string costMethod)
+    [InlineData("WAC", false)]
+    [InlineData("STANDARD", false)]
+    [InlineData("FIFO", false)]
+    [InlineData("FIFO", true)]
+    public async Task Backdated_subcon_receive_back_rollback_respects_quality_holds(string costMethod, bool newDestination)
     {
         await SeedCostMethodAndOpeningStockAsync(costMethod, openingDate: Today.AddDays(-10));
+        if (newDestination)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            db.IvLocations.Add(new IvLocation { CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
+                WarehouseCode = "MAIN", LocCode = "BIN2", LocDesc = "Main Bin 2", IsActive = true, RowVersion = [1] });
+            await db.SaveChangesAsync();
+        }
         var (svc, _, _) = CreateServices(enableBackdatedReplay: true, qaPhysical: new QaPhysicalHoldAuthorizationService());
         await EnableLiveCustodyPolicyAsync(svc);
         var dispatch = await SaveAndPostDispatchAtAsync(svc, Today.AddDays(-8), 20m);
@@ -990,7 +1054,8 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         {
             TrxDate = Today.AddDays(-5), SupplierCode = "SUP01",
             Lines = [new SubconReceiptLineSaveCommand { LineNo = 1, DispatchDocNo = dispatch.DocNo,
-                DispatchLineNo = 1, Qty = 10m }]
+                DispatchLineNo = 1, Qty = 10m, ToWarehouseCode = newDestination ? "MAIN" : null,
+                ToLocationCode = newDestination ? "BIN2" : null }]
         });
         Assert.True(draft.Succeeded, draft.ErrorMessage);
         var posted = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = draft.Receipt!.DocNo, RowVersion = draft.Receipt.RowVersion });
@@ -998,17 +1063,17 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         int roots, facts, links;
         await using (var db = await _factory.CreateDbContextAsync())
         {
-            var balance = await db.IvBalLocs.SingleAsync(b => b.WhCode == "MAIN");
+            var balance = await db.IvBalLocs.SingleAsync(b => b.WhCode == "MAIN" && b.LocCode == (newDestination ? "BIN2" : "BIN1"));
             db.QaPolicies.Add(new QaPolicy { CompanyCode = _scope.CompanyCode, Version = 1, Enabled = true,
                 IsPublished = true, PhysicalHoldEnabled = true, CreatedDate = DateTime.UtcNow, CreatedBy = "tester" });
-            var line = new QaCaseLine { LineNo = 1, ItemCode = balance.ICode, Uom = "EA", Qty = 75m };
+            var line = new QaCaseLine { LineNo = 1, ItemCode = balance.ICode, Uom = "EA", Qty = newDestination ? 5m : 75m };
             var qaCase = new QaCase { CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
                 CaseNo = "QA-SUBCON-REPLAY", CaseDate = Today, Status = QaCaseStatuses.Approved,
                 SourceType = QaSourceTypes.InventoryStock, CreatedDate = DateTime.UtcNow, CreatedBy = "tester", Lines = [line] };
             qaCase.PhysicalHolds.Add(new QaPhysicalHold { CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
                 CaseLine = line, BalLocId = balance.Id, ItemCode = balance.ICode, WarehouseCode = balance.WhCode,
                 LocationCode = balance.LocCode, LotNo = balance.LotNo ?? string.Empty, ItemStatus = balance.IStatus,
-                ReservedBaseQty = 75m, Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold,
+                ReservedBaseQty = newDestination ? 5m : 75m, Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold,
                 CreatedAtUtc = DateTime.UtcNow });
             db.QaCases.Add(qaCase);
             await db.SaveChangesAsync();
@@ -1025,12 +1090,19 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             Assert.Equal(roots, await db.StockPostings.CountAsync());
             Assert.Equal(facts, await db.StockValuationFacts.CountAsync());
             Assert.Equal(links, await db.SubconPostingLinks.CountAsync());
-            (await db.QaPhysicalHolds.SingleAsync()).ReservedBaseQty = 70m;
+            if (newDestination)
+                Assert.Equal(10m, (await db.IvBalLocs.SingleAsync(b => b.WhCode == "MAIN" && b.LocCode == "BIN2")).StdQty);
+            (await db.QaPhysicalHolds.SingleAsync()).ReservedBaseQty = newDestination ? 0m : 70m;
             await db.SaveChangesAsync();
         }
         var rolled = await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = posted.Receipt.DocNo, RowVersion = posted.Receipt.RowVersion });
         Assert.True(rolled.Succeeded, rolled.ErrorMessage);
         await AssertSubconReplayStateAsync(70m, 20m, issueBatch, 20m, costMethod == "FIFO" ? 630m : 450m);
+        if (newDestination)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(0m, (await db.IvBalLocs.SingleAsync(b => b.WhCode == "MAIN" && b.LocCode == "BIN2")).StdQty);
+        }
     }
 
     [Fact]
@@ -2066,7 +2138,8 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     private async Task AssertSubconReplayStateAsync(decimal mainQty, decimal custodyQty, int issueBatch, decimal outstanding, decimal expectedValue = 450m)
     {
         await using var db = await _factory.CreateDbContextAsync();
-        Assert.Equal(mainQty, await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "MAIN").Select(b => b.StdQty).SingleAsync());
+        var main = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "MAIN").Select(b => b.StdQty).ToArrayAsync();
+        Assert.Equal(mainQty, main.Sum());
         Assert.Equal(custodyQty, await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "SUBCON").Select(b => b.StdQty).SingleAsync());
         var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
         Assert.Equal((90m, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
