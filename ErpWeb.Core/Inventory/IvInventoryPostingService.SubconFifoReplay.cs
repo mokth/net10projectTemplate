@@ -19,17 +19,19 @@ public sealed partial class IvInventoryPostingService
         var ordinaryError = await CheckSimpleFifoTransferTailAsync(db, companyCode, branchCode, itemCode,
             candidateKey, sourcePileId, destinationPileId, sourceLater, destinationLater, cancellationToken);
         if (ordinaryError is null) return (null, null);
-        if (sourceLater.Count != 0 || destinationLater.Count > 100 || destinationLater.Any(e => e.EventId is <= 0 or > int.MaxValue
+        if (sourceLater.Count != 0 && destinationLater.Count != 0) return (null, ordinaryError);
+        var ownLater = sourceLater.Concat(destinationLater).ToArray();
+        if (ownLater.Length > 100 || ownLater.Any(e => e.EventId is <= 0 or > int.MaxValue
                 || e.AbsoluteCountQty is not null)) return (null, ordinaryError);
-        var destinationIds = destinationLater.Select(e => checked((int)e.EventId)).Distinct().ToArray();
-        if (destinationIds.Length > 0 && await db.IvTrxHistories.AsNoTracking()
-                .CountAsync(h => destinationIds.Contains(h.Id) && h.TrxType == IvTrxTypes.MiscellaneousIssue,
-                    cancellationToken) != destinationIds.Length)
+        var ownIds = ownLater.Select(e => checked((int)e.EventId)).Distinct().ToArray();
+        if (ownIds.Length > 0 && await db.IvTrxHistories.AsNoTracking()
+                .CountAsync(h => ownIds.Contains(h.Id) && h.TrxType == IvTrxTypes.MiscellaneousIssue,
+                    cancellationToken) != ownIds.Length)
             return (null, ordinaryError);
 
-        // A custody return may land in a new or empty pile while other company
-        // piles own the later issues. Discover every affected item
-        // pile, including count-only activity, before accepting that exception.
+        // Later issues may affect one transfer leg and other company piles.
+        // Discover every affected item pile, including count-only activity,
+        // before accepting that exception.
         var itemPiles = db.IvBalLocs.AsNoTracking().Where(b => b.CompanyCode == companyCode
             && b.BranchCode == branchCode && b.ICode == itemCode).Select(b => b.Id);
         var histories = db.IvTrxHistories.AsNoTracking().Where(h => h.CompanyCode == companyCode
@@ -131,14 +133,14 @@ public sealed partial class IvInventoryPostingService
         var fingerprint = StockPostingFingerprint.Create(new
         {
             companyCode, branchCode, itemCode, candidateKey, sourcePileId, destinationPileId,
-            DestinationEvents = destinationLater,
+            SourceEvents = sourceLater, DestinationEvents = destinationLater,
             Issues = evidence,
             Piles = observed.Select(x => new { x.Pile.Id, x.Pile.StdQty, x.Pile.RowVersion,
                 x.Pile.WhCode, x.Pile.LocCode, x.Pile.LotId, x.Pile.LotNo, x.Pile.IStatus,
                 x.Pile.StdUom, x.Events }).ToArray()
         }, new { }).RequestFingerprint;
         var lastEffectiveAt = active.Select(x => x.Event.Key.EffectiveAt)
-            .Concat(destinationLater.Select(e => e.Key.EffectiveAt)).Max();
+            .Concat(ownLater.Select(e => e.Key.EffectiveAt)).Max();
         return (new SubconFifoIndependentTailEvidence(fingerprint, lastEffectiveAt), null);
     }
 

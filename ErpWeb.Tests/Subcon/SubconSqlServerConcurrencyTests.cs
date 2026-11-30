@@ -550,6 +550,8 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     [InlineData(true, false, true, false)]
     [InlineData(true, false, true, true)]
     [InlineData(true, true, true, true)]
+    [InlineData(false, false, true, true)]
+    [InlineData(false, true, true, true)]
     public Task Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination, bool twoIssues, bool differentPiles) =>
         ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Fifo, receiveBack, existingDestination, twoIssues, differentPiles);
 
@@ -757,7 +759,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
                     && b.WhCode == "MAIN" && b.LocCode == "BIN2").Select(b => b.StdQty).SingleAsync());
             if (differentPiles)
             {
-                Assert.Equal(receiveBack && existingDestination ? main : 30m,
+                Assert.Equal(!receiveBack || existingDestination ? main : 30m,
                     (await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN1")).StdQty);
                 Assert.Equal(0m, (await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN3")).StdQty);
             }
@@ -821,7 +823,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             .WaitAsync(TimeSpan.FromSeconds(45));
         var winner = Assert.Single(posts, r => r.Succeeded);
         Assert.Single(posts, r => !r.Succeeded);
-        await AssertStateAsync(receiveBack ? twoIssues ? 40m : 80m : 90m - sendQuantity, receiveBack ? 10m : sendQuantity,
+        await AssertStateAsync(receiveBack ? twoIssues ? 40m : 80m : (twoIssues ? 50m : 90m) - sendQuantity, receiveBack ? 10m : sendQuantity,
             receiveBack ? 10m : sendQuantity,
             receiveBack ? winner.Receipt!.PostedTrxBatchNo : winner.Dispatch!.PostedTrxBatchNo);
         var postedVersion = receiveBack ? winner.Receipt!.RowVersion : winner.Dispatch!.RowVersion;
@@ -843,14 +845,14 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             .WaitAsync(TimeSpan.FromSeconds(45));
         var rolled = Assert.Single(rollbacks, r => r.Succeeded);
         Assert.Single(rollbacks, r => !r.Succeeded);
-        await AssertStateAsync(receiveBack ? twoIssues ? 30m : 70m : 90m, receiveBack ? 20m : 0m, receiveBack ? 20m : 0m);
+        await AssertStateAsync(receiveBack ? twoIssues ? 30m : 70m : twoIssues ? 50m : 90m, receiveBack ? 20m : 0m, receiveBack ? 20m : 0m);
         var rolledVersion = receiveBack ? rolled.Receipt!.RowVersion : rolled.Dispatch!.RowVersion;
         var reposted = await PostAsync(svc, new SubconKeyCommand { DocNo = docNo, RowVersion = rolledVersion });
         Assert.True(reposted.Succeeded, reposted.ErrorMessage);
         var repostedVersion = receiveBack ? reposted.Receipt!.RowVersion : reposted.Dispatch!.RowVersion;
         var rerolled = await RollbackAsync(svc, new SubconKeyCommand { DocNo = docNo, RowVersion = repostedVersion });
         Assert.True(rerolled.Succeeded, rerolled.ErrorMessage);
-        await AssertStateAsync(receiveBack ? twoIssues ? 30m : 70m : 90m, receiveBack ? 20m : 0m, receiveBack ? 20m : 0m);
+        await AssertStateAsync(receiveBack ? twoIssues ? 30m : 70m : twoIssues ? 50m : 90m, receiveBack ? 20m : 0m, receiveBack ? 20m : 0m);
         await AssertSessionClearedAsync();
     }
 
