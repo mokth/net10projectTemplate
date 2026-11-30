@@ -31,6 +31,9 @@ public sealed class SaInvoiceService : ISaInvoiceService
     /// <summary>Test-only: after SP details deleted, before FIFO insert.</summary>
     internal Action? TestHookAfterSpDelete { get; set; }
 
+    /// <summary>Test-only: fix the stock reversal's company-local business time.</summary>
+    internal DateTime? TestHookStockRollbackEffectiveAt { get; set; }
+
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
     private readonly IAccessRightService _accessRights;
@@ -1811,8 +1814,9 @@ public sealed class SaInvoiceService : ISaInvoiceService
             if (batch is not null
                 && string.Equals(batch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
-                var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, context.CompanyCode!, cancellationToken);
+                var effectiveAt = TestHookStockRollbackEffectiveAt
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, true,
                     effectiveAt, cancellationToken);

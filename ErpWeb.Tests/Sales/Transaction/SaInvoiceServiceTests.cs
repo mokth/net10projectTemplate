@@ -86,6 +86,12 @@ public class SaInvoiceServiceTests : IAsyncLifetime
 {
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
+    private static DateTime ReplayTestDate()
+    {
+        var utcNow = DateTime.UtcNow;
+        return new DateTime(utcNow.Year, utcNow.Month, 15).AddMonths(-1);
+    }
+
     private readonly SqliteConnection _connection;
     private IDbContextFactory<AppDbContext> _factory;
 
@@ -8105,19 +8111,13 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         bool addThirdLaterIssue = false, bool tamperLastIssueOwner = false, bool varyLaterIssueQuantities = false,
         string? tamperLaterReceipt = null)
     {
-        DateTime today;
+        var today = ReplayTestDate();
         await using (var db = await _factory.CreateDbContextAsync())
         {
             await InventoryLedgerTestFixture.SeedCompanyAsync(db);
             await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
             await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
-            if (addLaterReceipt || supportedIssueCost is not null)
-                Assert.Equal(1, await db.Companies.Where(c => c.CompanyCode == "DEMO")
-                    .ExecuteUpdateAsync(update => update.SetProperty(c => c.TimeZoneId, "Hawaiian Standard Time")));
-            today = (await StockBusinessTime.NowAsync(db, "DEMO")).Date;
         }
-        if (today.Day == 1)
-            throw Xunit.Sdk.SkipException.ForSkip("This scenario needs an earlier day in the current open month.");
         var balId = await SeedBalLocAsync(15m, today.AddDays(-5));
         await using (var db = await _factory.CreateDbContextAsync())
         {
@@ -8157,22 +8157,14 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         }
         var invoice = CreateSut(posting: InventoryLedgerTestFixture.CreateInventoryPosting(
             _factory, enableBackdatedReplay: true), currentDate: new FixedCurrentDateService(today));
+        invoice.TestHookStockRollbackEffectiveAt = today.AddHours(12);
         var savedInvoice = await invoice.SaveNewAsync(Request(qty: 4m, price: 10m, date: today));
         Assert.True(savedInvoice.Succeeded, savedInvoice.ErrorMessage);
         Assert.True((await ShipAsync(invoice, savedInvoice.InvNo!)).Succeeded);
         Assert.True((await invoice.PostAsync([savedInvoice.InvNo!])).Succeeded);
         Assert.True((await invoice.RollbackAsync([savedInvoice.InvNo!])).Succeeded);
 
-        var laterToday = today;
-        if (addLaterReceipt || supportedIssueCost is not null)
-        {
-            await using var db = await _factory.CreateDbContextAsync();
-            Assert.Equal(1, await db.Companies.Where(c => c.CompanyCode == "DEMO")
-                .ExecuteUpdateAsync(update => update.SetProperty(c => c.TimeZoneId, "Line Islands Standard Time")));
-            laterToday = (await StockBusinessTime.NowAsync(db, "DEMO")).Date;
-            if (laterToday != today.AddDays(1) || laterToday.Month != today.Month || laterToday.Year != today.Year)
-                throw Xunit.Sdk.SkipException.ForSkip("This scenario needs two business dates in the same open month.");
-        }
+        var laterToday = addLaterReceipt || supportedIssueCost is not null ? today.AddDays(1) : today;
         var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, laterToday, enableBackdatedReplay: true);
         int? laterMiscHistoryId = null, laterGoodsHistoryId = null;
         if (addLaterReceipt)
@@ -9003,19 +8995,13 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         decimal receiptUnitCost = 10m, decimal expectedSaleCost = 19m, decimal expectedSaleCorrection = 7m,
         bool sameTimeReceipt = false)
     {
-        DateTime today;
+        var today = ReplayTestDate();
         await using (var db = await _factory.CreateDbContextAsync())
         {
             await InventoryLedgerTestFixture.SeedCompanyAsync(db);
             await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
             await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
-            if (addLaterIssue)
-                Assert.Equal(1, await db.Companies.Where(c => c.CompanyCode == "DEMO")
-                    .ExecuteUpdateAsync(update => update.SetProperty(c => c.TimeZoneId, "Hawaiian Standard Time")));
-            today = (await StockBusinessTime.NowAsync(db, "DEMO")).Date;
         }
-        if (today.Day == 1 && !sameTimeReceipt)
-            throw Xunit.Sdk.SkipException.ForSkip("This scenario needs an earlier day in the current open month.");
         var balId = await SeedBalLocAsync(15m, today.AddDays(-5));
         await using (var db = await _factory.CreateDbContextAsync())
         {
@@ -9072,6 +9058,7 @@ public class SaInvoiceServiceTests : IAsyncLifetime
 
         var invoice = CreateSut(posting: InventoryLedgerTestFixture.CreateInventoryPosting(
             _factory, enableBackdatedReplay: true), currentDate: new FixedCurrentDateService(today));
+        invoice.TestHookStockRollbackEffectiveAt = today.AddHours(12);
         var savedInvoice = await invoice.SaveNewAsync(Request(qty: 4m, price: 10m, date: today));
         Assert.True(savedInvoice.Succeeded, savedInvoice.ErrorMessage);
         Assert.True((await ShipAsync(invoice, savedInvoice.InvNo!)).Succeeded);
@@ -9121,15 +9108,7 @@ public class SaInvoiceServiceTests : IAsyncLifetime
 
         if (addLaterIssue)
         {
-            DateTime issueDate;
-            await using (var db = await _factory.CreateDbContextAsync())
-            {
-                Assert.Equal(1, await db.Companies.Where(c => c.CompanyCode == "DEMO")
-                    .ExecuteUpdateAsync(update => update.SetProperty(c => c.TimeZoneId, "Line Islands Standard Time")));
-                issueDate = (await StockBusinessTime.NowAsync(db, "DEMO")).Date;
-            }
-            if (issueDate != today.AddDays(1) || issueDate.Month != today.Month || issueDate.Year != today.Year)
-                throw Xunit.Sdk.SkipException.ForSkip("This scenario needs two business dates in the same open month.");
+            var issueDate = today.AddDays(1);
             int? laterFixedHistoryId = null;
             async Task PostLaterFixedReceiptAsync()
             {
@@ -9803,16 +9782,13 @@ public class SaInvoiceServiceTests : IAsyncLifetime
     [InlineData(true, true)]
     public async Task Backdated_goods_receipt_with_reversed_sale_requires_unchanged_sale_cost(bool receiptFirst, bool changesCost)
     {
-        DateTime today;
+        var today = ReplayTestDate();
         await using (var db = await _factory.CreateDbContextAsync())
         {
             await InventoryLedgerTestFixture.SeedCompanyAsync(db);
             await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
             await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
-            today = (await StockBusinessTime.NowAsync(db, "DEMO")).Date;
         }
-        if (today.Day == 1)
-            throw Xunit.Sdk.SkipException.ForSkip("This scenario needs an earlier day in the current open month.");
         var balId = await SeedBalLocAsync(15m, today.AddDays(-5));
         await using (var db = await _factory.CreateDbContextAsync())
         {
@@ -9833,6 +9809,7 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         }
         var invoice = CreateSut(posting: InventoryLedgerTestFixture.CreateInventoryPosting(
             _factory, enableBackdatedReplay: true), currentDate: new FixedCurrentDateService(today));
+        invoice.TestHookStockRollbackEffectiveAt = today.AddHours(12);
         var savedInvoice = await invoice.SaveNewAsync(Request(qty: 4m, price: 10m, date: today));
         Assert.True(savedInvoice.Succeeded, savedInvoice.ErrorMessage);
         Assert.True((await ShipAsync(invoice, savedInvoice.InvNo!)).Succeeded);
@@ -9966,16 +9943,13 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         bool noLaterIssue = false, bool replayEnabled = true, bool saleBeforeReceipt = false,
         bool overlappingValueAdjustment = false)
     {
-        DateTime today;
+        var today = ReplayTestDate();
         await using (var db = await _factory.CreateDbContextAsync())
         {
             await InventoryLedgerTestFixture.SeedCompanyAsync(db);
             await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
             await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
-            today = (await StockBusinessTime.NowAsync(db, "DEMO")).Date;
         }
-        if (today.Day == 1)
-            throw Xunit.Sdk.SkipException.ForSkip("This scenario needs an earlier day in the current open month.");
         var openingQty = insufficientDuringSale ? 4m : 15m;
         var balId = await SeedBalLocAsync(openingQty, today.AddDays(-5));
         await using (var db = await _factory.CreateDbContextAsync())
@@ -9984,6 +9958,7 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         }
         var invoice = CreateSut(posting: InventoryLedgerTestFixture.CreateInventoryPosting(
             _factory, enableBackdatedReplay: true), currentDate: new FixedCurrentDateService(today));
+        invoice.TestHookStockRollbackEffectiveAt = today.AddHours(12);
         var savedInvoice = await invoice.SaveNewAsync(Request(qty: 4m, price: 10m,
             date: saleBeforeReceipt ? today.AddDays(-1) : today));
         Assert.True(savedInvoice.Succeeded, savedInvoice.ErrorMessage);
