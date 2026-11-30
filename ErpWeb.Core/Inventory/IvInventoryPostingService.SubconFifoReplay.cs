@@ -18,7 +18,30 @@ public sealed partial class IvInventoryPostingService
     {
         var ordinaryError = await CheckSimpleFifoTransferTailAsync(db, companyCode, branchCode, itemCode,
             candidateKey, sourcePileId, destinationPileId, sourceLater, destinationLater, cancellationToken);
-        if (ordinaryError is null) return (null, null);
+        var itemPiles = db.IvBalLocs.AsNoTracking().Where(b => b.CompanyCode == companyCode
+            && b.BranchCode == branchCode && b.ICode == itemCode).Select(b => b.Id);
+        var countPiles = db.IvStockCountLines.AsNoTracking().Where(l => l.Header.CompanyCode == companyCode
+            && l.Header.BranchCode == branchCode && l.Header.CountDate >= candidateKey.EffectiveAt.Date
+            && (l.Header.Status == "POSTED" || l.Header.Status == "ROLLED_BACK")
+            && itemPiles.Contains(l.BalLocId)).Select(l => l.BalLocId);
+        if (ordinaryError is null)
+        {
+            // Zero-adjustment counts have no valuation facts, so the ordinary
+            // financial-tail check alone cannot discover them on other piles.
+            var otherCountPiles = await countPiles
+                .Where(id => id != sourcePileId && (destinationPileId == null || id != destinationPileId.Value))
+                .Distinct().OrderBy(id => id).Take(9).ToArrayAsync(cancellationToken);
+            if (otherCountPiles.Length > 8)
+                return (null, "Backdated FIFO Subcontract replay supports at most eight other affected stock piles.");
+            foreach (var pileId in otherCountPiles)
+            {
+                var events = await StockReplayPhysicalTimelineReader.ReadLaterAsync(db, companyCode, branchCode,
+                    pileId, candidateKey, cancellationToken);
+                if (events.Any(e => e.AbsoluteCountQty is not null))
+                    return (null, "Backdated FIFO Subcontract replay cannot cross a later independent stock count.");
+            }
+            return (null, null);
+        }
         if (sourceLater.Count != 0 && destinationLater.Count != 0) return (null, ordinaryError);
         var ownLater = sourceLater.Concat(destinationLater).ToArray();
         if (ownLater.Length > 100 || ownLater.Any(e => e.EventId is <= 0 or > int.MaxValue
@@ -32,18 +55,12 @@ public sealed partial class IvInventoryPostingService
         // Later issues may affect one transfer leg and other company piles.
         // Discover every affected item pile, including count-only activity,
         // before accepting that exception.
-        var itemPiles = db.IvBalLocs.AsNoTracking().Where(b => b.CompanyCode == companyCode
-            && b.BranchCode == branchCode && b.ICode == itemCode).Select(b => b.Id);
         var histories = db.IvTrxHistories.AsNoTracking().Where(h => h.CompanyCode == companyCode
             && h.BranchCode == branchCode && h.TrxDtTime >= candidateKey.EffectiveAt.Date);
         var fromPiles = histories.Where(h => h.FromBalLocId.HasValue && itemPiles.Contains(h.FromBalLocId.Value))
             .Select(h => h.FromBalLocId!.Value);
         var toPiles = histories.Where(h => h.ToBalLocId.HasValue && itemPiles.Contains(h.ToBalLocId.Value))
             .Select(h => h.ToBalLocId!.Value);
-        var countPiles = db.IvStockCountLines.AsNoTracking().Where(l => l.Header.CompanyCode == companyCode
-            && l.Header.BranchCode == branchCode && l.Header.CountDate >= candidateKey.EffectiveAt.Date
-            && (l.Header.Status == "POSTED" || l.Header.Status == "ROLLED_BACK")
-            && itemPiles.Contains(l.BalLocId)).Select(l => l.BalLocId);
         var pileIds = await fromPiles.Union(toPiles).Union(countPiles)
             .Where(id => id != sourcePileId && (destinationPileId == null || id != destinationPileId.Value))
             .OrderBy(id => id).Take(9).ToArrayAsync(cancellationToken);

@@ -754,6 +754,114 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Backdated_fifo_subcon_receive_back_handles_independent_count_with_destination_issue(bool rollbackTransfer, bool rollbackCount)
+    {
+        await SeedCostMethodAndOpeningStockAsync("FIFO", openingDate: Today.AddDays(-10));
+        int mainId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvWarehouses.Add(new IvWarehouse { CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
+                WarehouseCode = "OTHER", WarehouseDesc = "Other warehouse", WarehouseType = "NORMAL", IsActive = true, RowVersion = [1] });
+            db.IvLocations.Add(new IvLocation { CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
+                WarehouseCode = "OTHER", LocCode = "BIN3", LocDesc = "Other bin", IsActive = true, RowVersion = [1] });
+            await db.SaveChangesAsync();
+            mainId = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "MAIN" && b.LocCode == "BIN1")
+                .Select(b => b.Id).SingleAsync();
+        }
+        var (svc, _, _) = CreateServices(enableBackdatedReplay: true);
+        await EnableLiveCustodyPolicyAsync(svc);
+        var dispatch = await SaveAndPostDispatchAtAsync(svc, Today.AddDays(-8), 20m);
+        var transfer = InventoryLedgerTestFixture.CreateStockTransfer(_factory, Today.AddDays(-7));
+        var transferDraft = await transfer.SaveNewAsync(new IvStockTransferSaveRequest
+        {
+            TrxDate = Today.AddDays(-7),
+            Lines = [new IvStockTransferLineRequest { LineNo = 1, ICode = "A100", FromBalLocId = mainId,
+                FrWarehouse = "MAIN", FrLocation = "BIN1", ToWarehouse = "OTHER", ToLocation = "BIN3",
+                IStatus = "ACTIVE", Quantity = 20m, Uom = "EA" }]
+        });
+        Assert.True(transferDraft.Succeeded, transferDraft.ErrorMessage);
+        var transferPost = await transfer.PostAsync([transferDraft.BatchNo]);
+        Assert.True(transferPost.Succeeded, transferPost.ErrorMessage);
+        var receipt = await svc.SaveReceiptDraftAsync(new SubconReceiptSaveCommand
+        {
+            TrxDate = Today.AddDays(-5), SupplierCode = "SUP01",
+            Lines = [new SubconReceiptLineSaveCommand { LineNo = 1, DispatchDocNo = dispatch.DocNo,
+                DispatchLineNo = 1, Qty = 10m }]
+        });
+        Assert.True(receipt.Succeeded, receipt.ErrorMessage);
+        var current = receipt.Receipt!;
+        if (rollbackTransfer)
+        {
+            var posted = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = current.DocNo, RowVersion = current.RowVersion });
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+            current = posted.Receipt!;
+        }
+        await PostLaterIssueForSubconReplayAsync();
+        await using (var pragma = _connection.CreateCommand())
+        {
+            // SQLite stores decimals as text, unlike the SQL Server CHECK expression.
+            pragma.CommandText = "PRAGMA ignore_check_constraints = ON";
+            await pragma.ExecuteNonQueryAsync();
+            try
+            {
+                var count = InventoryLedgerTestFixture.CreateStockCount(_factory, Today, enableBackdatedReplay: true);
+                var saved = await count.SaveAsync(new IvStockCountSaveRequest { CountDate = Today, WHCode = "OTHER", IncludeZeroQty = true });
+                Assert.True(saved.Succeeded, saved.ErrorMessage);
+                var generated = await count.GenerateAsync(saved.Id, discardCounts: false);
+                Assert.True(generated.Succeeded, generated.ErrorMessage);
+                var line = Assert.Single((await count.GetAsync(saved.CountNo!)).Document!.Lines);
+                var counted = await count.SaveCountsAsync(saved.Id,
+                    [new IvStockCountLineCountRequest { BalLocId = line.BalLocId, PhysicalQty = 20m }], null);
+                Assert.True(counted.Succeeded, counted.ErrorMessage);
+                var posted = await count.PostAsync(saved.Id);
+                Assert.True(posted.Succeeded, posted.ErrorMessage);
+                if (rollbackCount)
+                {
+                    var rolled = await count.RollbackAsync(saved.Id, "Recount");
+                    Assert.True(rolled.Succeeded, rolled.ErrorMessage);
+                }
+            }
+            finally
+            {
+                pragma.CommandText = "PRAGMA ignore_check_constraints = OFF";
+                await pragma.ExecuteNonQueryAsync();
+            }
+        }
+        async Task<(string Piles, decimal Qty, decimal Value, int Roots, int Facts, int Links, int Counts, decimal Returned, string Status)> SnapshotAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var piles = await db.IvBalLocs.Where(b => b.ICode == "A100").OrderBy(b => b.Id)
+                .Select(b => new { b.Id, b.StdQty }).ToArrayAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            return (string.Join(";", piles.Select(b => $"{b.Id}:{b.StdQty}")), state.OnHandBaseQty,
+                state.InventoryValue, await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.SubconPostingLinks.CountAsync(), await db.StockCountReplayGenerations.CountAsync(),
+                (await db.SubconCustodyAllocations.SingleAsync(a => a.IsActive)).ReturnedBaseQty,
+                (await db.SubconReceipts.SingleAsync(r => r.DocNo == current.DocNo)).Status);
+        }
+        var before = await SnapshotAsync();
+        var result = rollbackTransfer
+            ? await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = current.DocNo, RowVersion = current.RowVersion })
+            : await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = current.DocNo, RowVersion = current.RowVersion });
+        if (!rollbackCount)
+        {
+            Assert.False(result.Succeeded);
+            Assert.Contains("count", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(before, await SnapshotAsync());
+        }
+        else
+        {
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            var after = await SnapshotAsync();
+            Assert.Equal((90m, 630m, rollbackTransfer ? 0m : 10m), (after.Qty, after.Value, after.Returned));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
     public Task Backdated_fifo_subcon_receive_back_with_issues_on_different_piles_posts_rolls_back_and_reposts(bool thirdPile, bool destinationIssue) =>
         ExerciseFifoSubconReceiveBackWithDifferentPilesAsync(thirdPile, destinationIssue, unsupportedDestinationReceipt: false);
 

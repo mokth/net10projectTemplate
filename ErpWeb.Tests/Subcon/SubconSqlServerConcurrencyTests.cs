@@ -543,6 +543,105 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Standard, receiveBack, existingDestination);
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Fifo_custody_replay_handles_independent_count_with_destination_issue(bool rollbackTransfer, bool rollbackCount)
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-10), StockCostMethods.Fifo);
+        var (svc, _) = CreateLiveService(enableBackdatedReplay: true);
+        await EnableLivePolicyAsync(svc);
+        var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(-8));
+        int mainId;
+        await using (var db = await _factory!.CreateDbContextAsync())
+        {
+            db.IvWarehouses.Add(new IvWarehouse { CompanyCode = _company, BranchCode = Branch, WarehouseCode = "OTHER",
+                WarehouseDesc = "Other warehouse", WarehouseType = "NORMAL", IsActive = true });
+            db.IvLocations.Add(new IvLocation { CompanyCode = _company, BranchCode = Branch, WarehouseCode = "OTHER",
+                LocCode = "BIN3", LocDesc = "Other bin", IsActive = true });
+            await db.SaveChangesAsync();
+            mainId = await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN1")
+                .Select(b => b.Id).SingleAsync();
+        }
+        var transfer = InventoryLedgerTestFixture.CreateStockTransfer(_factory!, Today.AddDays(-7), _company, Branch);
+        var transferDraft = await transfer.SaveNewAsync(new IvStockTransferSaveRequest
+        {
+            TrxDate = Today.AddDays(-7),
+            Lines = [new IvStockTransferLineRequest { LineNo = 1, ICode = "RM1", FromBalLocId = mainId,
+                FrWarehouse = "MAIN", FrLocation = "BIN1", ToWarehouse = "OTHER", ToLocation = "BIN3",
+                IStatus = "ACTIVE", Quantity = 20m, Uom = "PCS" }]
+        });
+        Assert.True(transferDraft.Succeeded, transferDraft.ErrorMessage);
+        var transferPost = await transfer.PostAsync([transferDraft.BatchNo]);
+        Assert.True(transferPost.Succeeded, transferPost.ErrorMessage);
+        var receipt = await SaveReceiptDraftAsync(svc, dispatch.DocNo, 10m, Today.AddDays(-5));
+        if (rollbackTransfer)
+        {
+            var posted = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = receipt.DocNo, RowVersion = receipt.RowVersion });
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+            receipt = posted.Receipt!;
+        }
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory!, Today, _company, Branch);
+        var issueDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = Today,
+            Lines = [new IvMiscIssueLineRequest { ICode = "RM1", FromBalLocId = mainId, FrWarehouse = "MAIN",
+                FrLocation = "BIN1", IStatus = "ACTIVE", Quantity = 10m, Uom = "PCS" }]
+        });
+        Assert.True(issueDraft.Succeeded, issueDraft.ErrorMessage);
+        var issuePost = await issue.PostAsync([issueDraft.BatchNo]);
+        Assert.True(issuePost.Succeeded, issuePost.ErrorMessage);
+        var count = InventoryLedgerTestFixture.CreateStockCount(_factory!, Today, _company, Branch, enableBackdatedReplay: true);
+        var saved = await count.SaveAsync(new IvStockCountSaveRequest { CountDate = Today, WHCode = "OTHER", IncludeZeroQty = true });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var generated = await count.GenerateAsync(saved.Id, discardCounts: false);
+        Assert.True(generated.Succeeded, generated.ErrorMessage);
+        var line = Assert.Single((await count.GetAsync(saved.CountNo!)).Document!.Lines);
+        var counted = await count.SaveCountsAsync(saved.Id,
+            [new IvStockCountLineCountRequest { BalLocId = line.BalLocId, PhysicalQty = 20m }], null);
+        Assert.True(counted.Succeeded, counted.ErrorMessage);
+        var countPost = await count.PostAsync(saved.Id);
+        Assert.True(countPost.Succeeded, countPost.ErrorMessage);
+        if (rollbackCount)
+        {
+            var rolled = await count.RollbackAsync(saved.Id, "Recount");
+            Assert.True(rolled.Succeeded, rolled.ErrorMessage);
+        }
+        async Task<(string Piles, decimal Qty, decimal Value, int Roots, int Facts, int Links, int Counts, decimal Returned, string Status)> SnapshotAsync()
+        {
+            await using var db = await _factory!.CreateDbContextAsync();
+            var piles = await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.ICode == "RM1").OrderBy(b => b.Id)
+                .Select(b => new { b.Id, b.StdQty }).ToArrayAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
+            return (string.Join(";", piles.Select(b => $"{b.Id}:{b.StdQty}")), state.OnHandBaseQty, state.InventoryValue,
+                await db.StockPostings.CountAsync(p => p.CompanyCode == _company),
+                await db.StockValuationFacts.CountAsync(f => f.CompanyCode == _company),
+                await db.SubconPostingLinks.CountAsync(l => l.CompanyCode == _company),
+                await db.StockCountReplayGenerations.CountAsync(g => g.CompanyCode == _company),
+                (await db.SubconCustodyAllocations.SingleAsync(a => a.CompanyCode == _company && a.IsActive)).ReturnedBaseQty,
+                (await db.SubconReceipts.SingleAsync(r => r.CompanyCode == _company && r.DocNo == receipt.DocNo)).Status);
+        }
+        var before = await SnapshotAsync();
+        var result = rollbackTransfer
+            ? await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = receipt.DocNo, RowVersion = receipt.RowVersion })
+            : await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = receipt.DocNo, RowVersion = receipt.RowVersion });
+        if (!rollbackCount)
+        {
+            Assert.False(result.Succeeded);
+            Assert.Contains("count", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(before, await SnapshotAsync());
+        }
+        else
+        {
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            var after = await SnapshotAsync();
+            Assert.Equal((90m, 630m, rollbackTransfer ? 0m : 10m), (after.Qty, after.Value, after.Returned));
+        }
+    }
+
+    [Theory]
     [InlineData(false, false, false, false)]
     [InlineData(false, true, false, false)]
     [InlineData(true, false, false, false)]
