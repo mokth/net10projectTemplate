@@ -751,9 +751,17 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         ExerciseBackdatedSubconTransferAsync("FIFO", true, false, expectBlocked: true, independentZeroCount: true);
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Backdated_fifo_subcon_receive_back_with_issues_on_different_piles_posts_rolls_back_and_reposts(bool thirdPile)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task Backdated_fifo_subcon_receive_back_with_issues_on_different_piles_posts_rolls_back_and_reposts(bool thirdPile, bool destinationIssue) =>
+        ExerciseFifoSubconReceiveBackWithDifferentPilesAsync(thirdPile, destinationIssue, unsupportedDestinationReceipt: false);
+
+    [Fact]
+    public Task Backdated_fifo_subcon_receive_back_rejects_mixed_destination_receipt_and_independent_issues_atomically() =>
+        ExerciseFifoSubconReceiveBackWithDifferentPilesAsync(thirdPile: false, destinationIssue: true, unsupportedDestinationReceipt: true);
+
+    private async Task ExerciseFifoSubconReceiveBackWithDifferentPilesAsync(bool thirdPile, bool destinationIssue, bool unsupportedDestinationReceipt)
     {
         await SeedCostMethodAndOpeningStockAsync("FIFO", openingDate: Today.AddDays(-10));
         int mainId;
@@ -790,6 +798,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         }
         await MoveToAsync("BIN3", 20m);
         if (thirdPile) await MoveToAsync("BIN4", 10m);
+        if (destinationIssue) await MoveToAsync("BIN2", 20m);
         var firstIssue = await PostLaterIssueForSubconReplayAsync();
         async Task<int> PostIssueAtAsync(string location, decimal qty)
         {
@@ -811,6 +820,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         }
         var secondIssue = await PostIssueAtAsync("BIN3", 10m);
         var thirdIssue = thirdPile ? await PostIssueAtAsync("BIN4", 5m) : (int?)null;
+        var ownPileIssue = destinationIssue ? await PostIssueAtAsync("BIN2", 10m) : (int?)null;
         var receipt = await svc.SaveReceiptDraftAsync(new SubconReceiptSaveCommand
         {
             TrxDate = Today.AddDays(-5), SupplierCode = "SUP01",
@@ -818,19 +828,51 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
                 Qty = 10m, ToWarehouseCode = "MAIN", ToLocationCode = "BIN2" }]
         });
         Assert.True(receipt.Succeeded, receipt.ErrorMessage);
+        if (unsupportedDestinationReceipt)
+        {
+            var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, Today);
+            var mrDraft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = Today,
+                Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN2",
+                    Quantity = 5m, UnitPrice = 5m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", Reason = "ADJ" }]
+            });
+            Assert.True(mrDraft.Succeeded, mrDraft.ErrorMessage);
+            var mrPosted = await mr.PostAsync([mrDraft.BatchNo]);
+            Assert.True(mrPosted.Succeeded, mrPosted.ErrorMessage);
+            async Task<(string Piles, decimal Qty, decimal Value, int Roots, int Facts, int Links, decimal Returned, string Status)> SnapshotAsync()
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                var piles = await db.IvBalLocs.Where(b => b.ICode == "A100").OrderBy(b => b.Id)
+                    .Select(b => new { b.Id, b.StdQty }).ToArrayAsync();
+                var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+                return (string.Join(";", piles.Select(b => $"{b.Id}:{b.StdQty}")), state.OnHandBaseQty,
+                    state.InventoryValue, await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                    await db.SubconPostingLinks.CountAsync(), (await db.SubconCustodyAllocations.SingleAsync(a => a.IsActive)).ReturnedBaseQty,
+                    (await db.SubconReceipts.SingleAsync(r => r.DocNo == receipt.Receipt!.DocNo)).Status);
+            }
+            var before = await SnapshotAsync();
+            var blocked = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = receipt.Receipt!.DocNo, RowVersion = receipt.Receipt.RowVersion });
+            Assert.False(blocked.Succeeded);
+            Assert.Equal(before, await SnapshotAsync());
+            return;
+        }
         async Task AssertStateAsync(bool posted, int? transferBatch)
         {
             await using var db = await _factory.CreateDbContextAsync();
             var piles = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "MAIN").ToArrayAsync();
-            Assert.Equal(thirdPile ? 40m : 50m, piles.Single(b => b.LocCode == "BIN1").StdQty);
+            Assert.Equal((thirdPile ? 40m : 50m) - (destinationIssue ? 20m : 0m), piles.Single(b => b.LocCode == "BIN1").StdQty);
             Assert.Equal(10m, piles.Single(b => b.LocCode == "BIN3").StdQty);
             if (thirdPile) Assert.Equal(5m, piles.Single(b => b.LocCode == "BIN4").StdQty);
-            Assert.Equal(posted ? 10m : 0m, piles.Single(b => b.LocCode == "BIN2").StdQty);
+            Assert.Equal((posted ? 10m : 0m) + (destinationIssue ? 10m : 0m), piles.Single(b => b.LocCode == "BIN2").StdQty);
             Assert.Equal(posted ? 10m : 20m, (await db.IvBalLocs.SingleAsync(b => b.WhCode == "SUBCON")).StdQty);
             var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
-            Assert.Equal((thirdPile ? 75m : 80m, thirdPile ? 555m : 580m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(((thirdPile ? 75m : 80m) - (destinationIssue ? 10m : 0m),
+                (thirdPile ? 555m : 580m) - (destinationIssue ? 50m : 0m)), (state.OnHandBaseQty, state.InventoryValue));
             Assert.Equal(posted ? 10m : 0m, (await db.SubconCustodyAllocations.SingleAsync(a => a.IsActive)).ReturnedBaseQty);
-            int[] issueBatches = thirdIssue is int third ? [firstIssue, secondIssue, third] : [firstIssue, secondIssue];
+            int[] issueBatches = new int?[] { firstIssue, secondIssue, thirdIssue, ownPileIssue }
+                .Where(b => b.HasValue).Select(b => b!.Value).ToArray();
             var histories = await db.IvTrxHistories.Where(h => issueBatches.Contains(h.BatchNo) && h.EntryRole == "ORIGINAL").ToArrayAsync();
             Assert.Equal(issueBatches.Length, histories.Length);
             var active = await StockReplayValuationGenerationResolver.ResolveAsync(db, _scope.CompanyCode, _scope.BranchCode!, histories);

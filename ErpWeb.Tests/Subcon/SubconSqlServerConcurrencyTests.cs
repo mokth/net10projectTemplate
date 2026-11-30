@@ -549,6 +549,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     [InlineData(true, true, false, false)]
     [InlineData(true, false, true, false)]
     [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, true)]
     public Task Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates(bool receiveBack, bool existingDestination, bool twoIssues, bool differentPiles) =>
         ExerciseBackdatedCustodyReplayAsync(StockCostMethods.Fifo, receiveBack, existingDestination, twoIssues, differentPiles);
 
@@ -756,7 +757,8 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
                     && b.WhCode == "MAIN" && b.LocCode == "BIN2").Select(b => b.StdQty).SingleAsync());
             if (differentPiles)
             {
-                Assert.Equal(30m, (await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN1")).StdQty);
+                Assert.Equal(receiveBack && existingDestination ? main : 30m,
+                    (await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN1")).StdQty);
                 Assert.Equal(0m, (await db.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN" && b.LocCode == "BIN3")).StdQty);
             }
             var allocations = await db.SubconCustodyAllocations.Where(a => a.CompanyCode == _company && a.IsActive).ToArrayAsync();

@@ -272,7 +272,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The isolated SQL Server test failed.' }
     [xml]$result = Get-Content -LiteralPath (Join-Path $resultDirectory $resultName)
     $counts = $result.TestRun.ResultSummary.Counters
-    $expectedPassed = if ($SubconFifoReplay) { 6 } elseif ($SubconWacReplay -or $SubconStandardReplay) { 4 } else { 1 }
+    $expectedPassed = if ($SubconFifoReplay) { 7 } elseif ($SubconWacReplay -or $SubconStandardReplay) { 4 } else { 1 }
     if ([int]$counts.passed -ne $expectedPassed -or [int]$counts.failed -ne 0 -or [int]$counts.notExecuted -ne 0) {
         throw "The isolated SQL Server test did not pass all $expectedPassed expected cases."
     }

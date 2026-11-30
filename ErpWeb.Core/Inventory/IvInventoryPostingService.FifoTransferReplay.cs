@@ -297,8 +297,8 @@ public sealed partial class IvInventoryPostingService
     {
         if (destinationPileId is null && destinationLater.Count != 0)
             return "Backdated FIFO transfer has unexpected later events on a new destination pile.";
-        if (additionalIndependentIssues is not null && (destinationPileId is not null
-                || additionalIndependentIssues.Any(x => x.PileId <= 0 || x.PileId == sourcePileId)))
+        if (additionalIndependentIssues is not null && additionalIndependentIssues.Any(x =>
+                x.PileId <= 0 || x.PileId == sourcePileId || x.PileId == destinationPileId))
             return "Backdated FIFO transfer has invalid independent issue piles.";
         var grouped = sourceLater.Select(e => (PileId: sourcePileId, Event: e))
             .Concat(destinationPileId is int existingDestId
