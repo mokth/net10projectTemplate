@@ -81,6 +81,8 @@ public sealed class IvInventoryPostingBatchResult
 
 public interface IIvInventoryPostingService
 {
+    bool IsOpenPeriodBackdatedReplayEnabled => false;
+
     Task<StockPostingBeginResult> BeginPostingInTransactionAsync(
         AppDbContext db, string companyCode, string branchCode, int batchNo,
         bool reversal, DateTime effectiveAt, CancellationToken cancellationToken = default) =>
@@ -101,7 +103,8 @@ public interface IIvInventoryPostingService
     Task<(StockReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
         PrepareStockReturnCdnReplayInTransactionAsync(
             AppDbContext db, string companyCode, string branchCode, int batchNo,
-            bool reversal, CancellationToken cancellationToken = default) =>
+            bool reversal, CancellationToken cancellationToken = default,
+            string expectedTrxType = IvTrxTypes.VendorReturn) =>
         Task.FromResult<(StockReturnCdnReplayPlan?, DateTime?, string?)>((null, null, null));
 
     Task<IvInventoryPostingBatchResult> PostStockReturnCdnReplayInTransactionAsync(

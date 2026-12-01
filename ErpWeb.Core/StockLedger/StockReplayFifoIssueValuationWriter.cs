@@ -66,7 +66,7 @@ public static class StockReplayFifoIssueValuationWriter
             || history.LedgerEpochId != context.Epoch.Id
             || history.LedgerVersion != 2 || history.EntryRole != "ORIGINAL"
             || history.TrxType != context.Posting.SourceDocumentType
-            || !StockReplayFifoInventoryIssueKinds.IsSupportedFifoRoot(history.TrxType)
+            || !StockReplayFifoInventoryIssueKinds.IsSupportedOutboundRoot(history.TrxType)
             || history.BatchStatus != IvBatchStatuses.Posted
             || history.ICode != plan.ItemCode
             || history.FromBalLocId != plan.PhysicalPlan.BalLocId
@@ -100,8 +100,7 @@ public static class StockReplayFifoIssueValuationWriter
         if (string.IsNullOrWhiteSpace(baseCurrency))
             throw Invalid("The FIFO issue company has no base currency.");
         var now = DateTime.UtcNow;
-        var sourceLine = history.TrxLineNo.ToString(
-            System.Globalization.CultureInfo.InvariantCulture);
+        var sourceDoc = StockReplayFifoInventoryIssueKinds.ResolveSourceDocument(context, history);
         var facts = issue.Allocations.Select((allocation, ordinal) =>
             new StockValuationFact
             {
@@ -111,11 +110,11 @@ public static class StockReplayFifoIssueValuationWriter
                 StockPostingId = context.Posting.Id,
                 PostingLineNo = postingLineNo,
                 SplitOrdinal = ordinal,
-                SourceLineId = $"{context.Posting.SourceDocumentType}:{context.Posting.SourceDocumentId}:{sourceLine}:{postingLineNo}:{ordinal}",
-                SourceDocumentType = context.Posting.SourceDocumentType,
-                SourceDocumentId = context.Posting.SourceDocumentId,
-                SourceDocumentNo = context.Posting.SourceDocumentNo,
-                SourceDocumentLine = sourceLine,
+                SourceLineId = $"{sourceDoc.Type}:{sourceDoc.Id}:{sourceDoc.Line}:{postingLineNo}:{ordinal}",
+                SourceDocumentType = sourceDoc.Type,
+                SourceDocumentId = sourceDoc.Id,
+                SourceDocumentNo = sourceDoc.No,
+                SourceDocumentLine = sourceDoc.Line,
                 EffectiveAt = bound.Key.EffectiveAt,
                 BusinessDate = context.Posting.BusinessDate,
                 PeriodKey = context.Posting.PeriodKey,

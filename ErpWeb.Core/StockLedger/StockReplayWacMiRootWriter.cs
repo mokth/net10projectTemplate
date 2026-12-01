@@ -26,7 +26,7 @@ public static class StockReplayWacMiRootWriter
             || plan.Projection.Candidate.SignedQuantity != candidate.SignedDelta
             || plan.Projection.Candidate.SignedValue > 0m
             || context.Posting.SourceModule != "INVENTORY"
-            || !StockReplayFifoInventoryIssueKinds.IsSupportedWac(
+            || !StockReplayFifoInventoryIssueKinds.IsSupportedOutboundRoot(
                 context.Posting.SourceDocumentType)
             || context.Posting.SourceDocumentNo != batchNo.ToString(
                 System.Globalization.CultureInfo.InvariantCulture)
@@ -116,6 +116,10 @@ public static class StockReplayWacMiRootWriter
             PoNo = detail.TrxType == IvTrxTypes.VendorReturn ? detail.PoNo : null,
             PoRelNo = detail.TrxType == IvTrxTypes.VendorReturn ? detail.PoRelNo : null,
             PoLineNo = detail.TrxType == IvTrxTypes.VendorReturn ? detail.PoLineNo : null,
+            DoNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.DoNo : null,
+            InvNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.InvNo : null,
+            SoNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.SoNo : null,
+            SoLineNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.SoLineNo : null,
             Remarks = detail.Remarks, PriceEvidence = detail.PriceEvidence,
             CostEvidenceType = detail.CostEvidenceType,
             CostOverrideReason = detail.CostOverrideReason,
@@ -151,18 +155,17 @@ public static class StockReplayWacMiRootWriter
             || string.IsNullOrWhiteSpace(history.FrStdUom))
             throw Invalid("The MI has no company currency or base UOM.");
         var amount = -plan.Projection.Candidate.SignedValue;
-        var sourceLine = history.TrxLineNo.ToString(
-            System.Globalization.CultureInfo.InvariantCulture);
+        var sourceDoc = StockReplayFifoInventoryIssueKinds.ResolveSourceDocument(context, history);
         db.StockValuationFacts.Add(new StockValuationFact
         {
             CompanyCode = context.CompanyCode, BranchCode = context.BranchCode,
             LedgerEpochId = context.Epoch.Id, StockPostingId = context.Posting.Id,
             PostingLineNo = 1, SplitOrdinal = 0,
-            SourceLineId = $"{context.Posting.SourceDocumentType}:{context.Posting.SourceDocumentId}:{sourceLine}:1:0",
-            SourceDocumentType = context.Posting.SourceDocumentType,
-            SourceDocumentId = context.Posting.SourceDocumentId,
-            SourceDocumentNo = context.Posting.SourceDocumentNo,
-            SourceDocumentLine = sourceLine,
+            SourceLineId = $"{sourceDoc.Type}:{sourceDoc.Id}:{sourceDoc.Line}:1:0",
+            SourceDocumentType = sourceDoc.Type,
+            SourceDocumentId = sourceDoc.Id,
+            SourceDocumentNo = sourceDoc.No,
+            SourceDocumentLine = sourceDoc.Line,
             EffectiveAt = candidate.Key.EffectiveAt,
             BusinessDate = context.Posting.BusinessDate,
             PeriodKey = context.Posting.PeriodKey,

@@ -35,7 +35,7 @@ public static class StockReplayFifoIssuePhysicalWriter
             || context.CompanyCode != plan.CompanyCode
             || context.BranchCode != plan.BranchCode
             || context.Posting.SourceModule != "INVENTORY"
-            || !StockReplayFifoInventoryIssueKinds.IsSupportedFifoRoot(
+            || !StockReplayFifoInventoryIssueKinds.IsSupportedOutboundRoot(
                 context.Posting.SourceDocumentType)
             || context.Posting.SourceDocumentNo != batchNo.ToString(
                 System.Globalization.CultureInfo.InvariantCulture)
@@ -80,6 +80,10 @@ public static class StockReplayFifoIssuePhysicalWriter
             && (string.IsNullOrWhiteSpace(detail.PoNo)
                 || detail.PoRelNo is null || detail.PoLineNo is null))
             throw Invalid("The FIFO Vendor Return has no exact PO line.");
+        if (detail.TrxType == IvTrxTypes.SalesOut
+            && (detail.SoLineNo is not > 0
+                || (string.IsNullOrWhiteSpace(detail.DoNo) && string.IsNullOrWhiteSpace(detail.InvNo))))
+            throw Invalid("The FIFO Sales shipment has no exact sales document line.");
         if (await db.IvTrxHistories.AsNoTracking().AnyAsync(h =>
                 h.CompanyCode == context.CompanyCode
                 && h.BranchCode == context.BranchCode
@@ -140,6 +144,10 @@ public static class StockReplayFifoIssuePhysicalWriter
             PoNo = detail.TrxType == IvTrxTypes.VendorReturn ? detail.PoNo : null,
             PoRelNo = detail.TrxType == IvTrxTypes.VendorReturn ? detail.PoRelNo : null,
             PoLineNo = detail.TrxType == IvTrxTypes.VendorReturn ? detail.PoLineNo : null,
+            DoNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.DoNo : null,
+            InvNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.InvNo : null,
+            SoNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.SoNo : null,
+            SoLineNo = detail.TrxType == IvTrxTypes.SalesOut ? detail.SoLineNo : null,
             IStatus = detail.IStatus,
             Remarks = detail.Remarks,
             PriceEvidence = detail.PriceEvidence,

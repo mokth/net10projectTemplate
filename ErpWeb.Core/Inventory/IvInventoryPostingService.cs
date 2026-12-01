@@ -2984,7 +2984,8 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string expectedTrxType,
         CancellationToken cancellationToken,
         StockPostingContext? postingContext = null,
-        bool allowReplayedPurchaseNote = false)
+        bool allowReplayedPurchaseNote = false,
+        bool replayAuthorized = false)
     {
         var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
         if (batch is null
@@ -3096,7 +3097,8 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, rollbackChronology);
         }
 
-        if (postingContext is not null
+        if (!replayAuthorized
+            && postingContext is not null
             && expectedTrxType is (IvTrxTypes.SalesOut or IvTrxTypes.IssueToProduction)
             && _openPeriodBackdatedReplayEnabled
             && (await StockReplayInventoryRouteSelector.ReadRollbackAsync(db,

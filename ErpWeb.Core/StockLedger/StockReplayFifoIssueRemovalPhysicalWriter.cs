@@ -38,7 +38,7 @@ public static class StockReplayFifoIssueRemovalPhysicalWriter
             || permit.ChangedPileId != physical.BalLocId
             || permit.ChangedPileFinalQuantity != physical.Projection.FinalQuantity
             || context.Posting.SourceModule != "INVENTORY"
-            || !StockReplayFifoInventoryIssueKinds.IsSupportedFifoRoot(
+            || !StockReplayFifoInventoryIssueKinds.IsSupportedOutboundRoot(
                 context.Posting.SourceDocumentType)
             || context.Posting.SourceDocumentNo != batchNo.ToString(
                 System.Globalization.CultureInfo.InvariantCulture)
@@ -108,6 +108,13 @@ public static class StockReplayFifoIssueRemovalPhysicalWriter
                 || detail.FrPurQty != history.FrPurQty
                 || detail.FrPurUom != history.FrPurUom))
             throw Invalid("The FIFO Vendor Return PO line differs from its posted history.");
+        if (history.TrxType == IvTrxTypes.SalesOut
+            && (history.SoLineNo is not > 0
+                || (string.IsNullOrWhiteSpace(history.DoNo) && string.IsNullOrWhiteSpace(history.InvNo))
+                || detail.DoNo != history.DoNo
+                || detail.InvNo != history.InvNo
+                || detail.SoLineNo != history.SoLineNo))
+            throw Invalid("The FIFO Sales shipment differs from its posted history.");
         var owner = await db.StockPostings.AsNoTracking().SingleOrDefaultAsync(
             p => p.Id == history.StockPostingId, cancellationToken);
         if (owner is null || owner.SealedAtUtc is null

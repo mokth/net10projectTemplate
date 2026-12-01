@@ -18,6 +18,7 @@ public sealed class StockReturnCdnReplayPlan
     internal AppDbContext Db { get; init; } = null!;
     internal object Transaction { get; init; } = null!;
     internal bool Reversal { get; init; }
+    internal string TrxType { get; init; } = IvTrxTypes.VendorReturn;
     internal string CostMethod { get; init; } = StockCostMethods.MovingAverage;
     internal int BatchId { get; init; }
     internal int BatchNo { get; init; }
@@ -47,42 +48,48 @@ internal sealed record StockReturnCdnFifoVerification(
 
 public sealed partial class IvInventoryPostingService
 {
+    public bool IsOpenPeriodBackdatedReplayEnabled => _openPeriodBackdatedReplayEnabled;
+
     public async Task<(StockReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
         PrepareStockReturnCdnReplayInTransactionAsync(
             AppDbContext db, string companyCode, string branchCode, int batchNo,
-            bool reversal, CancellationToken cancellationToken = default)
+            bool reversal, CancellationToken cancellationToken = default,
+            string expectedTrxType = IvTrxTypes.VendorReturn)
     {
         ArgumentNullException.ThrowIfNull(db);
+        if (expectedTrxType is not (IvTrxTypes.VendorReturn or IvTrxTypes.SalesOut))
+            return (null, null, $"Unsupported outbound replay transaction type {expectedTrxType}.");
         var transaction = db.Database.CurrentTransaction
             ?? throw new InvalidOperationException("An existing transaction is required.");
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
 
         var route = reversal
             ? await StockReplayInventoryRouteSelector.ReadRollbackAsync(
-                db, companyCode, branchCode, batchNo, IvTrxTypes.VendorReturn, cancellationToken)
+                db, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken)
             : await StockReplayInventoryRouteSelector.ReadAsync(
-                db, companyCode, branchCode, batchNo, IvTrxTypes.VendorReturn, cancellationToken);
+                db, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken);
         if (!route.RequiresReplay)
             return (null, null, null);
         if (!_openPeriodBackdatedReplayEnabled || _coordinator is null)
             return (null, null, reversal
-                ? UnsupportedHistoricalInventoryRollback(batchNo, IvTrxTypes.VendorReturn).ErrorMessage
-                : UnsupportedHistoricalInventoryPost(batchNo, IvTrxTypes.VendorReturn).ErrorMessage);
+                ? UnsupportedHistoricalInventoryRollback(batchNo, expectedTrxType).ErrorMessage
+                : UnsupportedHistoricalInventoryPost(batchNo, expectedTrxType).ErrorMessage);
 
         return reversal
-            ? await PrepareStockReturnCdnRollbackAsync(db, transaction, companyCode, branchCode, batchNo, cancellationToken)
-            : await PrepareStockReturnCdnPostAsync(db, transaction, companyCode, branchCode, batchNo, cancellationToken);
+            ? await PrepareStockReturnCdnRollbackAsync(db, transaction, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken)
+            : await PrepareStockReturnCdnPostAsync(db, transaction, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken);
     }
 
     private async Task<(StockReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
         PrepareStockReturnCdnPostAsync(
             AppDbContext db, object transaction, string companyCode, string branchCode,
-            int batchNo, CancellationToken cancellationToken)
+            int batchNo, string expectedTrxType, CancellationToken cancellationToken)
     {
-        const string unsupported = "Backdated stock-returning purchase CN/DN currently supports one line across WAC, FIFO, or Standard Cost.";
+        var label = expectedTrxType == IvTrxTypes.SalesOut ? "sales shipment" : "stock-returning purchase CN/DN";
+        var unsupported = $"Backdated {label} currently supports one line across WAC, FIFO, or Standard Cost.";
         var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode
-            && b.BatchNo == batchNo && b.TrxType == IvTrxTypes.VendorReturn
+            && b.BatchNo == batchNo && b.TrxType == expectedTrxType
             && b.BatchStatus == IvBatchStatuses.New
             && b.DeletedAtUtc == null && b.ForceCloseDate == null, cancellationToken);
         if (batch is null) return (null, null, unsupported);
@@ -97,6 +104,10 @@ public sealed partial class IvInventoryPostingService
             || IvQty.Round(qty) != qty)
             return (null, null, unsupported);
         var detail = details[0];
+        if (expectedTrxType == IvTrxTypes.SalesOut
+            && (detail.SoLineNo is not > 0
+                || (string.IsNullOrWhiteSpace(detail.DoNo) && string.IsNullOrWhiteSpace(detail.InvNo))))
+            return (null, null, unsupported);
         var itemCode = detail.ICode!;
         var method = await db.StockCostStates.AsNoTracking().Where(s =>
             s.CompanyCode == companyCode && s.BranchCode == branchCode && s.ItemCode == itemCode)
@@ -109,12 +120,12 @@ public sealed partial class IvInventoryPostingService
                 db, companyCode, branchCode, balLocId,
                 batch.TrxDtTime, -qty, cancellationToken);
             if (physical.LaterEvents.Any(e => e.Key.ClassPriority == StockReplayEventKey.CountClass || e.AbsoluteCountQty is not null))
-                return (null, null, "Backdated stock-returning purchase CN/DN cannot yet cross a later stock count.");
+                return (null, null, $"Backdated {label} cannot yet cross a later stock count.");
 
             if (method == StockCostMethods.MovingAverage)
             {
                 if (await HasUnresolvedReversedSaleValueAsync(db, companyCode, branchCode, [itemCode], batch.TrxDtTime, cancellationToken))
-                    return (null, null, "The reversed-sale cost changed. Retry the purchase return after reconciliation.");
+                    return (null, null, $"This {label} has an existing reversed-sale cost correction that needs reconciliation.");
                 var candidate = new StockReplayWacEvent(physical.Candidate.EventId, physical.Candidate.Key, 0m, 0m, physical.Candidate.SignedDelta);
                 var financial = await StockReplayWacInsertionPlanner.BuildAsync(
                     db, companyCode, branchCode, itemCode, physical, candidate, cancellationToken);
@@ -122,7 +133,7 @@ public sealed partial class IvInventoryPostingService
                     return (null, null, tailErr);
                 return (new StockReturnCdnReplayPlan
                 {
-                    Db = db, Transaction = transaction, Reversal = false,
+                    Db = db, Transaction = transaction, Reversal = false, TrxType = expectedTrxType,
                     CostMethod = StockCostMethods.MovingAverage,
                     BatchId = batch.Id, BatchNo = batchNo, EffectiveAt = batch.TrxDtTime,
                     WacInsert = financial, Fingerprint = financial.PlanHash
@@ -133,14 +144,14 @@ public sealed partial class IvInventoryPostingService
             {
                 if (await db.IvStockMasters.AsNoTracking().AnyAsync(m =>
                         m.CompanyCode == companyCode && m.ICode == itemCode && m.LotControl, cancellationToken))
-                    return (null, null, "Backdated FIFO stock-returning purchase CN/DN currently supports non-lot items.");
+                    return (null, null, $"Backdated FIFO {label} currently supports non-lot items.");
                 var financial = await StockReplayFifoInsertionPlanner.BuildAsync(
                     db, companyCode, branchCode, itemCode, physical, cancellationToken: cancellationToken);
                 if (await CheckSimpleFifoInventoryTailAsync(db, financial, physical.Candidate.Key, cancellationToken) is string tailErr)
                     return (null, null, tailErr);
                 return (new StockReturnCdnReplayPlan
                 {
-                    Db = db, Transaction = transaction, Reversal = false,
+                    Db = db, Transaction = transaction, Reversal = false, TrxType = expectedTrxType,
                     CostMethod = StockCostMethods.Fifo,
                     BatchId = batch.Id, BatchNo = batchNo, EffectiveAt = batch.TrxDtTime,
                     FifoInsert = financial, Fingerprint = financial.PlanHash
@@ -148,13 +159,13 @@ public sealed partial class IvInventoryPostingService
             }
 
             var authority = await ReadStandardMiDraftAsync(
-                db, companyCode, branchCode, batchNo, IvTrxTypes.VendorReturn, cancellationToken);
+                db, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken);
             var prepared = await ReadStandardMiInsertionAsync(db, authority, physical, cancellationToken);
             if (prepared.Error is string stdErr || prepared.Plan is null || prepared.Plan.CountProof is not null)
-                return (null, null, prepared.Error ?? "Backdated Standard stock-returning purchase CN/DN has an unsupported later tail.");
+                return (null, null, prepared.Error ?? $"Backdated Standard {label} has an unsupported later tail.");
             return (new StockReturnCdnReplayPlan
             {
-                Db = db, Transaction = transaction, Reversal = false,
+                Db = db, Transaction = transaction, Reversal = false, TrxType = expectedTrxType,
                 CostMethod = StockCostMethods.Standard,
                 BatchId = batch.Id, BatchNo = batchNo, EffectiveAt = batch.TrxDtTime,
                 StandardDraft = authority, StandardPlan = prepared.Plan,
@@ -169,12 +180,13 @@ public sealed partial class IvInventoryPostingService
     private async Task<(StockReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
         PrepareStockReturnCdnRollbackAsync(
             AppDbContext db, object transaction, string companyCode, string branchCode,
-            int batchNo, CancellationToken cancellationToken)
+            int batchNo, string expectedTrxType, CancellationToken cancellationToken)
     {
-        const string unsupported = "Backdated stock-returning purchase CN/DN rollback currently supports one posted line across WAC, FIFO, or Standard Cost.";
+        var label = expectedTrxType == IvTrxTypes.SalesOut ? "sales shipment" : "stock-returning purchase CN/DN";
+        var unsupported = $"Backdated {label} rollback currently supports one posted line across WAC, FIFO, or Standard Cost.";
         var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode
-            && b.BatchNo == batchNo && b.TrxType == IvTrxTypes.VendorReturn
+            && b.BatchNo == batchNo && b.TrxType == expectedTrxType
             && b.BatchStatus == IvBatchStatuses.Posted
             && b.DeletedAtUtc == null && b.ForceCloseDate == null, cancellationToken);
         if (batch is null) return (null, null, unsupported);
@@ -205,13 +217,14 @@ public sealed partial class IvInventoryPostingService
             var physical = await StockReplayPhysicalPlanner.BuildRemovalAsync(
                 db, companyCode, branchCode, originalBalLocId, removed, cancellationToken);
             if (physical.LaterEvents.Any(e => e.Key.ClassPriority == StockReplayEventKey.CountClass || e.AbsoluteCountQty is not null))
-                return (null, null, "Backdated stock-returning purchase CN/DN rollback cannot yet cross a later stock count.");
+                return (null, null, $"Backdated {label} rollback cannot yet cross a later stock count.");
 
             if (method == StockCostMethods.MovingAverage)
             {
                 var active = (await StockReplayValuationGenerationResolver.ResolveAsync(
                     db, companyCode, branchCode, [original], cancellationToken))[original.Id];
-                if (active.Count != 1 || active[0].CostMethod != StockCostMethods.MovingAverage)
+                if (active.Count != 1 || active[0].CostMethod != StockCostMethods.MovingAverage
+                    || active[0].StockPostingId != owner.Id || active[0].OriginalValuationFactId is not null)
                     return (null, null, unsupported);
                 var financial = await StockReplayWacRemovalPlanner.BuildAsync(
                     db, companyCode, branchCode, original.ICode, physical, cancellationToken);
@@ -220,7 +233,7 @@ public sealed partial class IvInventoryPostingService
                     return (null, null, tailErr);
                 return (new StockReturnCdnReplayPlan
                 {
-                    Db = db, Transaction = transaction, Reversal = true,
+                    Db = db, Transaction = transaction, Reversal = true, TrxType = expectedTrxType,
                     CostMethod = StockCostMethods.MovingAverage,
                     BatchId = batch.Id, BatchNo = batchNo, EffectiveAt = owner.EffectiveAt,
                     OriginalPostingId = owner.Id, OriginalHistoryId = original.Id,
@@ -232,7 +245,13 @@ public sealed partial class IvInventoryPostingService
             {
                 if (await db.IvStockMasters.AsNoTracking().AnyAsync(m =>
                         m.CompanyCode == companyCode && m.ICode == original.ICode && m.LotControl, cancellationToken))
-                    return (null, null, "Backdated FIFO stock-returning purchase CN/DN rollback currently supports non-lot items.");
+                    return (null, null, $"Backdated FIFO {label} rollback currently supports non-lot items.");
+                var activeFifo = (await StockReplayValuationGenerationResolver.ResolveAsync(
+                    db, companyCode, branchCode, [original], cancellationToken))[original.Id];
+                if (activeFifo.Count == 0
+                    || activeFifo.Any(f => f.CostMethod != StockCostMethods.Fifo
+                        || f.StockPostingId != owner.Id || f.OriginalValuationFactId is not null))
+                    return (null, null, unsupported);
                 var financial = await StockReplayFifoRemovalPlanner.BuildAsync(
                     db, companyCode, branchCode, original.ICode, physical, cancellationToken);
                 if (await CheckSimpleFifoInventoryTailAsync(db, original.ICode,
@@ -240,7 +259,7 @@ public sealed partial class IvInventoryPostingService
                     return (null, null, tailErr);
                 return (new StockReturnCdnReplayPlan
                 {
-                    Db = db, Transaction = transaction, Reversal = true,
+                    Db = db, Transaction = transaction, Reversal = true, TrxType = expectedTrxType,
                     CostMethod = StockCostMethods.Fifo,
                     BatchId = batch.Id, BatchNo = batchNo, EffectiveAt = owner.EffectiveAt,
                     OriginalPostingId = owner.Id, OriginalHistoryId = original.Id,
@@ -257,6 +276,7 @@ public sealed partial class IvInventoryPostingService
             if (activeFacts.Count != 1 || activeFacts[0].StockPostingId != owner.Id
                 || activeFacts[0].OriginalValuationFactId is not null
                 || activeFacts[0].ValuationSource != StockValuationSources.Standard
+                || activeFacts[0].MovementCode != StockReplayFifoInventoryIssueKinds.MovementCode(expectedTrxType)
                 || activeFacts[0].Direction != -1
                 || activeFacts[0].BaseQty != originalQty)
                 return (null, null, unsupported);
@@ -272,14 +292,14 @@ public sealed partial class IvInventoryPostingService
                     p.First.OldSignedQuantity != p.Second.SignedQuantity || p.First.OldSignedValue != p.Second.SignedValue)
                 || StockReplayFifoTransferTailGuard.ChangesPhysicalTail(physical)
                 || tail.LaterEvents.Count == 0 && physical.LaterEvents.Count != 0)
-                return (null, null, "The Standard stock-returning purchase CN/DN rollback changes a later movement.");
+                return (null, null, $"The Standard {label} rollback changes a later movement.");
             if (tail.LaterEvents.Count > 0
                 && await CheckStandardTransferDescendantsAsync(db, companyCode, branchCode, original.ICode,
                     key, tail.LaterEvents, cancellationToken) is string stdTailErr)
                 return (null, null, stdTailErr);
             return (new StockReturnCdnReplayPlan
             {
-                Db = db, Transaction = transaction, Reversal = true,
+                Db = db, Transaction = transaction, Reversal = true, TrxType = expectedTrxType,
                 CostMethod = StockCostMethods.Standard,
                 BatchId = batch.Id, BatchNo = batchNo, EffectiveAt = owner.EffectiveAt,
                 OriginalPostingId = owner.Id, OriginalHistoryId = original.Id,
@@ -304,16 +324,16 @@ public sealed partial class IvInventoryPostingService
             || !ReferenceEquals(root.Db, db) || root.CompanyCode != companyCode
             || root.BranchCode != branchCode || plan.BatchNo != batchNo
             || root.Posting.SourceModule != "INVENTORY"
-            || root.Posting.SourceDocumentType != IvTrxTypes.VendorReturn
+            || root.Posting.SourceDocumentType != plan.TrxType
             || root.Posting.PostingRole != "PRIMARY"
             || root.Posting.EffectiveAt != plan.EffectiveAt)
-            return IvInventoryPostingBatchResult.Fail(batchNo, "The stock-returning purchase CN/DN root differs from its replay plan.");
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The outbound stock root differs from its replay plan.");
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode, plan.EffectiveAt, cancellationToken) is string closed)
             return IvInventoryPostingBatchResult.Fail(batchNo, closed);
 
         var details = await db.IvTrxBatchDetails.Where(d => d.BatchId == plan.BatchId).ToListAsync(cancellationToken);
         var qaError = await AssertQaPhysicalFromDetailsAsync(
-            db, companyCode, branchCode, IvTrxTypes.VendorReturn, batchNo, details, cancellationToken);
+            db, companyCode, branchCode, plan.TrxType, batchNo, details, cancellationToken);
         if (qaError is not null)
             return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
 
@@ -380,11 +400,11 @@ public sealed partial class IvInventoryPostingService
             || !ReferenceEquals(root.Db, db) || root.CompanyCode != companyCode
             || root.BranchCode != branchCode || plan.BatchNo != batchNo
             || root.Posting.SourceModule != "INVENTORY"
-            || root.Posting.SourceDocumentType != IvTrxTypes.VendorReturn
+            || root.Posting.SourceDocumentType != plan.TrxType
             || root.Posting.PostingRole != "REVERSAL"
             || root.Posting.ReversesPostingId != plan.OriginalPostingId
             || root.Posting.EffectiveAt != plan.EffectiveAt)
-            return IvInventoryPostingBatchResult.Fail(batchNo, "The stock-returning purchase CN/DN rollback root differs from its replay plan.");
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The outbound stock rollback root differs from its replay plan.");
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode, plan.EffectiveAt, cancellationToken) is string closed)
             return IvInventoryPostingBatchResult.Fail(batchNo, closed);
 
@@ -398,7 +418,7 @@ public sealed partial class IvInventoryPostingService
             var wac = plan.WacRemoval ?? throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch, "Missing WAC removal plan."));
             var permit = await StockReplayWacRemovalPlanner.PrepareWithinRootAsync(root, wac, cancellationToken);
             var core = await RollBackInventoryMICoreAsync(db, companyCode, branchCode, userId, batchNo,
-                IvTrxTypes.VendorReturn, cancellationToken, root);
+                plan.TrxType, cancellationToken, root, replayAuthorized: true);
             if (!core.Succeeded) return core;
             await db.SaveChangesAsync(cancellationToken);
             var origId = plan.OriginalHistoryId!.Value;
@@ -443,7 +463,7 @@ public sealed partial class IvInventoryPostingService
         var stdProjection = plan.StandardRemovalProjection!;
         await StockReplayPhysicalPlanner.ValidateWithinRootAsync(root, stdPhysical, cancellationToken);
         var stdCore = await RollBackInventoryMICoreAsync(db, companyCode, branchCode, userId, batchNo,
-            IvTrxTypes.VendorReturn, cancellationToken, root);
+            plan.TrxType, cancellationToken, root, replayAuthorized: true);
         if (!stdCore.Succeeded) return stdCore;
         await db.SaveChangesAsync(cancellationToken);
         var stdOrigId = plan.OriginalHistoryId!.Value;

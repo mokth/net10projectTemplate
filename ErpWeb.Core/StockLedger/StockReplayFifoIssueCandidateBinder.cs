@@ -71,7 +71,7 @@ public static class StockReplayFifoIssueCandidateBinder
             || history.BatchStatus != IvBatchStatuses.Posted
             || history.ICode != plan.ItemCode
             || history.TrxDtTime != candidate.Key.EffectiveAt
-            || !StockReplayFifoInventoryIssueKinds.IsSupportedFifoRoot(history.TrxType)
+            || !StockReplayFifoInventoryIssueKinds.IsSupportedOutboundRoot(history.TrxType)
             || history.FromBalLocId != physical.BalLocId
             || history.FrStdQty != -candidate.SignedDelta
             || history.ToBalLocId is not null

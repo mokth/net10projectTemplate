@@ -1671,6 +1671,12 @@ public sealed class SaDoService : ISaDoService
 
         try
         {
+            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
+            {
+                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                    .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            }
+
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
             {
@@ -1854,26 +1860,51 @@ public sealed class SaDoService : ISaDoService
                         validate.ErrorMessage ?? "Shipment validation failed.");
                 }
 
+                var salesReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, context.CompanyCode!, context.BranchCode!, batch.BatchNo,
+                    reversal: false, cancellationToken, expectedTrxType: IvTrxTypes.SalesOut);
+                if (salesReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaDoPostingItemResult.Failed(doNo, salesReplay.Error);
+                }
+
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, false,
                     batch.TrxDtTime, cancellationToken);
                 if (ledger.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
                     return SaDoPostingItemResult.Failed(doNo, ledger.Error.Message);
+                }
                 var completed = false;
                 try
                 {
-                    var core = await _posting.PostStockOutInTransactionAsync(
-                        ledger.Context,
-                        db,
-                        context.CompanyCode!,
-                        context.BranchCode!,
-                        context.UserId!,
-                        batch.BatchNo,
-                        IvTrxTypes.SalesOut,
-                        cancellationToken);
+                    var core = salesReplay.Plan is not null
+                        ? await _posting.PostStockReturnCdnReplayInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            salesReplay.Plan,
+                            cancellationToken)
+                        : await _posting.PostStockOutInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            IvTrxTypes.SalesOut,
+                            cancellationToken);
                     if (!core.Succeeded)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
                         return SaDoPostingItemResult.Failed(doNo, core.ErrorMessage ?? "Stock post failed.");
-                    await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                    }
+                    await _posting.CompleteStockOutInTransactionAsync(ledger.Context, core, cancellationToken);
                     completed = true;
                 }
                 finally
@@ -1918,6 +1949,12 @@ public sealed class SaDoService : ISaDoService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
+            {
+                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                    .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            }
+
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
             {
@@ -1981,28 +2018,54 @@ public sealed class SaDoService : ISaDoService
             if (batch is not null
                 && string.Equals(batch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
-                var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, context.CompanyCode!, cancellationToken);
+                var salesReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, context.CompanyCode!, context.BranchCode!, batch.BatchNo,
+                    reversal: true, cancellationToken, expectedTrxType: IvTrxTypes.SalesOut);
+                if (salesReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaDoPostingItemResult.Failed(doNo, salesReplay.Error);
+                }
+
+                var effectiveAt = salesReplay.OriginalEffectiveAt
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, true,
                     effectiveAt, cancellationToken);
                 if (ledger.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
                     return SaDoPostingItemResult.Failed(doNo, ledger.Error.Message);
+                }
                 var completed = false;
                 try
                 {
-                    var core = await _posting.RollBackStockOutInTransactionAsync(
-                        ledger.Context,
-                        db,
-                        context.CompanyCode!,
-                        context.BranchCode!,
-                        context.UserId!,
-                        batch.BatchNo,
-                        IvTrxTypes.SalesOut,
-                        cancellationToken);
+                    var core = salesReplay.Plan is not null
+                        ? await _posting.RollBackStockReturnCdnReplayInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            salesReplay.Plan,
+                            cancellationToken)
+                        : await _posting.RollBackStockOutInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            IvTrxTypes.SalesOut,
+                            cancellationToken);
                     if (!core.Succeeded)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
                         return SaDoPostingItemResult.Failed(doNo, core.ErrorMessage ?? "Stock rollback failed.");
-                    await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                    }
+                    await _posting.CompleteStockOutInTransactionAsync(ledger.Context, core, cancellationToken);
                     completed = true;
                 }
                 finally

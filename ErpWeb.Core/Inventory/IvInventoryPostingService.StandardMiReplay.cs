@@ -426,6 +426,10 @@ public sealed partial class IvInventoryPostingService
             PoNo = authority.TrxType == IvTrxTypes.VendorReturn ? detail.PoNo : null,
             PoRelNo = authority.TrxType == IvTrxTypes.VendorReturn ? detail.PoRelNo : null,
             PoLineNo = authority.TrxType == IvTrxTypes.VendorReturn ? detail.PoLineNo : null,
+            DoNo = authority.TrxType == IvTrxTypes.SalesOut ? detail.DoNo : null,
+            InvNo = authority.TrxType == IvTrxTypes.SalesOut ? detail.InvNo : null,
+            SoNo = authority.TrxType == IvTrxTypes.SalesOut ? detail.SoNo : null,
+            SoLineNo = authority.TrxType == IvTrxTypes.SalesOut ? detail.SoLineNo : null,
             IStatus = detail.IStatus,
             Remarks = detail.Remarks,
             PriceEvidence = detail.PriceEvidence,
@@ -479,6 +483,7 @@ public sealed partial class IvInventoryPostingService
             throw InvalidStandardTransfer("The Standard MI company has no base currency.");
         var amount = StockLedgerPrecision.Money(
             authority.Quantity * revision.TotalStandardCost);
+        var sourceDoc = StockReplayFifoInventoryIssueKinds.ResolveSourceDocument(root, history);
         db.StockValuationFacts.Add(new StockValuationFact
         {
             CompanyCode = root.CompanyCode,
@@ -487,12 +492,11 @@ public sealed partial class IvInventoryPostingService
             StockPostingId = root.Posting.Id,
             PostingLineNo = 1,
             SplitOrdinal = 0,
-            SourceLineId = $"{root.Posting.SourceDocumentType}:{root.Posting.SourceDocumentId}:{history.TrxLineNo}:1:0",
-            SourceDocumentType = root.Posting.SourceDocumentType,
-            SourceDocumentId = root.Posting.SourceDocumentId,
-            SourceDocumentNo = root.Posting.SourceDocumentNo,
-            SourceDocumentLine = history.TrxLineNo.ToString(
-                System.Globalization.CultureInfo.InvariantCulture),
+            SourceLineId = $"{sourceDoc.Type}:{sourceDoc.Id}:{sourceDoc.Line}:1:0",
+            SourceDocumentType = sourceDoc.Type,
+            SourceDocumentId = sourceDoc.Id,
+            SourceDocumentNo = sourceDoc.No,
+            SourceDocumentLine = sourceDoc.Line,
             EffectiveAt = root.Posting.EffectiveAt,
             BusinessDate = root.Posting.BusinessDate,
             PeriodKey = root.Posting.PeriodKey,
