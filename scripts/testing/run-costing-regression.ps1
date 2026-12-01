@@ -142,6 +142,9 @@ $patterns = @(
     'Outbound_issue_before_count_with_later_issues_posts_rolls_back_and_reposts',
     'Outbound_issue_before_count_keeps_disabled_or_unsupported_later_tail_blocked',
     'Receipt_before_count_does_not_cross_or_strand_later_subcon_dispatch',
+    'Backdated_wac_mr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts',
+    'Backdated_wac_mr_before_subcon_rejects_changed_custody_evidence_atomically',
+    'Backdated_wac_mr_before_subcon_rollback_respects_quality_holds',
     'Issue_before_count_respects_quality_holds',
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
     'Issue_before_zero_count_rejects_insufficient_stock_or_an_unhandled_later_movement',
@@ -249,6 +252,9 @@ $required = @(
     'Outbound_issue_before_count_with_later_issues_posts_rolls_back_and_reposts',
     'Outbound_issue_before_count_keeps_disabled_or_unsupported_later_tail_blocked',
     'Receipt_before_count_does_not_cross_or_strand_later_subcon_dispatch',
+    'Backdated_wac_mr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts',
+    'Backdated_wac_mr_before_subcon_rejects_changed_custody_evidence_atomically',
+    'Backdated_wac_mr_before_subcon_rollback_respects_quality_holds',
     'Issue_before_count_respects_quality_holds',
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
     'Issue_before_zero_count_rejects_insufficient_stock_or_an_unhandled_later_movement',
@@ -615,6 +621,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoRace
         & $sqlRunner -Server $SqlServer -NoBuild -SubconCount
+        & $sqlRunner -Server $SqlServer -NoBuild -SubconNeutralReceipt
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteReplay
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteIssueRollback
         & $sqlRunner -Server $SqlServer -NoBuild -ReversedSaleLate

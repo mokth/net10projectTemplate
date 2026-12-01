@@ -104,6 +104,10 @@ public static class StockReplayWacTransferRepricingWriter
         if (expectedAmount == oldAmount)
             return [];
 
+        if (await ErpWeb.Core.Subcon.SubconCustodyGuardService.Instance.HasSubconOwnedTransferAsync(
+                db, context.CompanyCode, context.BranchCode, [history.BatchNo], cancellationToken))
+            throw Invalid("A subcontractor custody transfer cannot be repriced by this replay.");
+
         var occupied = await db.StockValuationFacts.AsNoTracking()
             .AnyAsync(f => f.StockPostingId == context.Posting.Id
                 && (f.PostingLineNo == reversalPostingLineNo

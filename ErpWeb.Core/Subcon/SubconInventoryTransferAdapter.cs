@@ -1176,7 +1176,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
         && link.DocId == docId && link.DocNo == docNo && link.DocumentRevision == revision
         && link.TrxType == IvTrxTypes.StockTransfer && link.EffectiveAt == date.Date;
 
-    private static async Task<bool> MatchesDispatchRollbackEvidenceAsync(AppDbContext db, InventoryTenantScope scope,
+    internal static async Task<bool> MatchesDispatchRollbackEvidenceAsync(AppDbContext db, InventoryTenantScope scope,
         SubconDispatch dispatch, SubconPostingLink link, IReadOnlyCollection<SubconCustodyAllocation> allocations,
         CancellationToken cancellationToken)
     {

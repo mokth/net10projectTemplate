@@ -97,6 +97,7 @@ param(
     [switch]$SubconFifoReplay,
     [switch]$SubconFifoRace,
     [switch]$SubconCount,
+    [switch]$SubconNeutralReceipt,
     [switch]$PartlyConsumedNoteReplay,
     [switch]$PartlyConsumedNoteIssueRollback,
     [switch]$PurchaseCdnConsumedGuard,
@@ -110,7 +111,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount) {
+if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this replay case on its own.' }
 }
@@ -162,7 +163,7 @@ try {
 
     [Environment]::SetEnvironmentVariable('ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION',
         "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
-    if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount) {
+    if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -176,6 +177,7 @@ try {
         elseif ($SubconFifoReplay) { 'Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
         elseif ($SubconFifoRace) { 'Fifo_backdated_new_destination_receive_back_races_another_issue_without_lost_stock' }
         elseif ($SubconCount) { 'Subcon_custody_replay_handles_independent_count_with_destination_issue' }
+        elseif ($SubconNeutralReceipt) { 'Wac_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates' }
         elseif ($BackdatedInvoiceDepleted) { 'SqlServer_backdated_invoice_reprices_depleted_later_issue' }
         elseif ($CurrentDayCountReplay) { 'SqlServer_current_day_zero_count_anchors_once_and_rolls_back_atomically' }
         elseif ($IssueBeforeZeroCountReplay) { 'SqlServer_issue_before_zero_count_posts_and_rolls_back_atomically' }

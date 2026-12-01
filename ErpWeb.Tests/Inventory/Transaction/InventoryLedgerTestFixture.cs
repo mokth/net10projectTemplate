@@ -480,19 +480,22 @@ internal static class InventoryLedgerTestFixture
         string company = CompanyCode,
         string branch = BranchCode,
         bool enableBackdatedReplay = false,
-        IQaPhysicalHoldAuthorization? qaPhysical = null)
+        IQaPhysicalHoldAuthorization? qaPhysical = null,
+        Action<IvInventoryPostingService>? configurePosting = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         var access = Allow();
         var postingRepo = new IvStockPostingRepository();
+        var posting = CreateInventoryPosting(factory, company, branch, access,
+            enableBackdatedReplay: enableBackdatedReplay, qaPhysical: qaPhysical);
+        configurePosting?.Invoke(posting);
         return new IvMiscReceiptService(
             factory, tenant, access, new RunningNumberService(),
             new FixedCurrentDateService(today),
             new IvStockMasterRepository(factory),
             new IvStockCommonRepository(factory),
             new IvStockTransactionRepository(), postingRepo,
-            CreateInventoryPosting(factory, company, branch, access,
-                enableBackdatedReplay: enableBackdatedReplay, qaPhysical: qaPhysical),
+            posting,
             new PoSupplierRepository(factory),
             new IvUomConversionService(factory),
             NullLogger<IvMiscReceiptService>.Instance);

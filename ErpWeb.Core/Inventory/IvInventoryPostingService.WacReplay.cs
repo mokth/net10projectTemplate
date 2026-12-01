@@ -144,12 +144,21 @@ public sealed partial class IvInventoryPostingService
                 financial.Tail.CurrentQuantity, financial.Tail.CurrentValue,
                 financial.Projection.FinalQuantity, financial.Projection.FinalValue, null, true, cancellationToken)
             : null;
+        var neutralSubcon = countProof is null && saleCycle is null && reversedIssuePlan is null
+            && !hasReversedSale && purchaseVarianceFactId is null && productionPlan is null && laterInvoice.Plan is null
+            ? await ProveNeutralSubconDispatchAsync(read, companyCode, branchCode, itemCode,
+                physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
+                financial.Tail, financial.Projection.LaterSteps, cancellationToken)
+            : null;
         if (countProof is null && financial.Tail.LaterEvents.Count > 0
             && await CheckSimpleWacTailAsync(read, InventoryTailForProvenInvoice(financial.Tail.LaterEvents, laterInvoice.Plan),
                 batch.TrxDtTime, cancellationToken, laterInvoice.Plan?.Invoice,
-                allowBoundedSales: true, allowBoundedProduction: productionPlan is not null) is string unsupported)
+                allowBoundedSales: true, allowBoundedProduction: productionPlan is not null,
+                neutralSubconDispatch: neutralSubcon) is string unsupported)
             return IvInventoryPostingBatchResult.Fail(batchNo, unsupported);
 
+        if (neutralSubcon is not null && TestHookAfterNeutralSubconPlan is { } afterNeutralPlan)
+            await afterNeutralPlan(false);
         await using var write = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
@@ -219,10 +228,19 @@ public sealed partial class IvInventoryPostingService
         if (lockedLaterInvoice.Error is not null || lockedLaterInvoice.Plan?.Fingerprint != laterInvoice.Plan?.Fingerprint)
             return IvInventoryPostingBatchResult.Fail(batchNo,
                 lockedLaterInvoice.Error ?? "The later purchase invoice changed. Retry posting.");
+        if (neutralSubcon is not null)
+        {
+            if (!await LockNeutralSubconDispatchAsync(write, companyCode, branchCode, itemCode, neutralSubcon, cancellationToken)
+                || neutralSubcon != await ProveNeutralSubconDispatchAsync(write, companyCode, branchCode, itemCode,
+                    physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
+                    financial.Tail, financial.Projection.LaterSteps, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry posting.");
+        }
         if (countProof is null && financial.Tail.LaterEvents.Count > 0
             && await CheckSimpleWacTailAsync(write, InventoryTailForProvenInvoice(financial.Tail.LaterEvents, lockedLaterInvoice.Plan),
                 batch.TrxDtTime, cancellationToken, lockedLaterInvoice.Plan?.Invoice,
-                allowBoundedSales: true, allowBoundedProduction: productionPlan is not null) is string changedTail)
+                allowBoundedSales: true, allowBoundedProduction: productionPlan is not null,
+                neutralSubconDispatch: neutralSubcon) is string changedTail)
         {
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, changedTail);
@@ -930,13 +948,24 @@ public sealed partial class IvInventoryPostingService
                 financial.Tail.CurrentQuantity, financial.Tail.CurrentValue,
                 financial.Projection.FinalQuantity, financial.Projection.FinalValue, owner.Id, receiptCount, cancellationToken)
             : null;
+        var neutralSubcon = trxType == IvTrxTypes.MiscellaneousReceipt && countProof is null
+            && saleCycle is null && reversedIssuePlan is null && !hasReversedSale
+            && purchaseVarianceFactId is null && purchaseNoteFactId is null && productionPlan is null
+            && laterInvoicePlan is null && replayInvoice is null && laterPurchaseNote is null
+            ? await ProveNeutralSubconDispatchAsync(read, companyCode, branchCode, original.ICode,
+                physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
+                financial.Tail, financial.Projection.LaterSteps, cancellationToken)
+            : null;
         if (countProof is null && inventoryTail.Count > 0
             && await CheckSimpleWacTailAsync(read, inventoryTail,
                 original.TrxDtTime, cancellationToken,
                 replayInvoice ?? laterInvoicePlan?.Invoice, allowBoundedSales: isReceipt,
-                allowBoundedProduction: productionPlan is not null) is string unsupported)
+                allowBoundedProduction: productionPlan is not null,
+                neutralSubconDispatch: neutralSubcon) is string unsupported)
             return IvInventoryPostingBatchResult.Fail(batchNo, unsupported);
 
+        if (neutralSubcon is not null && TestHookAfterNeutralSubconPlan is { } afterNeutralPlan)
+            await afterNeutralPlan(true);
         await using var write = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
@@ -1055,11 +1084,20 @@ public sealed partial class IvInventoryPostingService
             await RecheckWacProductionLeafAsync(write, companyCode, branchCode,
                 financial.Tail.LaterEvents, financial.Projection.LaterSteps, original.TrxDtTime,
                 productionPlan, cancellationToken, owner.Id);
+        if (neutralSubcon is not null)
+        {
+            if (!await LockNeutralSubconDispatchAsync(write, companyCode, branchCode, original.ICode, neutralSubcon, cancellationToken)
+                || neutralSubcon != await ProveNeutralSubconDispatchAsync(write, companyCode, branchCode, original.ICode,
+                    physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
+                    financial.Tail, financial.Projection.LaterSteps, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry rollback.");
+        }
         if (countProof is null && inventoryTail.Count > 0
             && await CheckSimpleWacTailAsync(write, inventoryTail,
                 original.TrxDtTime, cancellationToken, replayInvoice ?? laterInvoicePlan?.Invoice,
                 allowBoundedSales: isReceipt,
-                allowBoundedProduction: productionPlan is not null) is string lockedTailError)
+                allowBoundedProduction: productionPlan is not null,
+                neutralSubconDispatch: neutralSubcon) is string lockedTailError)
         {
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, lockedTailError);
@@ -1525,7 +1563,8 @@ public sealed partial class IvInventoryPostingService
         CancellationToken cancellationToken,
         PoInvoice? replayInvoice = null,
         bool allowBoundedSales = false,
-        bool allowBoundedProduction = false)
+        bool allowBoundedProduction = false,
+        WacNeutralSubconDispatchProof? neutralSubconDispatch = null)
     {
         if (events.Count == 0 || events.Count > 100
             || events.Any(e => e.EventId <= 0 || e.EventId > int.MaxValue
@@ -1656,7 +1695,11 @@ public sealed partial class IvInventoryPostingService
             return "Backdated WAC replay has a movement without its exact posted Inventory owner.";
         var transferBatchNos = histories.Where(h => h.TrxType == IvTrxTypes.StockTransfer)
             .Select(h => h.BatchNo).Distinct().ToArray();
-        if (transferBatchNos.Length > 0
+        var isProvenNeutralSubcon = neutralSubconDispatch is not null
+            && histories.Length == 1 && histories[0].Id == neutralSubconDispatch.HistoryId
+            && histories[0].BatchNo == neutralSubconDispatch.BatchNo
+            && transferBatchNos.Length == 1 && transferBatchNos[0] == neutralSubconDispatch.BatchNo;
+        if (!isProvenNeutralSubcon && transferBatchNos.Length > 0
             && await ErpWeb.Core.Subcon.SubconCustodyGuardService.Instance.HasSubconOwnedTransferAsync(
                 db, histories[0].CompanyCode, histories[0].BranchCode, transferBatchNos, cancellationToken))
             return "Backdated WAC replay cannot yet cross a subcontractor custody transfer.";
