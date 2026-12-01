@@ -770,7 +770,19 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     public Task Fifo_goods_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates() =>
         ExerciseGoodsReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.Fifo, 5m);
 
-    private async Task ExerciseGoodsReceiptBeforeNeutralSubconDispatchAsync(string costMethod, decimal purchasePrice)
+    [Fact]
+    public Task Wac_goods_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates() =>
+        ExerciseGoodsReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.MovingAverage, 5m, receiveBack: true);
+
+    [Fact]
+    public Task Standard_goods_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates() =>
+        ExerciseGoodsReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.Standard, 8m, receiveBack: true);
+
+    [Fact]
+    public Task Fifo_goods_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates() =>
+        ExerciseGoodsReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.Fifo, 5m, receiveBack: true);
+
+    private async Task ExerciseGoodsReceiptBeforeNeutralSubconDispatchAsync(string costMethod, decimal purchasePrice, bool receiveBack = false)
     {
         if (SkipWithoutSqlServer()) return;
         var openingValue = costMethod == StockCostMethods.Fifo ? 680m : 500m;
@@ -788,8 +800,9 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         }
         var (svc, _) = CreateLiveService(enableBackdatedReplay: true);
         await EnableLivePolicyAsync(svc);
-        var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(-1));
-        var transferBatch = Assert.IsType<int>(dispatch.PostedTrxBatchNo);
+        var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(receiveBack ? -3 : -1));
+        var returned = receiveBack ? await PostReceiveBackAsync(svc, dispatch, 10m, Today.AddDays(-1)) : null;
+        var transferBatch = Assert.IsType<int>(receiveBack ? returned!.PostedTrxBatchNo : dispatch.PostedTrxBatchNo);
         IvGoodsReceiptService Receipt(Func<bool, Task>? afterPlan = null)
         {
             var tenant = InventoryTenantTestHelper.CreateTenantContext(company: _company, branch: Branch);
@@ -817,19 +830,19 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             await using var db = await _factory!.CreateDbContextAsync();
             var state = await db.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
             var link = await db.SubconPostingLinks.SingleAsync(l => l.CompanyCode == _company && l.TrxBatchNo == transferBatch && l.IsActive);
-            var allocation = await db.SubconCustodyAllocations.SingleAsync(a => a.PostingLinkId == link.Uid && a.IsActive);
-            Assert.Equal((20m, 0m, 0m, 0m), (allocation.DispatchedBaseQty, allocation.ReturnedBaseQty,
+            var allocation = await db.SubconCustodyAllocations.SingleAsync(a => a.CompanyCode == _company && a.IsActive);
+            Assert.Equal((20m, receiveBack ? 10m : 0m, 0m, 0m), (allocation.DispatchedBaseQty, allocation.ReturnedBaseQty,
                 allocation.ConsumedBaseQty, allocation.ScrapBaseQty));
             var history = await db.IvTrxHistories.SingleAsync(h => h.CompanyCode == _company && h.BatchNo == transferBatch && h.EntryRole == "ORIGINAL");
             var active = (await StockReplayValuationGenerationResolver.ResolveAsync(db, _company, Branch, [history]))[history.Id];
             Assert.Equal(2, active.Count);
-            Assert.All(active, fact => Assert.Equal(100m, fact.CostAmount));
+            Assert.All(active, fact => Assert.Equal(receiveBack ? 50m : 100m, fact.CostAmount));
             var layerEvidence = string.Empty;
             if (costMethod == StockCostMethods.Fifo)
             {
                 var fifo = await StockReplayFifoActiveLayerReader.ReadAsync(db, _company, Branch, "RM1");
                 var consumption = Assert.Single(fifo.ActiveConsumptions.Where(c => c.IssueKey.LineIdentity == $"H{history.Id:D10}"));
-                Assert.Equal((20m, 100m), (consumption.Quantity, consumption.Value));
+                Assert.Equal((receiveBack ? 10m : 20m, receiveBack ? 50m : 100m), (consumption.Quantity, consumption.Value));
                 layerEvidence = $"|{consumption.ConsumptionId}:{consumption.LayerId}:{consumption.Quantity}:{consumption.Value}";
             }
             return (await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN").Select(b => b.StdQty).SingleAsync(),
@@ -872,16 +885,23 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             Assert.Equal(before, await SnapshotAsync());
             await AssertSessionClearedAsync();
         }
-        async Task AssertChangedEvidenceAtomicAsync(bool rollback)
+        async Task AssertChangedEvidenceAtomicAsync(bool rollback, bool parentDispatch = false)
         {
             var before = await SnapshotAsync();
+            long linkId = before.LinkId;
+            if (parentDispatch)
+            {
+                await using var db = await _factory!.CreateDbContextAsync();
+                linkId = await db.SubconPostingLinks.Where(l => l.CompanyCode == _company
+                    && l.TrxBatchNo == dispatch.PostedTrxBatchNo && l.IsActive).Select(l => l.Uid).SingleAsync();
+            }
             var called = false;
             async Task ChangeLinkAsync(bool isRollback)
             {
                 Assert.Equal(rollback, isRollback);
                 called = true;
                 await using var db = await _factory!.CreateDbContextAsync();
-                (await db.SubconPostingLinks.SingleAsync(l => l.Uid == before.LinkId)).DocumentRevision++;
+                (await db.SubconPostingLinks.SingleAsync(l => l.Uid == linkId)).DocumentRevision++;
                 await db.SaveChangesAsync();
             }
             var changed = Receipt(ChangeLinkAsync);
@@ -891,7 +911,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             Assert.Equal(before, await SnapshotAsync());
             await using (var db = await _factory!.CreateDbContextAsync())
             {
-                (await db.SubconPostingLinks.SingleAsync(l => l.Uid == before.LinkId)).DocumentRevision--;
+                (await db.SubconPostingLinks.SingleAsync(l => l.Uid == linkId)).DocumentRevision--;
                 await db.SaveChangesAsync();
             }
             await AssertSessionClearedAsync();
@@ -940,7 +960,31 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             await transaction.RollbackAsync();
         }
         Assert.Equal(initial, await SnapshotAsync());
+        if (receiveBack)
+        {
+            long returnId;
+            await using (var db = await _factory!.CreateDbContextAsync())
+                returnId = await db.SubconReceipts.Where(r => r.CompanyCode == _company && r.DocNo == returned!.DocNo)
+                    .Select(r => r.Uid).SingleAsync();
+            await using (var connection = new SqlConnection(_connectionString))
+            {
+                await connection.OpenAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                await using var command = connection.CreateCommand();
+                command.Transaction = (SqlTransaction)transaction;
+                command.CommandText = "SELECT UID FROM dbo.SubconReceipt WITH (UPDLOCK, HOLDLOCK, INDEX(1)) WHERE UID = @id";
+                command.Parameters.AddWithValue("@id", returnId);
+                Assert.NotNull(await command.ExecuteScalarAsync());
+                var busy = await Receipt().PostAsync([draft.BatchNo]).WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.False(busy.Succeeded);
+                Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                await transaction.RollbackAsync();
+            }
+            Assert.Equal(initial, await SnapshotAsync());
+            await AssertSessionClearedAsync();
+        }
         await AssertChangedEvidenceAtomicAsync(rollback: false);
+        if (receiveBack) await AssertChangedEvidenceAtomicAsync(rollback: false, parentDispatch: true);
         await AssertChangedPurchaseAtomicAsync(rollback: false);
         await AssertFailureAtomicAsync(rollback: false);
         var posts = await RunSimultaneouslyAsync(() => Receipt().PostAsync([draft.BatchNo]),
@@ -948,10 +992,11 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         Assert.Single(posts, r => r.Succeeded);
         Assert.Single(posts, r => !r.Succeeded);
         var posted = await SnapshotAsync();
-        Assert.Equal((90m, 20m, 110m, openingValue + 50m, 10m, IvBatchStatuses.Posted),
+        Assert.Equal((receiveBack ? 100m : 90m, receiveBack ? 10m : 20m, 110m, openingValue + 50m, 10m, IvBatchStatuses.Posted),
             (posted.Main, posted.Custody, posted.Qty, posted.Value, posted.Received, posted.Status));
         Assert.Equal((initial.LinkId, initial.AllocationId, initial.TransferFacts), (posted.LinkId, posted.AllocationId, posted.TransferFacts));
         await AssertChangedEvidenceAtomicAsync(rollback: true);
+        if (receiveBack) await AssertChangedEvidenceAtomicAsync(rollback: true, parentDispatch: true);
         await AssertChangedPurchaseAtomicAsync(rollback: true);
         await AssertFailureAtomicAsync(rollback: true);
         var rollbacks = await RunSimultaneouslyAsync(() => Receipt().RollbackAsync([draft.BatchNo]),
@@ -959,15 +1004,28 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         Assert.Single(rollbacks, r => r.Succeeded);
         Assert.Single(rollbacks, r => !r.Succeeded);
         var rolled = await SnapshotAsync();
-        Assert.Equal((80m, 20m, 100m, openingValue, 0m, IvBatchStatuses.New),
+        Assert.Equal((receiveBack ? 90m : 80m, receiveBack ? 10m : 20m, 100m, openingValue, 0m, IvBatchStatuses.New),
             (rolled.Main, rolled.Custody, rolled.Qty, rolled.Value, rolled.Received, rolled.Status));
         Assert.Equal((initial.LinkId, initial.AllocationId, initial.TransferFacts), (rolled.LinkId, rolled.AllocationId, rolled.TransferFacts));
         var repost = await Receipt().PostAsync([draft.BatchNo]);
         Assert.True(repost.Succeeded, repost.ErrorMessage);
+        if (receiveBack)
+        {
+            var returnRollback = await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = returned!.DocNo, RowVersion = returned.RowVersion });
+            Assert.True(returnRollback.Succeeded, returnRollback.ErrorMessage);
+            var receiptRollback = await Receipt().RollbackAsync([draft.BatchNo]);
+            Assert.True(receiptRollback.Succeeded, receiptRollback.ErrorMessage);
+            var delete = await svc.DeleteReceiptDraftAsync(new SubconKeyCommand
+                { DocNo = returnRollback.Receipt!.DocNo, RowVersion = returnRollback.Receipt.RowVersion });
+            Assert.True(delete.Succeeded, delete.ErrorMessage);
+        }
         var dispatchRollback = await svc.RollbackDispatchAsync(new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
         Assert.True(dispatchRollback.Succeeded, dispatchRollback.ErrorMessage);
-        var finalReceiptRollback = await Receipt().RollbackAsync([draft.BatchNo]);
-        Assert.True(finalReceiptRollback.Succeeded, finalReceiptRollback.ErrorMessage);
+        if (!receiveBack)
+        {
+            var finalReceiptRollback = await Receipt().RollbackAsync([draft.BatchNo]);
+            Assert.True(finalReceiptRollback.Succeeded, finalReceiptRollback.ErrorMessage);
+        }
         await using var final = await _factory!.CreateDbContextAsync();
         Assert.Equal(0m, (await final.PoOrderDetails.SingleAsync(d => d.CompanyCode == _company && d.PoNo == "PO-SUBCON-GR")).RecvQty);
         var finalState = await final.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
@@ -983,15 +1041,28 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     public Task Fifo_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates() =>
         ExerciseReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.Fifo, 5m);
 
-    private async Task ExerciseReceiptBeforeNeutralSubconDispatchAsync(string costMethod, decimal receiptPrice)
+    [Fact]
+    public Task Wac_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates() =>
+        ExerciseReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.MovingAverage, 5m, receiveBack: true);
+
+    [Fact]
+    public Task Standard_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates() =>
+        ExerciseReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.Standard, 8m, receiveBack: true);
+
+    [Fact]
+    public Task Fifo_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates() =>
+        ExerciseReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.Fifo, 5m, receiveBack: true);
+
+    private async Task ExerciseReceiptBeforeNeutralSubconDispatchAsync(string costMethod, decimal receiptPrice, bool receiveBack = false)
     {
         if (SkipWithoutSqlServer()) return;
         var openingValue = costMethod == StockCostMethods.Fifo ? 680m : 500m;
         await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-6), costMethod);
         var (svc, _) = CreateLiveService(enableBackdatedReplay: true);
         await EnableLivePolicyAsync(svc);
-        var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(-1));
-        var transferBatch = Assert.IsType<int>(dispatch.PostedTrxBatchNo);
+        var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(receiveBack ? -3 : -1));
+        var returned = receiveBack ? await PostReceiveBackAsync(svc, dispatch, 10m, Today.AddDays(-1)) : null;
+        var transferBatch = Assert.IsType<int>(receiveBack ? returned!.PostedTrxBatchNo : dispatch.PostedTrxBatchNo);
         IvMiscReceiptService Receipt(Func<bool, Task>? afterPlan = null) => InventoryLedgerTestFixture.CreateMiscReceipt(
             _factory!, Today, _company, Branch, enableBackdatedReplay: true,
             configurePosting: posting => posting.TestHookAfterNeutralSubconPlan = afterPlan);
@@ -1012,20 +1083,20 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             var state = await db.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
             var link = await db.SubconPostingLinks.SingleAsync(l => l.CompanyCode == _company
                 && l.TrxBatchNo == transferBatch && l.IsActive);
-            var allocation = await db.SubconCustodyAllocations.SingleAsync(a => a.PostingLinkId == link.Uid && a.IsActive);
-            Assert.Equal((20m, 0m, 0m, 0m), (allocation.DispatchedBaseQty, allocation.ReturnedBaseQty,
+            var allocation = await db.SubconCustodyAllocations.SingleAsync(a => a.CompanyCode == _company && a.IsActive);
+            Assert.Equal((20m, receiveBack ? 10m : 0m, 0m, 0m), (allocation.DispatchedBaseQty, allocation.ReturnedBaseQty,
                 allocation.ConsumedBaseQty, allocation.ScrapBaseQty));
             var history = await db.IvTrxHistories.SingleAsync(h => h.CompanyCode == _company
                 && h.BatchNo == transferBatch && h.EntryRole == "ORIGINAL");
             var active = (await StockReplayValuationGenerationResolver.ResolveAsync(db, _company, Branch, [history]))[history.Id];
             Assert.Equal(2, active.Count);
-            Assert.All(active, f => Assert.Equal(100m, f.CostAmount));
+            Assert.All(active, f => Assert.Equal(receiveBack ? 50m : 100m, f.CostAmount));
             var layerEvidence = string.Empty;
             if (costMethod == StockCostMethods.Fifo)
             {
                 var fifo = await StockReplayFifoActiveLayerReader.ReadAsync(db, _company, Branch, "RM1");
                 var consumption = Assert.Single(fifo.ActiveConsumptions.Where(c => c.IssueKey.LineIdentity == $"H{history.Id:D10}"));
-                Assert.Equal((20m, 100m), (consumption.Quantity, consumption.Value));
+                Assert.Equal((receiveBack ? 10m : 20m, receiveBack ? 50m : 100m), (consumption.Quantity, consumption.Value));
                 layerEvidence = $"|{consumption.ConsumptionId}:{consumption.LayerId}:{consumption.Quantity}:{consumption.Value}";
             }
             return (await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN")
@@ -1085,7 +1156,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             var result = rollback ? await changed.RollbackAsync([draft.BatchNo]) : await changed.PostAsync([draft.BatchNo]);
             Assert.True(hookRan);
             Assert.False(result.Succeeded);
-            Assert.Contains("subcontract dispatch changed", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("subcontract transfer changed", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(before, await SnapshotAsync());
             await using (var db = await _factory!.CreateDbContextAsync())
             {
@@ -1115,12 +1186,38 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             Assert.Equal(before, await SnapshotAsync());
             await AssertSessionClearedAsync();
         }
+        async Task AssertStaleParentDispatchAsync(bool rollback)
+        {
+            var before = await SnapshotAsync();
+            var called = false;
+            async Task ChangeParentAsync(bool isRollback)
+            {
+                Assert.Equal(rollback, isRollback);
+                called = true;
+                await using var db = await _factory!.CreateDbContextAsync();
+                (await db.SubconPostingLinks.SingleAsync(l => l.CompanyCode == _company
+                    && l.TrxBatchNo == dispatch.PostedTrxBatchNo && l.IsActive)).DocumentRevision++;
+                await db.SaveChangesAsync();
+            }
+            var changed = Receipt(ChangeParentAsync);
+            var result = rollback ? await changed.RollbackAsync([draft.BatchNo]) : await changed.PostAsync([draft.BatchNo]);
+            Assert.True(called);
+            Assert.False(result.Succeeded);
+            Assert.Equal(before, await SnapshotAsync());
+            await using (var db = await _factory!.CreateDbContextAsync())
+            {
+                (await db.SubconPostingLinks.SingleAsync(l => l.CompanyCode == _company
+                    && l.TrxBatchNo == dispatch.PostedTrxBatchNo && l.IsActive)).DocumentRevision--;
+                await db.SaveChangesAsync();
+            }
+            await AssertSessionClearedAsync();
+        }
         void AssertState((decimal Main, decimal Custody, decimal Qty, decimal Value, int Roots, int Facts, int Histories,
             long LinkId, long AllocationId, string TransferFacts, string ReceiptStatus) state,
             decimal main, decimal qty, decimal value, string status,
             (long LinkId, long AllocationId, string TransferFacts) evidence)
         {
-            Assert.Equal((main, 20m, qty, value, status),
+            Assert.Equal((main, receiveBack ? 10m : 20m, qty, value, status),
                 (state.Main, state.Custody, state.Qty, state.Value, state.ReceiptStatus));
             Assert.Equal(evidence, (state.LinkId, state.AllocationId, state.TransferFacts));
         }
@@ -1149,6 +1246,29 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         }
         Assert.Equal(initial, await SnapshotAsync());
         await AssertSessionClearedAsync();
+        if (receiveBack)
+        {
+            long returnId;
+            await using (var lookup = await _factory!.CreateDbContextAsync())
+                returnId = await lookup.SubconReceipts.Where(r => r.CompanyCode == _company && r.DocNo == returned!.DocNo)
+                    .Select(r => r.Uid).SingleAsync();
+            await using (var connection = new SqlConnection(_connectionString))
+            {
+                await connection.OpenAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                await using var command = connection.CreateCommand();
+                command.Transaction = (SqlTransaction)transaction;
+                command.CommandText = "SELECT UID FROM dbo.SubconReceipt WITH (UPDLOCK, HOLDLOCK, INDEX(1)) WHERE UID = @id";
+                command.Parameters.AddWithValue("@id", returnId);
+                Assert.NotNull(await command.ExecuteScalarAsync());
+                var busy = await Receipt().PostAsync([draft.BatchNo]).WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.False(busy.Succeeded);
+                Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                await transaction.RollbackAsync();
+            }
+            Assert.Equal(initial, await SnapshotAsync());
+            await AssertSessionClearedAsync();
+        }
         if (costMethod == StockCostMethods.Standard)
         {
             long revisionId, policyId;
@@ -1189,7 +1309,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
                 layerId = await lookup.StockFifoLayers.Where(l => l.CompanyCode == _company && l.ItemCode == "RM1")
                     .OrderBy(l => l.Id).Select(l => l.Id).FirstAsync();
                 consumptionId = await lookup.StockFifoLayerConsumptions.Where(c => c.CompanyCode == _company)
-                    .Select(c => c.Id).SingleAsync();
+                    .Select(c => c.Id).FirstAsync();
                 policyId = await lookup.StockCostPolicyRevisions.Where(p => p.CompanyCode == _company && p.BranchCode == Branch)
                     .Select(p => p.Id).SingleAsync();
                 stateId = await lookup.StockCostStates.Where(s => s.CompanyCode == _company && s.ItemCode == "RM1")
@@ -1223,26 +1343,46 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             }
         }
         await AssertStaleEvidenceAsync(rollback: false);
+        if (receiveBack) await AssertStaleParentDispatchAsync(rollback: false);
         if (costMethod == StockCostMethods.Fifo) await AssertStaleFifoLayerAsync(rollback: false);
         await AssertSealFailureAsync(rollback: false);
         var posts = await RunSimultaneouslyAsync(() => Receipt().PostAsync([draft.BatchNo]),
             () => Receipt().PostAsync([draft.BatchNo])).WaitAsync(TimeSpan.FromSeconds(45));
         Assert.Single(posts, result => result.Succeeded);
         Assert.Single(posts, result => !result.Succeeded);
-        AssertState(await SnapshotAsync(), 90m, 110m, openingValue + 50m, IvBatchStatuses.Posted, evidence);
+        AssertState(await SnapshotAsync(), receiveBack ? 100m : 90m, 110m, openingValue + 50m, IvBatchStatuses.Posted, evidence);
 
         await AssertStaleEvidenceAsync(rollback: true);
+        if (receiveBack) await AssertStaleParentDispatchAsync(rollback: true);
         if (costMethod == StockCostMethods.Fifo) await AssertStaleFifoLayerAsync(rollback: true);
         await AssertSealFailureAsync(rollback: true);
         var rollbacks = await RunSimultaneouslyAsync(() => Receipt().RollbackAsync([draft.BatchNo]),
             () => Receipt().RollbackAsync([draft.BatchNo])).WaitAsync(TimeSpan.FromSeconds(45));
         Assert.Single(rollbacks, result => result.Succeeded);
         Assert.Single(rollbacks, result => !result.Succeeded);
-        AssertState(await SnapshotAsync(), 80m, 100m, openingValue, IvBatchStatuses.New, evidence);
+        AssertState(await SnapshotAsync(), receiveBack ? 90m : 80m, 100m, openingValue, IvBatchStatuses.New, evidence);
         Assert.True((await Receipt().PostAsync([draft.BatchNo])).Succeeded);
-        AssertState(await SnapshotAsync(), 90m, 110m, openingValue + 50m, IvBatchStatuses.Posted, evidence);
+        AssertState(await SnapshotAsync(), receiveBack ? 100m : 90m, 110m, openingValue + 50m, IvBatchStatuses.Posted, evidence);
         await AssertSessionClearedAsync();
 
+        if (receiveBack)
+        {
+            var returnRollback = await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = returned!.DocNo, RowVersion = returned.RowVersion });
+            Assert.True(returnRollback.Succeeded, returnRollback.ErrorMessage);
+            var receiptRollback = await Receipt().RollbackAsync([draft.BatchNo]);
+            Assert.True(receiptRollback.Succeeded, receiptRollback.ErrorMessage);
+            var delete = await svc.DeleteReceiptDraftAsync(new SubconKeyCommand
+                { DocNo = returnRollback.Receipt!.DocNo, RowVersion = returnRollback.Receipt.RowVersion });
+            Assert.True(delete.Succeeded, delete.ErrorMessage);
+            var parentRollback = await svc.RollbackDispatchAsync(new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
+            Assert.True(parentRollback.Succeeded, parentRollback.ErrorMessage);
+            await using var end = await _factory!.CreateDbContextAsync();
+            Assert.Equal(100m, (await end.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN")).StdQty);
+            Assert.Equal(0m, (await end.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "SUBCON")).StdQty);
+            var endState = await end.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
+            Assert.Equal((100m, openingValue), (endState.OnHandBaseQty, endState.InventoryValue));
+            return;
+        }
         var dispatchRollback = await svc.RollbackDispatchAsync(
             new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
         Assert.True(dispatchRollback.Succeeded, dispatchRollback.ErrorMessage);
@@ -1544,6 +1684,15 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         var posted = await svc.PostDispatchAsync(new SubconKeyCommand { DocNo = draft.DocNo, RowVersion = draft.RowVersion, RequestId = Guid.NewGuid() });
         Assert.True(posted.Succeeded, posted.ErrorMessage);
         return posted.Dispatch!;
+    }
+
+    private async Task<SubconReceiptDto> PostReceiveBackAsync(
+        SubconApplicationService svc, SubconDispatchDto dispatch, decimal qty, DateTime date)
+    {
+        var draft = await SaveReceiptDraftAsync(svc, dispatch.DocNo, qty, date);
+        var posted = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = draft.DocNo, RowVersion = draft.RowVersion });
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        return posted.Receipt!;
     }
 
     private async Task<SubconReceiptDto> SaveReceiptDraftAsync(SubconApplicationService svc, string dispatchDocNo, decimal qty,

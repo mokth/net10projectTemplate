@@ -1214,7 +1214,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
         return true;
     }
 
-    private static async Task<bool> MatchesReceiptRollbackEvidenceAsync(AppDbContext db, InventoryTenantScope scope,
+    internal static async Task<bool> MatchesReceiptRollbackEvidenceAsync(AppDbContext db, InventoryTenantScope scope,
         SubconReceipt receipt, SubconPostingLink link, IReadOnlyDictionary<long, SubconCustodyAllocation> allocations,
         CancellationToken cancellationToken)
     {

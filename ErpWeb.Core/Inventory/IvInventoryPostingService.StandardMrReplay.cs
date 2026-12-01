@@ -121,7 +121,7 @@ public sealed partial class IvInventoryPostingService
         if (prepared.NeutralSubcon is not null
             && !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode,
                 authority.ItemCode, prepared.NeutralSubcon, cancellationToken))
-            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry posting.");
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract transfer changed or is busy. Retry posting.");
         if (await RejectReversedProductionReceiptAsync(write, companyCode, branchCode,
                 batchNo, receiptType, rollback: false, cancellationToken) is { } reversedProduction)
             return reversedProduction;
@@ -217,7 +217,7 @@ public sealed partial class IvInventoryPostingService
         var current = await ReadStandardMrInsertionAsync(write,
             currentAuthority, physical, cancellationToken, replayInvoice, allowNeutralSubconDispatch: true);
         if (prepared.NeutralSubcon is not null && current.NeutralSubcon != prepared.NeutralSubcon)
-            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed. Retry posting.");
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract transfer changed. Retry posting.");
         if (currentAuthority != authority || current.Error is not null
             || current.Tail is null || current.Projection is null
             || current.Revision is null
@@ -696,7 +696,7 @@ public sealed partial class IvInventoryPostingService
         if (preparedNeutralSubcon is not null
             && !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode,
                 priorHistory.ICode, preparedNeutralSubcon, cancellationToken))
-            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry rollback.");
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract transfer changed or is busy. Retry rollback.");
         if (await RejectReversedProductionReceiptAsync(write, companyCode, branchCode,
                 batchNo, receiptType, rollback: true, cancellationToken) is { } reversedProduction)
             return reversedProduction;
@@ -859,7 +859,7 @@ public sealed partial class IvInventoryPostingService
                 tail, projection.LaterSteps, cancellationToken)
             : null;
         if (neutralSubcon != preparedNeutralSubcon)
-            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed. Retry rollback.");
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract transfer changed. Retry rollback.");
         if (StandardMrRemovalFingerprint(physical, history, tail,
                 revision, active, original, projection, production, countProof) != preparedFingerprint
             || active.Count != 1 || active[0].StockPostingId != owner.Id

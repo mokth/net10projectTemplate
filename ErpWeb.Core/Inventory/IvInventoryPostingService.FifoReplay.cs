@@ -127,14 +127,14 @@ public sealed partial class IvInventoryPostingService
             if (currentBatch is null || currentBatch.Id != batch.Id || currentBatch.TrxType != receiptType
                 || currentBatch.BatchStatus != IvBatchStatuses.New
                 || !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode, itemCode, neutralSubcon, cancellationToken))
-                return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt or subcontract dispatch changed or is busy. Retry posting.");
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt or subcontract transfer changed or is busy. Retry posting.");
             var currentPlan = await StockReplayFifoInsertionPlanner.BuildMiscReceiptAsync(write,
                 companyCode, branchCode, batchNo, physical, cancellationToken, goodsReceipt, allowInvoiced: false);
             if (currentPlan.PlanHash != financial.PlanHash
                 || neutralSubcon != await ProveNeutralFifoSubconDispatchAsync(write, companyCode, branchCode, itemCode,
                     physical.BalLocId, physical.LedgerEpochId, key, physical.LaterEvents,
                     currentPlan.Snapshot, currentPlan.Projection, cancellationToken))
-                return IvInventoryPostingBatchResult.Fail(batchNo, "The FIFO layers or subcontract dispatch changed. Retry posting.");
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The FIFO layers or subcontract transfer changed. Retry posting.");
         }
         FifoReversedReceiptPermit? reversedIssuePermit = null;
         if (reversedIssuePlan is not null)
@@ -446,14 +446,14 @@ public sealed partial class IvInventoryPostingService
             if (currentBatch is null || currentBatch.Id != batch.Id || currentBatch.TrxType != receiptType
                 || currentBatch.BatchStatus != IvBatchStatuses.Posted
                 || !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode, original.ICode, neutralSubcon, cancellationToken))
-                return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt or subcontract dispatch changed or is busy. Retry rollback.");
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt or subcontract transfer changed or is busy. Retry rollback.");
             var currentPlan = await StockReplayFifoRemovalPlanner.BuildAsync(write,
                 companyCode, branchCode, original.ICode, physical, cancellationToken);
             if (currentPlan.PlanHash != financial.PlanHash
                 || neutralSubcon != await ProveNeutralFifoSubconDispatchAsync(write, companyCode, branchCode, original.ICode,
                     physical.BalLocId, physical.LedgerEpochId, key, physical.LaterEvents,
                     currentPlan.Snapshot, currentPlan.Projection, cancellationToken))
-                return IvInventoryPostingBatchResult.Fail(batchNo, "The FIFO layers or subcontract dispatch changed. Retry rollback.");
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The FIFO layers or subcontract transfer changed. Retry rollback.");
         }
         FifoReversedReceiptPermit? reversedIssuePermit = null;
         if (reversedIssuePlan is not null)

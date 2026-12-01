@@ -5,6 +5,7 @@ using ErpWeb.Core.Purchase;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.StockLedger;
+using ErpWeb.Model.Entities.Subcon;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,6 +18,7 @@ public sealed partial class IvInventoryPostingService
     internal sealed record NeutralSubconDispatchProof(
         int HistoryId, int BatchNo, int BatchId, long DispatchId,
         long LinkId, long AllocationId, int SourcePileId, int CustodyPileId,
+        long? ReceiptId, long DispatchLinkId,
         long? StandardRevisionId, bool IsFifo, string Fingerprint);
 
     // This route does not remap procurement settlement lineage. Check it both
@@ -42,8 +44,8 @@ public sealed partial class IvInventoryPostingService
             && s.PoRelNo == poRelNo && s.PoLineNo == poLineNo, cancellationToken);
     }
 
-    // A receipt may cross exactly one still-active dispatch only when that
-    // transfer's original amount and the entire custody position are unchanged.
+    // A receipt may cross exactly one still-active Subcontract transfer only
+    // when its original amount and the entire custody position are unchanged.
     private static async Task<NeutralSubconDispatchProof?> ProveNeutralSubconDispatchAsync(
         AppDbContext db, string company, string branch, string itemCode,
         int sourcePileId, long epochId, IReadOnlyList<StockReplayPhysicalEvent> sourceEvents,
@@ -73,20 +75,23 @@ public sealed partial class IvInventoryPostingService
             || history.LedgerVersion != 2 || history.LedgerEpochId != epochId
             || history.EntryRole != "ORIGINAL" || history.BatchStatus != IvBatchStatuses.Posted
             || history.StockPostingId is not > 0 || history.ICode != itemCode
-            || history.FromBalLocId != sourcePileId || history.ToBalLocId is not > 0
-            || history.ToBalLocId == sourcePileId || history.FrStdQty is not > 0m
+            || history.FromBalLocId is not > 0 || history.ToBalLocId is not > 0
+            || history.FromBalLocId == history.ToBalLocId
+            || history.FromBalLocId != sourcePileId && history.ToBalLocId != sourcePileId
+            || history.FrStdQty is not > 0m
             || history.ToStdQty != history.FrStdQty || history.FromLotId is not null
             || history.ToLotId is not null || !string.IsNullOrWhiteSpace(history.FrLotNo)
             || !string.IsNullOrWhiteSpace(history.ToLotNo))
             return null;
         var quantity = history.FrStdQty.Value;
-        var custodyPileId = history.ToBalLocId.Value;
-        if (sourceEvents[0].SignedDelta != -quantity || sourceEvents[0].AbsoluteCountQty is not null
+        var receiveBack = history.ToBalLocId == sourcePileId;
+        var custodyPileId = receiveBack ? history.FromBalLocId!.Value : history.ToBalLocId!.Value;
+        if (sourceEvents[0].SignedDelta != (receiveBack ? quantity : -quantity) || sourceEvents[0].AbsoluteCountQty is not null
             || !tail.PhysicalByPile.TryGetValue(sourcePileId, out var sourceTail)
             || sourceTail.Count != 1 || sourceTail[0] != sourceEvents[0]
             || !tail.PhysicalByPile.TryGetValue(custodyPileId, out var custodyTail)
             || custodyTail.Count != 1 || custodyTail[0].EventId != ev.EventId
-            || custodyTail[0].Key != ev.Key || custodyTail[0].SignedDelta != quantity
+            || custodyTail[0].Key != ev.Key || custodyTail[0].SignedDelta != (receiveBack ? -quantity : quantity)
             || custodyTail[0].AbsoluteCountQty is not null
             || tail.PhysicalByPile.Any(p => p.Key != sourcePileId && p.Key != custodyPileId && p.Value.Count != 0))
             return null;
@@ -96,18 +101,28 @@ public sealed partial class IvInventoryPostingService
             && l.TrxBatchNo == history.BatchNo && l.IsActive).ToArrayAsync(cancellationToken);
         if (links.Length != 1) return null;
         var link = links[0];
-        if (link.DocKind != SubconPostingDocKinds.Dispatch || link.PostingRole != SubconPostingRoles.Primary
+        if (link.DocKind != (receiveBack ? SubconPostingDocKinds.Receipt : SubconPostingDocKinds.Dispatch)
+            || link.PostingRole != SubconPostingRoles.Primary
             || link.TrxType != IvTrxTypes.StockTransfer || link.StockPostingId != history.StockPostingId
             || link.ReversedByLinkId is not null) return null;
+        var receipt = receiveBack ? await db.SubconReceipts.AsNoTracking().Include(r => r.Lines)
+            .SingleOrDefaultAsync(r => r.Uid == link.DocId && r.CompanyCode == company
+                && r.BranchCode == branch, cancellationToken) : null;
+        if (receiveBack && (receipt is null || receipt.Status != SubconStatuses.Posted || receipt.Lines.Count != 1))
+            return null;
+        var receiptLine = receipt?.Lines.Single();
         var dispatch = await db.SubconDispatches.AsNoTracking().Include(d => d.Lines)
-            .SingleOrDefaultAsync(d => d.Uid == link.DocId && d.CompanyCode == company
+            .SingleOrDefaultAsync(d => d.Uid == (receiveBack ? receiptLine!.DispatchId : link.DocId) && d.CompanyCode == company
                 && d.BranchCode == branch, cancellationToken);
         if (dispatch is null || dispatch.Status != SubconStatuses.Posted
             || dispatch.Mode != SubconModes.Inventory || dispatch.Lines.Count != 1)
             return null;
         var line = dispatch.Lines.Single();
         if (line.IvBalLocId != sourcePileId || line.CustodyBalLocId != custodyPileId
-            || line.BaseQty != quantity || line.ItemCode != itemCode || !string.IsNullOrWhiteSpace(line.LotNo))
+            || line.BaseQty is not > 0m || line.ItemCode != itemCode || !string.IsNullOrWhiteSpace(line.LotNo)
+            || !receiveBack && line.BaseQty != quantity
+            || receiveBack && (receiptLine!.DispatchLineId != line.Uid || receiptLine.BaseQty != quantity
+                || receiptLine.ToBalLocId != sourcePileId))
             return null;
         var allocations = await db.SubconCustodyAllocations.AsNoTracking().Where(a =>
             a.CompanyCode == company && a.BranchCode == branch && a.IsActive
@@ -115,12 +130,85 @@ public sealed partial class IvInventoryPostingService
             .ToArrayAsync(cancellationToken);
         if (allocations.Length != 1) return null;
         var allocation = allocations[0];
-        if (allocation.ReturnedBaseQty != 0m || allocation.ConsumedBaseQty != 0m
-            || allocation.ScrapBaseQty != 0m || allocation.DispatchedBaseQty != quantity)
+        if (allocation.ReturnedBaseQty != (receiveBack ? quantity : 0m) || allocation.ConsumedBaseQty != 0m
+            || allocation.ScrapBaseQty != 0m || allocation.DispatchedBaseQty != line.BaseQty
+            || allocation.ReturnedBaseQty > allocation.DispatchedBaseQty)
             return null;
+        var dispatchLink = receiveBack ? await db.SubconPostingLinks.AsNoTracking().SingleOrDefaultAsync(l =>
+            l.Uid == allocation.PostingLinkId && l.CompanyCode == company && l.BranchCode == branch,
+            cancellationToken) : link;
+        if (dispatchLink is null) return null;
         var scope = new InventoryTenantScope { CompanyCode = company, BranchCode = branch, UserId = "REPLAY" };
         if (!await SubconInventoryTransferAdapter.MatchesDispatchRollbackEvidenceAsync(
-                db, scope, dispatch, link, allocations, cancellationToken)) return null;
+                db, scope, dispatch, dispatchLink, allocations, cancellationToken)) return null;
+        object? dispatchEvidence = null;
+        if (receiveBack)
+        {
+            if (!await SubconInventoryTransferAdapter.MatchesReceiptRollbackEvidenceAsync(db, scope, receipt!, link,
+                    new Dictionary<long, SubconCustodyAllocation> { [line.Uid] = allocation }, cancellationToken))
+                return null;
+            var activeReturns = await db.SubconReceiptLines.AsNoTracking().Where(r => r.DispatchLineId == line.Uid
+                && r.Receipt.CompanyCode == company && r.Receipt.BranchCode == branch
+                && r.Receipt.Status == SubconStatuses.Posted).Select(r => r.Uid).ToArrayAsync(cancellationToken);
+            if (activeReturns.Length != 1 || activeReturns[0] != receiptLine!.Uid) return null;
+            var dispatchOwner = await db.StockPostings.AsNoTracking().SingleOrDefaultAsync(p =>
+                p.Id == dispatchLink.StockPostingId && p.CompanyCode == company && p.BranchCode == branch,
+                cancellationToken);
+            var dispatchHistories = await db.IvTrxHistories.AsNoTracking().Where(h =>
+                h.CompanyCode == company && h.BranchCode == branch && h.BatchNo == dispatchLink.TrxBatchNo
+                && h.EntryRole == "ORIGINAL").Take(2).ToArrayAsync(cancellationToken);
+            var dispatchHistory = dispatchHistories.Length == 1 ? dispatchHistories[0] : null;
+            if (dispatchOwner is null || dispatchOwner.SealedAtUtc is null || dispatchOwner.LedgerEpochId != epochId
+                || dispatchOwner.SourceModule != "INVENTORY" || dispatchOwner.PostingRole != "PRIMARY"
+                || dispatchOwner.SourceDocumentType != IvTrxTypes.StockTransfer
+                || dispatchOwner.SourceDocumentId != dispatchLink.TrxBatchId.ToString()
+                || dispatchOwner.SourceDocumentNo != dispatchLink.TrxBatchNo.ToString()
+                || dispatchOwner.EffectiveAt != dispatch.TrxDate
+                || dispatchHistory is null || dispatchHistory.StockPostingId != dispatchOwner.Id
+                || dispatchHistory.TrxType != IvTrxTypes.StockTransfer || dispatchHistory.ICode != itemCode
+                || dispatchHistory.LedgerVersion != 2 || dispatchHistory.ValuationStatus != StockValuationStatuses.Valued
+                || dispatchHistory.BatchStatus != IvBatchStatuses.Posted || dispatchHistory.LedgerEpochId != epochId
+                || dispatchHistory.TrxDtTime != dispatch.TrxDate
+                || dispatchHistory.FromBalLocId != sourcePileId || dispatchHistory.ToBalLocId != custodyPileId
+                || dispatchHistory.FrStdQty != allocation.DispatchedBaseQty
+                || dispatchHistory.ToStdQty != allocation.DispatchedBaseQty
+                || !await db.IvTrxBatches.AsNoTracking().AnyAsync(b => b.Id == dispatchLink.TrxBatchId
+                    && b.CompanyCode == company && b.BranchCode == branch && b.BatchNo == dispatchLink.TrxBatchNo
+                    && b.TrxType == IvTrxTypes.StockTransfer && b.BatchStatus == IvBatchStatuses.Posted
+                    && b.TrxDtTime == dispatch.TrxDate, cancellationToken)) return null;
+            var dispatchFacts = (await StockReplayValuationGenerationResolver.ResolveAsync(
+                db, company, branch, [dispatchHistory], cancellationToken))[dispatchHistory.Id];
+            if (dispatchFacts.Count < 2 || dispatchFacts.Any(f => f.StockPostingId != dispatchOwner.Id
+                || f.OriginalValuationFactId is not null || f.ReversesValuationFactId is not null
+                || f.CompanyCode != company || f.BranchCode != branch || f.ItemCode != itemCode
+                || f.LedgerEpochId != epochId || f.InventoryHistoryId != dispatchHistory.Id
+                || f.FromBalLocId != sourcePileId || f.ToBalLocId != custodyPileId
+                || f.SourceDocumentType != IvTrxTypes.StockTransfer || f.EffectiveAt != dispatch.TrxDate
+                || f.SourceDocumentId != dispatchOwner.SourceDocumentId || f.SourceDocumentNo != dispatchOwner.SourceDocumentNo
+                || f.SourceDocumentLine != dispatchHistory.TrxLineNo.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                || f.BaseUom != line.BaseUom || f.ItemStatus != line.StockStatus
+                || (f.Direction == -1 && (f.MovementCode != "TRANSFER_OUT"
+                    || f.WarehouseCode != line.WarehouseCode || f.LocationCode != line.LocationCode))
+                || (f.Direction == 1 && (f.MovementCode != "TRANSFER_IN"
+                    || f.WarehouseCode != line.CustodyWarehouseCode || f.LocationCode != line.CustodyLocationCode))
+                || f.CostMethod != (fifoIssue is not null ? StockCostMethods.Fifo
+                    : standardEvent is null ? StockCostMethods.MovingAverage : StockCostMethods.Standard)
+                || f.ValuationSource != (fifoIssue is not null ? StockValuationSources.Fifo
+                    : standardEvent is null ? StockValuationSources.MovingAverage : StockValuationSources.Standard)
+                || f.ValuationStatus != StockValuationStatuses.Valued || f.BaseQty <= 0m || f.CostAmount < 0m
+                || f.BaseCostAmount != f.CostAmount || f.Direction is not (-1 or 1))
+                || dispatchFacts.Where(f => f.Direction == -1).Sum(f => f.BaseQty) != allocation.DispatchedBaseQty
+                || dispatchFacts.Where(f => f.Direction == 1).Sum(f => f.BaseQty) != allocation.DispatchedBaseQty
+                || dispatchFacts.Where(f => f.Direction == -1).Sum(f => f.CostAmount)
+                    != dispatchFacts.Where(f => f.Direction == 1).Sum(f => f.CostAmount)) return null;
+            dispatchEvidence = new { dispatchOwner.Id, dispatchOwner.PostingSequence, dispatchOwner.SealedAtUtc,
+                HistoryId = dispatchHistory.Id, dispatchHistory.LedgerEpochId, dispatchHistory.TrxDtTime,
+                Facts = dispatchFacts.OrderBy(f => f.Id).Select(f => new { f.Id, f.Direction, f.BaseQty, f.CostAmount,
+                    f.BaseCostAmount, f.UnitCost, f.CostMethod, f.ValuationSource, f.BaseUom, f.ItemStatus,
+                    f.FromBalLocId, f.ToBalLocId, f.WarehouseCode, f.LocationCode, f.MovementCode,
+                    f.SourceDocumentType, f.SourceDocumentId, f.SourceDocumentNo, f.SourceDocumentLine,
+                    f.ValuationStatus }).ToArray() };
+        }
 
         var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
             b.Id == link.TrxBatchId && b.CompanyCode == company && b.BranchCode == branch
@@ -150,14 +238,18 @@ public sealed partial class IvInventoryPostingService
             || source.IStatus != line.StockStatus || custody.IStatus != line.StockStatus
             || source.WhCode != line.WarehouseCode || source.LocCode != line.LocationCode
             || custody.WhCode != line.CustodyWarehouseCode || custody.LocCode != line.CustodyLocationCode
-            || history.FrWarehouse != source.WhCode || history.FrLocation != source.LocCode
-            || history.ToWarehouse != custody.WhCode || history.ToLocation != custody.LocCode
+            || history.FrWarehouse != (receiveBack ? custody.WhCode : source.WhCode)
+            || history.FrLocation != (receiveBack ? custody.LocCode : source.LocCode)
+            || history.ToWarehouse != (receiveBack ? source.WhCode : custody.WhCode)
+            || history.ToLocation != (receiveBack ? source.LocCode : custody.LocCode)
             || history.FrStdUom != line.BaseUom || history.ToStdUom != line.BaseUom
             || history.IStatus != line.StockStatus
-            || detail[0].FrWarehouse != source.WhCode || detail[0].FrLocation != source.LocCode
+            || detail[0].FrWarehouse != (receiveBack ? custody.WhCode : source.WhCode)
+            || detail[0].FrLocation != (receiveBack ? custody.LocCode : source.LocCode)
             || !tail.CurrentQuantityByPile.TryGetValue(sourcePileId, out var sourceQty) || sourceQty != source.StdQty
             || !tail.CurrentQuantityByPile.TryGetValue(custodyPileId, out var custodyQty)
-            || custodyQty != custody.StdQty || custodyQty != quantity
+            || custodyQty != custody.StdQty || custodyQty != (receiveBack
+                ? allocation.DispatchedBaseQty - allocation.ReturnedBaseQty : quantity)
             || await SubconCustodyGuardService.Instance.IsCustodyWarehouseAsync(
                 db, company, branch, source.WhCode, cancellationToken)
             || !await SubconCustodyGuardService.Instance.IsCustodyWarehouseAsync(
@@ -174,14 +266,18 @@ public sealed partial class IvInventoryPostingService
             || facts.Any(f => f.StockPostingId != owner.Id
                 || f.OriginalValuationFactId is not null || f.ReversesValuationFactId is not null
                 || f.CostMethod != costMethod || f.ValuationSource != valuationSource
-                || f.BaseCostAmount != f.CostAmount || f.FromBalLocId != sourcePileId || f.ToBalLocId != custodyPileId
+                || f.BaseCostAmount != f.CostAmount
+                || f.FromBalLocId != (receiveBack ? custodyPileId : sourcePileId)
+                || f.ToBalLocId != (receiveBack ? sourcePileId : custodyPileId)
                 || f.SourceDocumentType != IvTrxTypes.StockTransfer
                 || f.SourceDocumentId != owner.SourceDocumentId || f.SourceDocumentNo != owner.SourceDocumentNo
                 || f.SourceDocumentLine != history.TrxLineNo.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 || f.BaseUom != line.BaseUom || f.ItemStatus != line.StockStatus
                 || (f.Direction < 0
-                    ? f.MovementCode != "TRANSFER_OUT" || f.WarehouseCode != source.WhCode || f.LocationCode != source.LocCode
-                    : f.MovementCode != "TRANSFER_IN" || f.WarehouseCode != custody.WhCode || f.LocationCode != custody.LocCode))
+                    ? f.MovementCode != "TRANSFER_OUT" || f.WarehouseCode != (receiveBack ? custody.WhCode : source.WhCode)
+                        || f.LocationCode != (receiveBack ? custody.LocCode : source.LocCode)
+                    : f.MovementCode != "TRANSFER_IN" || f.WarehouseCode != (receiveBack ? source.WhCode : custody.WhCode)
+                        || f.LocationCode != (receiveBack ? source.LocCode : custody.LocCode)))
             || facts.Count(f => f.Direction == -1) != (fifoIssue?.PreviousConsumptions.Count ?? 1)
             || facts.Count(f => f.Direction == 1) != 1)
             return null;
@@ -237,7 +333,7 @@ public sealed partial class IvInventoryPostingService
 
         var fingerprint = StockPostingFingerprint.Create(new { company, branch, itemCode, ev, step }, new
         {
-            CostMethod = costMethod, FifoIssue = fifoIssue, FifoSnapshotHash = fifoSnapshotHash,
+            CostMethod = costMethod, FifoIssue = fifoIssue, FifoSnapshotHash = fifoSnapshotHash, DispatchEvidence = dispatchEvidence,
             StandardRevisionId = standardRevision?.Id,
             StandardUnitCost = standardRevision?.TotalStandardCost,
             Link = new { link.Uid, link.DocKind, link.DocId, link.DocNo, link.DocumentRevision, link.PostingRole,
@@ -245,6 +341,15 @@ public sealed partial class IvInventoryPostingService
                 link.IsActive, link.ReversedByLinkId, link.RowVersion },
             Dispatch = new { dispatch.Uid, dispatch.DocNo, dispatch.TrxDate, dispatch.Status, dispatch.Mode,
                 dispatch.SupplierCode, dispatch.DocumentRevision, dispatch.RowVersion },
+            DispatchLink = new { dispatchLink.Uid, dispatchLink.DocId, dispatchLink.DocNo, dispatchLink.DocumentRevision,
+                dispatchLink.TrxBatchId, dispatchLink.TrxBatchNo, dispatchLink.StockPostingId, dispatchLink.IsActive,
+                dispatchLink.ReversedByLinkId, dispatchLink.RowVersion },
+            Receipt = receipt is null ? null : new { receipt.Uid, receipt.DocNo, receipt.TrxDate, receipt.Status,
+                receipt.SupplierCode, receipt.DocumentRevision, receipt.RowVersion },
+            ReceiptLine = receiptLine is null ? null : new { receiptLine.Uid, receiptLine.ReceiptId,
+                receiptLine.DispatchId, receiptLine.DispatchLineId, receiptLine.LineNo, receiptLine.Qty,
+                receiptLine.Uom, receiptLine.BaseQty, receiptLine.ConvFactor, receiptLine.ToBalLocId,
+                receiptLine.ToWarehouseCode, receiptLine.ToLocationCode },
             Line = new { line.Uid, line.DispatchId, line.LineNo, line.ItemCode, line.Uom, line.BaseUom,
                 line.Qty, line.BaseQty, line.ConvFactor, line.StockStatus, line.WarehouseCode, line.LocationCode,
                 line.LotNo, line.IvBalLocId, line.CustodyWarehouseCode, line.CustodyLocationCode, line.CustodyBalLocId },
@@ -268,7 +373,8 @@ public sealed partial class IvInventoryPostingService
                 f.WarehouseCode, f.LocationCode, f.OriginalValuationFactId, f.ReversesValuationFactId }).ToArray()
         }).SourceSnapshotHash;
         return new(history.Id, batch.BatchNo, batch.Id, dispatch.Uid, link.Uid, allocation.Uid,
-            sourcePileId, custodyPileId, standardRevision?.Id, fifoIssue is not null, fingerprint);
+            sourcePileId, custodyPileId, receipt?.Uid, dispatchLink.Uid,
+            standardRevision?.Id, fifoIssue is not null, fingerprint);
     }
 
     private static Task<NeutralSubconDispatchProof?> ProveNeutralStandardSubconDispatchAsync(
@@ -390,6 +496,19 @@ public sealed partial class IvInventoryPostingService
             var links = await db.SubconPostingLinks.FromSqlInterpolated($@"SELECT * FROM dbo.SubconPostingLink WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE CompanyCode = {company} AND BranchCode = {branch} AND TrxBatchNo = {proof.BatchNo} AND IsActive = 1")
                 .AsNoTracking().ToArrayAsync(cancellationToken);
+            if (proof.ReceiptId is long receiptId)
+            {
+                var receipts = await db.SubconReceipts.FromSqlInterpolated($@"SELECT * FROM dbo.SubconReceipt WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE UID = {receiptId} AND CompanyCode = {company} AND BranchCode = {branch}")
+                    .AsNoTracking().ToArrayAsync(cancellationToken);
+                var receiptLines = await db.SubconReceiptLines.FromSqlInterpolated($@"SELECT * FROM dbo.SubconReceiptLine WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE ReceiptId = {receiptId}").AsNoTracking().ToArrayAsync(cancellationToken);
+                var dispatchLinks = await db.SubconPostingLinks.FromSqlInterpolated($@"SELECT * FROM dbo.SubconPostingLink WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE UID = {proof.DispatchLinkId} AND CompanyCode = {company} AND BranchCode = {branch}")
+                    .AsNoTracking().ToArrayAsync(cancellationToken);
+                if (receipts.Length != 1 || receiptLines.Length != 1 || dispatchLinks.Length != 1
+                    || !dispatchLinks[0].IsActive) return false;
+            }
             var allocations = await db.SubconCustodyAllocations.FromSqlInterpolated($@"SELECT * FROM dbo.SubconCustodyAllocation WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE CompanyCode = {company} AND BranchCode = {branch} AND IsActive = 1
                     AND (DispatchId = {proof.DispatchId} OR CustodyBalLocId = {proof.CustodyPileId})")

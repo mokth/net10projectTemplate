@@ -234,7 +234,7 @@ public sealed partial class IvInventoryPostingService
                 || neutralSubcon != await ProveNeutralSubconDispatchAsync(write, companyCode, branchCode, itemCode,
                     physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
                     financial.Tail, financial.Projection.LaterSteps, cancellationToken))
-                return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry posting.");
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract transfer changed or is busy. Retry posting.");
         }
         if (countProof is null && financial.Tail.LaterEvents.Count > 0
             && await CheckSimpleWacTailAsync(write, InventoryTailForProvenInvoice(financial.Tail.LaterEvents, lockedLaterInvoice.Plan),
@@ -521,7 +521,7 @@ public sealed partial class IvInventoryPostingService
                     physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
                     financial.Tail, financial.Projection.LaterSteps, cancellationToken)))
             return IvInventoryPostingBatchResult.Fail(batchNo,
-                "The purchase or subcontract dispatch evidence changed or is busy. Retry posting.");
+                "The purchase or subcontract transfer evidence changed or is busy. Retry posting.");
         if (countProof is null && financial.Tail.LaterEvents.Count > 0
             && await CheckSimpleWacTailAsync(write,
                 financial.Tail.LaterEvents, batch.TrxDtTime,
@@ -1120,7 +1120,7 @@ public sealed partial class IvInventoryPostingService
                 || neutralSubcon != await ProveNeutralSubconDispatchAsync(write, companyCode, branchCode, original.ICode,
                     physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
                     financial.Tail, financial.Projection.LaterSteps, cancellationToken))
-                return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry rollback.");
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract transfer changed or is busy. Retry rollback.");
         }
         if (countProof is null && inventoryTail.Count > 0
             && await CheckSimpleWacTailAsync(write, inventoryTail,

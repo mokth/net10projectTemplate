@@ -103,6 +103,12 @@ param(
     [switch]$SubconNeutralGoodsReceipt,
     [switch]$SubconStandardNeutralGoodsReceipt,
     [switch]$SubconFifoNeutralGoodsReceipt,
+    [switch]$SubconReturnWacReceipt,
+    [switch]$SubconReturnStandardReceipt,
+    [switch]$SubconReturnFifoReceipt,
+    [switch]$SubconReturnWacGoodsReceipt,
+    [switch]$SubconReturnStandardGoodsReceipt,
+    [switch]$SubconReturnFifoGoodsReceipt,
     [switch]$PartlyConsumedNoteReplay,
     [switch]$PartlyConsumedNoteIssueRollback,
     [switch]$PurchaseCdnConsumedGuard,
@@ -116,7 +122,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt) {
+if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this replay case on its own.' }
 }
@@ -168,7 +174,7 @@ try {
 
     [Environment]::SetEnvironmentVariable('ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION',
         "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
-    if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt) {
+    if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -188,6 +194,12 @@ try {
         elseif ($SubconNeutralGoodsReceipt) { 'Wac_goods_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates' }
         elseif ($SubconStandardNeutralGoodsReceipt) { 'Standard_goods_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates' }
         elseif ($SubconFifoNeutralGoodsReceipt) { 'Fifo_goods_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates' }
+        elseif ($SubconReturnWacReceipt) { 'Wac_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates' }
+        elseif ($SubconReturnStandardReceipt) { 'Standard_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates' }
+        elseif ($SubconReturnFifoReceipt) { 'Fifo_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates' }
+        elseif ($SubconReturnWacGoodsReceipt) { 'Wac_goods_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates' }
+        elseif ($SubconReturnStandardGoodsReceipt) { 'Standard_goods_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates' }
+        elseif ($SubconReturnFifoGoodsReceipt) { 'Fifo_goods_receipt_before_neutral_subcon_receive_back_is_atomic_and_serializes_duplicates' }
         elseif ($BackdatedInvoiceDepleted) { 'SqlServer_backdated_invoice_reprices_depleted_later_issue' }
         elseif ($CurrentDayCountReplay) { 'SqlServer_current_day_zero_count_anchors_once_and_rolls_back_atomically' }
         elseif ($IssueBeforeZeroCountReplay) { 'SqlServer_issue_before_zero_count_posts_and_rolls_back_atomically' }
