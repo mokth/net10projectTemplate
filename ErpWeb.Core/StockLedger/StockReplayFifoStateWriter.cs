@@ -22,7 +22,7 @@ public static class StockReplayFifoStateWriter
             || plan.PhysicalPlan.RemovedActiveEvent.SignedDelta <= 0m
             || removed.ReceiptKey != plan.PhysicalPlan.RemovedActiveEvent.Key
             || context.Posting.SourceDocumentType is not (
-                IvTrxTypes.MiscellaneousReceipt or IvTrxTypes.GoodsReceive))
+                IvTrxTypes.MiscellaneousReceipt or IvTrxTypes.GoodsReceive or IvTrxTypes.CustomerReturn))
             throw Invalid("FIFO receipt removal state needs its original Inventory receipt layer.");
         var first = plan.PhysicalPlan.RemovedActiveEvent.Key.EffectiveAt.Date;
         await StockReplayFifoIssueRepricingWriter.ValidateFifoPolicyAsync(
@@ -43,7 +43,7 @@ public static class StockReplayFifoStateWriter
     {
         StockReplayFifoReceiptLayerBinding.Validate(plan, receipt.LayerId);
         if (context.Posting.SourceDocumentType is not (
-                IvTrxTypes.MiscellaneousReceipt or IvTrxTypes.GoodsReceive)
+                IvTrxTypes.MiscellaneousReceipt or IvTrxTypes.GoodsReceive or IvTrxTypes.CustomerReturn)
             || permit.Operation != "INSERT")
             throw Invalid("FIFO receipt state needs an Inventory receipt insertion root.");
         await StockReplayFifoIssueRepricingWriter.ValidateFifoPolicyAsync(
@@ -388,7 +388,8 @@ public static class StockReplayFifoStateWriter
                     || facts.Count(f =>
                         f.ReversesValuationFactId == before.OriginFactId
                         && f.Direction == -1
-                        && f.MovementCode == "RECEIPT_IN") != 1)
+                        && f.MovementCode == (context.Posting.SourceDocumentType == IvTrxTypes.CustomerReturn
+                            ? "SALE_RETURN_IN_REVERSAL" : "RECEIPT_IN")) != 1)
                     throw Invalid("The removed FIFO receipt layer has no exact reversal.");
                 layer.RemainingQty = 0m;
                 layer.RemainingValue = 0m;
@@ -404,7 +405,8 @@ public static class StockReplayFifoStateWriter
                 var fact = facts.SingleOrDefault(f => f.Id == receipt.FactId);
                 if (candidate is null || fact is null
                     || receipt.HistoryId != fact.InventoryHistoryId
-                    || fact.MovementCode != "RECEIPT_IN"
+                    || fact.MovementCode != (context.Posting.SourceDocumentType == IvTrxTypes.CustomerReturn
+                        ? "SALE_RETURN_IN" : "RECEIPT_IN")
                     || fact.Direction != 1
                     || fact.CostAmount != candidate.OriginalValue
                     || fact.BaseQty != candidate.OriginalQuantity

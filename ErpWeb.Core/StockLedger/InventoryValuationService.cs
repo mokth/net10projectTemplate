@@ -2073,7 +2073,7 @@ public sealed class InventoryValuationService : IInventoryValuationService
         };
     }
 
-    private static async Task<SaleReturnCostResolution> ResolveOriginalSaleCostAsync(
+    private static Task<SaleReturnCostResolution> ResolveOriginalSaleCostAsync(
         StockPostingContext context,
         IvTrxHistory history,
         DetailEvidence? detail,
@@ -2088,11 +2088,42 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 "Customer return is missing the exact referenced invoice line.");
         }
 
-        var invoice = await context.Db.SaInvoiceDetails.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
+        return ResolveOriginalSaleCostCoreAsync(
+            context.Db, context.CompanyCode, context.BranchCode,
+            Required(history.ICode, "item code"), invoiceNo, invoiceLine.Value,
+            quantity, maxEffectiveAt: null, cancellationToken);
+    }
+
+    internal static Task<SaleReturnCostResolution> ResolveOriginalSaleCostForReplayAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string itemCode,
+        string invoiceNo,
+        short invoiceLine,
+        decimal quantity,
+        DateTime effectiveAt,
+        CancellationToken cancellationToken) =>
+        ResolveOriginalSaleCostCoreAsync(
+            db, companyCode, branchCode, itemCode, invoiceNo, invoiceLine,
+            quantity, maxEffectiveAt: effectiveAt, cancellationToken);
+
+    private static async Task<SaleReturnCostResolution> ResolveOriginalSaleCostCoreAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string itemCode,
+        string invoiceNo,
+        short invoiceLine,
+        decimal quantity,
+        DateTime? maxEffectiveAt,
+        CancellationToken cancellationToken)
+    {
+        var invoice = await db.SaInvoiceDetails.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
                         && x.InvNo == invoiceNo
-                        && x.Line == invoiceLine.Value)
+                        && x.Line == invoiceLine)
             .Select(x => new
             {
                 x.Line,
@@ -2108,7 +2139,6 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 $"Customer return references invoice {invoiceNo} line {invoiceLine}, but that exact line was not found.");
         }
 
-        var itemCode = Required(history.ICode, "item code");
         if (!string.Equals(invoice.ICode, itemCode, StringComparison.OrdinalIgnoreCase))
         {
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
@@ -2126,9 +2156,9 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 $"Customer return cannot resolve the exact {ownerType} owner for invoice {invoiceNo} line {invoiceLine}.");
         }
 
-        var rows = await context.Db.StockValuationFacts.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
+        var rows = await db.StockValuationFacts.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
                         && x.ItemCode == itemCode
                         && x.Direction == -1
                         && x.BaseQty > 0m
@@ -2137,7 +2167,7 @@ public sealed class InventoryValuationService : IInventoryValuationService
                         && x.SourceDocumentLine == ownerLine
                         && x.ValuationStatus == StockValuationStatuses.Valued
                         && x.StockPosting!.SealedAtUtc != null
-                        && !context.Db.StockValuationFacts.Any(r => r.ReversesValuationFactId == x.Id))
+                        && !db.StockValuationFacts.Any(r => r.ReversesValuationFactId == x.Id))
             .OrderBy(x => x.PostingLineNo)
             .ThenBy(x => x.SplitOrdinal)
             .ThenBy(x => x.Id)
@@ -2147,20 +2177,25 @@ public sealed class InventoryValuationService : IInventoryValuationService
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 $"No active outbound valuation facts exist for {ownerType} {ownerNo} line {ownerLine}.");
         }
+        if (maxEffectiveAt.HasValue && rows.Any(r => r.EffectiveAt > maxEffectiveAt.Value))
+        {
+            throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                $"Customer return date {maxEffectiveAt.Value:yyyy-MM-dd} cannot precede the originating sale {ownerType} {ownerNo}.");
+        }
 
         var originalIds = rows.Select(x => x.Id).ToArray();
         var rootIds = rows.Select(x => x.OriginalValuationFactId ?? x.Id)
             .Distinct().ToArray();
-        var lineageIds = await context.Db.StockValuationFacts.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                && x.BranchCode == context.BranchCode
+        var lineageIds = await db.StockValuationFacts.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                && x.BranchCode == branchCode
                 && (rootIds.Contains(x.Id)
                     || x.OriginalValuationFactId.HasValue
                     && rootIds.Contains(x.OriginalValuationFactId.Value)))
             .Select(x => x.Id).ToArrayAsync(cancellationToken);
-        var priorAllocations = await context.Db.SalesReturnCostAllocations.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
+        var priorAllocations = await db.SalesReturnCostAllocations.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
                         && lineageIds.Contains(x.OriginalValuationFactId))
             .OrderBy(x => x.Id)
             .ToListAsync(cancellationToken);
@@ -2542,12 +2577,12 @@ public sealed class InventoryValuationService : IInventoryValuationService
 
     private sealed record CountFallbackCost(decimal UnitCost, string Source);
 
-    private sealed record SaleReturnCostResolution(
+    internal sealed record SaleReturnCostResolution(
         decimal TotalCost,
         decimal UnitCost,
         IReadOnlyList<ReturnCostAllocationSlice> Allocations);
 
-    private sealed record ReturnCostAllocationSlice(
+    internal sealed record ReturnCostAllocationSlice(
         long OriginalFactId,
         string OwnerType,
         string OwnerDocumentNo,

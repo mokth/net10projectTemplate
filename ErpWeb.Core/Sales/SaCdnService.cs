@@ -1427,6 +1427,9 @@ public sealed class SaCdnService : ISaCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
+                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(
+                    db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             // Invoice → CN lock order (peek InvNo without UPDLOCK first).
             var peekInvNo = await PeekInvNoAsync(
                 db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
@@ -1606,6 +1609,7 @@ public sealed class SaCdnService : ISaCdnService
                         var oldDetails = await _postingRepo.LoadDetailsForBatchAsync(db, crBatch.Id, cancellationToken);
                         db.IvTrxBatchDetails.RemoveRange(oldDetails);
                         crBatch.Details.Clear();
+                        crBatch.TrxDtTime = cdn.DocDate.Date;
                         AddCrBatchDetails(crBatch, cdn, stockLines, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo);
                         crBatch.SourceFingerprint = SaCdnCalc.ComputeSourceFingerprint(cdn.Details);
                         crBatch.ModifiedDate = now;
@@ -1638,27 +1642,39 @@ public sealed class SaCdnService : ISaCdnService
                     }
 
                     // Post the CR batch
+                    var returnReplay = await _posting.PrepareSalesReturnCdnReplayInTransactionAsync(
+                        db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo,
+                        reversal: false, cancellationToken);
+                    if (returnReplay.Error is not null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return SaCdnPostingItemResult.Failed(docNo, returnReplay.Error);
+                    }
                     var ledger = await _posting.BeginPostingInTransactionAsync(
                         db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo, false,
-                        crBatch.TrxDtTime, cancellationToken);
+                        returnReplay.OriginalEffectiveAt ?? crBatch.TrxDtTime, cancellationToken);
                     if (ledger.Error is not null)
                         return SaCdnPostingItemResult.Failed(docNo, ledger.Error.Message);
                     var completed = false;
                     try
                     {
-                        var core = await _posting.PostStockInInTransactionAsync(
-                            ledger.Context,
-                            db,
-                            context.CompanyCode!,
-                            context.BranchCode!,
-                            context.UserId!,
-                            crBatch.BatchNo,
-                            IvTrxTypes.CustomerReturn,
-                            cancellationToken);
+                        var core = returnReplay.Plan is not null
+                            ? await _posting.PostSalesReturnCdnReplayInTransactionAsync(
+                                ledger.Context, db, context.CompanyCode!, context.BranchCode!,
+                                context.UserId!, crBatch.BatchNo, returnReplay.Plan, cancellationToken)
+                            : await _posting.PostStockInInTransactionAsync(
+                                ledger.Context,
+                                db,
+                                context.CompanyCode!,
+                                context.BranchCode!,
+                                context.UserId!,
+                                crBatch.BatchNo,
+                                IvTrxTypes.CustomerReturn,
+                                cancellationToken);
 
                         if (!core.Succeeded)
                             return SaCdnPostingItemResult.Failed(docNo, core.ErrorMessage ?? "Stock return post failed.");
-                        await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                        await _posting.CompleteStockInInTransactionAsync(ledger.Context, core, cancellationToken);
                         completed = true;
                     }
                     finally
@@ -1705,6 +1721,9 @@ public sealed class SaCdnService : ISaCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
+                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(
+                    db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             // Invoice → CN lock order (peek InvNo without UPDLOCK first).
             var peekInvNo = await PeekInvNoAsync(
                 db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
@@ -1767,8 +1786,17 @@ public sealed class SaCdnService : ISaCdnService
             if (crBatch is not null
                 && string.Equals(crBatch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
-                var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, context.CompanyCode!, cancellationToken);
+                var returnReplay = await _posting.PrepareSalesReturnCdnReplayInTransactionAsync(
+                    db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo,
+                    reversal: true, cancellationToken);
+                if (returnReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaCdnPostingItemResult.Failed(docNo, returnReplay.Error);
+                }
+                var effectiveAt = returnReplay.OriginalEffectiveAt
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo, true,
                     effectiveAt, cancellationToken);
@@ -1777,19 +1805,23 @@ public sealed class SaCdnService : ISaCdnService
                 var completed = false;
                 try
                 {
-                    var core = await _posting.RollBackStockInInTransactionAsync(
-                        ledger.Context,
-                        db,
-                        context.CompanyCode!,
-                        context.BranchCode!,
-                        context.UserId!,
-                        crBatch.BatchNo,
-                        IvTrxTypes.CustomerReturn,
-                        cancellationToken);
+                    var core = returnReplay.Plan is not null
+                        ? await _posting.RollBackSalesReturnCdnReplayInTransactionAsync(
+                            ledger.Context, db, context.CompanyCode!, context.BranchCode!,
+                            context.UserId!, crBatch.BatchNo, returnReplay.Plan, cancellationToken)
+                        : await _posting.RollBackStockInInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            crBatch.BatchNo,
+                            IvTrxTypes.CustomerReturn,
+                            cancellationToken);
 
                     if (!core.Succeeded)
                         return SaCdnPostingItemResult.Failed(docNo, core.ErrorMessage ?? "Stock return rollback failed.");
-                    await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                    await _posting.CompleteStockInInTransactionAsync(ledger.Context, core, cancellationToken);
                     completed = true;
                 }
                 finally

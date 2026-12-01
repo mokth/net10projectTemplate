@@ -3907,6 +3907,557 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await AssertStateAsync(12m, baselineValue, baselineIssueCost);
     }
 
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage, false, 32, 128, 60, 120)]
+    [InlineData(StockCostMethods.MovingAverage, true, 32, 128, 60, 120)]
+    [InlineData(StockCostMethods.Standard, false, 20, 80, 40, 80)]
+    [InlineData(StockCostMethods.Standard, true, 20, 80, 40, 80)]
+    [InlineData(StockCostMethods.Fifo, false, 50, 110, 100, 80)]
+    [InlineData(StockCostMethods.Fifo, true, 50, 110, 100, 80)]
+    public async Task Direct_backdated_sales_return_cdn_replays_later_issue_and_repeats_rollback(
+        string costMethod,
+        bool viaDelivery,
+        decimal baselineValue,
+        decimal baselineIssueCost,
+        decimal postedValue,
+        decimal postedIssueCost)
+    {
+        var day1 = new DateTime(2026, 9, 5);
+        var day2 = new DateTime(2026, 9, 6);
+        var day3 = new DateTime(2026, 9, 7);
+        var day4 = new DateTime(2026, 9, 8);
+        var day5 = new DateTime(2026, 9, 10);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            db.StockCostPolicyRevisions.Add(new StockCostPolicyRevision
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CostMethod = costMethod,
+                EffectiveFrom = new DateTime(2026, 1, 1), Status = StockCostPolicyStatuses.Active,
+                ApprovedBy = "TEST", ApprovedAtUtc = DateTime.UtcNow, CreatedAtUtc = DateTime.UtcNow, CreatedBy = "TEST"
+            });
+            if (costMethod == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+            await db.SaveChangesAsync();
+        }
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day5, enableBackdatedReplay: true);
+        var mr1 = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day1, RefNo = "CN-ROOT-OPEN1",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 10m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(mr1.Succeeded, mr1.ErrorMessage);
+        Assert.True((await mr.PostAsync([mr1.BatchNo])).Succeeded);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true);
+        var invService = CreateSut(posting: posting, currentDate: new FixedCurrentDateService(day5));
+        string saleInvNo;
+        if (viaDelivery)
+        {
+            var postingRepo = new IvStockPostingRepository();
+            var salesOrders = new SaSoRepository();
+            var doService = new SaDoService(_factory, tenant, Access().Object,
+                new FakeDoDocumentNumberingService(), new FixedCurrentDateService(day5),
+                new SaDoRepository(), new SaCustRepository(_factory), new IvStockMasterRepository(_factory),
+                new IvStockCommonRepository(_factory), new IvStockTransactionRepository(), postingRepo,
+                posting, new IvSpShipmentService(postingRepo, new IvStockTransactionRepository(), new RunningNumberService()),
+                salesOrders, new SaDocApplicationService(salesOrders, new SaDoRepository()),
+                new SaCustLookupService(_factory, tenant), NullLogger<SaDoService>.Instance);
+            var doSaved = await doService.SaveNewAsync(new SaDoSaveRequest
+            {
+                DoDate = day2, CustCode = "CUST01", Currency = "MYR", PayCode = "NET30", SalesRep = "SM1",
+                Lines = [new SaDoLineRequest { ICode = "A100", Qty = 4m, UnitPrice = 30m, FrWarehouse = "MAIN" }]
+            });
+            Assert.True(doSaved.Succeeded, doSaved.ErrorMessage);
+            var tok = (await doService.GetAsync(doSaved.DoNo!)).Document!.RowVersion;
+            var ship = await doService.AddShipmentAsync(doSaved.DoNo!, false, tok);
+            Assert.True(ship.Succeeded, ship.ErrorMessage);
+            Assert.True(ship.Document!.ShipmentComplete);
+            tok = (await doService.GetAsync(doSaved.DoNo!)).Document!.RowVersion;
+            Assert.True((await doService.PostAsync([new SaDoKeyedRequest { DoNo = doSaved.DoNo!, RowVersion = tok }])).Succeeded);
+
+            var linkedInv = await invService.SaveNewAsync(new SaInvoiceSaveRequest
+            {
+                InvDate = day2, CustCode = "CUST01", Currency = "MYR", PayCode = "NET30", SalesmanCode = "SM1",
+                Lines = [new SaInvoiceLineRequest
+                {
+                    ICode = "A100", Qty = 4m, UnitPrice = 30m, FrWarehouse = "MAIN",
+                    LinkDo = true, DoNo = doSaved.DoNo, DoLine = 1
+                }]
+            });
+            Assert.True(linkedInv.Succeeded, linkedInv.ErrorMessage);
+            Assert.True((await invService.PostAsync([linkedInv.InvNo!])).Succeeded);
+            saleInvNo = linkedInv.InvNo!;
+        }
+        else
+        {
+            var invSaved = await invService.SaveNewAsync(Request(qty: 4m, price: 30m, date: day2));
+            Assert.True(invSaved.Succeeded, invSaved.ErrorMessage);
+            var ship = await ShipAsync(invService, invSaved.InvNo!);
+            Assert.True(ship.Succeeded, ship.ErrorMessage);
+            Assert.True(ship.Document!.ShipmentComplete);
+            Assert.True((await invService.PostAsync([invSaved.InvNo!])).Succeeded);
+            saleInvNo = invSaved.InvNo!;
+        }
+
+        var mr2 = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day4, RefNo = "CN-ROOT-OPEN2",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 4m,
+                UnitPrice = 25m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(mr2.Succeeded, mr2.ErrorMessage);
+        Assert.True((await mr.PostAsync([mr2.BatchNo])).Succeeded);
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.LocCode == "BIN1").Select(b => b.Id).SingleAsync();
+
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+        var miDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = day5,
+            Lines = [new IvMiscIssueLineRequest
+            {
+                FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                Quantity = 8m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+            }]
+        });
+        Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
+        Assert.True((await issue.PostAsync([miDraft.BatchNo])).Succeeded);
+
+        var cdnService = new SaCdnService(_factory, tenant, Access().Object,
+            new FakeCdnDocumentNumberingService(), new RunningNumberService(),
+            new FixedCurrentDateService(day5), new SaCdnRepository(), new SaInvoiceRepository(),
+            new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), posting, NullLogger<SaCdnService>.Instance);
+        var cdnSaved = await cdnService.SaveNewAsync(new SaCdnSaveRequest
+        {
+            Type = "CN", DocDate = day3, CustCode = "CUST01", Currency = "MYR",
+            InvNo = saleInvNo, SalesmanCode = "SM1", ReturnStock = true,
+            Lines = [new SaCdnLineRequest
+            {
+                ICode = "A100", Qty = 2m, UnitPrice = 30m, SourceInvLine = 1,
+                FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+            }]
+        });
+        Assert.True(cdnSaved.Succeeded, cdnSaved.ErrorMessage);
+        var cdnNo = cdnSaved.DocNo!;
+        var gpService = new SalesGrossProfitInquiryService(_factory, tenant);
+
+        async Task AssertStateAsync(decimal expectedQty, decimal expectedValue, decimal expectedIssueCost, bool posted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((expectedQty, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(expectedQty, (await db.IvBalLocs.SingleAsync(b => b.Id == pileId)).StdQty);
+            if (costMethod == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.ToListAsync();
+                Assert.Equal(expectedQty, decimal.Round(layers.Sum(l => l.RemainingQty), 6, MidpointRounding.AwayFromZero));
+                Assert.Equal(expectedValue, decimal.Round(layers.Sum(l => l.RemainingValue), 6, MidpointRounding.AwayFromZero));
+            }
+            var miHist = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == miDraft.BatchNo && h.EntryRole == "ORIGINAL");
+            var miFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [miHist]);
+            Assert.Equal(expectedIssueCost, decimal.Round(miFacts[miHist.Id].Sum(f => f.CostAmount), 6, MidpointRounding.AwayFromZero));
+
+            var activeAllocs = await db.SalesReturnCostAllocations.AsNoTracking()
+                .Where(a => a.ReturnDocumentType == "SA_CDN" && a.ReturnDocumentNo == cdnNo
+                    && a.ReversesAllocationId == null
+                    && !db.SalesReturnCostAllocations.Any(r => r.ReversesAllocationId == a.Id))
+                .ToListAsync();
+            Assert.Equal(posted ? 1 : 0, activeAllocs.Count);
+            if (posted)
+                Assert.Equal((2m, 20m), (activeAllocs[0].ReturnedBaseQty, activeAllocs[0].ReturnedCostAmount));
+            if (costMethod == StockCostMethods.Standard)
+            {
+                var activeVars = await db.SalesReturnStandardCostVariances.AsNoTracking()
+                    .Where(v => v.ReturnDocumentType == "SA_CDN" && v.ReturnDocumentNo == cdnNo
+                        && v.ReversesVarianceId == null
+                        && !db.SalesReturnStandardCostVariances.Any(r => r.ReversesVarianceId == v.Id))
+                    .ToListAsync();
+                Assert.Equal(posted ? 1 : 0, activeVars.Count);
+            }
+            var gpRow = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = saleInvNo })).Rows);
+            Assert.True(gpRow.CogsResolved);
+            Assert.Equal(posted ? 20m : 40m, gpRow.Cogs);
+            Assert.Null(await StockValuationSnapshotBuilder.AppendAsync(db, "DEMO", "HQ", new DateTime(2026, 9, 1),
+                new DateTime(2026, 9, 30), "TEST", CancellationToken.None));
+        }
+
+        await AssertStateAsync(2m, baselineValue, baselineIssueCost, posted: false);
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            var token = (await cdnService.GetAsync(cdnNo)).Document!.RowVersion;
+            var post = await cdnService.PostAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = token }]);
+            Assert.True(post.Succeeded, post.ErrorMessage ?? post.Posting.FirstOrDefault()?.ErrorMessage);
+            await AssertStateAsync(4m, postedValue, postedIssueCost, posted: true);
+
+            token = (await cdnService.GetAsync(cdnNo)).Document!.RowVersion;
+            var rollback = await cdnService.RollbackAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = token }]);
+            Assert.True(rollback.Succeeded, rollback.ErrorMessage ?? rollback.Posting.FirstOrDefault()?.ErrorMessage);
+            await AssertStateAsync(2m, baselineValue, baselineIssueCost, posted: false);
+        }
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("before-sale")]
+    [InlineData("cross-month")]
+    [InlineData("later-count")]
+    [InlineData("rollback-shortage")]
+    [InlineData("rollback-qa-hold")]
+    public async Task Direct_backdated_sales_return_cdn_rejects_disabled_or_unsupported_tail_atomically(string scenario)
+    {
+        var day1 = new DateTime(2026, 9, 5);
+        var day2 = new DateTime(2026, 9, 6);
+        var day3 = new DateTime(2026, 9, 7);
+        var day4 = new DateTime(2026, 9, 8);
+        var day5 = scenario == "cross-month" ? new DateTime(2026, 10, 1) : new DateTime(2026, 9, 10);
+        var replayEnabled = scenario != "disabled";
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+            await db.SaveChangesAsync();
+        }
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day5, enableBackdatedReplay: true);
+        var mr1 = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day1, RefNo = "CN-GRD-OPEN",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 10m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(mr1.Succeeded, mr1.ErrorMessage);
+        Assert.True((await mr.PostAsync([mr1.BatchNo])).Succeeded);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var invService = CreateSut(
+            posting: InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true),
+            currentDate: new FixedCurrentDateService(day5));
+        var invSaved = await invService.SaveNewAsync(Request(qty: 4m, price: 30m, date: day2));
+        Assert.True(invSaved.Succeeded, invSaved.ErrorMessage);
+        var ship = await ShipAsync(invService, invSaved.InvNo!);
+        Assert.True(ship.Succeeded, ship.ErrorMessage);
+        Assert.True(ship.Document!.ShipmentComplete);
+        Assert.True((await invService.PostAsync([invSaved.InvNo!])).Succeeded);
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.LocCode == "BIN1").Select(b => b.Id).SingleAsync();
+
+        var cdnPosting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: replayEnabled,
+            qaPhysical: scenario == "rollback-qa-hold" ? new QaPhysicalHoldAuthorizationService() : null);
+        var cdnService = new SaCdnService(_factory, tenant, Access().Object,
+            new FakeCdnDocumentNumberingService(), new RunningNumberService(),
+            new FixedCurrentDateService(day5), new SaCdnRepository(), new SaInvoiceRepository(),
+            new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), cdnPosting, NullLogger<SaCdnService>.Instance);
+
+        var cdnDate = scenario == "before-sale" ? day1 : day3;
+        var cdnSaved = await cdnService.SaveNewAsync(new SaCdnSaveRequest
+        {
+            Type = "CN", DocDate = cdnDate, CustCode = "CUST01", Currency = "MYR",
+            InvNo = invSaved.InvNo!, SalesmanCode = "SM1", ReturnStock = true,
+            Lines = [new SaCdnLineRequest
+            {
+                ICode = "A100", Qty = 2m, UnitPrice = 30m, SourceInvLine = 1,
+                FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+            }]
+        });
+        Assert.True(cdnSaved.Succeeded, cdnSaved.ErrorMessage);
+        var cdnNo = cdnSaved.DocNo!;
+
+        if (scenario is "rollback-shortage" or "rollback-qa-hold")
+        {
+            var tok = (await cdnService.GetAsync(cdnNo)).Document!.RowVersion;
+            var posted = await cdnService.PostAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+
+        if (scenario == "later-count")
+        {
+            var count = InventoryLedgerTestFixture.CreateStockCount(_factory, day4, enableBackdatedReplay: true);
+            var savedCount = await count.SaveAsync(new IvStockCountSaveRequest { CountDate = day4, WHCode = "MAIN", IncludeZeroQty = true });
+            Assert.True(savedCount.Succeeded, savedCount.ErrorMessage);
+            Assert.True((await count.GenerateAsync(savedCount.Id, discardCounts: false)).Succeeded);
+            Assert.True((await count.SaveCountsAsync(savedCount.Id, [new IvStockCountLineCountRequest { BalLocId = pileId, PhysicalQty = 5m }], null)).Succeeded);
+            Assert.True((await count.PostAsync(savedCount.Id)).Succeeded);
+        }
+        else
+        {
+            var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+            var miQty = scenario == "rollback-shortage" ? 7m : 2m;
+            var miDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+            {
+                TrxDate = day5,
+                Lines = [new IvMiscIssueLineRequest
+                {
+                    FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                    Quantity = miQty, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+                }]
+            });
+            Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
+            Assert.True((await issue.PostAsync([miDraft.BatchNo])).Succeeded);
+        }
+
+        if (scenario == "rollback-qa-hold")
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var balance = await db.IvBalLocs.SingleAsync(b => b.Id == pileId);
+            db.QaPolicies.Add(new QaPolicy
+            {
+                CompanyCode = "DEMO", Version = 1, Enabled = true, IsPublished = true,
+                PhysicalHoldEnabled = true, CreatedDate = DateTime.UtcNow, CreatedBy = "TEST"
+            });
+            var qaLine = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 5m };
+            var qaCase = new QaCase
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = "QA-CN-ROOT",
+                CaseDate = day5, Status = QaCaseStatuses.Approved, SourceType = QaSourceTypes.InventoryStock,
+                CreatedDate = DateTime.UtcNow, CreatedBy = "TEST", Lines = [qaLine]
+            };
+            qaCase.PhysicalHolds.Add(new QaPhysicalHold
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = qaLine, BalLocId = pileId,
+                ItemCode = balance.ICode, WarehouseCode = balance.WhCode, LocationCode = balance.LocCode,
+                LotNo = balance.LotNo ?? string.Empty, ItemStatus = balance.IStatus, ReservedBaseQty = 5m,
+                Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold, CreatedAtUtc = DateTime.UtcNow
+            });
+            db.QaCases.Add(qaCase);
+            await db.SaveChangesAsync();
+        }
+
+        async Task<(int Roots, int Facts, int Allocs, decimal Qty, decimal Value)> SnapshotAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.SalesReturnCostAllocations.CountAsync(), state.OnHandBaseQty, state.InventoryValue);
+        }
+
+        var before = await SnapshotAsync();
+        var token = (await cdnService.GetAsync(cdnNo)).Document!.RowVersion;
+        var res = scenario is "rollback-shortage" or "rollback-qa-hold"
+            ? await cdnService.RollbackAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = token }])
+            : await cdnService.PostAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = token }]);
+        Assert.False(res.Succeeded, $"Scenario '{scenario}' should refuse backdated SA_CDN.");
+        Assert.Equal(before, await SnapshotAsync());
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public Task SqlServer_wac_backdated_sales_return_cdn_replays_later_issue_atomically() =>
+        ExerciseSqlServerBackdatedSalesReturnCdnReplayAsync(StockCostMethods.MovingAverage, 32m, 128m, 60m, 120m);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public Task SqlServer_standard_backdated_sales_return_cdn_replays_later_issue_atomically() =>
+        ExerciseSqlServerBackdatedSalesReturnCdnReplayAsync(StockCostMethods.Standard, 20m, 80m, 40m, 80m);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public Task SqlServer_fifo_backdated_sales_return_cdn_replays_later_issue_atomically() =>
+        ExerciseSqlServerBackdatedSalesReturnCdnReplayAsync(StockCostMethods.Fifo, 50m, 110m, 100m, 80m);
+
+    private async Task ExerciseSqlServerBackdatedSalesReturnCdnReplayAsync(
+        string costMethod, decimal baselineValue, decimal baselineIssueCost, decimal postedValue, decimal postedIssueCost)
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        var day1 = new DateTime(2026, 9, 5);
+        var day2 = new DateTime(2026, 9, 6);
+        var day3 = new DateTime(2026, 9, 7);
+        var day4 = new DateTime(2026, 9, 8);
+        var day5 = new DateTime(2026, 9, 10);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            db.StockCostPolicyRevisions.Add(new StockCostPolicyRevision
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CostMethod = costMethod,
+                EffectiveFrom = new DateTime(2026, 1, 1), Status = StockCostPolicyStatuses.Active,
+                ApprovedBy = "TEST", ApprovedAtUtc = DateTime.UtcNow, CreatedAtUtc = DateTime.UtcNow, CreatedBy = "TEST"
+            });
+            if (costMethod == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+            await db.SaveChangesAsync();
+        }
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day5, enableBackdatedReplay: true);
+        var mr1 = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day1, RefNo = "CN-SQL-OPEN1",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 10m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(mr1.Succeeded, mr1.ErrorMessage);
+        Assert.True((await mr.PostAsync([mr1.BatchNo])).Succeeded);
+
+        var invSvc = CreateSut(
+            posting: InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true),
+            currentDate: new FixedCurrentDateService(day5));
+        var invSaved = await invSvc.SaveNewAsync(Request(qty: 4m, price: 30m, date: day2));
+        Assert.True(invSaved.Succeeded, invSaved.ErrorMessage);
+        var ship = await ShipAsync(invSvc, invSaved.InvNo!);
+        Assert.True(ship.Succeeded, ship.ErrorMessage);
+        Assert.True(ship.Document!.ShipmentComplete);
+        Assert.True((await invSvc.PostAsync([invSaved.InvNo!])).Succeeded);
+
+        var mr2 = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day4, RefNo = "CN-SQL-OPEN2",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 4m,
+                UnitPrice = 25m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(mr2.Succeeded, mr2.ErrorMessage);
+        Assert.True((await mr.PostAsync([mr2.BatchNo])).Succeeded);
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.LocCode == "BIN1").Select(b => b.Id).SingleAsync();
+
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+        var miDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = day5,
+            Lines = [new IvMiscIssueLineRequest
+            {
+                FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                Quantity = 8m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+            }]
+        });
+        Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
+        Assert.True((await issue.PostAsync([miDraft.BatchNo])).Succeeded);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        SaCdnService CreateCdn() => new(_factory, tenant, Access().Object,
+            new FakeCdnDocumentNumberingService(), new RunningNumberService(),
+            new FixedCurrentDateService(day5), new SaCdnRepository(), new SaInvoiceRepository(),
+            new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory),
+            InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true),
+            NullLogger<SaCdnService>.Instance);
+
+        var cdnSvc = CreateCdn();
+        var cdnSaved = await cdnSvc.SaveNewAsync(new SaCdnSaveRequest
+        {
+            Type = "CN", DocDate = day3, CustCode = "CUST01", Currency = "MYR",
+            InvNo = invSaved.InvNo!, SalesmanCode = "SM1", ReturnStock = true,
+            Lines = [new SaCdnLineRequest
+            {
+                ICode = "A100", Qty = 2m, UnitPrice = 30m, SourceInvLine = 1,
+                FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+            }]
+        });
+        Assert.True(cdnSaved.Succeeded, cdnSaved.ErrorMessage);
+        var cdnNo = cdnSaved.DocNo!;
+        var gpService = new SalesGrossProfitInquiryService(_factory, tenant);
+
+        async Task AssertStateAsync(decimal expectedQty, decimal expectedValue, decimal expectedIssueCost, bool posted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((expectedQty, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            if (costMethod == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.ToListAsync();
+                Assert.Equal(expectedQty, decimal.Round(layers.Sum(l => l.RemainingQty), 6, MidpointRounding.AwayFromZero));
+                Assert.Equal(expectedValue, decimal.Round(layers.Sum(l => l.RemainingValue), 6, MidpointRounding.AwayFromZero));
+            }
+            var miHist = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == miDraft.BatchNo && h.EntryRole == "ORIGINAL");
+            var miFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [miHist]);
+            Assert.Equal(expectedIssueCost, decimal.Round(miFacts[miHist.Id].Sum(f => f.CostAmount), 6, MidpointRounding.AwayFromZero));
+            var gpRow = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invSaved.InvNo! })).Rows);
+            Assert.True(gpRow.CogsResolved);
+            Assert.Equal(posted ? 20m : 40m, gpRow.Cogs);
+        }
+
+        async Task AssertSealFailureAtomicAsync(Func<Task<bool>> action)
+        {
+            async Task<(int Roots, int Facts, int Allocs, decimal Qty, decimal Value)> SnapshotAsync()
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+                return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                    await db.SalesReturnCostAllocations.CountAsync(), state.OnHandBaseQty, state.InventoryValue);
+            }
+            var before = await SnapshotAsync();
+            const string constraint = "TestRejectSalesReturnCdnCrSeal";
+            await using (var db = await _factory.CreateDbContextAsync())
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] WITH NOCHECK ADD CONSTRAINT [{constraint}] CHECK ([SourceDocumentType] <> N'CR' OR [SealedAtUtc] IS NULL)");
+            try
+            {
+                var succeeded = false;
+                var error = await Record.ExceptionAsync(async () => succeeded = await action());
+                Assert.True(error is not null || !succeeded, "An injected seal failure must abort the Sales return CR replay.");
+            }
+            finally
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] DROP CONSTRAINT [{constraint}]");
+            }
+            Assert.Equal(before, await SnapshotAsync());
+            await using var check = await _factory.CreateDbContextAsync();
+            await check.Database.OpenConnectionAsync();
+            await using var command = check.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "SELECT SESSION_CONTEXT(N'STOCK_LEDGER_V2_POSTING_ID')";
+            Assert.True(await command.ExecuteScalarAsync() is null or DBNull);
+        }
+
+        var tok = (await cdnSvc.GetAsync(cdnNo)).Document!.RowVersion;
+        await AssertSealFailureAtomicAsync(async () => (await CreateCdn().PostAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }])).Succeeded);
+        var posts = await Task.WhenAll(
+            CreateCdn().PostAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }]),
+            CreateCdn().PostAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(posts, x => x.Succeeded);
+        Assert.Single(posts, x => !x.Succeeded);
+        await AssertStateAsync(4m, postedValue, postedIssueCost, posted: true);
+
+        tok = (await cdnSvc.GetAsync(cdnNo)).Document!.RowVersion;
+        await AssertSealFailureAtomicAsync(async () => (await CreateCdn().RollbackAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }])).Succeeded);
+        var rollbacks = await Task.WhenAll(
+            CreateCdn().RollbackAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }]),
+            CreateCdn().RollbackAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(rollbacks, x => x.Succeeded);
+        Assert.Single(rollbacks, x => !x.Succeeded);
+        await AssertStateAsync(2m, baselineValue, baselineIssueCost, posted: false);
+
+        // Cycle 2 repost & rollback
+        tok = (await cdnSvc.GetAsync(cdnNo)).Document!.RowVersion;
+        Assert.True((await cdnSvc.PostAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }])).Succeeded);
+        await AssertStateAsync(4m, postedValue, postedIssueCost, posted: true);
+        tok = (await cdnSvc.GetAsync(cdnNo)).Document!.RowVersion;
+        Assert.True((await cdnSvc.RollbackAsync([new SaCdnKeyedRequest { DocNo = cdnNo, RowVersion = tok }])).Succeeded);
+        await AssertStateAsync(2m, baselineValue, baselineIssueCost, posted: false);
+    }
+
     [MultiWacReceiptSqlFact]
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_backdated_purchase_invoice_reprices_direct_sale_atomically()
