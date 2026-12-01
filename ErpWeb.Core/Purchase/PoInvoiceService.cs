@@ -1044,19 +1044,19 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                             AND PONo = {poNo} AND PORelNo = {poRelNo} AND Line = {poLineNo}")
                         .AsNoTracking().ToArrayAsync(cancellationToken);
                     if (consumedPlan is not null && !await LockInvoiceLaterGoodsReceiptOrdersAsync(db, write.CompanyCode, write.BranchCode!,
-                            consumedPlan.IssueReplay?.GoodsReceipts, cancellationToken))
+                            consumedPlan.IssueReplay?.GoodsReceipts ?? consumedPlan.FifoReplay?.GoodsReceipts, cancellationToken))
                     {
                         await tx.RollbackAsync(cancellationToken);
                         return PoInvoicePostingItemResult.Failed(docNo, "The later receipt purchase evidence changed. Retry the invoice.");
                     }
                     if (consumedPlan is not null && !await LockInvoiceDirectSalesAsync(db, write.CompanyCode, write.BranchCode!,
-                            consumedPlan.IssueReplay?.Sales, cancellationToken))
+                            consumedPlan.IssueReplay?.Sales ?? consumedPlan.FifoReplay?.Sales, cancellationToken))
                     {
                         await tx.RollbackAsync(cancellationToken);
                         return PoInvoicePostingItemResult.Failed(docNo, "The later sale changed. Retry the invoice.");
                     }
                     if (consumedPlan is not null && !await LockInvoiceDeliverySalesAsync(db, write.CompanyCode, write.BranchCode!,
-                            consumedPlan.IssueReplay?.Deliveries, cancellationToken))
+                            consumedPlan.IssueReplay?.Deliveries ?? consumedPlan.FifoReplay?.Deliveries, cancellationToken))
                     {
                         await tx.RollbackAsync(cancellationToken);
                         return PoInvoicePostingItemResult.Failed(docNo, "The later delivery changed. Retry the invoice.");
@@ -1305,6 +1305,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
 
             IReadOnlyCollection<PurchaseCostAdjustmentRequest> adjustments = settlement.Adjustments;
             var useIssueReplay = false;
+            var useFifoIssueReplay = false;
             if (begin.Context.CostMethod == StockCostMethods.MovingAverage)
             {
                 // A later stock movement was valued without this historical
@@ -1327,7 +1328,8 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                         begin.Context.Posting.PostingSequence, affectedItems, cancellationToken,
                         canceledSaleRepost?.SaleCycleFactIds))
                 {
-                    if (!isInvoice || consumedPlan is null || begin.Context.Epoch.Id != consumedPlan.EpochId
+                    if (!isInvoice || consumedPlan is null || consumedPlan.FifoReplay is not null
+                        || begin.Context.Epoch.Id != consumedPlan.EpochId
                         || begin.Context.Posting.PostingSequence != consumedPlan.Watermark + 1
                         || settlement.Adjustments.Count != 1 || settlement.Adjustments[0] != consumedPlan.Adjustment
                         || settlement.Settlements.Count != 1
@@ -1351,8 +1353,46 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                     }];
                 }
             }
+            else if (begin.Context.CostMethod == StockCostMethods.Fifo)
+            {
+                var affectedItems = settlement.Adjustments.Where(a => a.TotalAdjustmentAmount != 0m
+                        || a.InventoryAdjustmentAmount != 0m)
+                    .Select(a => a.ItemCode).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (affectedItems.Length > 0 && await HasLaterCanceledSaleAsync(db, write.CompanyCode,
+                        write.BranchCode!, begin.Context.Epoch.Id, begin.Context.Posting.EffectiveAt,
+                        begin.Context.Posting.PostingSequence, affectedItems, cancellationToken))
+                    return ($"Cannot post purchase {(isCreditNote ? "credit note" : "invoice")} {invoice.DocNo}: a canceled sale has stock costs that must be recalculated first.", null);
+                if (affectedItems.Length > 0 && await HasLaterActiveWacCostAsync(db, write.CompanyCode,
+                        write.BranchCode!, begin.Context.Epoch.Id, begin.Context.Posting.EffectiveAt,
+                        begin.Context.Posting.PostingSequence, affectedItems, cancellationToken))
+                {
+                    if (!isInvoice || consumedPlan?.FifoReplay is null
+                        || begin.Context.Epoch.Id != consumedPlan.EpochId
+                        || begin.Context.Posting.PostingSequence != consumedPlan.Watermark + 1
+                        || settlement.Adjustments.Count != 1 || settlement.Adjustments[0] != consumedPlan.Adjustment
+                        || settlement.Settlements.Count != 1
+                        || settlement.Settlements[0].ReceiptValuationFactId != consumedPlan.ReceiptFactId)
+                        return ($"Cannot post purchase {(isCreditNote ? "credit note" : "invoice")} {invoice.DocNo} while later stock costing needs its price variance replayed.", null);
+                    var original = settlement.Adjustments[0];
+                    var positive = original.TotalAdjustmentAmount > 0m;
+                    useFifoIssueReplay = true;
+                    adjustments = [original with
+                    {
+                        InventoryAdjustmentAmount = original.TotalAdjustmentAmount,
+                        ConsumedVarianceAmount = 0m,
+                        ValueAdjustment = new StockValueAdjustmentRequest(original.SourceDocumentLine, 0,
+                            original.ItemCode, consumedPlan.BaseUom, Math.Abs(original.TotalAdjustmentAmount),
+                            positive ? 1 : -1,
+                            positive ? "PURCHASE_PRICE_VARIANCE_IN" : "PURCHASE_PRICE_VARIANCE_OUT",
+                            StockValuationSources.PurchasePriceVariance,
+                            SourceDocumentLine: original.SourceDocumentLine.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            OriginalValuationFactId: consumedPlan.ReceiptFactId)
+                    }];
+                }
+            }
 
-            if (consumedPlan?.IssueReplay is not null && !useIssueReplay)
+            if (consumedPlan?.IssueReplay is not null && !useIssueReplay
+                || consumedPlan?.FifoReplay is not null && !useFifoIssueReplay)
                 return ("The later issue changed after invoice replay planning. Retry the document.", null);
             if (canceledSaleRepost is not null)
             {
@@ -1387,6 +1427,12 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             {
                 var required = await WriteInvoiceIssueReplayAsync(begin.Context, consumedPlan!.Fingerprint,
                     consumedPlan.Watermark, consumedPlan.IssueReplay!, adjustments.Single(), cancellationToken);
+                await _stockCoordinator.CompleteReplayInTransactionAsync(begin.Context, required, cancellationToken);
+            }
+            else if (useFifoIssueReplay)
+            {
+                var required = await WriteCdnFifoReplayAsync(begin.Context, consumedPlan!.Fingerprint,
+                    consumedPlan.Watermark, consumedPlan.FifoReplay!, adjustments.Single(), cancellationToken);
                 await _stockCoordinator.CompleteReplayInTransactionAsync(begin.Context, required, cancellationToken);
             }
             else
@@ -1474,19 +1520,19 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                             AND PONo = {poNo} AND PORelNo = {poRelNo} AND Line = {poLineNo}")
                         .AsNoTracking().ToArrayAsync(cancellationToken);
                     if (issueRemoval is not null && !await LockInvoiceLaterGoodsReceiptOrdersAsync(db, write.CompanyCode, write.BranchCode!,
-                            issueRemoval.IssueReplay.GoodsReceipts, cancellationToken))
+                            issueRemoval.IssueReplay?.GoodsReceipts ?? issueRemoval.FifoReplay?.GoodsReceipts, cancellationToken))
                     {
                         await tx.RollbackAsync(cancellationToken);
                         return PoInvoicePostingItemResult.Failed(docNo, "The later receipt purchase evidence changed. Retry the invoice rollback.");
                     }
                     if (issueRemoval is not null && !await LockInvoiceDirectSalesAsync(db, write.CompanyCode, write.BranchCode!,
-                            issueRemoval.IssueReplay.Sales, cancellationToken))
+                            issueRemoval.IssueReplay?.Sales ?? issueRemoval.FifoReplay?.Sales, cancellationToken))
                     {
                         await tx.RollbackAsync(cancellationToken);
                         return PoInvoicePostingItemResult.Failed(docNo, "The later sale changed. Retry the invoice rollback.");
                     }
                     if (issueRemoval is not null && !await LockInvoiceDeliverySalesAsync(db, write.CompanyCode, write.BranchCode!,
-                            issueRemoval.IssueReplay.Deliveries, cancellationToken))
+                            issueRemoval.IssueReplay?.Deliveries ?? issueRemoval.FifoReplay?.Deliveries, cancellationToken))
                     {
                         await tx.RollbackAsync(cancellationToken);
                         return PoInvoicePostingItemResult.Failed(docNo, "The later delivery changed. Retry the invoice rollback.");
@@ -1751,6 +1797,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             begin.Context.CostMethod = await _costMethods.ResolveAsync(
                 db, write.CompanyCode, write.BranchCode!, costingEffectiveAt, cancellationToken);
             var useIssueRemoval = false;
+            var useFifoIssueRemoval = false;
             if (begin.Context.CostMethod == StockCostMethods.MovingAverage)
             {
                 // Reversing an inventory-affecting purchase value after a later active
@@ -1783,14 +1830,38 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                         write.BranchCode!, original.LedgerEpochId, original.EffectiveAt,
                         original.PostingSequence, affectedItems, cancellationToken, ownReplayFacts))
                 {
-                    if (!isInvoice || issueRemoval is null || issueRemoval.OriginalPostingId != original.Id
+                    if (!isInvoice || issueRemoval?.IssueReplay is null || issueRemoval.OriginalPostingId != original.Id
                         || begin.Context.Epoch.Id != issueRemoval.EpochId
                         || begin.Context.Posting.PostingSequence != issueRemoval.Watermark + 1)
                         return ($"Cannot roll back purchase {(isCreditNote ? "credit note" : "invoice")} {invoice.DocNo} while later stock costing depends on its price variance.", null);
                     useIssueRemoval = true;
                 }
             }
-            if (issueRemoval is not null && !useIssueRemoval)
+            else if (begin.Context.CostMethod == StockCostMethods.Fifo)
+            {
+                var affectedItems = await db.PurchaseCostAdjustments.AsNoTracking()
+                    .Where(a => a.CompanyCode == write.CompanyCode && a.BranchCode == write.BranchCode
+                        && a.SourceDocumentType == sourceDocumentType && a.SourceDocumentNo == invoice.DocNo
+                        && a.SourceCostingRevision == invoice.CostingRevision
+                        && (a.InventoryAdjustmentAmount != 0m || a.TotalAdjustmentAmount != 0m))
+                    .Select(a => a.ItemCode).Distinct().ToArrayAsync(cancellationToken);
+                if (affectedItems.Length > 0 && await HasLaterCanceledSaleAsync(db, write.CompanyCode,
+                        write.BranchCode!, original.LedgerEpochId, original.EffectiveAt,
+                        original.PostingSequence, affectedItems, cancellationToken))
+                    return ($"Cannot roll back purchase {(isCreditNote ? "credit note" : "invoice")} {invoice.DocNo}: a canceled sale has stock costs that must be recalculated first.", null);
+                if (affectedItems.Length > 0 && await HasLaterActiveWacCostAsync(db, write.CompanyCode,
+                        write.BranchCode!, original.LedgerEpochId, original.EffectiveAt,
+                        original.PostingSequence, affectedItems, cancellationToken))
+                {
+                    if (!isInvoice || issueRemoval?.FifoReplay is null || issueRemoval.OriginalPostingId != original.Id
+                        || begin.Context.Epoch.Id != issueRemoval.EpochId
+                        || begin.Context.Posting.PostingSequence != issueRemoval.Watermark + 1)
+                        return ($"Cannot roll back purchase {(isCreditNote ? "credit note" : "invoice")} {invoice.DocNo} while later stock costing depends on its price variance.", null);
+                    useFifoIssueRemoval = true;
+                }
+            }
+            if (issueRemoval?.IssueReplay is not null && !useIssueRemoval
+                || issueRemoval?.FifoReplay is not null && !useFifoIssueRemoval)
                 return ("The later issue changed after invoice rollback planning. Retry the document.", null);
             var reversal = isCreditNote
                 ? await _receiptSettlements.RollbackCreditNoteAsync(
@@ -1839,12 +1910,23 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             else if (useIssueRemoval)
             {
                 if (reversal.Adjustments.Count != 1 || reversal.Settlements.Count != 1
-                    || reversal.Adjustments[0].InventoryAdjustmentAmount != issueRemoval!.IssueReplay.InventoryVariance
+                    || reversal.Adjustments[0].InventoryAdjustmentAmount != issueRemoval!.IssueReplay!.InventoryVariance
                     || reversal.Adjustments[0].ConsumedVarianceAmount != issueRemoval.IssueReplay.ConsumedVariance
                     || reversal.Adjustments[0].ValueAdjustment?.ReversesValuationFactId != issueRemoval.OriginalFactId)
                     return ("The invoice costing changed after rollback planning. Retry the document.", null);
                 var required = await WriteInvoiceIssueReplayAsync(begin.Context, issueRemoval.Fingerprint,
                     issueRemoval.Watermark, issueRemoval.IssueReplay, reversal.Adjustments[0], cancellationToken);
+                await _stockCoordinator.CompleteReplayInTransactionAsync(begin.Context, required, cancellationToken);
+            }
+            else if (useFifoIssueRemoval)
+            {
+                if (reversal.Adjustments.Count != 1 || reversal.Settlements.Count != 1
+                    || reversal.Adjustments[0].InventoryAdjustmentAmount != -issueRemoval!.OriginalInventoryAmount
+                    || reversal.Adjustments[0].ConsumedVarianceAmount != 0m
+                    || reversal.Adjustments[0].ValueAdjustment?.ReversesValuationFactId != issueRemoval.OriginalFactId)
+                    return ("The invoice costing changed after rollback planning. Retry the document.", null);
+                var required = await WriteCdnFifoReplayAsync(begin.Context, issueRemoval.Fingerprint,
+                    issueRemoval.Watermark, issueRemoval.FifoReplay!, reversal.Adjustments[0], cancellationToken);
                 await _stockCoordinator.CompleteReplayInTransactionAsync(begin.Context, required, cancellationToken);
             }
             else

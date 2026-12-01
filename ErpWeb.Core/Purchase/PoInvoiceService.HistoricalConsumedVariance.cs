@@ -13,7 +13,8 @@ public sealed partial class PoInvoiceService
     private sealed record ConsumedInvoicePlan(
         string Fingerprint, long EpochId, long Watermark, string ItemCode,
         string PoNo, short PoRelNo, short PoLineNo, long ReceiptFactId,
-        string BaseUom, PurchaseCostAdjustmentRequest Adjustment, InvoiceIssueReplay? IssueReplay);
+        string BaseUom, PurchaseCostAdjustmentRequest Adjustment, InvoiceIssueReplay? IssueReplay,
+        CdnFifoIssueReplay? FifoReplay = null);
 
     internal sealed record InvoiceIssueChange(
         StockReplayWacEvent Issue, StockReplayWacStep IssueStep, long IssueOwnerId, long PriorFactId);
@@ -58,9 +59,14 @@ public sealed partial class PoInvoiceService
         var state = await db.StockCostStates.AsNoTracking().Where(s =>
             s.CompanyCode == invoice.CompanyCode && s.BranchCode == invoice.BranchCode
             && s.ItemCode == item).ToArrayAsync(ct);
-        if (state.Length != 1 || state[0].CostMethod != StockCostMethods.MovingAverage
-            || await _costMethods.ResolveAsync(db, invoice.CompanyCode, invoice.BranchCode,
-                invoice.DocDate, ct) != StockCostMethods.MovingAverage)
+        if (state.Length != 1)
+            return null;
+        var resolvedMethod = await _costMethods.ResolveAsync(db, invoice.CompanyCode, invoice.BranchCode,
+            invoice.DocDate, ct);
+        if (state[0].CostMethod == StockCostMethods.Fifo && resolvedMethod == StockCostMethods.Fifo)
+            return allowCanceledSaleOnly ? null : await PlanFifoInvoicePostAsync(db, invoice, line, item, epoch[0].Id, state[0], ct);
+        if (state[0].CostMethod != StockCostMethods.MovingAverage
+            || resolvedMethod != StockCostMethods.MovingAverage)
             return null;
         var watermark = await db.StockPostingBranchSequences.AsNoTracking().Where(s =>
             s.CompanyCode == invoice.CompanyCode && s.BranchCode == invoice.BranchCode)
@@ -385,7 +391,8 @@ public sealed partial class PoInvoiceService
         AppDbContext db, string company, string branch, string item, long epochId,
         string invoiceDocNo, string invoicePoNo, short invoicePoRelNo, short invoicePoLineNo,
         decimal invoiceQty, StockReplayFifoActiveLayerSnapshot snapshot,
-        StockReplayFifoTailProjection projection, StockReplayEventKey receiptKey, CancellationToken ct)
+        StockReplayFifoTailProjection projection, StockReplayEventKey receiptKey, CancellationToken ct,
+        bool invoicePosted = true)
     {
         var laterIssues = projection.Issues.Where(i => !i.IsCandidate && i.Key.CompareTo(receiptKey) > 0).ToArray();
         var laterReceipts = snapshot.Layers.Where(l => l.ReceiptKey is { } key && key.CompareTo(receiptKey) > 0).ToArray();
@@ -409,7 +416,7 @@ public sealed partial class PoInvoiceService
             return null;
         var active = await StockReplayValuationGenerationResolver.ResolveAsync(db, company, branch, histories, ct);
         var purchaseReceipts = await ProveInvoiceLaterGoodsReceiptsAsync(db, company, branch, item,
-            invoiceDocNo, invoicePoNo, invoicePoRelNo, invoicePoLineNo, invoiceQty, invoicePosted: true,
+            invoiceDocNo, invoicePoNo, invoicePoRelNo, invoicePoLineNo, invoiceQty, invoicePosted: invoicePosted,
             histories, ownersById, active, ct);
         if (purchaseReceipts is null)
             return null;

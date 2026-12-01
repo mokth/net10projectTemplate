@@ -147,10 +147,10 @@ internal static class StockReplayInvoiceIssueAudit
             if (valueFacts.Length != 1)
                 return false;
             var value = valueFacts[0];
-            var isFifoCdn = isCreditNote && value.CostMethod == StockCostMethods.Fifo;
-            var expectedMethod = isFifoCdn ? StockCostMethods.Fifo : StockCostMethods.MovingAverage;
-            var expectedSource = isFifoCdn ? StockValuationSources.Fifo : StockValuationSources.MovingAverage;
-            if ((!isFifoCdn && issueFacts.Length != run.AffectedHistoryCount * 2)
+            var isFifoPurchase = value.CostMethod == StockCostMethods.Fifo;
+            var expectedMethod = isFifoPurchase ? StockCostMethods.Fifo : StockCostMethods.MovingAverage;
+            var expectedSource = isFifoPurchase ? StockValuationSources.Fifo : StockValuationSources.MovingAverage;
+            if ((!isFifoPurchase && issueFacts.Length != run.AffectedHistoryCount * 2)
                 || issueGroups.Length != run.AffectedHistoryCount || effects.Length != issueFacts.Length
                 || !effects.Select(e => e.AffectedEntityId).Order().SequenceEqual(issueFacts.Select(f => f.Id).Order()))
                 return false;
@@ -163,8 +163,8 @@ internal static class StockReplayInvoiceIssueAudit
             {
                 var reversals = group.Where(f => f.ReversesValuationFactId.HasValue).ToArray();
                 var replacements = group.Where(f => f.ReversesValuationFactId is null).ToArray();
-                if ((!isFifoCdn && (reversals.Length != 1 || replacements.Length != 1))
-                    || (isFifoCdn && (reversals.Length == 0 || replacements.Length == 0))
+                if ((!isFifoPurchase && (reversals.Length != 1 || replacements.Length != 1))
+                    || (isFifoPurchase && (reversals.Length == 0 || replacements.Length == 0))
                     || reversals.Any(r => r.ReversesValuationFactId is null))
                     return false;
                 var history = histories.GetValueOrDefault(group.Key);
@@ -221,8 +221,8 @@ internal static class StockReplayInvoiceIssueAudit
                     || groupEffects.Length != group.Count() || groupEffects.Any(e => e.CompanyCode != company
                         || e.BranchCode != branch || e.ReplayRunId != run.Id || e.BusinessOwnerPostingId != owner.Id
                         || e.AffectedEntityType != StockReplayEffectTypes.StockValuationFact
-                        || (!isFifoCdn && e.OriginalEntityId != prior.Id)
-                        || (isFifoCdn && !resolvedPriors.Any(p => p!.Id == e.OriginalEntityId))))
+                        || (!isFifoPurchase && e.OriginalEntityId != prior.Id)
+                        || (isFifoPurchase && !resolvedPriors.Any(p => p!.Id == e.OriginalEntityId))))
                     return false;
                 if (history.TrxType == IvTrxTypes.SalesOut)
                 {

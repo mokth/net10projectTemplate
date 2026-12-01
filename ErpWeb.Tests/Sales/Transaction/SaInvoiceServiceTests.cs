@@ -3511,7 +3511,7 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             await using var clockDb = await _factory.CreateDbContextAsync();
             await InventoryLedgerTestFixture.SeedCompanyAsync(clockDb);
             scenarioDate = (await StockBusinessTime.NowAsync(clockDb, "DEMO")).Date;
-            if ((verifyCanceledSaleReplay || verifyInitialCanceledSaleReplay) && scenarioDate.Day == 1)
+            if ((verifyCanceledSaleCost || verifyCanceledSaleReplay || verifyInitialCanceledSaleReplay) && scenarioDate.Day == 1)
             {
                 // Keep the isolated fixture within one open month even on the
                 // first local day, without changing the machine clock.

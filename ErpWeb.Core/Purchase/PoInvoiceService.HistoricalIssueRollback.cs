@@ -11,7 +11,8 @@ public sealed partial class PoInvoiceService
 {
     private sealed record InvoiceIssueRemovalPlan(
         string Fingerprint, long EpochId, long Watermark, string PoNo, short PoRelNo, short PoLineNo,
-        long OriginalPostingId, long OriginalFactId, InvoiceIssueReplay IssueReplay);
+        long OriginalPostingId, long OriginalFactId, InvoiceIssueReplay? IssueReplay,
+        CdnFifoIssueReplay? FifoReplay = null, decimal OriginalInventoryAmount = 0m);
 
     // Prove the original invoice and its later issues and receipts before
     // removing the invoice value at its own business position.
@@ -63,6 +64,8 @@ public sealed partial class PoInvoiceService
             || await db.PurchaseCostAdjustments.AsNoTracking().AnyAsync(a => a.ReversesAdjustmentId == adjustments[0].Id, ct)
             || await db.PurchaseReceiptCostSettlements.AsNoTracking().AnyAsync(s => s.ReversesSettlementId == settlements[0].Id, ct))
             return null;
+        if (adjustments[0].CostMethod == StockCostMethods.Fifo)
+            return await PlanFifoInvoiceRollbackAsync(db, invoice, line, item, root, snapshot, adjustments[0], settlements[0], factId, ct);
         var generation = await StockReplayPurchaseVarianceGenerationReader.TryReadAsync(db, adjustments, ct);
         if (generation is null || generation.OriginalFact.Id != factId || generation.ActiveFact.Id != factId
             || generation.Original.ItemCode != item || generation.Original.PoNo != line.PoNo

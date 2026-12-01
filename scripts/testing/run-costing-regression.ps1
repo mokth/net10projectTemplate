@@ -209,6 +209,8 @@ $patterns = @(
     'Standard_cost_backdated_purchase_invoice_posts_and_rolls_back_before_later_issue',
     'Stock_returning_purchase_credit_note_replays_later_issue_and_repeats_rollback',
     'Stock_returning_purchase_credit_note_rejects_disabled_or_unsupported_tail_atomically',
+    'Fifo_backdated_purchase_invoice_replays_later_issues_and_repeats_rollback',
+    'Fifo_backdated_purchase_invoice_rejects_disabled_or_unsupported_tail_atomically',
     'Future_draft_is_allowed_in_open_period_but_refused_on_post_and_closed_period_draft_is_refused',
     'Rollback_is_refused_when_original_transfer_period_is_closed_even_in_later_open_period',
     'Same_day_later_time_transfer_posts_under_date_only_business_date_guard',
@@ -472,6 +474,8 @@ $required = @(
     'Standard_cost_backdated_purchase_invoice_posts_and_rolls_back_before_later_issue',
     'Stock_returning_purchase_credit_note_replays_later_issue_and_repeats_rollback',
     'Stock_returning_purchase_credit_note_rejects_disabled_or_unsupported_tail_atomically',
+    'Fifo_backdated_purchase_invoice_replays_later_issues_and_repeats_rollback',
+    'Fifo_backdated_purchase_invoice_rejects_disabled_or_unsupported_tail_atomically',
     'Future_draft_is_allowed_in_open_period_but_refused_on_post_and_closed_period_draft_is_refused',
     'Rollback_is_refused_when_original_transfer_period_is_closed_even_in_later_open_period',
     'Same_day_later_time_transfer_posts_under_date_only_business_date_guard',
@@ -596,6 +600,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -FifoGoodsReceiptBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -FifoIssueBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StockReturningCdnReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoBackdatedInvoiceReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconWacReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay

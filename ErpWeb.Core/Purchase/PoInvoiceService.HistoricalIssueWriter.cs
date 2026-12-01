@@ -123,7 +123,8 @@ public sealed partial class PoInvoiceService
             !i.IsCandidate
             && i.Value != StockLedgerPrecision.Money(i.PreviousConsumptions.Sum(c => c.Value))).ToArray();
         if (context.Db.Database.CurrentTransaction is null || context.CostMethod != StockCostMethods.Fifo
-            || context.Posting.SourceModule != "PROCUREMENT" || context.Posting.SourceDocumentType != "PO_CDN"
+            || context.Posting.SourceModule != "PROCUREMENT"
+            || context.Posting.SourceDocumentType is not ("PO_CDN" or "PO_INVOICE")
             || context.Posting.PostingRole is not ("PRIMARY" or "REVERSAL")
             || (context.Posting.PostingRole == "PRIMARY") != (context.Posting.ReversesPostingId is null)
             || context.Posting.PostingSequence != checked(watermark + 1)
@@ -143,11 +144,12 @@ public sealed partial class PoInvoiceService
             || context.Posting.PostingRole == "REVERSAL"
                 && value.OriginalValuationFactId != value.ReversesValuationFactId
             || request.CostMethod != StockCostMethods.Fifo
-            || request.SourceDocumentType != "PO_CDN" || request.SourceDocumentNo != context.Posting.SourceDocumentNo
+            || request.SourceDocumentType != context.Posting.SourceDocumentType
+            || request.SourceDocumentNo != context.Posting.SourceDocumentNo
             || request.SourceCostingRevision != context.Posting.DocumentRevision
             || request.ConsumedVarianceAmount != 0m
             || request.InventoryAdjustmentAmount != request.TotalAdjustmentAmount)
-            throw InvoiceReplayInvalid("The FIFO purchase note has no matching locked issue replay authority.");
+            throw InvoiceReplayInvalid("The FIFO purchase document has no matching locked issue replay authority.");
 
         var db = context.Db;
         AppendInvoiceReplayAdjustment(context, request, value);
@@ -198,7 +200,9 @@ public sealed partial class PoInvoiceService
             {
                 CompanyCode = context.CompanyCode, BranchCode = context.BranchCode, ReplayRunId = run.Id,
                 RootStockPostingId = context.Posting.Id, BusinessOwnerPostingId = ownerId,
-                EffectKind = StockReplayInvoiceIssueAudit.CreditNoteEffectKind,
+                EffectKind = context.Posting.SourceDocumentType == "PO_CDN"
+                    ? StockReplayInvoiceIssueAudit.CreditNoteEffectKind
+                    : StockReplayInvoiceIssueAudit.EffectKind,
                 AffectedEntityType = StockReplayEffectTypes.StockValuationFact,
                 AffectedEntityId = savedFact.Id, OriginalEntityId = priorId, CreatedAtUtc = DateTime.UtcNow
             });
