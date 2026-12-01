@@ -85,9 +85,14 @@ public sealed partial class IvInventoryPostingService
             authority.EffectiveAt, authority.Quantity, cancellationToken);
         var key = physical.Candidate.Key;
         var prepared = await ReadStandardMrInsertionAsync(read,
-            authority, physical, cancellationToken, replayInvoice, allowNeutralSubconDispatch: !goodsReceipt);
+            authority, physical, cancellationToken, replayInvoice, allowNeutralSubconDispatch: true);
         if (prepared.Error is string unsupported)
             return IvInventoryPostingBatchResult.Fail(batchNo, unsupported);
+        if (goodsReceipt && prepared.NeutralSubcon is not null
+            && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(read, companyCode, branchCode,
+                detail.PoNo, detail.PoRelNo, detail.PoLineNo, authority.ItemCode, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This goods receipt has purchase invoice or settlement dependencies that cannot cross a subcontract dispatch yet.");
         var fingerprint = StandardMrFingerprint(physical, authority,
             prepared.Tail!, prepared.Projection!, prepared.Revision!,
             prepared.Production, prepared.CountProof);
@@ -158,6 +163,11 @@ public sealed partial class IvInventoryPostingService
                     != replayInvoice?.CostingRevision)
                 return IvInventoryPostingBatchResult.Fail(batchNo,
                     currentInvoice.Error ?? "The posted invoice changed after Standard GR planning.");
+            if (prepared.NeutralSubcon is not null && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(
+                    write, companyCode, branchCode, grDetails[0].PoNo, grDetails[0].PoRelNo,
+                    grDetails[0].PoLineNo, authority.ItemCode, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo,
+                    "The purchase evidence changed. Retry posting.");
         }
         var ledger = await BeginStandaloneLedgerAsync(write, companyCode,
             branchCode, batchNo, reversal: false, cancellationToken);
@@ -205,7 +215,7 @@ public sealed partial class IvInventoryPostingService
                 physical.BalLocId, cancellationToken,
                 allowExistingLot: true);
         var current = await ReadStandardMrInsertionAsync(write,
-            currentAuthority, physical, cancellationToken, replayInvoice, allowNeutralSubconDispatch: !goodsReceipt);
+            currentAuthority, physical, cancellationToken, replayInvoice, allowNeutralSubconDispatch: true);
         if (prepared.NeutralSubcon is not null && current.NeutralSubcon != prepared.NeutralSubcon)
             return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed. Retry posting.");
         if (currentAuthority != authority || current.Error is not null
@@ -645,11 +655,17 @@ public sealed partial class IvInventoryPostingService
                 preparedAmount, removingOwnerId: preparedOwner.Id, receipt: true,
                 cancellationToken)
             : null;
-        var preparedNeutralSubcon = !goodsReceipt && preparedProduction is null && preparedCountProof is null
+        var preparedNeutralSubcon = preparedProduction is null && preparedCountProof is null
             ? await ProveNeutralStandardSubconDispatchAsync(read, companyCode, branchCode, priorHistory.ICode,
                 preparedPhysical.BalLocId, preparedPhysical.LedgerEpochId, preparedPhysical.LaterEvents,
                 preparedTail, preparedProjection.LaterSteps, cancellationToken)
             : null;
+        if (goodsReceipt && preparedNeutralSubcon is not null
+            && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(read, companyCode, branchCode,
+                priorHistory.PoNo, priorHistory.PoRelNo, priorHistory.PoLineNo,
+                priorHistory.ICode, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This goods receipt has purchase invoice or settlement dependencies that cannot cross a subcontract dispatch yet.");
         var preparedFingerprint = StandardMrRemovalFingerprint(
             preparedPhysical, priorHistory, preparedTail,
             preparedRevision, preparedActive, preparedOriginal,
@@ -837,7 +853,7 @@ public sealed partial class IvInventoryPostingService
                 amount, removingOwnerId: owner.Id, receipt: true,
                 cancellationToken)
             : null;
-        var neutralSubcon = !goodsReceipt && production is null && replayInvoice is null && countProof is null
+        var neutralSubcon = production is null && replayInvoice is null && countProof is null
             ? await ProveNeutralStandardSubconDispatchAsync(write, companyCode, branchCode, history.ICode,
                 physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
                 tail, projection.LaterSteps, cancellationToken)
@@ -916,6 +932,11 @@ public sealed partial class IvInventoryPostingService
                 return IvInventoryPostingBatchResult.Fail(batchNo,
                     locked.Error);
             grOrders = locked.Orders!;
+            if (neutralSubcon is not null && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(
+                    write, companyCode, branchCode, grDetails[0].PoNo, grDetails[0].PoRelNo,
+                    grDetails[0].PoLineNo, history.ICode, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo,
+                    "The purchase evidence changed. Retry rollback.");
             var poError = await ValidateGoodsReceiptPoQtyAsync(write,
                 grOrders, grDetails, -1, receiptType, cancellationToken);
             if (poError is not null || grOrders.Values.SelectMany(o => o.Details)

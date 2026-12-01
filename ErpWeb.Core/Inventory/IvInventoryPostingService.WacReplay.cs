@@ -386,13 +386,27 @@ public sealed partial class IvInventoryPostingService
                 financial.Tail.CurrentQuantity, financial.Tail.CurrentValue,
                 financial.Projection.FinalQuantity, financial.Projection.FinalValue, null, true, cancellationToken)
             : null;
+        var neutralSubcon = countProof is null && reversedIssuePlan is null && !hasReversedSale
+            && productionPlan is null && replayInvoice is null
+            ? await ProveNeutralSubconDispatchAsync(read, companyCode, branchCode, itemCode,
+                physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
+                financial.Tail, financial.Projection.LaterSteps, cancellationToken)
+            : null;
+        if (neutralSubcon is not null && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(
+                read, companyCode, branchCode, details[0].PoNo, details[0].PoRelNo,
+                details[0].PoLineNo, itemCode, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This goods receipt has purchase invoice or settlement dependencies that cannot cross a subcontract dispatch yet.");
         if (countProof is null && financial.Tail.LaterEvents.Count > 0
             && await CheckSimpleWacTailAsync(read, financial.Tail.LaterEvents,
                 batch.TrxDtTime, cancellationToken,
                 replayInvoice, allowBoundedSales: true,
-                allowBoundedProduction: productionPlan is not null) is string unsupported)
+                allowBoundedProduction: productionPlan is not null,
+                neutralSubconDispatch: neutralSubcon) is string unsupported)
             return IvInventoryPostingBatchResult.Fail(batchNo, unsupported);
 
+        if (neutralSubcon is not null && TestHookAfterNeutralSubconPlan is { } afterNeutralPlan)
+            await afterNeutralPlan(false);
         await using var write = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
@@ -498,12 +512,23 @@ public sealed partial class IvInventoryPostingService
             return IvInventoryPostingBatchResult.Fail(batchNo,
                 currentInvoice.Error ?? "The posted invoice changed after GR replay planning.");
         }
+        if (neutralSubcon is not null && (
+                !await HasNoNeutralSubconGrPurchaseDependenciesAsync(write, companyCode, branchCode,
+                    snapshot.Details[0].PoNo, snapshot.Details[0].PoRelNo,
+                    snapshot.Details[0].PoLineNo, itemCode, cancellationToken)
+                || !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode, itemCode, neutralSubcon, cancellationToken)
+                || neutralSubcon != await ProveNeutralSubconDispatchAsync(write, companyCode, branchCode, itemCode,
+                    physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
+                    financial.Tail, financial.Projection.LaterSteps, cancellationToken)))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "The purchase or subcontract dispatch evidence changed or is busy. Retry posting.");
         if (countProof is null && financial.Tail.LaterEvents.Count > 0
             && await CheckSimpleWacTailAsync(write,
                 financial.Tail.LaterEvents, batch.TrxDtTime,
                 cancellationToken, replayInvoice,
                 allowBoundedSales: true,
-                allowBoundedProduction: productionPlan is not null) is string changedTail)
+                allowBoundedProduction: productionPlan is not null,
+                neutralSubconDispatch: neutralSubcon) is string changedTail)
         {
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, changedTail);
@@ -948,7 +973,7 @@ public sealed partial class IvInventoryPostingService
                 financial.Tail.CurrentQuantity, financial.Tail.CurrentValue,
                 financial.Projection.FinalQuantity, financial.Projection.FinalValue, owner.Id, receiptCount, cancellationToken)
             : null;
-        var neutralSubcon = trxType == IvTrxTypes.MiscellaneousReceipt && countProof is null
+        var neutralSubcon = (trxType == IvTrxTypes.MiscellaneousReceipt || trxType == IvTrxTypes.GoodsReceive) && countProof is null
             && saleCycle is null && reversedIssuePlan is null && !hasReversedSale
             && purchaseVarianceFactId is null && purchaseNoteFactId is null && productionPlan is null
             && laterInvoicePlan is null && replayInvoice is null && laterPurchaseNote is null
@@ -956,6 +981,11 @@ public sealed partial class IvInventoryPostingService
                 physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
                 financial.Tail, financial.Projection.LaterSteps, cancellationToken)
             : null;
+        if (neutralSubcon is not null && trxType == IvTrxTypes.GoodsReceive
+            && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(read, companyCode, branchCode,
+                original.PoNo, original.PoRelNo, original.PoLineNo, original.ICode, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This goods receipt has purchase invoice or settlement dependencies that cannot cross a subcontract dispatch yet.");
         if (countProof is null && inventoryTail.Count > 0
             && await CheckSimpleWacTailAsync(read, inventoryTail,
                 original.TrxDtTime, cancellationToken,
@@ -1274,6 +1304,11 @@ public sealed partial class IvInventoryPostingService
                 return IvInventoryPostingBatchResult.Fail(batchNo,
                     currentInvoice.Error ?? "The posted invoice changed after GR rollback planning.");
             }
+            if (neutralSubcon is not null && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(
+                    write, companyCode, branchCode, details[0].PoNo, details[0].PoRelNo,
+                    details[0].PoLineNo, original.ICode, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo,
+                    "The purchase evidence changed. Retry rollback.");
             if (earlierInvoiceProof is not null && (currentInvoice.Invoice is null
                 || earlierInvoiceProof != await ProveEarlierInvoiceIndependentOfReceiptAsync(write,
                     companyCode, branchCode, currentInvoice.Invoice, original.Id, owner.Id, cancellationToken)))
@@ -1286,7 +1321,8 @@ public sealed partial class IvInventoryPostingService
                     financial.Tail.LaterEvents, original.TrxDtTime,
                     cancellationToken, replayInvoice,
                     allowBoundedSales: true,
-                    allowBoundedProduction: productionPlan is not null) is string changedTail)
+                    allowBoundedProduction: productionPlan is not null,
+                    neutralSubconDispatch: neutralSubcon) is string changedTail)
             {
                 await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(batchNo, changedTail);

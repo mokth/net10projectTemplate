@@ -145,6 +145,9 @@ $patterns = @(
     'Backdated_mr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts',
     'Backdated_mr_before_subcon_rejects_changed_custody_evidence_atomically',
     'Backdated_mr_before_subcon_rollback_respects_quality_holds',
+    'Backdated_gr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts',
+    'Backdated_gr_before_subcon_rejects_unsupported_evidence_atomically',
+    'Backdated_gr_before_subcon_rollback_respects_quality_holds',
     'Issue_before_count_respects_quality_holds',
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
     'Issue_before_zero_count_rejects_insufficient_stock_or_an_unhandled_later_movement',
@@ -255,6 +258,9 @@ $required = @(
     'Backdated_mr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts',
     'Backdated_mr_before_subcon_rejects_changed_custody_evidence_atomically',
     'Backdated_mr_before_subcon_rollback_respects_quality_holds',
+    'Backdated_gr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts',
+    'Backdated_gr_before_subcon_rejects_unsupported_evidence_atomically',
+    'Backdated_gr_before_subcon_rollback_respects_quality_holds',
     'Issue_before_count_respects_quality_holds',
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
     'Issue_before_zero_count_rejects_insufficient_stock_or_an_unhandled_later_movement',
@@ -623,6 +629,8 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -SubconCount
         & $sqlRunner -Server $SqlServer -NoBuild -SubconNeutralReceipt
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardNeutralReceipt
+        & $sqlRunner -Server $SqlServer -NoBuild -SubconNeutralGoodsReceipt
+        & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardNeutralGoodsReceipt
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteReplay
         & $sqlRunner -Server $SqlServer -NoBuild -PartlyConsumedNoteIssueRollback
         & $sqlRunner -Server $SqlServer -NoBuild -ReversedSaleLate

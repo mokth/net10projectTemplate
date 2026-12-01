@@ -1,6 +1,7 @@
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Core.Subcon;
+using ErpWeb.Core.Purchase;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.StockLedger;
@@ -17,6 +18,29 @@ public sealed partial class IvInventoryPostingService
         int HistoryId, int BatchNo, int BatchId, long DispatchId,
         long LinkId, long AllocationId, int SourcePileId, int CustodyPileId,
         long? StandardRevisionId, string Fingerprint);
+
+    // This route does not remap procurement settlement lineage. Check it both
+    // during planning and again while holding the branch and purchase-order locks.
+    private static async Task<bool> HasNoNeutralSubconGrPurchaseDependenciesAsync(
+        AppDbContext db, string company, string branch, string? poNo,
+        short? poRelNo, short? poLineNo, string itemCode, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(poNo) || poRelNo is null || poLineNo is null)
+            return false;
+        var line = await db.PoOrderDetails.AsNoTracking().SingleOrDefaultAsync(d =>
+            d.CompanyCode == company && d.BranchCode == branch && d.PoNo == poNo
+            && d.PoRelNo == poRelNo && d.Line == poLineNo, cancellationToken);
+        if (line is null || line.ICode != itemCode || line.InvoicedQty != 0m)
+            return false;
+        if (await db.PoInvoices.AsNoTracking().AnyAsync(i =>
+            i.CompanyCode == company && i.BranchCode == branch && i.Status == PoInvoiceStatuses.Posted
+            && i.Details.Any(d => d.PoNo == poNo && d.PoRelNo == poRelNo && d.PoLineNo == poLineNo),
+            cancellationToken))
+            return false;
+        return !await db.PurchaseReceiptCostSettlements.AsNoTracking().AnyAsync(s =>
+            s.CompanyCode == company && s.BranchCode == branch && s.PoNo == poNo
+            && s.PoRelNo == poRelNo && s.PoLineNo == poLineNo, cancellationToken);
+    }
 
     // A receipt may cross exactly one still-active dispatch only when that
     // transfer's original amount and the entire custody position are unchanged.
