@@ -235,6 +235,10 @@ public sealed partial class ProductionMaterialIssueService
                 return futureDateError;
             if (await IvPeriodCloseGuard.EnsureOpenAsync(db, company, branch, batch.TrxDtTime, ct) is string periodError)
                 return periodError;
+            var (replayPlan, _, replayError) = await _inventoryPosting!.PrepareStockReturnCdnReplayInTransactionAsync(
+                db, company, branch, batchNo, reversal: false, ct, IvTrxTypes.IssueToProduction);
+            if (replayError is not null)
+                return replayError;
             var ledger = await _inventoryPosting!.BeginPostingInTransactionAsync(
                 db, company, branch, batchNo, false, batch.TrxDtTime, ct)
                 ?? new ErpWeb.Core.StockLedger.StockPostingBeginResult(false, false, null, null);
@@ -294,39 +298,119 @@ public sealed partial class ProductionMaterialIssueService
                 if (ProductionCostReadiness.InventoryBalanceError(locked[balanceId]) is { } costError)
                     return costError;
             }
-            foreach (var detail in details)
-                detail.UnitPrice = locked[detail.FromBalLocId!.Value].UnitPrice;
-            link.Status = ProductionPostingLinkStatuses.Pending;
-            var posted = await _inventoryPosting!.PostStockOutInTransactionAsync(ledgerContext, db, company, branch,
-                userId.Length > 10 ? userId[..10] : userId, batchNo, IvTrxTypes.IssueToProduction, ct);
-            if (!posted.Succeeded) return posted.ErrorMessage ?? "Inventory posting failed.";
-            await db.SaveChangesAsync(ct);
-            var historyQuery = db.IvTrxHistories.Where(x => x.CompanyCode == company && x.BranchCode == branch
-                && x.BatchNo == batchNo && x.StockPostingId == ledgerContext.Posting.Id);
-            var histories = await historyQuery.ToListAsync(ct);
-            if (histories.Count != details.Count) return "Inventory history did not match every draft allocation.";
-            var now = _clock.Now; var user = userId.Length > 10 ? userId[..10] : userId;
-            foreach (var map in maps)
+            var now = _clock.Now;
+            var user = userId.Length > 10 ? userId[..10] : userId;
+            IvInventoryPostingBatchResult posted;
+            if (replayPlan is not null)
             {
-                var detail = details.Single(x => x.Id == map.InventoryBatchDetailId);
-                var history = histories.Single(x => x.TrxLineNo == detail.TrxLineNo);
-                var material = materials[map.WorkOrderMaterialId];
-                db.ProductionMaterialMovements.Add(new ProductionMaterialMovement { CompanyCode = company, BranchCode = branch,
-                    WorkOrderId = order.Uid, WorkOrderMaterialId = material.Uid, WorkOrderOperationId = map.WorkOrderOperationId,
-                    MovementType = ProductionMaterialMovementTypes.Issue, MovementDate = batch.TrxDtTime,
-                    ItemCode = material.ComponentCode, Qty = map.IssueQty, Uom = material.RequiredUom!, BaseQty = map.BaseQty,
-                    BaseUom = material.BaseUom!, ConversionFactorToBase = material.ConversionFactorToBase,
-                    WarehouseCode = history.FrWarehouse ?? "", LocationCode = history.FrLocation ?? "", LotNo = history.FrLotNo ?? "",
-                    LotId = history.FromLotId, FromBalLocId = history.FromBalLocId!.Value, ItemStatus = history.IStatus ?? "",
-                    InventoryBatchId = batch.Id, InventoryBatchNo = batchNo, InventoryBatchDetailId = detail.Id,
-                    InventoryTrxLineNo = detail.TrxLineNo, InventoryHistoryId = history.Id,
-                    InventoryPostingOperationId = posted.OperationId?.ToString("N"), UnitCost = 0m,
-                    TotalCost = 0m, PostingLinkId = link.Uid,
-                    Remarks = batch.Remarks, CreatedDate = now, CreatedBy = user });
+                link.Status = ProductionPostingLinkStatuses.Pending;
+                ProductionMaterialMovement? replayedMovement = null;
+                posted = await _inventoryPosting!.PostStockReturnCdnReplayInTransactionAsync(
+                    ledgerContext, db, company, branch, user, batchNo, replayPlan, ct,
+                    async (historyId, innerCt) =>
+                    {
+                        var history = await db.IvTrxHistories.AsNoTracking()
+                            .SingleAsync(x => x.Id == historyId, innerCt);
+                        var map = maps.Single();
+                        var detail = details.Single(x => x.Id == map.InventoryBatchDetailId);
+                        var material = materials[map.WorkOrderMaterialId];
+                        var movement = new ProductionMaterialMovement
+                        {
+                            CompanyCode = company,
+                            BranchCode = branch,
+                            WorkOrderId = order.Uid,
+                            WorkOrderMaterialId = material.Uid,
+                            WorkOrderOperationId = map.WorkOrderOperationId,
+                            MovementType = ProductionMaterialMovementTypes.Issue,
+                            MovementDate = batch.TrxDtTime,
+                            ItemCode = material.ComponentCode,
+                            Qty = map.IssueQty,
+                            Uom = material.RequiredUom!,
+                            BaseQty = map.BaseQty,
+                            BaseUom = material.BaseUom!,
+                            ConversionFactorToBase = material.ConversionFactorToBase,
+                            WarehouseCode = history.FrWarehouse ?? "",
+                            LocationCode = history.FrLocation ?? "",
+                            LotNo = history.FrLotNo ?? "",
+                            LotId = history.FromLotId,
+                            FromBalLocId = history.FromBalLocId!.Value,
+                            ItemStatus = history.IStatus ?? "",
+                            InventoryBatchId = batch.Id,
+                            InventoryBatchNo = batchNo,
+                            InventoryBatchDetailId = detail.Id,
+                            InventoryTrxLineNo = detail.TrxLineNo,
+                            InventoryHistoryId = history.Id,
+                            InventoryPostingOperationId = batch.PostingOperationId?.ToString("N"),
+                            UnitCost = 0m,
+                            TotalCost = 0m,
+                            PostingLinkId = link.Uid,
+                            StockPostingId = ledgerContext.Posting.Id,
+                            SourceLineId = detail.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            SplitOrdinal = 0,
+                            Remarks = batch.Remarks,
+                            CreatedDate = now,
+                            CreatedBy = user
+                        };
+                        db.ProductionMaterialMovements.Add(movement);
+                        await db.SaveChangesAsync(innerCt);
+                        replayedMovement = movement;
+                        return new ErpWeb.Core.StockLedger.StockReplayProductionIssueLineage(
+                            movement.Uid, movement.WorkOrderId, movement.WorkOrderOperationId, link.Uid);
+                    });
+                if (!posted.Succeeded) return posted.ErrorMessage ?? "Inventory posting failed.";
+                await db.SaveChangesAsync(ct);
+                if (replayedMovement is null || replayedMovement.InventoryHistoryId is not int replayHistoryId)
+                    return "Replayed material issue movement was not created.";
+                var replayFacts = await db.StockValuationFacts.AsNoTracking()
+                    .Where(x => x.StockPostingId == ledgerContext.Posting.Id
+                        && x.InventoryHistoryId == replayHistoryId
+                        && x.Direction < 0
+                        && x.MovementCode == "PRODUCTION_MATERIAL_OUT"
+                        && x.ValuationStatus == StockValuationStatuses.Valued)
+                    .ToListAsync(ct);
+                var replayFactQty = IvQty.Round(replayFacts.Sum(x => x.BaseQty));
+                if (replayFacts.Count == 0 || replayFactQty != replayedMovement.BaseQty || replayedMovement.BaseQty <= 0m)
+                    return "Replayed material issue does not reconcile to V2 valuation facts.";
+                replayedMovement.TotalCost = StockLedgerPrecision.Money(replayFacts.Sum(x => x.CostAmount));
+                replayedMovement.UnitCost = StockLedgerPrecision.Money(replayedMovement.TotalCost / replayedMovement.BaseQty);
+                replayedMovement.InventoryPostingOperationId = posted.OperationId?.ToString("N");
+                await db.SaveChangesAsync(ct);
             }
-            await db.SaveChangesAsync(ct);
-            await StampProductionMaterialIdentityAsync(ledgerContext, link.Uid, ct);
-            await _inventoryPosting.ValuePostingInTransactionAsync(ledgerContext, ct);
+            else
+            {
+                foreach (var detail in details)
+                    detail.UnitPrice = locked[detail.FromBalLocId!.Value].UnitPrice;
+                link.Status = ProductionPostingLinkStatuses.Pending;
+                posted = await _inventoryPosting!.PostStockOutInTransactionAsync(ledgerContext, db, company, branch,
+                    user, batchNo, IvTrxTypes.IssueToProduction, ct);
+                if (!posted.Succeeded) return posted.ErrorMessage ?? "Inventory posting failed.";
+                await db.SaveChangesAsync(ct);
+                var historyQuery = db.IvTrxHistories.Where(x => x.CompanyCode == company && x.BranchCode == branch
+                    && x.BatchNo == batchNo && x.StockPostingId == ledgerContext.Posting.Id);
+                var histories = await historyQuery.ToListAsync(ct);
+                if (histories.Count != details.Count) return "Inventory history did not match every draft allocation.";
+                foreach (var map in maps)
+                {
+                    var detail = details.Single(x => x.Id == map.InventoryBatchDetailId);
+                    var history = histories.Single(x => x.TrxLineNo == detail.TrxLineNo);
+                    var material = materials[map.WorkOrderMaterialId];
+                    db.ProductionMaterialMovements.Add(new ProductionMaterialMovement { CompanyCode = company, BranchCode = branch,
+                        WorkOrderId = order.Uid, WorkOrderMaterialId = material.Uid, WorkOrderOperationId = map.WorkOrderOperationId,
+                        MovementType = ProductionMaterialMovementTypes.Issue, MovementDate = batch.TrxDtTime,
+                        ItemCode = material.ComponentCode, Qty = map.IssueQty, Uom = material.RequiredUom!, BaseQty = map.BaseQty,
+                        BaseUom = material.BaseUom!, ConversionFactorToBase = material.ConversionFactorToBase,
+                        WarehouseCode = history.FrWarehouse ?? "", LocationCode = history.FrLocation ?? "", LotNo = history.FrLotNo ?? "",
+                        LotId = history.FromLotId, FromBalLocId = history.FromBalLocId!.Value, ItemStatus = history.IStatus ?? "",
+                        InventoryBatchId = batch.Id, InventoryBatchNo = batchNo, InventoryBatchDetailId = detail.Id,
+                        InventoryTrxLineNo = detail.TrxLineNo, InventoryHistoryId = history.Id,
+                        InventoryPostingOperationId = posted.OperationId?.ToString("N"), UnitCost = 0m,
+                        TotalCost = 0m, PostingLinkId = link.Uid,
+                        Remarks = batch.Remarks, CreatedDate = now, CreatedBy = user });
+                }
+                await db.SaveChangesAsync(ct);
+                await StampProductionMaterialIdentityAsync(ledgerContext, link.Uid, ct);
+                await _inventoryPosting.ValuePostingInTransactionAsync(ledgerContext, ct);
+            }
             var allFacts = await ProductionMaterialExecutionFacts.ReadAsync(db, company, branch, materialIds, ct);
             foreach (var material in materials.Values)
             {
@@ -349,7 +433,7 @@ public sealed partial class ProductionMaterialIssueService
             link.PostingOperationId = posted.OperationId?.ToString("N"); link.Status = ProductionPostingLinkStatuses.Succeeded;
             link.ResultCode = "OK"; link.ResultMessage = $"Posted IP batch {batchNo}."; link.CompletedDate = now;
             await db.SaveChangesAsync(ct);
-            await _inventoryPosting.CompletePostingInTransactionAsync(ledgerContext, ct);
+            await _inventoryPosting.CompleteStockOutInTransactionAsync(ledgerContext, posted, ct);
             postingCompleted = true;
             ProductionPostingInvariant.AssertSealed(ledgerContext);
             await tx.CommitAsync(ct);

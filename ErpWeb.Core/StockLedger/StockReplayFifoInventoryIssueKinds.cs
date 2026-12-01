@@ -2,6 +2,12 @@ using ErpWeb.Core.Inventory;
 
 namespace ErpWeb.Core.StockLedger;
 
+public sealed record StockReplayProductionIssueLineage(
+    long ProductionMovementId,
+    long WorkOrderId,
+    long WorkOrderOperationId,
+    long ProductionPostingLinkId);
+
 internal static class StockReplayFifoInventoryIssueKinds
 {
     internal static bool IsSupported(string? type) =>
@@ -18,9 +24,10 @@ internal static class StockReplayFifoInventoryIssueKinds
     internal static bool IsSupportedFifoRoot(string? type) =>
         IsSupportedWac(type);
 
-    // Outbound roots shared by Inventory MI/Scrap/VR and Sales SP (SA_DO / SA_INVOICE).
+    // Outbound roots shared by Inventory MI/Scrap/VR, Sales SP (SA_DO / SA_INVOICE),
+    // and Production Material Issue (IP).
     internal static bool IsSupportedOutboundRoot(string? type) =>
-        IsSupportedWac(type) || type == IvTrxTypes.SalesOut;
+        IsSupportedWac(type) || type is IvTrxTypes.SalesOut or IvTrxTypes.IssueToProduction;
 
     internal static (string Type, string Id, string No, string Line) ResolveSourceDocument(
         StockPostingContext context, ErpWeb.Model.Entities.Inventory.IvTrxHistory history)
@@ -54,6 +61,7 @@ internal static class StockReplayFifoInventoryIssueKinds
         IvTrxTypes.Scrap => "SCRAP_OUT",
         IvTrxTypes.VendorReturn => "VENDOR_RETURN_OUT",
         IvTrxTypes.SalesOut => "SALE_OUT",
+        IvTrxTypes.IssueToProduction => "PRODUCTION_MATERIAL_OUT",
         _ => throw new StockLedgerException(new(
             StockLedgerErrorCodes.LedgerMismatch,
             "Unsupported FIFO Inventory issue type."))

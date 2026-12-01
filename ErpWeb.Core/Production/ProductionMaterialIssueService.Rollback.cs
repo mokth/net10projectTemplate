@@ -80,22 +80,6 @@ public sealed partial class ProductionMaterialIssueService
                     batch.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), currentRevision.Value, cancellationToken)
                 is string generationError)
                 return RollbackFail(IvMasterErrorCode.Validation, generationError);
-            var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                db, scope.CompanyCode, cancellationToken);
-            var ledger = await _inventoryPosting.BeginPostingInTransactionAsync(
-                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
-                true, effectiveAt, cancellationToken);
-            if (ledger.Error is not null)
-                return RollbackFail(IvMasterErrorCode.Validation, ledger.Error.Message,
-                    ProductionOperatorErrorLog.Ledger(_logger, null, ledger.Error, ErpDocumentKind.MaterialIssue,
-                        request.InventoryBatchNo.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        ErpErrorAction.Rollback, "Material Issue rollback begin"));
-            if (!ledger.LedgerEnabled || ledger.Context is null)
-                return RollbackFail(IvMasterErrorCode.Validation, "Issue to Production rollback requires an active V2 stock ledger for this company/branch.");
-            if (ledger.WasReplay)
-                return RollbackFail(IvMasterErrorCode.Concurrency, "A sealed V2 rollback already exists for this generation, but the document is still POSTED. Run posting reconciliation.");
-            var ledgerContext = ledger.Context;
-            activePosting = ledgerContext;
 
             var order = await LockWorkOrderByIdAsync(db, originalLink.WorkOrderId, cancellationToken);
             if (order is null)
@@ -181,6 +165,30 @@ public sealed partial class ProductionMaterialIssueService
                             "The corrected Production material pool does not match the issue cost.");
                 }
             }
+
+            var (replayPlan, originalEffectiveAt, replayError) = await _inventoryPosting.PrepareStockReturnCdnReplayInTransactionAsync(
+                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
+                reversal: true, cancellationToken, IvTrxTypes.IssueToProduction);
+            if (replayError is not null)
+                return RollbackFail(IvMasterErrorCode.Validation, replayError);
+            var effectiveAt = originalEffectiveAt
+                ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                    db, scope.CompanyCode, cancellationToken);
+            var ledger = await _inventoryPosting.BeginPostingInTransactionAsync(
+                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
+                true, effectiveAt, cancellationToken);
+            if (ledger.Error is not null)
+                return RollbackFail(IvMasterErrorCode.Validation, ledger.Error.Message,
+                    ProductionOperatorErrorLog.Ledger(_logger, null, ledger.Error, ErpDocumentKind.MaterialIssue,
+                        request.InventoryBatchNo.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        ErpErrorAction.Rollback, "Material Issue rollback begin"));
+            if (!ledger.LedgerEnabled || ledger.Context is null)
+                return RollbackFail(IvMasterErrorCode.Validation, "Issue to Production rollback requires an active V2 stock ledger for this company/branch.");
+            if (ledger.WasReplay)
+                return RollbackFail(IvMasterErrorCode.Concurrency, "A sealed V2 rollback already exists for this generation, but the document is still POSTED. Run posting reconciliation.");
+            var ledgerContext = ledger.Context;
+            activePosting = ledgerContext;
+
             var now = _clock.Now;
             var user = scope.UserId.Length > 10 ? scope.UserId[..10] : scope.UserId;
             var rollbackLink = new ProductionPostingLink
@@ -212,10 +220,15 @@ public sealed partial class ProductionMaterialIssueService
                 materials[materialId] = material;
             }
 
-            var rolledBack = await _inventoryPosting.RollBackStockOutInTransactionAsync(
-                ledgerContext,
-                db, scope.CompanyCode, scope.BranchCode!, user, request.InventoryBatchNo,
-                IvTrxTypes.IssueToProduction, cancellationToken);
+            var rolledBack = replayPlan is not null
+                ? await _inventoryPosting.RollBackStockReturnCdnReplayInTransactionAsync(
+                    ledgerContext,
+                    db, scope.CompanyCode, scope.BranchCode!, user, request.InventoryBatchNo,
+                    replayPlan, cancellationToken)
+                : await _inventoryPosting.RollBackStockOutInTransactionAsync(
+                    ledgerContext,
+                    db, scope.CompanyCode, scope.BranchCode!, user, request.InventoryBatchNo,
+                    IvTrxTypes.IssueToProduction, cancellationToken);
             if (!rolledBack.Succeeded)
                 return RollbackFail(IvMasterErrorCode.Validation,
                     rolledBack.ErrorMessage ?? "Inventory rollback failed.",
@@ -423,7 +436,7 @@ public sealed partial class ProductionMaterialIssueService
             var balanceReversals = await db.ProductionBalLotMovements.Where(x => x.StockPostingId == ledgerContext.Posting.Id).ToListAsync(cancellationToken);
             await ProductionPoolValuationService.RecordAsync(ledgerContext, balanceReversals, cancellationToken);
             ledgerContext.Posting.ProductionPostingLinkId = rollbackLink.Uid;
-            await _inventoryPosting.CompletePostingInTransactionAsync(ledgerContext, cancellationToken);
+            await _inventoryPosting.CompleteStockOutInTransactionAsync(ledgerContext, rolledBack, cancellationToken);
             postingCompleted = true;
             await tx.CommitAsync(cancellationToken);
             return IvMasterOperationResult<ProductionMaterialIssueRollbackResult>.Ok(

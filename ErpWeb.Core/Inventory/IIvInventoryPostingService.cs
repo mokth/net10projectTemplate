@@ -110,7 +110,8 @@ public interface IIvInventoryPostingService
 
     Task<IvInventoryPostingBatchResult> PostStockReturnCdnReplayInTransactionAsync(
         StockPostingContext? root, AppDbContext db, string companyCode, string branchCode,
-        string userId, int batchNo, StockReturnCdnReplayPlan plan, CancellationToken cancellationToken = default) =>
+        string userId, int batchNo, StockReturnCdnReplayPlan plan, CancellationToken cancellationToken = default,
+        Func<int, CancellationToken, Task<StockReplayProductionIssueLineage>>? createProductionLineage = null) =>
         throw new NotSupportedException("This posting service does not support in-transaction stock-return CN/DN replay.");
 
     Task<IvInventoryPostingBatchResult> RollBackStockReturnCdnReplayInTransactionAsync(

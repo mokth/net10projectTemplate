@@ -226,6 +226,8 @@ $patterns = @(
     'Direct_backdated_sales_root_rejects_disabled_or_unsupported_tail_atomically',
     'Direct_backdated_sales_return_cdn_replays_later_issue_and_repeats_rollback',
     'Direct_backdated_sales_return_cdn_rejects_disabled_or_unsupported_tail_atomically',
+    'Direct_backdated_production_material_issue_replays_later_issue_and_repeats_rollback',
+    'Direct_backdated_production_material_issue_rejects_disabled_or_unsupported_tail_atomically',
     'Future_draft_is_allowed_in_open_period_but_refused_on_post_and_closed_period_draft_is_refused',
     'Rollback_is_refused_when_original_transfer_period_is_closed_even_in_later_open_period',
     'Same_day_later_time_transfer_posts_under_date_only_business_date_guard',
@@ -506,6 +508,8 @@ $required = @(
     'Direct_backdated_sales_root_rejects_disabled_or_unsupported_tail_atomically',
     'Direct_backdated_sales_return_cdn_replays_later_issue_and_repeats_rollback',
     'Direct_backdated_sales_return_cdn_rejects_disabled_or_unsupported_tail_atomically',
+    'Direct_backdated_production_material_issue_replays_later_issue_and_repeats_rollback',
+    'Direct_backdated_production_material_issue_rejects_disabled_or_unsupported_tail_atomically',
     'Future_draft_is_allowed_in_open_period_but_refused_on_post_and_closed_period_draft_is_refused',
     'Rollback_is_refused_when_original_transfer_period_is_closed_even_in_later_open_period',
     'Same_day_later_time_transfer_posts_under_date_only_business_date_guard',
@@ -639,6 +643,9 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -WacBackdatedSalesReturnCdnReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardBackdatedSalesReturnCdnReplay
         & $sqlRunner -Server $SqlServer -NoBuild -FifoBackdatedSalesReturnCdnReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -WacBackdatedProductionIssueReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardBackdatedProductionIssueReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoBackdatedProductionIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconWacReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay

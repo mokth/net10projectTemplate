@@ -14,7 +14,8 @@ public static class StockReplayWacMiRootWriter
         StockPostingContext context, StockReplayWacInsertionPlan plan,
         int batchNo, CancellationToken cancellationToken = default,
         StockCountCorrectionWritePermit? countPermit = null,
-        StockReplayPurchaseVarianceWritePermit? purchaseVariance = null)
+        StockReplayPurchaseVarianceWritePermit? purchaseVariance = null,
+        Func<int, CancellationToken, Task<StockReplayProductionIssueLineage>>? createProductionLineage = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(plan);
@@ -154,6 +155,17 @@ public static class StockReplayWacMiRootWriter
         if (string.IsNullOrWhiteSpace(baseCurrency)
             || string.IsNullOrWhiteSpace(history.FrStdUom))
             throw Invalid("The MI has no company currency or base UOM.");
+        StockReplayProductionIssueLineage? lineage = null;
+        if (history.TrxType == IvTrxTypes.IssueToProduction)
+        {
+            if (createProductionLineage is null)
+                throw Invalid("Production Material Issue replay requires production lineage creation before valuation.");
+            lineage = await createProductionLineage(history.Id, cancellationToken);
+            if (lineage.ProductionMovementId <= 0 || lineage.WorkOrderId <= 0
+                || lineage.WorkOrderOperationId <= 0
+                || lineage.ProductionPostingLinkId != context.Posting.ProductionPostingLinkId)
+                throw Invalid("Production Material Issue replay lineage is incomplete.");
+        }
         var amount = -plan.Projection.Candidate.SignedValue;
         var sourceDoc = StockReplayFifoInventoryIssueKinds.ResolveSourceDocument(context, history);
         db.StockValuationFacts.Add(new StockValuationFact
@@ -184,7 +196,12 @@ public static class StockReplayWacMiRootWriter
             ValuationStatus = StockValuationStatuses.Valued,
             ValuationVersion = 1, InventoryHistoryId = history.Id,
             LotId = balance.LotId, LotNo = BlankToNull(balance.LotNo),
-            FromBalLocId = balance.Id, CreatedAtUtc = now,
+            FromBalLocId = balance.Id,
+            ProductionPostingLinkId = lineage?.ProductionPostingLinkId ?? context.Posting.ProductionPostingLinkId,
+            ProductionMovementId = lineage?.ProductionMovementId,
+            WorkOrderId = lineage?.WorkOrderId,
+            WorkOrderOperationId = lineage?.WorkOrderOperationId,
+            CreatedAtUtc = now,
             CreatedBy = context.UserId
         });
         history.ValuationStatus = StockValuationStatuses.Valued;

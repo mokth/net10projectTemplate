@@ -57,7 +57,7 @@ public sealed partial class IvInventoryPostingService
             string expectedTrxType = IvTrxTypes.VendorReturn)
     {
         ArgumentNullException.ThrowIfNull(db);
-        if (expectedTrxType is not (IvTrxTypes.VendorReturn or IvTrxTypes.SalesOut))
+        if (expectedTrxType is not (IvTrxTypes.VendorReturn or IvTrxTypes.SalesOut or IvTrxTypes.IssueToProduction))
             return (null, null, $"Unsupported outbound replay transaction type {expectedTrxType}.");
         var transaction = db.Database.CurrentTransaction
             ?? throw new InvalidOperationException("An existing transaction is required.");
@@ -85,7 +85,12 @@ public sealed partial class IvInventoryPostingService
             AppDbContext db, object transaction, string companyCode, string branchCode,
             int batchNo, string expectedTrxType, CancellationToken cancellationToken)
     {
-        var label = expectedTrxType == IvTrxTypes.SalesOut ? "sales shipment" : "stock-returning purchase CN/DN";
+        var label = expectedTrxType switch
+        {
+            IvTrxTypes.SalesOut => "sales shipment",
+            IvTrxTypes.IssueToProduction => "production material issue",
+            _ => "stock-returning purchase CN/DN"
+        };
         var unsupported = $"Backdated {label} currently supports one line across WAC, FIFO, or Standard Cost.";
         var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode
@@ -182,7 +187,12 @@ public sealed partial class IvInventoryPostingService
             AppDbContext db, object transaction, string companyCode, string branchCode,
             int batchNo, string expectedTrxType, CancellationToken cancellationToken)
     {
-        var label = expectedTrxType == IvTrxTypes.SalesOut ? "sales shipment" : "stock-returning purchase CN/DN";
+        var label = expectedTrxType switch
+        {
+            IvTrxTypes.SalesOut => "sales shipment",
+            IvTrxTypes.IssueToProduction => "production material issue",
+            _ => "stock-returning purchase CN/DN"
+        };
         var unsupported = $"Backdated {label} rollback currently supports one posted line across WAC, FIFO, or Standard Cost.";
         var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
             b.CompanyCode == companyCode && b.BranchCode == branchCode
@@ -315,7 +325,8 @@ public sealed partial class IvInventoryPostingService
 
     public async Task<IvInventoryPostingBatchResult> PostStockReturnCdnReplayInTransactionAsync(
         StockPostingContext? root, AppDbContext db, string companyCode, string branchCode,
-        string userId, int batchNo, StockReturnCdnReplayPlan plan, CancellationToken cancellationToken = default)
+        string userId, int batchNo, StockReturnCdnReplayPlan plan, CancellationToken cancellationToken = default,
+        Func<int, CancellationToken, Task<StockReplayProductionIssueLineage>>? createProductionLineage = null)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(plan);
@@ -328,6 +339,8 @@ public sealed partial class IvInventoryPostingService
             || root.Posting.PostingRole != "PRIMARY"
             || root.Posting.EffectiveAt != plan.EffectiveAt)
             return IvInventoryPostingBatchResult.Fail(batchNo, "The outbound stock root differs from its replay plan.");
+        if (plan.TrxType == IvTrxTypes.IssueToProduction && createProductionLineage is null)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "Production Material Issue replay requires production lineage creation.");
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode, plan.EffectiveAt, cancellationToken) is string closed)
             return IvInventoryPostingBatchResult.Fail(batchNo, closed);
 
@@ -341,7 +354,8 @@ public sealed partial class IvInventoryPostingService
         if (plan.CostMethod == StockCostMethods.MovingAverage)
         {
             var wac = plan.WacInsert ?? throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch, "Missing WAC replay plan."));
-            var required = await StockReplayWacMiRootWriter.InsertAsync(root, wac, batchNo, cancellationToken);
+            var required = await StockReplayWacMiRootWriter.InsertAsync(
+                root, wac, batchNo, cancellationToken, createProductionLineage: createProductionLineage);
             var op = await db.IvTrxBatches.AsNoTracking().Where(b => b.Id == plan.BatchId)
                 .Select(b => b.PostingOperationId).SingleAsync(cancellationToken);
             return new IvInventoryPostingBatchResult
@@ -358,7 +372,8 @@ public sealed partial class IvInventoryPostingService
                 new DateTime(plan.EffectiveAt.Year, plan.EffectiveAt.Month,
                     DateTime.DaysInMonth(plan.EffectiveAt.Year, plan.EffectiveAt.Month)), cancellationToken);
             var permit = await StockReplayFifoInsertionPlanner.PrepareWithinRootAsync(root, fifo, cancellationToken);
-            var written = await StockReplayFifoMiRootWriter.InsertAsync(root, fifo, permit, batchNo, cancellationToken);
+            var written = await StockReplayFifoMiRootWriter.InsertAsync(
+                root, fifo, permit, batchNo, cancellationToken, createProductionLineage);
             var op = await db.IvTrxBatches.AsNoTracking().Where(b => b.Id == plan.BatchId)
                 .Select(b => b.PostingOperationId).SingleAsync(cancellationToken);
             return new IvInventoryPostingBatchResult
@@ -374,7 +389,17 @@ public sealed partial class IvInventoryPostingService
         var stdPhysical = plan.StandardPhysical!;
         await StockReplayPhysicalPlanner.ValidateWithinRootAsync(root, stdPhysical, cancellationToken);
         var historyId = await AppendStandardMiPhysicalAsync(root, stdPhysical, authority, cancellationToken);
-        await AppendStandardMiValueAsync(root, authority, stdPlan.Revision, historyId, cancellationToken);
+        StockReplayProductionIssueLineage? stdLineage = null;
+        if (plan.TrxType == IvTrxTypes.IssueToProduction)
+        {
+            stdLineage = await createProductionLineage!(historyId, cancellationToken);
+            if (stdLineage.ProductionMovementId <= 0 || stdLineage.WorkOrderId <= 0
+                || stdLineage.WorkOrderOperationId <= 0
+                || stdLineage.ProductionPostingLinkId != root.Posting.ProductionPostingLinkId)
+                throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
+                    "Standard Production Material Issue replay lineage is incomplete."));
+        }
+        await AppendStandardMiValueAsync(root, authority, stdPlan.Revision, historyId, cancellationToken, stdLineage);
         var stdPermit = new StockReplayStandardWritePermit(root, authority.ItemCode, stdPlan.Fingerprint,
             stdPlan.Tail.CurrentQuantity, stdPlan.Tail.CurrentValue,
             stdPlan.Projection.FinalQuantity, stdPlan.Projection.FinalValue,

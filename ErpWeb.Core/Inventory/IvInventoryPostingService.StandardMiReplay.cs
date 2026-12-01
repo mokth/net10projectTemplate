@@ -470,7 +470,8 @@ public sealed partial class IvInventoryPostingService
     private static async Task AppendStandardMiValueAsync(
         StockPostingContext root, StandardMiDraft authority,
         EffectiveStandardCost revision, int historyId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        StockReplayProductionIssueLineage? productionLineage = null)
     {
         var db = root.Db;
         var history = await db.IvTrxHistories.SingleAsync(h =>
@@ -522,6 +523,10 @@ public sealed partial class IvInventoryPostingService
             ValuationVersion = 1,
             InventoryHistoryId = historyId,
             FromBalLocId = authority.PileId,
+            ProductionPostingLinkId = productionLineage?.ProductionPostingLinkId ?? root.Posting.ProductionPostingLinkId,
+            ProductionMovementId = productionLineage?.ProductionMovementId,
+            WorkOrderId = productionLineage?.WorkOrderId,
+            WorkOrderOperationId = productionLineage?.WorkOrderOperationId,
             CreatedAtUtc = DateTime.UtcNow,
             CreatedBy = root.UserId
         });

@@ -15,7 +15,8 @@ public static class StockReplayFifoMiRootWriter
     public static async Task<StockReplayFifoMiWriteResult> InsertAsync(
         StockPostingContext context, StockReplayFifoInsertionPlan plan,
         StockReplayFifoWritePermit permit, int batchNo,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<int, CancellationToken, Task<StockReplayProductionIssueLineage>>? createProductionLineage = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(plan);
@@ -51,8 +52,19 @@ public static class StockReplayFifoMiRootWriter
         }
         var bound = await StockReplayFifoIssuePhysicalWriter.AppendAsync(
             context, plan, permit, batchNo, cancellationToken);
+        StockReplayProductionIssueLineage? lineage = null;
+        if (context.Posting.SourceDocumentType == IvTrxTypes.IssueToProduction)
+        {
+            if (createProductionLineage is null)
+                throw Invalid("FIFO Production Material Issue replay requires production lineage creation before valuation.");
+            lineage = await createProductionLineage(bound.HistoryId, cancellationToken);
+            if (lineage.ProductionMovementId <= 0 || lineage.WorkOrderId <= 0
+                || lineage.WorkOrderOperationId <= 0
+                || lineage.ProductionPostingLinkId != context.Posting.ProductionPostingLinkId)
+                throw Invalid("FIFO Production Material Issue replay lineage is incomplete.");
+        }
         await StockReplayFifoIssueValuationWriter.AppendAsync(
-            context, plan, permit, bound.HistoryId, line, cancellationToken);
+            context, plan, permit, bound.HistoryId, line, cancellationToken, lineage);
         required.Add(bound.HistoryId);
         await StockReplayFifoStateWriter.ApplyIssueInsertionAsync(
             context, plan, permit, cancellationToken);

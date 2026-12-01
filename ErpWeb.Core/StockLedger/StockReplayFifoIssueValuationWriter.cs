@@ -14,7 +14,8 @@ public static class StockReplayFifoIssueValuationWriter
         StockPostingContext context, StockReplayFifoInsertionPlan plan,
         StockReplayFifoWritePermit permit,
         int historyId, int postingLineNo,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        StockReplayProductionIssueLineage? productionLineage = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(plan);
@@ -139,6 +140,10 @@ public static class StockReplayFifoIssueValuationWriter
                 ValuationVersion = 1,
                 InventoryHistoryId = history.Id,
                 FromBalLocId = history.FromBalLocId,
+                ProductionPostingLinkId = productionLineage?.ProductionPostingLinkId ?? context.Posting.ProductionPostingLinkId,
+                ProductionMovementId = productionLineage?.ProductionMovementId,
+                WorkOrderId = productionLineage?.WorkOrderId,
+                WorkOrderOperationId = productionLineage?.WorkOrderOperationId,
                 CreatedAtUtc = now,
                 CreatedBy = context.UserId
             }).ToArray();
