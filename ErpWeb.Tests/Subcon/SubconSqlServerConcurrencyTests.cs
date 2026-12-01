@@ -752,10 +752,17 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Wac_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates()
+    public Task Wac_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates() =>
+        ExerciseReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.MovingAverage, 5m);
+
+    [Fact]
+    public Task Standard_receipt_before_neutral_subcon_dispatch_is_atomic_and_serializes_duplicates() =>
+        ExerciseReceiptBeforeNeutralSubconDispatchAsync(StockCostMethods.Standard, 8m);
+
+    private async Task ExerciseReceiptBeforeNeutralSubconDispatchAsync(string costMethod, decimal receiptPrice)
     {
         if (SkipWithoutSqlServer()) return;
-        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-6));
+        await SeedOpeningStockWacAsync(100m, 5m, Today.AddDays(-6), costMethod);
         var (svc, _) = CreateLiveService(enableBackdatedReplay: true);
         await EnableLivePolicyAsync(svc);
         var dispatch = await PostDispatchAsync(svc, 20m, Today.AddDays(-1));
@@ -768,7 +775,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         {
             TrxDate = Today.AddDays(-2), RefNo = "SQL-NEUTRAL-SUBCON",
             Lines = [new IvMiscReceiptLineRequest { ICode = "RM1", ToWarehouse = "MAIN", ToLocation = "BIN1",
-                Quantity = 10m, UnitPrice = 5m, PriceConfirmed = true, Uom = "PCS", IClassCode = "RAW",
+                Quantity = 10m, UnitPrice = receiptPrice, PriceConfirmed = true, Uom = "PCS", IClassCode = "RAW",
                 IStatus = "ACTIVE", Reason = "ADJ" }]
         });
         Assert.True(draft.Succeeded, draft.ErrorMessage);
@@ -889,6 +896,38 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         }
         Assert.Equal(initial, await SnapshotAsync());
         await AssertSessionClearedAsync();
+        if (costMethod == StockCostMethods.Standard)
+        {
+            long revisionId, policyId;
+            await using (var lookup = await _factory!.CreateDbContextAsync())
+            {
+                revisionId = await lookup.ItemStandardCostRevisions.Where(r => r.CompanyCode == _company
+                    && r.BranchCode == Branch && r.ItemCode == "RM1").Select(r => r.Id).SingleAsync();
+                policyId = await lookup.StockCostPolicyRevisions.Where(r => r.CompanyCode == _company
+                    && r.BranchCode == Branch).Select(r => r.Id).SingleAsync();
+            }
+            foreach (var (table, id) in new[] { ("ItemStandardCostRevision", revisionId), ("StockCostPolicyRevision", policyId) })
+            {
+                await using (var connection = new SqlConnection(_connectionString))
+                {
+                    await connection.OpenAsync();
+                    await using var transaction = await connection.BeginTransactionAsync();
+                    await using var command = connection.CreateCommand();
+                    command.Transaction = (SqlTransaction)transaction;
+                    command.CommandText = table == "ItemStandardCostRevision"
+                        ? "SELECT Id FROM dbo.ItemStandardCostRevision WITH (UPDLOCK, HOLDLOCK, INDEX(1)) WHERE Id = @id"
+                        : "SELECT Id FROM dbo.StockCostPolicyRevision WITH (UPDLOCK, HOLDLOCK, INDEX(1)) WHERE Id = @id";
+                    command.Parameters.AddWithValue("@id", id);
+                    Assert.NotNull(await command.ExecuteScalarAsync());
+                    var busy = await Receipt().PostAsync([draft.BatchNo]).WaitAsync(TimeSpan.FromSeconds(20));
+                    Assert.False(busy.Succeeded);
+                    Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                    await transaction.RollbackAsync();
+                }
+                Assert.Equal(initial, await SnapshotAsync());
+                await AssertSessionClearedAsync();
+            }
+        }
         await AssertStaleEvidenceAsync(rollback: false);
         await AssertSealFailureAsync(rollback: false);
         var posts = await RunSimultaneouslyAsync(() => Receipt().PostAsync([draft.BatchNo]),
@@ -916,6 +955,13 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         Assert.Equal(0m, (await final.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "SUBCON")).StdQty);
         var finalState = await final.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
         Assert.Equal((110m, 550m), (finalState.OnHandBaseQty, finalState.InventoryValue));
+        var finalReceiptRollback = await Receipt().RollbackAsync([draft.BatchNo]);
+        Assert.True(finalReceiptRollback.Succeeded, finalReceiptRollback.ErrorMessage);
+        await using var restored = await _factory!.CreateDbContextAsync();
+        Assert.Equal(100m, (await restored.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "MAIN")).StdQty);
+        Assert.Equal(0m, (await restored.IvBalLocs.SingleAsync(b => b.CompanyCode == _company && b.WhCode == "SUBCON")).StdQty);
+        var restoredState = await restored.StockCostStates.SingleAsync(s => s.CompanyCode == _company && s.ItemCode == "RM1");
+        Assert.Equal((100m, 500m), (restoredState.OnHandBaseQty, restoredState.InventoryValue));
     }
 
     private async Task ExerciseBackdatedCustodyReplayAsync(string costMethod, bool receiveBack, bool existingDestination,

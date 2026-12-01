@@ -255,7 +255,8 @@ public sealed partial class IvInventoryPostingService
         CancellationToken cancellationToken,
         PoInvoice? replayInvoice = null,
         bool allowBoundedSales = false,
-        StandardProductionReplayPlan? productionPlan = null)
+        StandardProductionReplayPlan? productionPlan = null,
+        NeutralSubconDispatchProof? neutralSubconDispatch = null)
     {
         if (events.Count is 0 or > 100 || events.Any(e =>
                 e.Kind is not (StockReplayStandardEventKinds.Movement
@@ -299,7 +300,12 @@ public sealed partial class IvInventoryPostingService
             return "A later Standard movement has no original Inventory history.";
         var subconTransferBatchNos = histories.Where(h => h.TrxType == IvTrxTypes.StockTransfer)
             .Select(h => h.BatchNo).Distinct().ToArray();
-        if (subconTransferBatchNos.Length > 0
+        var isProvenNeutralSubcon = neutralSubconDispatch is not null
+            && events.Count == 1 && histories.Length == 1
+            && histories[0].Id == neutralSubconDispatch.HistoryId
+            && histories[0].BatchNo == neutralSubconDispatch.BatchNo
+            && subconTransferBatchNos.Length == 1 && subconTransferBatchNos[0] == neutralSubconDispatch.BatchNo;
+        if (!isProvenNeutralSubcon && subconTransferBatchNos.Length > 0
             && await ErpWeb.Core.Subcon.SubconCustodyGuardService.Instance.HasSubconOwnedTransferAsync(
                 db, companyCode, branchCode, subconTransferBatchNos, cancellationToken))
             return "Backdated Standard replay cannot yet cross a subcontractor custody transfer.";

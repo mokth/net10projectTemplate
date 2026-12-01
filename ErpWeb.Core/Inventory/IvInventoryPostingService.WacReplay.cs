@@ -1564,7 +1564,7 @@ public sealed partial class IvInventoryPostingService
         PoInvoice? replayInvoice = null,
         bool allowBoundedSales = false,
         bool allowBoundedProduction = false,
-        WacNeutralSubconDispatchProof? neutralSubconDispatch = null)
+        NeutralSubconDispatchProof? neutralSubconDispatch = null)
     {
         if (events.Count == 0 || events.Count > 100
             || events.Any(e => e.EventId <= 0 || e.EventId > int.MaxValue

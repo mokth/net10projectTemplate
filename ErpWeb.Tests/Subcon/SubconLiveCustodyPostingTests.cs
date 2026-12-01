@@ -2209,7 +2209,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [Theory]
     [InlineData("WAC")]
     [InlineData("STANDARD")]
-    public async Task Backdated_MR_and_StockCount_cannot_reprice_or_strand_later_subcon_custody_transfer(string method)
+    public async Task Backdated_mr_before_subcon_preserves_cost_and_count_guard(string method)
     {
         await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
         var (svc, _, _) = CreateServices();
@@ -2231,11 +2231,17 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         Assert.True(draft.Succeeded, draft.ErrorMessage);
 
         var posted = await mr.PostAsync([draft.BatchNo]);
-        Assert.False(posted.Succeeded);
         if (method == "WAC")
+        {
+            Assert.False(posted.Succeeded);
             Assert.Contains("subcontractor custody transfer", posted.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        }
         else
-            Assert.Contains("unsupported descendant", posted.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        {
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+            var rolledReceipt = await mr.RollbackAsync([draft.BatchNo]);
+            Assert.True(rolledReceipt.Succeeded, rolledReceipt.ErrorMessage);
+        }
         await AssertStockAndValueAsync(mainQty: 80m, subconQty: 20m, expectedValue: 500m, method: method);
 
         if (method == "WAC")
@@ -2263,10 +2269,12 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         await AssertStockAndValueAsync(mainQty: 100m, subconQty: 0m, expectedValue: 500m, method: method);
     }
 
-    [Fact]
-    public async Task Backdated_wac_mr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts()
+    [Theory]
+    [InlineData("WAC", 5)]
+    [InlineData("STANDARD", 8)]
+    public async Task Backdated_mr_before_cost_neutral_subcon_dispatch_posts_rolls_back_and_reposts(string method, decimal receiptPrice)
     {
-        await SeedCostMethodAndOpeningStockAsync("WAC", openingDate: Today.AddDays(-3));
+        await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
         var (svc, _, _) = CreateServices(enableBackdatedReplay: true);
         await EnableLiveCustodyPolicyAsync(svc);
         var dispatch = await PostSimpleDispatchAsync(svc, qty: 20m);
@@ -2307,7 +2315,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             Lines = [new IvMiscReceiptLineRequest
             {
                 ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
-                UnitPrice = 5m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                UnitPrice = receiptPrice, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
                 IStatus = "ACTIVE", Reason = "ADJ"
             }]
         });
@@ -2330,15 +2338,22 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
         Assert.True(dispatchRollback.Succeeded, dispatchRollback.ErrorMessage);
         await AssertStateAsync(110m, 0m, 110m, 550m);
+
+        var finalReceiptRollback = await mr.RollbackAsync([draft.BatchNo]);
+        Assert.True(finalReceiptRollback.Succeeded, finalReceiptRollback.ErrorMessage);
+        await AssertStateAsync(100m, 0m, 100m, 500m);
     }
 
     [Theory]
-    [InlineData("allocation")]
-    [InlineData("link")]
-    [InlineData("disabled")]
-    public async Task Backdated_wac_mr_before_subcon_rejects_changed_custody_evidence_atomically(string damaged)
+    [InlineData("WAC", "allocation")]
+    [InlineData("WAC", "link")]
+    [InlineData("WAC", "disabled")]
+    [InlineData("STANDARD", "allocation")]
+    [InlineData("STANDARD", "link")]
+    [InlineData("STANDARD", "disabled")]
+    public async Task Backdated_mr_before_subcon_rejects_changed_custody_evidence_atomically(string method, string damaged)
     {
-        await SeedCostMethodAndOpeningStockAsync("WAC", openingDate: Today.AddDays(-3));
+        await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
         var (svc, _, _) = CreateServices(enableBackdatedReplay: true);
         await EnableLiveCustodyPolicyAsync(svc);
         var dispatch = await PostSimpleDispatchAsync(svc, qty: 20m);
@@ -2347,7 +2362,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         {
             TrxDate = Today.AddDays(-1), RefNo = "DAMAGED-SUBCON-EVIDENCE",
             Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1",
-                Quantity = 10m, UnitPrice = 5m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                Quantity = 10m, UnitPrice = method == "WAC" ? 5m : 8m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
                 IStatus = "ACTIVE", Reason = "ADJ" }]
         });
         Assert.True(draft.Succeeded, draft.ErrorMessage);
@@ -2366,9 +2381,9 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         }
         var post = await mr.PostAsync([draft.BatchNo]);
         Assert.False(post.Succeeded);
-        if (damaged != "disabled")
+        if (damaged != "disabled" && method == "WAC")
             Assert.Contains("subcontractor custody transfer", post.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
-        await AssertStockAndValueAsync(80m, 20m, 500m, "WAC");
+        await AssertStockAndValueAsync(80m, 20m, 500m, method);
         await using var check = await _factory.CreateDbContextAsync();
         Assert.Equal(roots, await check.StockPostings.CountAsync());
         Assert.Equal(facts, await check.StockValuationFacts.CountAsync());
@@ -2376,10 +2391,12 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         Assert.Equal(IvBatchStatuses.New, (await check.IvTrxBatches.SingleAsync(b => b.BatchNo == draft.BatchNo)).BatchStatus);
     }
 
-    [Fact]
-    public async Task Backdated_wac_mr_before_subcon_rollback_respects_quality_holds()
+    [Theory]
+    [InlineData("WAC", 5)]
+    [InlineData("STANDARD", 8)]
+    public async Task Backdated_mr_before_subcon_rollback_respects_quality_holds(string method, decimal receiptPrice)
     {
-        await SeedCostMethodAndOpeningStockAsync("WAC", openingDate: Today.AddDays(-3));
+        await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
         var (svc, _, _) = CreateServices(enableBackdatedReplay: true);
         await EnableLiveCustodyPolicyAsync(svc);
         await PostSimpleDispatchAsync(svc, qty: 20m);
@@ -2389,7 +2406,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         {
             TrxDate = Today.AddDays(-1), RefNo = "QA-SUBCON-RECEIPT",
             Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1",
-                Quantity = 10m, UnitPrice = 5m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                Quantity = 10m, UnitPrice = receiptPrice, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
                 IStatus = "ACTIVE", Reason = "ADJ" }]
         });
         Assert.True(draft.Succeeded, draft.ErrorMessage);
@@ -2431,7 +2448,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         }
         var rolled = await mr.RollbackAsync([draft.BatchNo]);
         Assert.True(rolled.Succeeded, rolled.ErrorMessage);
-        await AssertStockAndValueAsync(80m, 20m, 500m, "WAC");
+        await AssertStockAndValueAsync(80m, 20m, 500m, method);
     }
 
     [Fact]

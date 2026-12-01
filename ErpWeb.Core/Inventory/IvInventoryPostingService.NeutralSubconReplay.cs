@@ -13,18 +13,18 @@ public sealed partial class IvInventoryPostingService
 {
     internal Func<bool, Task>? TestHookAfterNeutralSubconPlan { get; set; }
 
-    internal sealed record WacNeutralSubconDispatchProof(
+    internal sealed record NeutralSubconDispatchProof(
         int HistoryId, int BatchNo, int BatchId, long DispatchId,
         long LinkId, long AllocationId, int SourcePileId, int CustodyPileId,
-        string Fingerprint);
+        long? StandardRevisionId, string Fingerprint);
 
     // A receipt may cross exactly one still-active dispatch only when that
-    // transfer's original WAC amount and the entire custody position are unchanged.
-    private static async Task<WacNeutralSubconDispatchProof?> ProveNeutralSubconDispatchAsync(
+    // transfer's original amount and the entire custody position are unchanged.
+    private static async Task<NeutralSubconDispatchProof?> ProveNeutralSubconDispatchAsync(
         AppDbContext db, string company, string branch, string itemCode,
         int sourcePileId, long epochId, IReadOnlyList<StockReplayPhysicalEvent> sourceEvents,
         StockReplayWacFinancialTail tail, IReadOnlyList<StockReplayWacStep> steps,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, StockReplayStandardEvent? standardEvent = null)
     {
         if (tail.LaterEvents.Count != 1 || steps.Count != 1 || sourceEvents.Count != 1)
             return null;
@@ -139,18 +139,39 @@ public sealed partial class IvInventoryPostingService
                 db, company, branch, custody.WhCode, cancellationToken))
             return null;
 
+        var costMethod = standardEvent is null ? StockCostMethods.MovingAverage : StockCostMethods.Standard;
+        var valuationSource = standardEvent is null ? StockValuationSources.MovingAverage : StockValuationSources.Standard;
         var facts = (await StockReplayValuationGenerationResolver.ResolveAsync(
             db, company, branch, [history], cancellationToken))[history.Id].OrderBy(f => f.Id).ToArray();
         if (facts.Length != 2 || facts.Any(f => f.StockPostingId != owner.Id
                 || f.OriginalValuationFactId is not null || f.ReversesValuationFactId is not null
-                || f.CostMethod != StockCostMethods.MovingAverage || f.ValuationSource != StockValuationSources.MovingAverage
-                || f.BaseCostAmount != f.CostAmount || f.FromBalLocId != sourcePileId || f.ToBalLocId != custodyPileId)
+                || f.CostMethod != costMethod || f.ValuationSource != valuationSource
+                || f.BaseCostAmount != f.CostAmount || f.FromBalLocId != sourcePileId || f.ToBalLocId != custodyPileId
+                || f.SourceDocumentType != IvTrxTypes.StockTransfer
+                || f.SourceDocumentId != owner.SourceDocumentId || f.SourceDocumentNo != owner.SourceDocumentNo
+                || f.SourceDocumentLine != history.TrxLineNo.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                || f.BaseUom != line.BaseUom || f.ItemStatus != line.StockStatus
+                || (f.Direction < 0
+                    ? f.MovementCode != "TRANSFER_OUT" || f.WarehouseCode != source.WhCode || f.LocationCode != source.LocCode
+                    : f.MovementCode != "TRANSFER_IN" || f.WarehouseCode != custody.WhCode || f.LocationCode != custody.LocCode))
             || facts.Count(f => f.Direction == -1) != 1 || facts.Count(f => f.Direction == 1) != 1)
             return null;
+        EffectiveStandardCost? standardRevision = null;
         try
         {
-            if (StockReplayWacHistoryEventFactory.Create(history, history.Id, ev.Key, facts) != ev)
-                return null;
+            if (standardEvent is null)
+            {
+                if (StockReplayWacHistoryEventFactory.Create(history, history.Id, ev.Key, facts) != ev)
+                    return null;
+            }
+            else
+            {
+                standardRevision = await new ItemStandardCostResolver().ResolveAsync(
+                    db, company, branch, itemCode, history.TrxDtTime, cancellationToken);
+                if (StockReplayStandardHistoryEventFactory.Create(history, history.Id, ev.Key, facts, standardRevision)
+                    != standardEvent)
+                    return null;
+            }
         }
         catch (StockLedgerException) { return null; }
         var previousAmount = facts.Single(f => f.Direction == -1).CostAmount;
@@ -158,12 +179,17 @@ public sealed partial class IvInventoryPostingService
             || IvQty.Round(step.QuantityBefore) != step.QuantityBefore
             || StockLedgerPrecision.Money(step.ValueBefore) != step.ValueBefore)
             return null;
-        var projectedAmount = quantity == step.QuantityBefore ? step.ValueBefore
-            : StockLedgerPrecision.Money(quantity * StockLedgerPrecision.Money(step.ValueBefore / step.QuantityBefore));
+        var projectedAmount = standardRevision is not null
+            ? StockLedgerPrecision.Money(quantity * standardRevision.TotalStandardCost)
+            : quantity == step.QuantityBefore ? step.ValueBefore
+                : StockLedgerPrecision.Money(quantity * StockLedgerPrecision.Money(step.ValueBefore / step.QuantityBefore));
         if (projectedAmount != previousAmount) return null;
 
         var fingerprint = StockPostingFingerprint.Create(new { company, branch, itemCode, ev, step }, new
         {
+            CostMethod = costMethod,
+            StandardRevisionId = standardRevision?.Id,
+            StandardUnitCost = standardRevision?.TotalStandardCost,
             Link = new { link.Uid, link.DocKind, link.DocId, link.DocNo, link.DocumentRevision, link.PostingRole,
                 link.TrxType, link.TrxBatchId, link.TrxBatchNo, link.StockPostingId, link.EffectiveAt,
                 link.IsActive, link.ReversedByLinkId, link.RowVersion },
@@ -187,14 +213,37 @@ public sealed partial class IvInventoryPostingService
             Custody = new { custody.Id, custody.ICode, custody.WhCode, custody.LocCode, custody.LotId, custody.LotNo,
                 custody.IStatus, custody.StdUom, custody.StdQty, custody.RowVersion },
             Facts = facts.Select(f => new { f.Id, f.StockPostingId, f.Direction, f.BaseQty, f.CostAmount,
-                f.BaseCostAmount, f.FromBalLocId, f.ToBalLocId, f.OriginalValuationFactId, f.ReversesValuationFactId }).ToArray()
+                f.BaseCostAmount, f.FromBalLocId, f.ToBalLocId, f.MovementCode, f.SourceDocumentType,
+                f.SourceDocumentId, f.SourceDocumentNo, f.SourceDocumentLine, f.BaseUom, f.ItemStatus,
+                f.WarehouseCode, f.LocationCode, f.OriginalValuationFactId, f.ReversesValuationFactId }).ToArray()
         }).SourceSnapshotHash;
         return new(history.Id, batch.BatchNo, batch.Id, dispatch.Uid, link.Uid, allocation.Uid,
-            sourcePileId, custodyPileId, fingerprint);
+            sourcePileId, custodyPileId, standardRevision?.Id, fingerprint);
+    }
+
+    private static Task<NeutralSubconDispatchProof?> ProveNeutralStandardSubconDispatchAsync(
+        AppDbContext db, string company, string branch, string itemCode,
+        int sourcePileId, long epochId, IReadOnlyList<StockReplayPhysicalEvent> sourceEvents,
+        StockReplayStandardFinancialTail tail, IReadOnlyList<StockReplayStandardStep> steps,
+        CancellationToken cancellationToken)
+    {
+        if (tail.LaterEvents.Count != 1 || steps.Count != 1
+            || tail.LaterEvents[0].Kind != StockReplayStandardEventKinds.Movement)
+            return Task.FromResult<NeutralSubconDispatchProof?>(null);
+        var ev = tail.LaterEvents[0];
+        var step = steps[0];
+        var wacEvent = new StockReplayWacEvent(ev.EventId, ev.Key, ev.OldSignedQuantity,
+            ev.OldSignedValue, ev.ReplaySignedQuantity, FixedSignedValue: 0m);
+        var wacTail = new StockReplayWacFinancialTail(tail.CurrentQuantity, tail.CurrentValue,
+            [wacEvent], tail.PhysicalByPile, tail.CurrentQuantityByPile);
+        var wacStep = new StockReplayWacStep(step.EventId, step.QuantityBefore, step.ValueBefore,
+            step.SignedQuantity, step.SignedValue, step.QuantityAfter, step.ValueAfter);
+        return ProveNeutralSubconDispatchAsync(db, company, branch, itemCode, sourcePileId,
+            epochId, sourceEvents, wacTail, [wacStep], cancellationToken, ev);
     }
 
     private static async Task<bool> LockNeutralSubconDispatchAsync(
-        AppDbContext db, string company, string branch, string itemCode, WacNeutralSubconDispatchProof proof,
+        AppDbContext db, string company, string branch, string itemCode, NeutralSubconDispatchProof proof,
         CancellationToken cancellationToken)
     {
         if (!db.Database.IsSqlServer()) return true;
@@ -202,6 +251,17 @@ public sealed partial class IvInventoryPostingService
         {
             var items = await db.IvStockMasters.FromSqlInterpolated($@"SELECT * FROM dbo.IvStockMaster WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE CompanyCode = {company} AND ICode = {itemCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+            if (proof.StandardRevisionId is long standardRevisionId)
+            {
+                var policies = await db.StockCostPolicyRevisions.FromSqlInterpolated($@"SELECT * FROM dbo.StockCostPolicyRevision WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {company} AND BranchCode = {branch}")
+                    .AsNoTracking().ToArrayAsync(cancellationToken);
+                if (policies.Length == 0) return false;
+                var revisions = await db.ItemStandardCostRevisions.FromSqlInterpolated($@"SELECT * FROM dbo.ItemStandardCostRevision WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {company} AND BranchCode = {branch} AND ItemCode = {itemCode}")
+                    .AsNoTracking().ToArrayAsync(cancellationToken);
+                if (!revisions.Any(r => r.Id == standardRevisionId)) return false;
+            }
             var dispatch = await db.SubconDispatches.FromSqlInterpolated($@"SELECT * FROM dbo.SubconDispatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE UID = {proof.DispatchId} AND CompanyCode = {company} AND BranchCode = {branch}")
                 .AsNoTracking().ToArrayAsync(cancellationToken);

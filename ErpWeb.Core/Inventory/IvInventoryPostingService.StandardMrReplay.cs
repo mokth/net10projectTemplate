@@ -85,13 +85,15 @@ public sealed partial class IvInventoryPostingService
             authority.EffectiveAt, authority.Quantity, cancellationToken);
         var key = physical.Candidate.Key;
         var prepared = await ReadStandardMrInsertionAsync(read,
-            authority, physical, cancellationToken, replayInvoice);
+            authority, physical, cancellationToken, replayInvoice, allowNeutralSubconDispatch: !goodsReceipt);
         if (prepared.Error is string unsupported)
             return IvInventoryPostingBatchResult.Fail(batchNo, unsupported);
         var fingerprint = StandardMrFingerprint(physical, authority,
             prepared.Tail!, prepared.Projection!, prepared.Revision!,
             prepared.Production, prepared.CountProof);
 
+        if (prepared.NeutralSubcon is not null && TestHookAfterNeutralSubconPlan is { } afterNeutralPlan)
+            await afterNeutralPlan(false);
         await using var write = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
@@ -111,6 +113,10 @@ public sealed partial class IvInventoryPostingService
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt changed. Retry posting.");
         }
+        if (prepared.NeutralSubcon is not null
+            && !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode,
+                authority.ItemCode, prepared.NeutralSubcon, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry posting.");
         if (await RejectReversedProductionReceiptAsync(write, companyCode, branchCode,
                 batchNo, receiptType, rollback: false, cancellationToken) is { } reversedProduction)
             return reversedProduction;
@@ -199,10 +205,13 @@ public sealed partial class IvInventoryPostingService
                 physical.BalLocId, cancellationToken,
                 allowExistingLot: true);
         var current = await ReadStandardMrInsertionAsync(write,
-            currentAuthority, physical, cancellationToken, replayInvoice);
+            currentAuthority, physical, cancellationToken, replayInvoice, allowNeutralSubconDispatch: !goodsReceipt);
+        if (prepared.NeutralSubcon is not null && current.NeutralSubcon != prepared.NeutralSubcon)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed. Retry posting.");
         if (currentAuthority != authority || current.Error is not null
             || current.Tail is null || current.Projection is null
             || current.Revision is null
+            || current.NeutralSubcon != prepared.NeutralSubcon
             || StandardMrFingerprint(physical, currentAuthority,
                 current.Tail, current.Projection, current.Revision,
                 current.Production, current.CountProof)
@@ -262,16 +271,16 @@ public sealed partial class IvInventoryPostingService
     private static async Task<(StockReplayStandardFinancialTail? Tail,
         StockReplayStandardResult? Projection, EffectiveStandardCost? Revision,
         StandardProductionReplayPlan? Production, CountReplayProof? CountProof,
-        string? Error)> ReadStandardMrInsertionAsync(
+        NeutralSubconDispatchProof? NeutralSubcon, string? Error)> ReadStandardMrInsertionAsync(
         AppDbContext db, StockReplayFifoMrReceiptAuthority authority,
         StockReplayPhysicalPlan physical, CancellationToken cancellationToken,
-        PoInvoice? replayInvoice = null)
+        PoInvoice? replayInvoice = null, bool allowNeutralSubconDispatch = false)
     {
         var key = physical.Candidate.Key;
         if (physical.BalLocId != authority.BalLocId
             || key.EffectiveAt != authority.EffectiveAt
             || physical.Candidate.SignedDelta != authority.Quantity)
-            return (null, null, null, null, null,
+            return (null, null, null, null, null, null,
                 "The Standard MR changes a later physical movement.");
         var revision = await new ItemStandardCostResolver().ResolveAsync(db,
             physical.CompanyCode, physical.BranchCode,
@@ -282,7 +291,7 @@ public sealed partial class IvInventoryPostingService
         if (!tail.CurrentQuantityByPile.TryGetValue(physical.BalLocId,
                 out var currentPileQuantity)
             || currentPileQuantity != physical.CurrentQuantity)
-            return (null, null, null, null, null,
+            return (null, null, null, null, null, null,
                 "The Standard MR item tail differs from its destination pile.");
         var production = await PlanStandardProductionTailAsync(db,
             physical.CompanyCode, physical.BranchCode, tail.LaterEvents,
@@ -307,6 +316,12 @@ public sealed partial class IvInventoryPostingService
                 projection.FinalQuantity, projection.FinalValue,
                 amount, removingOwnerId: null, receipt: true, cancellationToken)
             : null;
+        var neutralSubcon = allowNeutralSubconDispatch && countProof is null
+            && production is null && replayInvoice is null
+            ? await ProveNeutralStandardSubconDispatchAsync(db, physical.CompanyCode,
+                physical.BranchCode, authority.ItemCode, physical.BalLocId, physical.LedgerEpochId,
+                physical.LaterEvents, tail, projection.LaterSteps, cancellationToken)
+            : null;
         if (projection.Candidate.SignedQuantity != authority.Quantity
             || projection.Candidate.SignedValue != amount
             || tail.LaterEvents.Count != projection.LaterSteps.Count
@@ -324,10 +339,10 @@ public sealed partial class IvInventoryPostingService
                         physical.CompanyCode, physical.BranchCode,
                         authority.ItemCode, key, tail.LaterEvents,
                         cancellationToken, replayInvoice, allowBoundedSales: true,
-                        productionPlan: production) is not null))
-            return (null, null, null, null, null,
+                        productionPlan: production, neutralSubconDispatch: neutralSubcon) is not null))
+            return (null, null, null, null, null, null,
                 "The Standard MR changes a later cost or has an unsupported descendant.");
-        return (tail, projection, revision, production, countProof, null);
+        return (tail, projection, revision, production, countProof, neutralSubcon, null);
     }
 
     private static string StandardMrFingerprint(
@@ -630,11 +645,18 @@ public sealed partial class IvInventoryPostingService
                 preparedAmount, removingOwnerId: preparedOwner.Id, receipt: true,
                 cancellationToken)
             : null;
+        var preparedNeutralSubcon = !goodsReceipt && preparedProduction is null && preparedCountProof is null
+            ? await ProveNeutralStandardSubconDispatchAsync(read, companyCode, branchCode, priorHistory.ICode,
+                preparedPhysical.BalLocId, preparedPhysical.LedgerEpochId, preparedPhysical.LaterEvents,
+                preparedTail, preparedProjection.LaterSteps, cancellationToken)
+            : null;
         var preparedFingerprint = StandardMrRemovalFingerprint(
             preparedPhysical, priorHistory, preparedTail,
             preparedRevision, preparedActive, preparedOriginal,
             preparedProjection, preparedProduction, preparedCountProof);
 
+        if (preparedNeutralSubcon is not null && TestHookAfterNeutralSubconPlan is { } afterNeutralPlan)
+            await afterNeutralPlan(true);
         await using var write = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
@@ -655,6 +677,10 @@ public sealed partial class IvInventoryPostingService
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, "The posted receipt changed. Retry rollback.");
         }
+        if (preparedNeutralSubcon is not null
+            && !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode,
+                priorHistory.ICode, preparedNeutralSubcon, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed or is busy. Retry rollback.");
         if (await RejectReversedProductionReceiptAsync(write, companyCode, branchCode,
                 batchNo, receiptType, rollback: true, cancellationToken) is { } reversedProduction)
             return reversedProduction;
@@ -811,6 +837,13 @@ public sealed partial class IvInventoryPostingService
                 amount, removingOwnerId: owner.Id, receipt: true,
                 cancellationToken)
             : null;
+        var neutralSubcon = !goodsReceipt && production is null && replayInvoice is null && countProof is null
+            ? await ProveNeutralStandardSubconDispatchAsync(write, companyCode, branchCode, history.ICode,
+                physical.BalLocId, physical.LedgerEpochId, physical.LaterEvents,
+                tail, projection.LaterSteps, cancellationToken)
+            : null;
+        if (neutralSubcon != preparedNeutralSubcon)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The later subcontract dispatch changed. Retry rollback.");
         if (StandardMrRemovalFingerprint(physical, history, tail,
                 revision, active, original, projection, production, countProof) != preparedFingerprint
             || active.Count != 1 || active[0].StockPostingId != owner.Id
@@ -845,7 +878,7 @@ public sealed partial class IvInventoryPostingService
                         companyCode, branchCode, history.ICode, key,
                         tail.LaterEvents, cancellationToken,
                         replayInvoice, allowBoundedSales: true,
-                        productionPlan: production) is not null))
+                        productionPlan: production, neutralSubconDispatch: neutralSubcon) is not null))
             throw InvalidStandardTransfer("The Standard MR rollback changes a later movement.");
         Dictionary<string, ErpWeb.Model.Entities.Purchase.PoOrder>? grOrders = null;
         IReadOnlyList<IvTrxBatchDetail>? grDetails = null;
