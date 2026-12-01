@@ -5174,7 +5174,20 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     }
 
     [MultiWacReceiptSqlFact]
-    public async Task SqlServer_stock_returning_purchase_credit_note_replays_later_issue_atomically()
+    public Task SqlServer_stock_returning_purchase_credit_note_replays_later_issue_atomically() =>
+        ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.Fifo, 220m, 80m, 160m, 100m);
+
+    [MultiWacReceiptSqlFact]
+    public Task SqlServer_wac_stock_returning_purchase_credit_note_replays_later_issue_atomically() =>
+        ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.MovingAverage, 180m, 120m, 130m, 130m);
+
+    [MultiWacReceiptSqlFact]
+    public Task SqlServer_standard_stock_returning_purchase_credit_note_replays_later_issue_atomically() =>
+        ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.Standard, 120m, 80m, 80m, 80m);
+
+    private async Task ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(
+        string costMethod, decimal baselineValue, decimal baselineIssueCost,
+        decimal postedValue, decimal postedIssueCost)
     {
         await PreparePurchaseReplaySqlFixtureAsync();
         await EnsureActiveStockLedgerAsync();
@@ -5187,7 +5200,9 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
         {
             var policy = await db.StockCostPolicyRevisions.SingleAsync();
-            policy.CostMethod = StockCostMethods.Fifo;
+            policy.CostMethod = costMethod;
+            if (costMethod == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
             db.PoOrders.Add(new PoOrder
             {
                 CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-RET-SQL", PoRelNo = 1, PoDate = day1,
@@ -5308,9 +5323,12 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
             Assert.Equal((expectedQty, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
             Assert.Equal(expectedQty, (await db.IvBalLocs.SingleAsync(b => b.Id == pileId)).StdQty);
-            var layers = await db.StockFifoLayers.ToListAsync();
-            Assert.Equal(expectedQty, StockLedgerPrecision.Quantity(layers.Sum(l => l.RemainingQty)));
-            Assert.Equal(expectedValue, StockLedgerPrecision.Money(layers.Sum(l => l.RemainingValue)));
+            if (costMethod == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.ToListAsync();
+                Assert.Equal(expectedQty, StockLedgerPrecision.Quantity(layers.Sum(l => l.RemainingQty)));
+                Assert.Equal(expectedValue, StockLedgerPrecision.Money(layers.Sum(l => l.RemainingValue)));
+            }
             var miHist = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == miDraft.BatchNo && h.EntryRole == "ORIGINAL");
             var miFacts = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [miHist]);
             Assert.Equal(expectedIssueCost, StockLedgerPrecision.Money(miFacts[miHist.Id].Sum(f => f.CostAmount)));
@@ -5322,12 +5340,14 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
 
         async Task AssertSealFailureAtomicAsync(bool rollback)
         {
-            async Task<(int Roots, int Facts, int Adjs, decimal Qty, decimal Value, string Status)> SnapshotAsync()
+            async Task<(int Roots, int Facts, int Histories, int Adjs, decimal Qty, decimal Value, decimal? PileQty, string Status)> SnapshotAsync()
             {
                 await using var db = await _factory.CreateDbContextAsync();
                 var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
                 return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
-                    await db.PurchaseCostAdjustments.CountAsync(), state.OnHandBaseQty, state.InventoryValue,
+                    await db.IvTrxHistories.CountAsync(), await db.PurchaseCostAdjustments.CountAsync(),
+                    state.OnHandBaseQty, state.InventoryValue,
+                    (await db.IvBalLocs.SingleAsync(b => b.Id == pileId)).StdQty,
                     (await db.PoCdns.SingleAsync(c => c.DocNo == cdnDraft.DocNo)).Status);
             }
             var before = await SnapshotAsync();
@@ -5364,7 +5384,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             .WaitAsync(TimeSpan.FromSeconds(45));
         Assert.Single(posts, x => x.Succeeded);
         Assert.Single(posts, x => !x.Succeeded);
-        await AssertStateAsync(8m, 160m, 100m, posted: true);
+        await AssertStateAsync(8m, postedValue, postedIssueCost, posted: true);
 
         await AssertSealFailureAtomicAsync(rollback: true);
         var key2 = await CdnKeyAsync();
@@ -5372,12 +5392,12 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             .WaitAsync(TimeSpan.FromSeconds(45));
         Assert.Single(rollbacks, x => x.Succeeded);
         Assert.Single(rollbacks, x => !x.Succeeded);
-        await AssertStateAsync(12m, 220m, 80m, posted: false);
+        await AssertStateAsync(12m, baselineValue, baselineIssueCost, posted: false);
 
         Assert.True((await cdn.PostAsync([await CdnKeyAsync()])).Succeeded);
-        await AssertStateAsync(8m, 160m, 100m, posted: true);
+        await AssertStateAsync(8m, postedValue, postedIssueCost, posted: true);
         Assert.True((await cdn.RollbackAsync([await CdnKeyAsync()])).Succeeded);
-        await AssertStateAsync(12m, 220m, 80m, posted: false);
+        await AssertStateAsync(12m, baselineValue, baselineIssueCost, posted: false);
     }
 
     [MultiWacReceiptSqlFact]

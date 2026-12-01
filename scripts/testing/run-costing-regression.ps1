@@ -604,8 +604,12 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -FifoGoodsReceiptBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -FifoIssueBeforeCountThenIssueReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StockReturningCdnReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -WacStockReturningCdnReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardStockReturningCdnReplay
         & $sqlRunner -Server $SqlServer -NoBuild -FifoBackdatedInvoiceReplay
         & $sqlRunner -Server $SqlServer -NoBuild -BackdatedSalesRootReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -WacBackdatedSalesRootReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardBackdatedSalesRootReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconWacReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconStandardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -SubconFifoReplay

@@ -101,12 +101,16 @@ param(
     [switch]$PartlyConsumedNoteIssueRollback,
     [switch]$PurchaseCdnConsumedGuard,
     [switch]$StockReturningCdnReplay,
+    [switch]$WacStockReturningCdnReplay,
+    [switch]$StandardStockReturningCdnReplay,
     [switch]$FifoBackdatedInvoiceReplay,
-    [switch]$BackdatedSalesRootReplay
+    [switch]$BackdatedSalesRootReplay,
+    [switch]$WacBackdatedSalesRootReplay,
+    [switch]$StandardBackdatedSalesRootReplay
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount) {
+if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this replay case on its own.' }
 }
@@ -184,8 +188,12 @@ try {
         elseif ($FifoGoodsReceiptBeforeCountThenIssueReplay) { 'SqlServer_fifo_goods_receipt_before_count_reprices_later_issue_and_po_atomically' }
         elseif ($FifoIssueBeforeCountThenIssueReplay) { 'SqlServer_fifo_issue_before_count_reprices_later_issue_atomically' }
         elseif ($StockReturningCdnReplay) { 'SqlServer_stock_returning_purchase_credit_note_replays_later_issue_atomically' }
+        elseif ($WacStockReturningCdnReplay) { 'SqlServer_wac_stock_returning_purchase_credit_note_replays_later_issue_atomically' }
+        elseif ($StandardStockReturningCdnReplay) { 'SqlServer_standard_stock_returning_purchase_credit_note_replays_later_issue_atomically' }
         elseif ($FifoBackdatedInvoiceReplay) { 'SqlServer_fifo_backdated_purchase_invoice_replays_later_issue_atomically' }
         elseif ($BackdatedSalesRootReplay) { 'SqlServer_backdated_sales_do_and_invoice_replay_later_issue_atomically' }
+        elseif ($WacBackdatedSalesRootReplay) { 'SqlServer_wac_backdated_sales_do_and_invoice_replay_later_issue_atomically' }
+        elseif ($StandardBackdatedSalesRootReplay) { 'SqlServer_standard_backdated_sales_do_and_invoice_replay_later_issue_atomically' }
         elseif ($PartlyConsumedNoteReplay) { 'SqlServer_partly_consumed_purchase_note_replays_later_issue' }
         elseif ($PartlyConsumedNoteIssueRollback) { 'SqlServer_issue_rollback_reprices_partly_consumed_purchase_note' }
         elseif ($PurchaseCdnConsumedGuard) { 'SqlServer_issue_rollback_rejects_fully_consumed_later_note' }
