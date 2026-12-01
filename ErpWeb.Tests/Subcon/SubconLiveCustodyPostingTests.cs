@@ -2406,6 +2406,141 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Backdated_fifo_receipt_before_unchanged_subcon_dispatch_preserves_layer_allocations(bool goodsReceipt)
+    {
+        var (svc, dispatch, gr, grBatchNo) = await CreateGrBeforeSubconAsync("FIFO", 5m, dispatchQty: 50m);
+        var transferBatchNo = Assert.IsType<int>(dispatch.PostedTrxBatchNo);
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, Today, enableBackdatedReplay: true,
+            qaPhysical: new QaPhysicalHoldAuthorizationService());
+        var mrBatchNo = 0;
+        if (!goodsReceipt)
+        {
+            var draft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = Today.AddDays(-1), RefNo = "FIFO-BEFORE-SUBCON",
+                Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1",
+                    Quantity = 10m, UnitPrice = 5m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", Reason = "ADJ" }]
+            });
+            Assert.True(draft.Succeeded, draft.ErrorMessage);
+            mrBatchNo = draft.BatchNo;
+        }
+        async Task<(bool Succeeded, string? Error)> PostAsync()
+        {
+            if (goodsReceipt) { var r = await gr.PostAsync([grBatchNo]); return (r.Succeeded, r.ErrorMessage); }
+            var result = await mr.PostAsync([mrBatchNo]); return (result.Succeeded, result.ErrorMessage);
+        }
+        async Task<(bool Succeeded, string? Error)> RollbackAsync()
+        {
+            if (goodsReceipt) { var r = await gr.RollbackAsync([grBatchNo]); return (r.Succeeded, r.ErrorMessage); }
+            var result = await mr.RollbackAsync([mrBatchNo]); return (result.Succeeded, result.ErrorMessage);
+        }
+        async Task<(long Link, long Allocation, string Facts, string Layers)> CustodyEvidenceAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var link = await db.SubconPostingLinks.SingleAsync(l => l.TrxBatchNo == transferBatchNo && l.IsActive);
+            var allocation = await db.SubconCustodyAllocations.SingleAsync(a => a.PostingLinkId == link.Uid && a.IsActive);
+            Assert.Equal((50m, 0m, 0m, 0m), (allocation.DispatchedBaseQty, allocation.ReturnedBaseQty,
+                allocation.ConsumedBaseQty, allocation.ScrapBaseQty));
+            var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == transferBatchNo && h.EntryRole == "ORIGINAL");
+            var facts = (await StockReplayValuationGenerationResolver.ResolveAsync(
+                db, _scope.CompanyCode, _scope.BranchCode!, [history]))[history.Id];
+            Assert.Equal(3, facts.Count);
+            Assert.Equal(280m, facts.Where(f => f.Direction < 0).Sum(f => f.CostAmount));
+            Assert.Equal(280m, facts.Single(f => f.Direction > 0).CostAmount);
+            var snapshot = await StockReplayFifoActiveLayerReader.ReadAsync(db, _scope.CompanyCode, _scope.BranchCode!, "A100");
+            var consumptions = snapshot.ActiveConsumptions.Where(c => c.IssueKey.LineIdentity == $"H{history.Id:D10}")
+                .OrderBy(c => c.SplitOrdinal).ToArray();
+            Assert.Equal(2, consumptions.Length);
+            return (link.Uid, allocation.Uid,
+                string.Join("|", facts.OrderBy(f => f.Id).Select(f => $"{f.Id}:{f.Direction}:{f.CostAmount}")),
+                string.Join("|", consumptions.Select(c => $"{c.ConsumptionId}:{c.LayerId}:{c.Quantity}:{c.Value}")));
+        }
+        async Task AssertStateAsync(decimal main, decimal custody, decimal total, decimal value, decimal received)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(main, await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "MAIN").Select(b => b.StdQty).SingleAsync());
+            Assert.Equal(custody, await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "SUBCON").Select(b => b.StdQty).SingleAsync());
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((total, value), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(received, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-SUBCON")).RecvQty);
+        }
+        var evidence = await CustodyEvidenceAsync();
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            var posted = await PostAsync();
+            Assert.True(posted.Succeeded, posted.Error);
+            await AssertStateAsync(60m, 50m, 110m, 730m, goodsReceipt ? 10m : 0m);
+            Assert.Equal(evidence, await CustodyEvidenceAsync());
+            if (cycle == 1) break;
+            var rolled = await RollbackAsync();
+            Assert.True(rolled.Succeeded, rolled.Error);
+            await AssertStateAsync(50m, 50m, 100m, 680m, 0m);
+            Assert.Equal(evidence, await CustodyEvidenceAsync());
+        }
+        var dispatchRollback = await svc.RollbackDispatchAsync(
+            new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
+        Assert.True(dispatchRollback.Succeeded, dispatchRollback.ErrorMessage);
+        await AssertStateAsync(110m, 0m, 110m, 730m, goodsReceipt ? 10m : 0m);
+        var receiptRollback = await RollbackAsync();
+        Assert.True(receiptRollback.Succeeded, receiptRollback.Error);
+        await AssertStateAsync(100m, 0m, 100m, 680m, 0m);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Backdated_fifo_receipt_rejects_changed_subcon_layers_even_when_cost_matches(bool goodsReceipt)
+    {
+        var receiptDate = Today.AddDays(-5);
+        var (_, dispatch, gr, grBatchNo) = await CreateGrBeforeSubconAsync("FIFO", 8m,
+            dispatchQty: 50m, grDate: receiptDate);
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, Today, enableBackdatedReplay: true);
+        var batchNo = grBatchNo;
+        if (!goodsReceipt)
+        {
+            var draft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = receiptDate, RefNo = "FIFO-CHANGED-LAYER-SUBCON",
+                Lines = [new IvMiscReceiptLineRequest { ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1",
+                    Quantity = 10m, UnitPrice = 8m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", Reason = "ADJ" }]
+            });
+            Assert.True(draft.Succeeded, draft.ErrorMessage);
+            batchNo = draft.BatchNo;
+        }
+        int roots, facts, histories;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var batch = await db.IvTrxBatches.SingleAsync(b => b.BatchNo == batchNo);
+            var pileId = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.WhCode == "MAIN").Select(b => b.Id).SingleAsync();
+            var physical = await StockReplayInventoryCandidatePlanner.BuildSingleAsync(db, _scope.CompanyCode,
+                _scope.BranchCode!, pileId, batch.TrxDtTime, 10m, CancellationToken.None);
+            var plan = await StockReplayFifoInsertionPlanner.BuildMiscReceiptAsync(db, _scope.CompanyCode,
+                _scope.BranchCode!, batchNo, physical, CancellationToken.None, goodsReceipt);
+            var issue = Assert.Single(plan.Projection.Issues);
+            Assert.Equal(280m, issue.PreviousConsumptions.Sum(c => c.Value));
+            Assert.Equal(280m, issue.Value);
+            Assert.NotEqual(issue.PreviousConsumptions.Select(c => c.LayerId).Order().ToArray(),
+                issue.Allocations.Select(a => a.LayerId).Order().ToArray());
+            roots = await db.StockPostings.CountAsync();
+            facts = await db.StockValuationFacts.CountAsync();
+            histories = await db.IvTrxHistories.CountAsync();
+        }
+        var succeeded = goodsReceipt ? (await gr.PostAsync([batchNo])).Succeeded : (await mr.PostAsync([batchNo])).Succeeded;
+        Assert.False(succeeded);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(roots, await check.StockPostings.CountAsync());
+        Assert.Equal(facts, await check.StockValuationFacts.CountAsync());
+        Assert.Equal(histories, await check.IvTrxHistories.CountAsync());
+        Assert.Equal(0m, (await check.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-SUBCON")).RecvQty);
+        Assert.Equal(680m, (await check.StockCostStates.SingleAsync(s => s.ItemCode == "A100")).InventoryValue);
+        Assert.True(await check.SubconPostingLinks.AnyAsync(l => l.TrxBatchNo == dispatch.PostedTrxBatchNo && l.IsActive));
+    }
+
+    [Theory]
     [InlineData("WAC", "cost")]
     [InlineData("WAC", "allocation")]
     [InlineData("WAC", "disabled")]
@@ -2417,6 +2552,11 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [InlineData("STANDARD", "settlement")]
     [InlineData("STANDARD", "invoice")]
     [InlineData("STANDARD", "incoming")]
+    [InlineData("FIFO", "allocation")]
+    [InlineData("FIFO", "disabled")]
+    [InlineData("FIFO", "settlement")]
+    [InlineData("FIFO", "invoice")]
+    [InlineData("FIFO", "incoming")]
     public async Task Backdated_gr_before_subcon_rejects_unsupported_evidence_atomically(string method, string damage)
     {
         var (_, dispatch, gr, batchNo) = await CreateGrBeforeSubconAsync(
@@ -2473,6 +2613,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [Theory]
     [InlineData("WAC", 5)]
     [InlineData("STANDARD", 8)]
+    [InlineData("FIFO", 5)]
     public async Task Backdated_gr_before_subcon_rollback_respects_quality_holds(string method, decimal purchasePrice)
     {
         var (_, _, gr, batchNo) = await CreateGrBeforeSubconAsync(method, purchasePrice);
@@ -2532,7 +2673,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         }
         var rolled = await gr.RollbackAsync([batchNo]);
         Assert.True(rolled.Succeeded, rolled.ErrorMessage);
-        await AssertStockAndValueAsync(80m, 20m, 500m, method);
+        await AssertStockAndValueAsync(80m, 20m, method == "FIFO" ? 680m : 500m, method);
         await using var check = await _factory.CreateDbContextAsync();
         Assert.Equal(0m, (await check.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-SUBCON")).RecvQty);
         Assert.Equal(QaReceiptAllocationStatuses.Reversed, (await check.QaReceiptAllocations.SingleAsync()).Status);
@@ -2546,6 +2687,9 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [InlineData("STANDARD", "allocation")]
     [InlineData("STANDARD", "link")]
     [InlineData("STANDARD", "disabled")]
+    [InlineData("FIFO", "allocation")]
+    [InlineData("FIFO", "link")]
+    [InlineData("FIFO", "disabled")]
     public async Task Backdated_mr_before_subcon_rejects_changed_custody_evidence_atomically(string method, string damaged)
     {
         await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
@@ -2578,7 +2722,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         Assert.False(post.Succeeded);
         if (damaged != "disabled" && method == "WAC")
             Assert.Contains("subcontractor custody transfer", post.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
-        await AssertStockAndValueAsync(80m, 20m, 500m, method);
+        await AssertStockAndValueAsync(80m, 20m, method == "FIFO" ? 680m : 500m, method);
         await using var check = await _factory.CreateDbContextAsync();
         Assert.Equal(roots, await check.StockPostings.CountAsync());
         Assert.Equal(facts, await check.StockValuationFacts.CountAsync());
@@ -2589,6 +2733,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     [Theory]
     [InlineData("WAC", 5)]
     [InlineData("STANDARD", 8)]
+    [InlineData("FIFO", 5)]
     public async Task Backdated_mr_before_subcon_rollback_respects_quality_holds(string method, decimal receiptPrice)
     {
         await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
@@ -2637,13 +2782,13 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             Assert.Equal(facts, await db.StockValuationFacts.CountAsync());
             Assert.Equal(histories, await db.IvTrxHistories.CountAsync());
             Assert.Equal(90m, (await db.IvBalLocs.SingleAsync(b => b.ICode == "A100" && b.WhCode == "MAIN")).StdQty);
-            Assert.Equal(550m, (await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100")).InventoryValue);
+            Assert.Equal(method == "FIFO" ? 730m : 550m, (await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100")).InventoryValue);
             (await db.QaPhysicalHolds.SingleAsync()).ReservedBaseQty = 80m;
             await db.SaveChangesAsync();
         }
         var rolled = await mr.RollbackAsync([draft.BatchNo]);
         Assert.True(rolled.Succeeded, rolled.ErrorMessage);
-        await AssertStockAndValueAsync(80m, 20m, 500m, method);
+        await AssertStockAndValueAsync(80m, 20m, method == "FIFO" ? 680m : 500m, method);
     }
 
     [Fact]
@@ -2719,7 +2864,8 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     }
 
     private async Task<(SubconApplicationService Service, SubconDispatchDto Dispatch, IvGoodsReceiptService Receipt, int BatchNo)>
-        CreateGrBeforeSubconAsync(string method, decimal purchasePrice, bool enableReplay = true)
+        CreateGrBeforeSubconAsync(string method, decimal purchasePrice, bool enableReplay = true,
+            decimal dispatchQty = 20m, DateTime? grDate = null)
     {
         await SeedCostMethodAndOpeningStockAsync(method, openingDate: Today.AddDays(-3));
         await using (var db = await _factory.CreateDbContextAsync())
@@ -2727,7 +2873,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
             db.PoOrders.Add(new PoOrder
             {
                 CompanyCode = _scope.CompanyCode, BranchCode = _scope.BranchCode!,
-                PoNo = "PO-SUBCON", PoRelNo = 1, PoDate = Today.AddDays(-3),
+                PoNo = "PO-SUBCON", PoRelNo = 1, PoDate = Today.AddDays(-10),
                 Status = PoOrderStatuses.New, VendCode = "SUP01", VendName = "Supplier",
                 CurCode = "MYR", OneTime = false, FinClosed = false
             });
@@ -2744,14 +2890,14 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         var (svc, posting, _) = CreateServices(enableBackdatedReplay: enableReplay,
             qaPhysical: new QaPhysicalHoldAuthorizationService(), qaReceipt: new QaReceiptAuthorizationService());
         await EnableLiveCustodyPolicyAsync(svc);
-        var dispatch = await PostSimpleDispatchAsync(svc, qty: 20m);
+        var dispatch = await PostSimpleDispatchAsync(svc, qty: dispatchQty);
         var gr = new IvGoodsReceiptService(_factory, _tenant.Object, _access.Object, new RunningNumberService(),
             new FixedCurrentDateService(Today), new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
             new IvStockTransactionRepository(), new IvStockPostingRepository(), posting,
             NullLogger<IvGoodsReceiptService>.Instance, approval: TestDisabledProcurementApprovalGuard.Instance);
         var draft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
         {
-            TrxType = IvTrxTypes.GoodsReceive, TrxDate = Today.AddDays(-1), RefNo = "GR-BEFORE-SUBCON",
+            TrxType = IvTrxTypes.GoodsReceive, TrxDate = grDate ?? Today.AddDays(-1), RefNo = "GR-BEFORE-SUBCON",
             Lines = [new IvGoodsReceiptLineRequest { PoNo = "PO-SUBCON", PoRelNo = 1, PoLineNo = 1,
                 ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = 10m }]
         });

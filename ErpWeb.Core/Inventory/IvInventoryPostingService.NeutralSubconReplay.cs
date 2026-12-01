@@ -17,7 +17,7 @@ public sealed partial class IvInventoryPostingService
     internal sealed record NeutralSubconDispatchProof(
         int HistoryId, int BatchNo, int BatchId, long DispatchId,
         long LinkId, long AllocationId, int SourcePileId, int CustodyPileId,
-        long? StandardRevisionId, string Fingerprint);
+        long? StandardRevisionId, bool IsFifo, string Fingerprint);
 
     // This route does not remap procurement settlement lineage. Check it both
     // during planning and again while holding the branch and purchase-order locks.
@@ -48,7 +48,8 @@ public sealed partial class IvInventoryPostingService
         AppDbContext db, string company, string branch, string itemCode,
         int sourcePileId, long epochId, IReadOnlyList<StockReplayPhysicalEvent> sourceEvents,
         StockReplayWacFinancialTail tail, IReadOnlyList<StockReplayWacStep> steps,
-        CancellationToken cancellationToken, StockReplayStandardEvent? standardEvent = null)
+        CancellationToken cancellationToken, StockReplayStandardEvent? standardEvent = null,
+        StockReplayFifoProjectedIssue? fifoIssue = null, string? fifoSnapshotHash = null)
     {
         if (tail.LaterEvents.Count != 1 || steps.Count != 1 || sourceEvents.Count != 1)
             return null;
@@ -163,11 +164,14 @@ public sealed partial class IvInventoryPostingService
                 db, company, branch, custody.WhCode, cancellationToken))
             return null;
 
-        var costMethod = standardEvent is null ? StockCostMethods.MovingAverage : StockCostMethods.Standard;
-        var valuationSource = standardEvent is null ? StockValuationSources.MovingAverage : StockValuationSources.Standard;
+        var costMethod = fifoIssue is not null ? StockCostMethods.Fifo
+            : standardEvent is null ? StockCostMethods.MovingAverage : StockCostMethods.Standard;
+        var valuationSource = fifoIssue is not null ? StockValuationSources.Fifo
+            : standardEvent is null ? StockValuationSources.MovingAverage : StockValuationSources.Standard;
         var facts = (await StockReplayValuationGenerationResolver.ResolveAsync(
             db, company, branch, [history], cancellationToken))[history.Id].OrderBy(f => f.Id).ToArray();
-        if (facts.Length != 2 || facts.Any(f => f.StockPostingId != owner.Id
+        if (facts.Length != (fifoIssue is null ? 2 : fifoIssue.PreviousConsumptions.Count + 1)
+            || facts.Any(f => f.StockPostingId != owner.Id
                 || f.OriginalValuationFactId is not null || f.ReversesValuationFactId is not null
                 || f.CostMethod != costMethod || f.ValuationSource != valuationSource
                 || f.BaseCostAmount != f.CostAmount || f.FromBalLocId != sourcePileId || f.ToBalLocId != custodyPileId
@@ -178,12 +182,34 @@ public sealed partial class IvInventoryPostingService
                 || (f.Direction < 0
                     ? f.MovementCode != "TRANSFER_OUT" || f.WarehouseCode != source.WhCode || f.LocationCode != source.LocCode
                     : f.MovementCode != "TRANSFER_IN" || f.WarehouseCode != custody.WhCode || f.LocationCode != custody.LocCode))
-            || facts.Count(f => f.Direction == -1) != 1 || facts.Count(f => f.Direction == 1) != 1)
+            || facts.Count(f => f.Direction == -1) != (fifoIssue?.PreviousConsumptions.Count ?? 1)
+            || facts.Count(f => f.Direction == 1) != 1)
             return null;
         EffectiveStandardCost? standardRevision = null;
         try
         {
-            if (standardEvent is null)
+            if (fifoIssue is not null)
+            {
+                var oldShape = fifoIssue.PreviousConsumptions.Select(c => (c.LayerId, c.Quantity, c.Value))
+                    .OrderBy(c => c.LayerId).ThenBy(c => c.Quantity).ThenBy(c => c.Value).ToArray();
+                var newShape = fifoIssue.Allocations.Select(a => (a.LayerId, a.Quantity, a.Value))
+                    .OrderBy(a => a.LayerId).ThenBy(a => a.Quantity).ThenBy(a => a.Value).ToArray();
+                var outbound = facts.Where(f => f.Direction == -1).ToArray();
+                var inbound = facts.Single(f => f.Direction == 1);
+                if (standardEvent is not null || string.IsNullOrWhiteSpace(fifoSnapshotHash)
+                    || fifoIssue.IsCandidate || fifoIssue.DepletesPool || fifoIssue.Key != ev.Key
+                    || history.ValuationStatus != StockValuationStatuses.Valued
+                    || fifoIssue.PreviousConsumptions.Count == 0 || !oldShape.SequenceEqual(newShape)
+                    || fifoIssue.PreviousConsumptions.Any(c => c.DepletesPool || c.IssueKey != ev.Key)
+                    || fifoIssue.Quantity != quantity || fifoIssue.PreviousConsumptions.Sum(c => c.Quantity) != quantity
+                    || outbound.Sum(f => f.BaseQty) != quantity || inbound.BaseQty != quantity
+                    || outbound.Sum(f => f.CostAmount) != inbound.CostAmount
+                    || fifoIssue.Value != inbound.CostAmount
+                    || outbound.Any(f => !fifoIssue.PreviousConsumptions.Any(c => c.IssueFactId == f.Id
+                        && c.SplitOrdinal == f.SplitOrdinal && c.Quantity == f.BaseQty && c.Value == f.CostAmount)))
+                    return null;
+            }
+            else if (standardEvent is null)
             {
                 if (StockReplayWacHistoryEventFactory.Create(history, history.Id, ev.Key, facts) != ev)
                     return null;
@@ -198,12 +224,12 @@ public sealed partial class IvInventoryPostingService
             }
         }
         catch (StockLedgerException) { return null; }
-        var previousAmount = facts.Single(f => f.Direction == -1).CostAmount;
+        var previousAmount = facts.Where(f => f.Direction == -1).Sum(f => f.CostAmount);
         if (step.QuantityBefore < quantity || step.ValueBefore < 0m
             || IvQty.Round(step.QuantityBefore) != step.QuantityBefore
             || StockLedgerPrecision.Money(step.ValueBefore) != step.ValueBefore)
             return null;
-        var projectedAmount = standardRevision is not null
+        var projectedAmount = fifoIssue is not null ? fifoIssue.Value : standardRevision is not null
             ? StockLedgerPrecision.Money(quantity * standardRevision.TotalStandardCost)
             : quantity == step.QuantityBefore ? step.ValueBefore
                 : StockLedgerPrecision.Money(quantity * StockLedgerPrecision.Money(step.ValueBefore / step.QuantityBefore));
@@ -211,7 +237,7 @@ public sealed partial class IvInventoryPostingService
 
         var fingerprint = StockPostingFingerprint.Create(new { company, branch, itemCode, ev, step }, new
         {
-            CostMethod = costMethod,
+            CostMethod = costMethod, FifoIssue = fifoIssue, FifoSnapshotHash = fifoSnapshotHash,
             StandardRevisionId = standardRevision?.Id,
             StandardUnitCost = standardRevision?.TotalStandardCost,
             Link = new { link.Uid, link.DocKind, link.DocId, link.DocNo, link.DocumentRevision, link.PostingRole,
@@ -242,7 +268,7 @@ public sealed partial class IvInventoryPostingService
                 f.WarehouseCode, f.LocationCode, f.OriginalValuationFactId, f.ReversesValuationFactId }).ToArray()
         }).SourceSnapshotHash;
         return new(history.Id, batch.BatchNo, batch.Id, dispatch.Uid, link.Uid, allocation.Uid,
-            sourcePileId, custodyPileId, standardRevision?.Id, fingerprint);
+            sourcePileId, custodyPileId, standardRevision?.Id, fifoIssue is not null, fingerprint);
     }
 
     private static Task<NeutralSubconDispatchProof?> ProveNeutralStandardSubconDispatchAsync(
@@ -266,6 +292,55 @@ public sealed partial class IvInventoryPostingService
             epochId, sourceEvents, wacTail, [wacStep], cancellationToken, ev);
     }
 
+    private static async Task<NeutralSubconDispatchProof?> ProveNeutralFifoSubconDispatchAsync(
+        AppDbContext db, string company, string branch, string itemCode,
+        int sourcePileId, long epochId, StockReplayEventKey candidateKey,
+        IReadOnlyList<StockReplayPhysicalEvent> sourceEvents,
+        StockReplayFifoActiveLayerSnapshot snapshot, StockReplayFifoTailProjection projection,
+        CancellationToken cancellationToken)
+    {
+        if (sourceEvents.Count != 1 || sourceEvents[0].EventId is <= 0 or > int.MaxValue
+            || snapshot.Layers.Count is 0 or > 100
+            || snapshot.ActiveConsumptions.Count > 1000
+            || projection.Issues.Count != 1 || projection.Issues[0].Key != sourceEvents[0].Key
+            || projection.Issues[0].Key.CompareTo(candidateKey) <= 0
+            || projection.Issues[0].Key.EffectiveAt.Year != candidateKey.EffectiveAt.Year
+            || projection.Issues[0].Key.EffectiveAt.Month != candidateKey.EffectiveAt.Month
+            || snapshot.Layers.Any(l => l.ReceiptKey is { } key && key.CompareTo(candidateKey) > 0))
+            return null;
+        var balances = await db.IvBalLocs.AsNoTracking().Where(b =>
+            b.CompanyCode == company && b.BranchCode == branch && b.ICode == itemCode)
+            .Select(b => new { b.Id, b.StdQty }).ToArrayAsync(cancellationToken);
+        if (balances.Length is < 2 or > 10 || balances.Any(b => b.Id <= 0 || b.StdQty < 0m)
+            || StockLedgerPrecision.Quantity(balances.Sum(b => b.StdQty)) != snapshot.CurrentQuantity)
+            return null;
+        var physicalByPile = new Dictionary<int, IReadOnlyList<StockReplayPhysicalEvent>>();
+        foreach (var balance in balances.OrderBy(b => b.Id))
+            physicalByPile.Add(balance.Id, await StockReplayPhysicalTimelineReader.ReadLaterAsync(
+                db, company, branch, balance.Id, candidateKey, cancellationToken));
+        var issue = projection.Issues[0];
+        var ev = new StockReplayWacEvent(sourceEvents[0].EventId, issue.Key, 0m, 0m, 0m, 0m);
+        var step = new StockReplayWacStep(ev.EventId, projection.FinalQuantity, projection.FinalValue,
+            0m, 0m, projection.FinalQuantity, projection.FinalValue);
+        var tail = new StockReplayWacFinancialTail(snapshot.CurrentQuantity, snapshot.CurrentValue,
+            [ev], physicalByPile, balances.ToDictionary(b => b.Id, b => b.StdQty));
+        var proof = await ProveNeutralSubconDispatchAsync(db, company, branch, itemCode,
+            sourcePileId, epochId, sourceEvents, tail, [step], cancellationToken,
+            fifoIssue: issue, fifoSnapshotHash: snapshot.SnapshotHash);
+        if (proof is null) return null;
+        var history = await db.IvTrxHistories.AsNoTracking().SingleAsync(h => h.Id == proof.HistoryId, cancellationToken);
+        var factIds = (await StockReplayValuationGenerationResolver.ResolveAsync(
+            db, company, branch, [history], cancellationToken))[history.Id].Select(f => f.Id).ToArray();
+        if (await db.StockValuationFacts.AsNoTracking().AnyAsync(f =>
+            f.CompanyCode == company && f.BranchCode == branch && f.ItemCode == itemCode
+            && f.StockPosting!.SealedAtUtc != null && !factIds.Contains(f.Id)
+            && (f.EffectiveAt > candidateKey.EffectiveAt
+                || f.EffectiveAt == candidateKey.EffectiveAt
+                    && f.StockPosting.PostingSequence > candidateKey.OriginalPostingSequence), cancellationToken))
+            return null;
+        return proof;
+    }
+
     private static async Task<bool> LockNeutralSubconDispatchAsync(
         AppDbContext db, string company, string branch, string itemCode, NeutralSubconDispatchProof proof,
         CancellationToken cancellationToken)
@@ -275,6 +350,27 @@ public sealed partial class IvInventoryPostingService
         {
             var items = await db.IvStockMasters.FromSqlInterpolated($@"SELECT * FROM dbo.IvStockMaster WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE CompanyCode = {company} AND ICode = {itemCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+            if (proof.IsFifo)
+            {
+                var policies = await db.StockCostPolicyRevisions.FromSqlInterpolated($@"SELECT * FROM dbo.StockCostPolicyRevision WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {company} AND BranchCode = {branch}").AsNoTracking().ToArrayAsync(cancellationToken);
+                var states = await db.StockCostStates.FromSqlInterpolated($@"SELECT * FROM dbo.StockCostState WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {company} AND BranchCode = {branch} AND ItemCode = {itemCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+                var layers = await db.StockFifoLayers.FromSqlInterpolated($@"SELECT TOP (101) * FROM dbo.StockFifoLayer WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {company} AND BranchCode = {branch} AND ItemCode = {itemCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+                if (policies.Length == 0 || states.Length != 1 || states[0].CostMethod != StockCostMethods.Fifo
+                    || layers.Length is 0 or > 100) return false;
+                var consumptionCount = 0;
+                foreach (var layer in layers.OrderBy(l => l.Id))
+                {
+                    var remaining = 1001 - consumptionCount;
+                    var rows = await db.StockFifoLayerConsumptions.FromSqlInterpolated($@"SELECT TOP ({remaining}) * FROM dbo.StockFifoLayerConsumption WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                        WHERE CompanyCode = {company} AND BranchCode = {branch} AND FifoLayerId = {layer.Id}")
+                        .AsNoTracking().ToArrayAsync(cancellationToken);
+                    consumptionCount += rows.Length;
+                    if (consumptionCount > 1000) return false;
+                }
+            }
             if (proof.StandardRevisionId is long standardRevisionId)
             {
                 var policies = await db.StockCostPolicyRevisions.FromSqlInterpolated($@"SELECT * FROM dbo.StockCostPolicyRevision WITH (UPDLOCK, HOLDLOCK, NOWAIT)

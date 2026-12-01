@@ -116,6 +116,9 @@ public static class StockReplayFifoTransferRepricingWriter
             || history.ToStdQty != transfer.Quantity
             || history.TrxDtTime != transferKey.EffectiveAt)
             throw Invalid($"FIFO history {historyId} is not an active transfer.");
+        if (await ErpWeb.Core.Subcon.SubconCustodyGuardService.Instance.HasSubconOwnedTransferAsync(
+                db, context.CompanyCode, context.BranchCode, [history.BatchNo], cancellationToken))
+            throw Invalid("A subcontractor custody transfer cannot be repriced by this replay.");
         var active = (await StockReplayValuationGenerationResolver.ResolveAsync(
                 db, context.CompanyCode, context.BranchCode,
                 [history], cancellationToken))[historyId]

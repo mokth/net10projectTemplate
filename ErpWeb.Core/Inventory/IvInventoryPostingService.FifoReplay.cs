@@ -98,17 +98,44 @@ public sealed partial class IvInventoryPostingService
         if (productionPlan is not null && replayInvoice is not null)
             return IvInventoryPostingBatchResult.Fail(batchNo,
                 "Backdated GR cannot yet replay both a Production issue and an invoice settlement.");
-        if (await CheckSimpleFifoInventoryTailAsync(read, financial, key,
+        var neutralSubcon = reversedIssuePlan is null && productionPlan is null && replayInvoice is null
+            ? await ProveNeutralFifoSubconDispatchAsync(read, companyCode, branchCode, itemCode,
+                physical.BalLocId, physical.LedgerEpochId, key, physical.LaterEvents,
+                financial.Snapshot, financial.Projection, cancellationToken)
+            : null;
+        if (goodsReceipt && neutralSubcon is not null
+            && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(read, companyCode, branchCode,
+                detail.PoNo, detail.PoRelNo, detail.PoLineNo, itemCode, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This goods receipt has purchase invoice or settlement dependencies that cannot cross a subcontract dispatch yet.");
+        if (neutralSubcon is null && await CheckSimpleFifoInventoryTailAsync(read, financial, key,
                 cancellationToken, replayInvoice, allowBoundedSales: true,
                 allowEmpty: physical.LaterEvents.Count == 0,
                 allowBoundedProduction: productionPlan is not null,
                 correctionValueFactIds: reversedIssuePlan?.ExistingValueFactIds) is string unsupported)
             return IvInventoryPostingBatchResult.Fail(batchNo, unsupported);
 
+        if (neutralSubcon is not null && TestHookAfterNeutralSubconPlan is { } afterNeutralPlan)
+            await afterNeutralPlan(false);
         await using var write = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
             companyCode, branchCode, cancellationToken);
+        if (neutralSubcon is not null)
+        {
+            var currentBatch = await _posting.LockBatchForUpdateAsync(write, companyCode, branchCode, batchNo, cancellationToken);
+            if (currentBatch is null || currentBatch.Id != batch.Id || currentBatch.TrxType != receiptType
+                || currentBatch.BatchStatus != IvBatchStatuses.New
+                || !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode, itemCode, neutralSubcon, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt or subcontract dispatch changed or is busy. Retry posting.");
+            var currentPlan = await StockReplayFifoInsertionPlanner.BuildMiscReceiptAsync(write,
+                companyCode, branchCode, batchNo, physical, cancellationToken, goodsReceipt, allowInvoiced: false);
+            if (currentPlan.PlanHash != financial.PlanHash
+                || neutralSubcon != await ProveNeutralFifoSubconDispatchAsync(write, companyCode, branchCode, itemCode,
+                    physical.BalLocId, physical.LedgerEpochId, key, physical.LaterEvents,
+                    currentPlan.Snapshot, currentPlan.Projection, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The FIFO layers or subcontract dispatch changed. Retry posting.");
+        }
         FifoReversedReceiptPermit? reversedIssuePermit = null;
         if (reversedIssuePlan is not null)
         {
@@ -126,7 +153,7 @@ public sealed partial class IvInventoryPostingService
         await RecheckFifoProductionLeafAsync(write, companyCode, branchCode,
             financial.Projection, key, productionPlan, cancellationToken,
             insertingReceiptBatchId: batchNo);
-        if (await CheckSimpleFifoInventoryTailAsync(write, financial, key,
+        if (neutralSubcon is null && await CheckSimpleFifoInventoryTailAsync(write, financial, key,
                 cancellationToken, replayInvoice, allowBoundedSales: true,
                 allowEmpty: physical.LaterEvents.Count == 0,
                 allowBoundedProduction: productionPlan is not null,
@@ -172,7 +199,11 @@ public sealed partial class IvInventoryPostingService
                     != replayInvoice?.CostingRevision)
                 return IvInventoryPostingBatchResult.Fail(batchNo,
                     currentInvoice.Error ?? "The posted invoice changed after FIFO GR planning.");
-            if (await CheckSimpleFifoInventoryTailAsync(write,
+            if (neutralSubcon is not null && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(
+                    write, companyCode, branchCode, grDetails[0].PoNo, grDetails[0].PoRelNo,
+                    grDetails[0].PoLineNo, itemCode, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The purchase evidence changed. Retry posting.");
+            if (neutralSubcon is null && await CheckSimpleFifoInventoryTailAsync(write,
                     financial, key, cancellationToken,
                     replayInvoice, allowBoundedSales: true,
                     allowEmpty: physical.LaterEvents.Count == 0,
@@ -385,7 +416,17 @@ public sealed partial class IvInventoryPostingService
         if (productionPlan is not null && replayInvoice is not null)
             return IvInventoryPostingBatchResult.Fail(batchNo,
                 "Backdated GR rollback cannot yet replay both a Production issue and an invoice settlement.");
-        if (await CheckSimpleFifoInventoryTailAsync(read, original.ICode,
+        var neutralSubcon = reversedIssuePlan is null && productionPlan is null && replayInvoice is null
+            ? await ProveNeutralFifoSubconDispatchAsync(read, companyCode, branchCode, original.ICode,
+                physical.BalLocId, physical.LedgerEpochId, key, physical.LaterEvents,
+                financial.Snapshot, financial.Projection, cancellationToken)
+            : null;
+        if (goodsReceipt && neutralSubcon is not null
+            && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(read, companyCode, branchCode,
+                original.PoNo, original.PoRelNo, original.PoLineNo, original.ICode, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This goods receipt has purchase invoice or settlement dependencies that cannot cross a subcontract dispatch yet.");
+        if (neutralSubcon is null && await CheckSimpleFifoInventoryTailAsync(read, original.ICode,
                 financial.Snapshot, financial.Projection, key,
                 cancellationToken, replayInvoice, allowBoundedSales: true,
                 allowEmpty: physical.LaterEvents.Count == 0,
@@ -393,10 +434,27 @@ public sealed partial class IvInventoryPostingService
                 correctionValueFactIds: reversedIssuePlan?.ExistingValueFactIds) is string unsupported)
             return IvInventoryPostingBatchResult.Fail(batchNo, unsupported);
 
+        if (neutralSubcon is not null && TestHookAfterNeutralSubconPlan is { } afterNeutralPlan)
+            await afterNeutralPlan(true);
         await using var write = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
             companyCode, branchCode, cancellationToken);
+        if (neutralSubcon is not null)
+        {
+            var currentBatch = await _posting.LockBatchForUpdateAsync(write, companyCode, branchCode, batchNo, cancellationToken);
+            if (currentBatch is null || currentBatch.Id != batch.Id || currentBatch.TrxType != receiptType
+                || currentBatch.BatchStatus != IvBatchStatuses.Posted
+                || !await LockNeutralSubconDispatchAsync(write, companyCode, branchCode, original.ICode, neutralSubcon, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The receipt or subcontract dispatch changed or is busy. Retry rollback.");
+            var currentPlan = await StockReplayFifoRemovalPlanner.BuildAsync(write,
+                companyCode, branchCode, original.ICode, physical, cancellationToken);
+            if (currentPlan.PlanHash != financial.PlanHash
+                || neutralSubcon != await ProveNeutralFifoSubconDispatchAsync(write, companyCode, branchCode, original.ICode,
+                    physical.BalLocId, physical.LedgerEpochId, key, physical.LaterEvents,
+                    currentPlan.Snapshot, currentPlan.Projection, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The FIFO layers or subcontract dispatch changed. Retry rollback.");
+        }
         FifoReversedReceiptPermit? reversedIssuePermit = null;
         if (reversedIssuePlan is not null)
         {
@@ -414,7 +472,7 @@ public sealed partial class IvInventoryPostingService
         await RecheckFifoProductionLeafAsync(write, companyCode, branchCode,
             financial.Projection, key, productionPlan, cancellationToken,
             removingReceiptOwnerId: owner.Id);
-        if (await CheckSimpleFifoInventoryTailAsync(write, original.ICode,
+        if (neutralSubcon is null && await CheckSimpleFifoInventoryTailAsync(write, original.ICode,
                 financial.Snapshot, financial.Projection, key,
                 cancellationToken, replayInvoice, allowBoundedSales: true,
                 allowEmpty: physical.LaterEvents.Count == 0,
@@ -513,7 +571,11 @@ public sealed partial class IvInventoryPostingService
                     != replayInvoice?.CostingRevision)
                 return IvInventoryPostingBatchResult.Fail(batchNo,
                     currentInvoice.Error ?? "The posted invoice changed after FIFO GR rollback planning.");
-            if (await CheckSimpleFifoInventoryTailAsync(write,
+            if (neutralSubcon is not null && !await HasNoNeutralSubconGrPurchaseDependenciesAsync(
+                    write, companyCode, branchCode, grDetails[0].PoNo, grDetails[0].PoRelNo,
+                    grDetails[0].PoLineNo, original.ICode, cancellationToken))
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The purchase evidence changed. Retry rollback.");
+            if (neutralSubcon is null && await CheckSimpleFifoInventoryTailAsync(write,
                     original.ICode, financial.Snapshot,
                     financial.Projection, key, cancellationToken,
                     replayInvoice, allowBoundedSales: true,
