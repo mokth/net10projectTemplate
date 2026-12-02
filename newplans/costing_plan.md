@@ -22,7 +22,7 @@ This document tracks the current work against the [v5 plan](C:/wincom/net10proje
 
 ## Month-end reconciliation and embedded purchase return correction — 2 December 2026
 
-**Baseline:** `9543cd9f017f71ad3617040e7d7b0e07cb350671` on local `productionv2`, clean before this slice. Implementation commit: PENDING_IMPLEMENTATION_SHA. The frozen Level-2 replay scope and all Level-3 refusals are unchanged.
+**Baseline:** `9543cd9f017f71ad3617040e7d7b0e07cb350671` on local `productionv2`, clean before this slice. Implementation commit: `be520ffb18098745431f58a021ff0da995ba052e`. The frozen Level-2 replay scope and all Level-3 refusals are unchanged.
 
 **Correctness defect and fix:** In the public `PoCdnService` stock-return path, the embedded `VR` stock-out (both ordinary and bounded replay) bypassed the existing purchase-order return-quantity writer: a posted four-unit return left `PoOrderDetail.ReturnQty` at zero. Post and rollback now invoke `ApplyVendorReturnPoQtyAsync` in the caller's existing transaction; the existing ordered PO revision/header locks, quantity validation, status calculations and rollback behavior remain authoritative. Financial-only notes and non-`VR` Sales/Production stock-outs do not change PO quantity. The SQLite cases prove four units added/removed, PO received/invoiced quantities, cost state and physical stock, and atomic refusal when PO return evidence is inconsistent. Existing affected documents were not inspected or repaired; if their PO quantity is already inconsistent, rollback can correctly refuse and requires separate investigation.
 
