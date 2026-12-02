@@ -22,7 +22,7 @@ This document tracks the current work against the [v5 plan](C:/wincom/net10proje
 
 ## Inventory valuation export completeness
 
-**Baseline:** `97f112e46187858e451e6bdb4aa6692a9e4830c4` on local `productionv2`. Implementation commit: PENDING_EXPORT_SHA. No posting, replay, lock or costing engine changed.
+**Baseline:** `97f112e46187858e451e6bdb4aa6692a9e4830c4` on local `productionv2`. Implementation commit: `2ef4506f3f794e9a28cfdca493ab65ebd2817a66`. No posting, replay, lock or costing engine changed.
 
 **Correction:** The valuation export previously used the grid reader's 500-row page limit even though the endpoint allows up to 50,000 matching rows. A separate bounded export reader now ignores grid paging and returns the requested rows; the endpoint's existing 50,000-row refusal remains unchanged. Item-by-warehouse workbooks also retain the warehouse identifier. Value permission masking and unresolved-value safeguards remain in force.
 
