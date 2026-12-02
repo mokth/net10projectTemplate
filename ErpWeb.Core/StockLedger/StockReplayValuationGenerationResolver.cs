@@ -53,11 +53,15 @@ public static class StockReplayValuationGenerationResolver
                 && x.InventoryHistoryId.HasValue && ids.Contains(x.InventoryHistoryId.Value))
             .ToArrayAsync(cancellationToken);
         var factIds = facts.Select(x => x.Id).ToArray();
-        var reversals = await db.StockValuationFacts.AsNoTracking()
-            .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode
-                && x.ReversesValuationFactId.HasValue
-                && factIds.Contains(x.ReversesValuationFactId.Value))
-            .ToArrayAsync(cancellationToken);
+        var itemCodes = facts.Select(x => x.ItemCode).Distinct().ToArray();
+        var reversals = factIds.Length == 0
+            ? []
+            : await db.StockValuationFacts.AsNoTracking()
+                .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode
+                    && itemCodes.Contains(x.ItemCode)
+                    && x.ReversesValuationFactId.HasValue
+                    && factIds.Contains(x.ReversesValuationFactId.Value))
+                .ToArrayAsync(cancellationToken);
         // A cost-only reversal can stay on the original Inventory history.
         // In that case it appears in both queries; the database fact identity
         // is unique, so pass it to the lineage resolver only once.

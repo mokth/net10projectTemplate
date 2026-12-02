@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
@@ -57,9 +58,10 @@ public static class Program
         Console.WriteLine($"[Bench] Target BG  : {backgroundRows:N0} IvTrxHistory + {backgroundRows:N0} StockValuationFact");
 
         var interceptor = new QueryMetricsInterceptor();
+        var txTracker = new BranchStockLockTransactionTracker();
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseSqlServer(benchConn, sql => sql.CommandTimeout(300))
-            .AddInterceptors(interceptor)
+            .AddInterceptors(interceptor, txTracker)
             .Options;
         IDbContextFactory<AppDbContext> factory = new BenchDbContextFactory(options);
 
@@ -79,8 +81,9 @@ public static class Program
 
             var queryPlans = await CaptureQueryPlansAsync(benchConn, seedInfo);
             var plannerResults = await RunPlannerAndReaderScalingAsync(factory, benchConn, interceptor, seedInfo);
-            var e2eResults = await RunEndToEndPostingBenchmarksAsync(factory, benchConn, interceptor, seedInfo);
-            var contention = await RunCompetingWriterBenchmarkAsync(factory, benchConn, interceptor);
+            var (e2eResults, capturedEfQueries) = await RunEndToEndPostingBenchmarksAsync(factory, benchConn, interceptor, txTracker, seedInfo);
+            var capturedEfPlans = await CaptureCapturedEfQueryPlansAsync(benchConn, capturedEfQueries);
+            var contentions = await RunCompetingWriterBenchmarksAsync(factory, benchConn, txTracker);
 
             var report = new BenchmarkReport(
                 DateTime.UtcNow,
@@ -90,9 +93,10 @@ public static class Program
                 seedSw.Elapsed.TotalSeconds,
                 seedInfo,
                 queryPlans,
+                capturedEfPlans,
                 plannerResults,
                 e2eResults,
-                contention);
+                contentions);
 
             var markdown = FormatMarkdownReport(report);
             Console.WriteLine();
@@ -109,10 +113,11 @@ public static class Program
                 await File.WriteAllTextAsync(mdOut, markdown);
             }
 
-            var anyScan = queryPlans.Any(q => q.HasFullScan);
-            var anyContentionTimeout = contention.TimeoutCount > 0;
+            var anyProbeFail = queryPlans.Any(q => q.PlanFailed);
+            var anyEfPlanFail = capturedEfPlans.Any(q => q.PlanFailed);
+            var anyContentionFail = contentions.Any(c => !c.ReplaySucceeded || c.TimeoutCount > 0 || c.CompetingWriterFailedCount > 0);
             var anyFailedRequiredE2E = e2eResults.Any(r => r.ExpectedSuccess != r.Succeeded);
-            return anyScan || anyContentionTimeout || anyFailedRequiredE2E ? 2 : 0;
+            return anyProbeFail || anyEfPlanFail || anyContentionFail || anyFailedRequiredE2E ? 2 : 0;
         }
         finally
         {
@@ -206,7 +211,17 @@ public static class Program
             ("FIFO-100", 100),
             ("FIFO-101", 101),
             ("FIFO-1K", 1000),
-            ("FIFO-10K", 10000)
+            ("FIFO-10K", 10000),
+            ("FIFO-100-CONT", 100),
+            ("FIFO-COMPETE", 0)
+        };
+        var stdItems = new (string Code, int Count)[]
+        {
+            ("STD-10", 10),
+            ("STD-50", 50),
+            ("STD-100", 100),
+            ("STD-101", 101),
+            ("STD-1K", 1000)
         };
 
         await using (var db = await factory.CreateDbContextAsync())
@@ -245,12 +260,24 @@ public static class Program
                 });
             }
 
-            foreach (var (code, _) in wacItems.Concat(fifoItems))
+            foreach (var (code, _) in wacItems.Concat(fifoItems).Concat(stdItems))
             {
                 db.IvStockMasters.Add(new IvStockMaster
                 {
                     CompanyCode = CompanyCode, ICode = code, IDesc = code, IClassCode = "RAW",
                     StdUom = "EA", StockControl = true, LotControl = false, IsActive = true, PurchasePrice = 10m
+                });
+            }
+
+            foreach (var (code, _) in stdItems)
+            {
+                db.ItemStandardCostRevisions.Add(new ItemStandardCostRevision
+                {
+                    CompanyCode = CompanyCode, BranchCode = BranchCode, ItemCode = code,
+                    EffectiveFrom = PolicyStart, MaterialCost = 10m, TotalStandardCost = 10m,
+                    Status = ItemStandardCostRevisionStatuses.Approved, Revision = 1,
+                    ApprovedBy = "BENCH", ApprovedAtUtc = DateTime.UtcNow,
+                    CreatedAtUtc = DateTime.UtcNow, CreatedBy = "BENCH"
                 });
             }
 
@@ -300,7 +327,7 @@ public static class Program
             INSERT INTO IvBalLoc (CompanyCode, BranchCode, ICode, WHCode, LocCode, LotNo, IStatus, StdQty, StdUOM, TransDate, UnitPrice)
             SELECT 'DEMO', 'HQ', m.ICode, 'MAIN', 'BIN1', '', 'ACTIVE', 0.0000, 'EA', '2026-10-01', 10.0000
             FROM IvStockMaster m
-            WHERE m.CompanyCode='DEMO' AND (m.ICode LIKE 'WAC-%' OR m.ICode LIKE 'FIFO-%');
+            WHERE m.CompanyCode='DEMO' AND (m.ICode LIKE 'WAC-%' OR m.ICode LIKE 'FIFO-%' OR m.ICode LIKE 'STD-%');
             """);
 
         // Build fast 100,000-row tally helper table (untracked temp/scratch inside bench DB)
@@ -525,6 +552,13 @@ public static class Program
             (nextSeq, nextBatchNo) = await SeedFifoTailAsync(conn, epochDemo, code, balId, count, nextSeq, nextBatchNo);
         }
 
+        foreach (var (code, count) in stdItems)
+        {
+            var balId = await ScalarAsync<int>(conn, $"SELECT ID FROM IvBalLoc WHERE CompanyCode='DEMO' AND BranchCode='HQ' AND ICode='{code}'");
+            itemPileIds[code] = balId;
+            (nextSeq, nextBatchNo) = await SeedStandardTailAsync(conn, epochDemo, code, balId, count, nextSeq, nextBatchNo);
+        }
+
         // Branch sequence watermark
         await ExecAsync(conn, $"""
             DECLARE @maxSeq bigint = (SELECT ISNULL(MAX(PostingSequence), 0) FROM StockPosting WHERE CompanyCode='DEMO' AND BranchCode='HQ');
@@ -692,6 +726,14 @@ public static class Program
         SqlConnection conn, long epochId, string itemCode, int balLocId, int count,
         long nextSeq, int nextBatchNo)
     {
+        if (count == 0)
+        {
+            await ExecAsync(conn, $"""
+                INSERT INTO StockCostState (CompanyCode, BranchCode, ItemCode, CostMethod, OnHandBaseQty, InventoryValue, CurrentUnitCost, AverageUnitCost, LastPostingSequence)
+                VALUES ('DEMO', 'HQ', '{itemCode}', 'FIFO', 0, 0, 0, 0, 0);
+                """);
+            return (nextSeq, nextBatchNo);
+        }
         // Pattern: n=1 -> MR +10000 qty @ 10.000000 (big open layer #1 that absorbs all odd MI issues of 5 qty!)
         // even n -> MR +10 @ 10.000000 (creates OPEN layer of 10);
         // odd n>1 -> MI -5 @ 10.000000 (consumes 5 from layer #1 cleanly!).
@@ -857,6 +899,131 @@ public static class Program
         return (nextSeq + count, nextBatchNo + count);
     }
 
+    private static async Task<(long NextSeq, int NextBatchNo)> SeedStandardTailAsync(
+        SqlConnection conn, long epochId, string itemCode, int balLocId, int count,
+        long nextSeq, int nextBatchNo)
+    {
+        long mrCount = 1 + count / 2;
+        long miCount = (count - 1) / 2;
+        decimal finalQty = 500000m + (mrCount - 1) * 10m - miCount * 5m;
+        decimal finalVal = finalQty * 10m;
+        var seqStart = nextSeq;
+        var batchStart = nextBatchNo;
+
+        await ExecAsync(conn, $"""
+            ;WITH nums AS (
+                SELECT n FROM dbo.__BenchTally WHERE n <= {count}
+            )
+            INSERT INTO IvTrxBatch (
+                CompanyCode, BranchCode, BatchNo, TrxDtTime, TrxType, BatchStatus, RefNo, PostedCount, RollbackCount
+            )
+            SELECT
+                'DEMO', 'HQ', {batchStart} + n - 1,
+                DATEADD(SECOND, n * 30, '2026-10-05T08:00:00'),
+                CASE WHEN n = 1 OR n % 2 = 0 THEN 'MR' ELSE 'MI' END,
+                'POSTED',
+                CONCAT('S', {batchStart} + n - 1),
+                1, 0
+            FROM nums;
+
+            ;WITH brows AS (
+                SELECT b.ID, b.BatchNo, b.TrxDtTime, b.TrxType,
+                       ROW_NUMBER() OVER (ORDER BY b.BatchNo) AS rn
+                FROM IvTrxBatch b
+                WHERE b.CompanyCode='DEMO' AND b.BranchCode='HQ'
+                  AND b.BatchNo BETWEEN {batchStart} AND {batchStart + count - 1}
+            )
+            INSERT INTO StockPosting (
+                CompanyCode, BranchCode, LedgerEpochId, PostingSequence, RequestId, CommandType,
+                RequestFingerprint, SourceModule, SourceDocumentType, SourceDocumentId, SourceDocumentNo,
+                DocumentRevision, PostingRole, SourceSnapshotJson, SourceSnapshotHash, SourceSnapshotSchemaVersion,
+                EffectiveAt, BusinessDate, PeriodKey, PostedAtUtc, PostedBy, SealedAtUtc
+            )
+            SELECT
+                'DEMO', 'HQ', {epochId}, {seqStart} + rn - 1, NEWID(), CONCAT('IV_POST_', TrxType),
+                REPLICATE('S', 64), 'INVENTORY',
+                TrxType,
+                CAST(ID AS nvarchar(64)),
+                CAST(BatchNo AS nvarchar(50)),
+                1, 'PRIMARY', CHAR(123) + CHAR(125), REPLICATE('H', 64), 1,
+                TrxDtTime,
+                CAST(TrxDtTime AS date),
+                '2026-10', SYSUTCDATETIME(), 'BENCH', SYSUTCDATETIME()
+            FROM brows;
+
+            INSERT INTO IvTrxHistory (
+                CompanyCode, BranchCode, BatchNo, TrxLineNo, TrxDtTime, TrxType, BatchStatus,
+                RefNo, ICode,
+                FromBalLocId, FrWarehouse, FrLocation, FrLot, FrStdQty, FrStdUOM,
+                ToBalLocId, ToWarehouse, ToLocation, ToLot, ToStdQty, ToStdUOM,
+                IStatus, Cost, UnitPrice, AsNowCost,
+                LedgerVersion, LedgerEpochId, StockPostingId, PostingLineNo, DocumentRevision, EntryRole, ValuationStatus
+            )
+            SELECT
+                'DEMO', 'HQ', CAST(p.SourceDocumentNo AS int), 1,
+                p.EffectiveAt, p.SourceDocumentType, 'POSTED',
+                CONCAT('S', p.SourceDocumentNo), '{itemCode}',
+                CASE WHEN p.SourceDocumentType = 'MI' THEN {balLocId} ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MI' THEN 'MAIN' ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MI' THEN 'BIN1' ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MI' THEN '' ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MI' THEN 5.0000 ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MI' THEN 'EA' ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN {balLocId} ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN 'MAIN' ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN 'BIN1' ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN '' ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN CASE WHEN p.PostingSequence = {seqStart} THEN 500000.0000 ELSE 10.0000 END ELSE NULL END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN 'EA' ELSE NULL END,
+                'ACTIVE', 10.0000, 10.0000, 10.0000,
+                2, {epochId}, p.Id, 1, 1, 'ORIGINAL', 'VALUED'
+            FROM StockPosting p
+            WHERE p.CompanyCode='DEMO' AND p.BranchCode='HQ' AND p.PostingSequence BETWEEN {seqStart} AND {seqStart + count - 1};
+
+            INSERT INTO StockValuationFact (
+                CompanyCode, BranchCode, LedgerEpochId, StockPostingId, PostingLineNo, SplitOrdinal,
+                InventoryHistoryId, FromBalLocId, ToBalLocId,
+                SourceLineId, SourceDocumentType, SourceDocumentId, SourceDocumentNo, SourceDocumentLine,
+                EffectiveAt, BusinessDate, PeriodKey, ItemCode, WarehouseCode, LocationCode, LotNo, ItemStatus,
+                BaseUom, MovementCode, Direction, BaseQty, CostMethod, UnitCost, CostAmount,
+                BaseCurrency, BaseCostAmount, ValuationSource, ValuationStatus, ValuationVersion,
+                CreatedAtUtc, CreatedBy
+            )
+            SELECT
+                'DEMO', 'HQ', {epochId}, p.Id, 1, 0,
+                h.ID, h.FromBalLocId, h.ToBalLocId,
+                CONCAT(h.ID, ':1:0'), p.SourceDocumentType, p.SourceDocumentId, p.SourceDocumentNo, '1',
+                p.EffectiveAt, p.BusinessDate, p.PeriodKey, '{itemCode}', 'MAIN', 'BIN1', '', 'ACTIVE',
+                'EA',
+                CASE WHEN p.SourceDocumentType = 'MR' THEN 'RECEIPT_IN' ELSE 'ISSUE_OUT' END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN 1 ELSE -1 END,
+                CASE WHEN p.SourceDocumentType = 'MR' THEN h.ToStdQty ELSE h.FrStdQty END,
+                'STANDARD', 10.000000,
+                (CASE WHEN p.SourceDocumentType = 'MR' THEN h.ToStdQty ELSE h.FrStdQty END) * 10.000000,
+                'MYR',
+                (CASE WHEN p.SourceDocumentType = 'MR' THEN h.ToStdQty ELSE h.FrStdQty END) * 10.000000,
+                'STANDARD',
+                'VALUED', 1, SYSUTCDATETIME(), 'BENCH'
+            FROM StockPosting p
+            JOIN IvTrxHistory h ON h.StockPostingId = p.Id AND h.PostingLineNo = 1
+            WHERE p.CompanyCode='DEMO' AND p.BranchCode='HQ' AND p.PostingSequence BETWEEN {seqStart} AND {seqStart + count - 1};
+
+            UPDATE IvBalLoc
+            SET StdQty = {finalQty.ToString(CultureInfo.InvariantCulture)}, TransDate = DATEADD(SECOND, {count} * 30, '2026-10-05T08:00:00')
+            WHERE ID = {balLocId};
+
+            DECLARE @lastStdFactId bigint = (
+                SELECT MAX(f.Id) FROM StockValuationFact f
+                JOIN StockPosting p ON p.Id = f.StockPostingId
+                WHERE p.CompanyCode='DEMO' AND p.BranchCode='HQ' AND p.PostingSequence = {seqStart + count - 1}
+            );
+            INSERT INTO StockCostState (CompanyCode, BranchCode, ItemCode, CostMethod, OnHandBaseQty, InventoryValue, CurrentUnitCost, AverageUnitCost, LastValuationFactId, LastPostingSequence)
+            VALUES ('DEMO', 'HQ', '{itemCode}', 'STANDARD', {finalQty.ToString(CultureInfo.InvariantCulture)}, {finalVal.ToString(CultureInfo.InvariantCulture)}, 10.000000, 10.000000, @lastStdFactId, {seqStart + count - 1});
+            """);
+
+        return (nextSeq + count, nextBatchNo + count);
+    }
+
     private static async Task<List<QueryPlanResult>> CaptureQueryPlansAsync(string benchConn, SeedSummary seedInfo)
     {
         var results = new List<QueryPlanResult>();
@@ -928,12 +1095,101 @@ public static class Program
             sw.Stop();
             await ExecAsync(conn, "SET STATISTICS XML OFF; SET STATISTICS IO OFF;");
 
-            var ops = ExtractRelOps(planXml);
             var logicalReads = ParseLogicalReads(ioMessages);
-            var hasScan = ops.Any(o =>
-                o.Contains("Clustered Index Scan", StringComparison.OrdinalIgnoreCase) ||
-                o.Contains("Table Scan", StringComparison.OrdinalIgnoreCase));
-            results.Add(new QueryPlanResult(name, sw.Elapsed.TotalMilliseconds, logicalReads, ops, hasScan));
+            var analysis = AnalyzePlanXml(planXml, allowSmallTableScans: false, logicalReads);
+            results.Add(new QueryPlanResult(
+                name,
+                sw.Elapsed.TotalMilliseconds,
+                logicalReads,
+                analysis.Operators,
+                analysis.MissingPlan,
+                analysis.HasForbiddenScan,
+                analysis.FailureReason,
+                sql));
+        }
+
+        return results;
+    }
+
+    private static async Task<List<QueryPlanResult>> CaptureCapturedEfQueryPlansAsync(
+        string benchConn,
+        List<CapturedEfQuery> capturedQueries)
+    {
+        var results = new List<QueryPlanResult>();
+        var distinct = new List<CapturedEfQuery>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var q in capturedQueries)
+        {
+            var key = $"{q.Label}\n{q.Sql}";
+            if (seen.Add(key))
+                distinct.Add(q);
+        }
+
+        Console.WriteLine($"[Bench] Analyzing actual SQL Server Showplan XML for {distinct.Count} distinct EF replay SELECT statements...");
+        var index = 0;
+        foreach (var q in distinct)
+        {
+            index++;
+            await using var conn = await OpenConnAsync(benchConn);
+            var ioMessages = new List<string>();
+            conn.InfoMessage += (_, e) => ioMessages.Add(e.Message);
+
+            await ExecAsync(conn, "SET STATISTICS IO ON; SET STATISTICS XML ON;");
+            string? planXml = null;
+            var sw = Stopwatch.StartNew();
+            string? execError = null;
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandTimeout = 120;
+                cmd.CommandText = q.Sql;
+                foreach (var p in q.Parameters)
+                {
+                    var sp = new SqlParameter(p.Name, p.Value ?? DBNull.Value)
+                    {
+                        DbType = p.DbType
+                    };
+                    if (p.Size > 0)
+                        sp.Size = p.Size;
+                    cmd.Parameters.Add(sp);
+                }
+                await using var reader = await cmd.ExecuteReaderAsync();
+                do
+                {
+                    while (await reader.ReadAsync())
+                    {
+                        if (reader.FieldCount == 1 && reader.GetName(0).Contains("Showplan", StringComparison.OrdinalIgnoreCase))
+                            planXml = reader.GetString(0);
+                    }
+                }
+                while (await reader.NextResultAsync());
+            }
+            catch (Exception ex)
+            {
+                execError = ex.Message;
+            }
+            sw.Stop();
+            await ExecAsync(conn, "SET STATISTICS XML OFF; SET STATISTICS IO OFF;");
+
+            var shortSql = SummarizeSql(q.Sql);
+            var label = $"{q.Label}#{index:D2}: {shortSql}";
+            if (execError is not null)
+            {
+                results.Add(new QueryPlanResult(label, sw.Elapsed.TotalMilliseconds, 0, [], true, false, $"EXEC ERROR: {execError}", q.Sql));
+                continue;
+            }
+
+            var logicalReads = ParseLogicalReads(ioMessages);
+            var analysis = AnalyzePlanXml(planXml, allowSmallTableScans: true, logicalReads);
+            results.Add(new QueryPlanResult(
+                label,
+                sw.Elapsed.TotalMilliseconds,
+                logicalReads,
+                analysis.Operators,
+                analysis.MissingPlan,
+                analysis.HasForbiddenScan,
+                analysis.FailureReason,
+                q.Sql));
         }
 
         return results;
@@ -1061,54 +1317,82 @@ public static class Program
         return results;
     }
 
-    private static async Task<List<EndToEndReplayResult>> RunEndToEndPostingBenchmarksAsync(
+    private static async Task<(List<EndToEndReplayResult> Results, List<CapturedEfQuery> CapturedQueries)> RunEndToEndPostingBenchmarksAsync(
         IDbContextFactory<AppDbContext> factory,
         string benchConn,
         QueryMetricsInterceptor interceptor,
+        BranchStockLockTransactionTracker txTracker,
         SeedSummary seedInfo)
     {
         var results = new List<EndToEndReplayResult>();
+        var captured = new List<CapturedEfQuery>();
 
-        var wacCases = new (string Item, int Tail, bool ExpectedSuccess)[]
+        var wacCases = new (string Item, int Tail, bool ExpectedSuccess, bool CapturePlans)[]
         {
-            ("WAC-10", 10, true),
-            ("WAC-50", 50, true),
-            ("WAC-100", 100, true),
-            ("WAC-101", 101, false),
-            ("WAC-1K", 1000, false)
+            ("WAC-10", 10, true, false),
+            ("WAC-50", 50, true, false),
+            ("WAC-100", 100, true, true),
+            ("WAC-101", 101, false, false),
+            ("WAC-1K", 1000, false, false)
         };
-        var fifoCases = new (string Item, int Tail, bool ExpectedSuccess)[]
+        var fifoCases = new (string Item, int Tail, bool ExpectedSuccess, bool CapturePlans)[]
         {
-            ("FIFO-10", 10, true),
-            ("FIFO-50", 50, true),
-            ("FIFO-100", 100, true),
-            ("FIFO-101", 101, false),
-            ("FIFO-1K", 1000, false)
+            ("FIFO-10", 10, true, false),
+            ("FIFO-50", 50, true, false),
+            ("FIFO-100", 100, true, true),
+            ("FIFO-101", 101, false, false),
+            ("FIFO-1K", 1000, false, false)
+        };
+        var stdCases = new (string Item, int Tail, bool ExpectedSuccess, bool CapturePlans)[]
+        {
+            ("STD-10", 10, true, false),
+            ("STD-50", 50, true, false),
+            ("STD-100", 100, true, true),
+            ("STD-101", 101, false, false),
+            ("STD-1K", 1000, false, false)
         };
 
         await SetActiveCostPolicyAsync(benchConn, StockCostMethods.MovingAverage);
-        foreach (var (item, tail, expectedOk) in wacCases)
-            results.Add(await RunSingleEndToEndCaseAsync(factory, benchConn, interceptor, "WAC", item, tail, expectedOk));
+        foreach (var (item, tail, expectedOk, capturePlans) in wacCases)
+        {
+            var (res, queries) = await RunSingleEndToEndCaseAsync(factory, benchConn, interceptor, txTracker, "WAC", StockCostMethods.MovingAverage, item, tail, expectedOk, capturePlans);
+            results.Add(res);
+            captured.AddRange(queries);
+        }
 
         await SetActiveCostPolicyAsync(benchConn, StockCostMethods.Fifo);
-        foreach (var (item, tail, expectedOk) in fifoCases)
-            results.Add(await RunSingleEndToEndCaseAsync(factory, benchConn, interceptor, "FIFO", item, tail, expectedOk));
+        foreach (var (item, tail, expectedOk, capturePlans) in fifoCases)
+        {
+            var (res, queries) = await RunSingleEndToEndCaseAsync(factory, benchConn, interceptor, txTracker, "FIFO", StockCostMethods.Fifo, item, tail, expectedOk, capturePlans);
+            results.Add(res);
+            captured.AddRange(queries);
+        }
+
+        await SetActiveCostPolicyAsync(benchConn, StockCostMethods.Standard);
+        foreach (var (item, tail, expectedOk, capturePlans) in stdCases)
+        {
+            var (res, queries) = await RunSingleEndToEndCaseAsync(factory, benchConn, interceptor, txTracker, "STANDARD", StockCostMethods.Standard, item, tail, expectedOk, capturePlans);
+            results.Add(res);
+            captured.AddRange(queries);
+        }
 
         await SetActiveCostPolicyAsync(benchConn, StockCostMethods.MovingAverage);
-        return results;
+        return (results, captured);
     }
 
-    private static async Task<EndToEndReplayResult> RunSingleEndToEndCaseAsync(
+    private static async Task<(EndToEndReplayResult Result, List<CapturedEfQuery> CapturedQueries)> RunSingleEndToEndCaseAsync(
         IDbContextFactory<AppDbContext> factory,
         string benchConn,
         QueryMetricsInterceptor interceptor,
+        BranchStockLockTransactionTracker txTracker,
         string method,
+        string costMethodCode,
         string itemCode,
         int tail,
-        bool expectedSuccess)
+        bool expectedSuccess,
+        bool captureEfSelectPlans)
     {
-        var measLock = new MeasuringBranchStockLock();
-        var posting = CreateInventoryPosting(factory, measLock);
+        var posting = CreateInventoryPosting(factory, new BranchStockTransactionLock());
         var mr = CreateMiscReceipt(factory, BenchmarkToday, posting);
 
         var save = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
@@ -1129,23 +1413,28 @@ public static class Program
 
         GC.Collect();
         var allocBefore = GC.GetTotalAllocatedBytes(true);
-        interceptor.Reset();
-        measLock.Reset();
+        interceptor.Reset(captureEfSelectPlans ? $"{method}-{tail}" : null);
 
-        // Snapshot cumulative SQL logical reads before call via sys.dm_exec_query_stats / connection session?
-        // Using sys.dm_exec_session_wait_stats/requests is per-connection; EF queries use pooled connections.
-        // We capture exact EF query count, total elapsed ms, exact lock-hold ms, and pre-lock planning ms = Total - LockHold!
-        var totalSw = Stopwatch.StartNew();
-        var post = await mr.PostAsync([save.BatchNo]);
-        totalSw.Stop();
+        var lockSession = new LockCaptureSession();
+        var postStartTs = Stopwatch.GetTimestamp();
+        IvMiscReceiptOperationResult post;
+        using (BranchStockTransactionLock.Observe(ev => lockSession.RecordAcquire(ev, txTracker)))
+        {
+            post = await mr.PostAsync([save.BatchNo]);
+        }
+        var postEndTs = Stopwatch.GetTimestamp();
 
-        var totalMs = totalSw.Elapsed.TotalMilliseconds;
-        var lockAcquiredAt = measLock.LastLockAcquiredUtc;
-        var lockWaitMs = measLock.LastWaitMs;
-        var lockHoldMs = measLock.LastAcquireCount > 0 ? Math.Max(0, (DateTime.UtcNow - lockAcquiredAt).TotalMilliseconds) : 0;
-        var planningMs = measLock.LastAcquireCount > 0 ? Math.Max(0, totalMs - lockHoldMs - lockWaitMs) : totalMs;
+        var captured = interceptor.TakeCapturedSelects();
+        var totalMs = Stopwatch.GetElapsedTime(postStartTs, postEndTs).TotalMilliseconds;
+        var firstWaitMs = lockSession.FirstAcquireWaitMs;
+        var lockHoldMs = lockSession.GetHoldMs(postEndTs);
+        var planningMs = lockSession.HasAcquired
+            ? Math.Max(0, Stopwatch.GetElapsedTime(postStartTs, lockSession.FirstAcquireStartTimestamp).TotalMilliseconds)
+            : totalMs;
         var queries = interceptor.QueryCount;
         var allocMb = (GC.GetTotalAllocatedBytes(true) - allocBefore) / (1024.0 * 1024.0);
+
+        Console.WriteLine($"[Bench] E2E {method} {itemCode} (N={tail}): ok={post.Succeeded}, plan={planningMs:F1}ms, firstWait={firstWaitMs:F1}ms, trueHold={lockHoldMs:F1}ms (acquires={lockSession.AcquireCount}), total={totalMs:F1}ms, q={queries}, alloc={allocMb:F2}MB");
 
         // Verify post-commit reconciliation on expectedSuccess (or zero mutation on refusal)
         await using (var checkDb = await factory.CreateDbContextAsync())
@@ -1165,7 +1454,7 @@ public static class Program
                     .Where(b => b.CompanyCode == CompanyCode && b.BranchCode == BranchCode && b.ICode == itemCode)
                     .SumAsync(b => b.StdQty);
                 var state = await checkDb.StockCostStates.AsNoTracking()
-                    .SingleAsync(s => s.CompanyCode == CompanyCode && s.BranchCode == BranchCode && s.ItemCode == itemCode && s.CostMethod == (method == "WAC" ? StockCostMethods.MovingAverage : StockCostMethods.Fifo));
+                    .SingleAsync(s => s.CompanyCode == CompanyCode && s.BranchCode == BranchCode && s.ItemCode == itemCode && s.CostMethod == costMethodCode);
                 if (balQty != state.OnHandBaseQty || state.InventoryValue <= 0m)
                     throw new InvalidOperationException($"{itemCode}: post-replay balance/cost mismatch.");
             }
@@ -1178,67 +1467,122 @@ public static class Program
             await ExecAsync(conn, $"DELETE d FROM IvTrxBatchDetail d JOIN IvTrxBatch b ON b.ID = d.BatchId WHERE b.BatchNo = {save.BatchNo} AND b.CompanyCode='DEMO' AND b.BranchCode='HQ'; DELETE FROM IvTrxBatch WHERE BatchNo = {save.BatchNo} AND CompanyCode='DEMO' AND BranchCode='HQ';");
         }
 
-        return new EndToEndReplayResult(method, itemCode, tail, expectedSuccess, post.Succeeded, planningMs, lockHoldMs, totalMs, queries, allocMb, post.Succeeded ? "POSTED" : post.ErrorMessage ?? "REFUSED");
+        var result = new EndToEndReplayResult(
+            method, itemCode, tail, expectedSuccess, post.Succeeded,
+            planningMs, firstWaitMs, lockHoldMs, lockSession.AcquireCount,
+            totalMs, queries, allocMb, post.Succeeded ? "POSTED" : post.ErrorMessage ?? "REFUSED");
+        return (result, captured);
     }
 
-    private static async Task<ContentionSummary> RunCompetingWriterBenchmarkAsync(
+    private static async Task<List<ContentionSummary>> RunCompetingWriterBenchmarksAsync(
         IDbContextFactory<AppDbContext> factory,
         string benchConn,
-        QueryMetricsInterceptor interceptor)
+        BranchStockLockTransactionTracker txTracker)
+    {
+        var results = new List<ContentionSummary>();
+
+        await SetActiveCostPolicyAsync(benchConn, StockCostMethods.MovingAverage);
+        results.Add(await RunSingleContentionCaseAsync(factory, txTracker, "WAC-100", "WAC-100-CONT", "WAC-COMPETE"));
+
+        await SetActiveCostPolicyAsync(benchConn, StockCostMethods.Fifo);
+        results.Add(await RunSingleContentionCaseAsync(factory, txTracker, "FIFO-100", "FIFO-100-CONT", "FIFO-COMPETE"));
+
+        await SetActiveCostPolicyAsync(benchConn, StockCostMethods.MovingAverage);
+        return results;
+    }
+
+    private static async Task<ContentionSummary> RunSingleContentionCaseAsync(
+        IDbContextFactory<AppDbContext> factory,
+        BranchStockLockTransactionTracker txTracker,
+        string scenarioName,
+        string replayItemCode,
+        string competingItemCode)
     {
         var lockEnteredTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var measReplayLock = new MeasuringBranchStockLock(() => lockEnteredTcs.TrySetResult());
-        var replayPosting = CreateInventoryPosting(factory, measReplayLock);
-        var replayMr = CreateMiscReceipt(factory, BenchmarkToday, replayPosting);
+        var replayMr = CreateMiscReceipt(factory, BenchmarkToday, CreateInventoryPosting(factory, new BranchStockTransactionLock()));
         var replaySave = await replayMr.SaveNewAsync(new IvMiscReceiptSaveRequest
         {
             TrxDate = BackdatedTrxDate,
-            Lines = [new() { ICode = "WAC-100-CONT", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 5m, Uom = "EA", UnitPrice = 20m, PriceConfirmed = true, IClassCode = "RAW", IStatus = "ACTIVE", Reason = "CONT" }]
+            Lines = [new() { ICode = replayItemCode, ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 5m, Uom = "EA", UnitPrice = 20m, PriceConfirmed = true, IClassCode = "RAW", IStatus = "ACTIVE", Reason = "CONT" }]
         });
+        if (!replaySave.Succeeded)
+            throw new InvalidOperationException($"Contention replay draft failed for {replayItemCode}: {replaySave.ErrorMessage}");
 
-        // Pre-create 3 competing normal MR drafts on WAC-COMPETE
-        var compLocks = Enumerable.Range(0, 3).Select(_ => new MeasuringBranchStockLock()).ToArray();
-        var compMrs = compLocks.Select(l => CreateMiscReceipt(factory, BenchmarkToday, CreateInventoryPosting(factory, l))).ToArray();
+        // Pre-create 3 competing normal MR drafts on competingItemCode
+        var compMrs = Enumerable.Range(0, 3)
+            .Select(_ => CreateMiscReceipt(factory, BenchmarkToday, CreateInventoryPosting(factory, new BranchStockTransactionLock())))
+            .ToArray();
         var compBatches = new int[3];
         for (var i = 0; i < 3; i++)
         {
             var s = await compMrs[i].SaveNewAsync(new IvMiscReceiptSaveRequest
             {
                 TrxDate = BenchmarkToday,
-                Lines = [new() { ICode = "WAC-COMPETE", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 1m, Uom = "EA", UnitPrice = 10m, PriceConfirmed = true, IClassCode = "RAW", IStatus = "ACTIVE", Reason = "CONT" }]
+                Lines = [new() { ICode = competingItemCode, ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 1m, Uom = "EA", UnitPrice = 10m, PriceConfirmed = true, IClassCode = "RAW", IStatus = "ACTIVE", Reason = "CONT" }]
             });
+            if (!s.Succeeded)
+                throw new InvalidOperationException($"Contention writer draft failed for {competingItemCode}: {s.ErrorMessage}");
             compBatches[i] = s.BatchNo;
         }
 
-        // Launch 100-event replay, then launch 3 competing branch writers immediately once sp_getapplock is held
-        var replayTask = Task.Run(() => replayMr.PostAsync([replaySave.BatchNo]));
+        // Launch 100-event replay and signal competing writers the EXACT instant the FIRST sp_getapplock is granted.
+        var replayLockSession = new LockCaptureSession(() => lockEnteredTcs.TrySetResult());
+        var replayTask = Task.Run(async () =>
+        {
+            using var _ = BranchStockTransactionLock.Observe(ev => replayLockSession.RecordAcquire(ev, txTracker));
+            var start = Stopwatch.GetTimestamp();
+            var res = await replayMr.PostAsync([replaySave.BatchNo]);
+            var end = Stopwatch.GetTimestamp();
+            return (Result: res, EndTs: end, TotalMs: Stopwatch.GetElapsedTime(start, end).TotalMilliseconds);
+        });
+
         await lockEnteredTcs.Task;
         var writerTasks = Enumerable.Range(0, 3)
             .Select(i => Task.Run(async () =>
             {
-                var sw = Stopwatch.StartNew();
+                var writerLockSession = new LockCaptureSession();
+                using var _ = BranchStockTransactionLock.Observe(ev => writerLockSession.RecordAcquire(ev, txTracker));
+                var start = Stopwatch.GetTimestamp();
                 var res = await compMrs[i].PostAsync([compBatches[i]]);
-                sw.Stop();
-                return (Succeeded: res.Succeeded, WaitMs: compLocks[i].LastWaitMs, TotalMs: sw.Elapsed.TotalMilliseconds, Error: res.ErrorMessage);
+                var end = Stopwatch.GetTimestamp();
+                return (
+                    Succeeded: res.Succeeded,
+                    FirstWaitMs: writerLockSession.FirstAcquireWaitMs,
+                    FirstResultCode: writerLockSession.FirstResultCode,
+                    TrueHoldMs: writerLockSession.GetHoldMs(end),
+                    AcquireCount: writerLockSession.AcquireCount,
+                    TotalMs: Stopwatch.GetElapsedTime(start, end).TotalMilliseconds,
+                    Error: res.ErrorMessage);
             }))
             .ToArray();
 
-        var replayRes = await replayTask;
-        var replayHoldMs = (DateTime.UtcNow - measReplayLock.LastLockAcquiredUtc).TotalMilliseconds;
+        var replayOutcome = await replayTask;
+        var replayHoldMs = replayLockSession.GetHoldMs(replayOutcome.EndTs);
         var writerOutcomes = await Task.WhenAll(writerTasks);
+
         for (var i = 0; i < writerOutcomes.Length; i++)
-            Console.WriteLine($"[Bench] Contention Writer[{i}]: ok={writerOutcomes[i].Succeeded}, acq={compLocks[i].LastAcquireCount}, wait={writerOutcomes[i].WaitMs:F1}ms, total={writerOutcomes[i].TotalMs:F1}ms, err={writerOutcomes[i].Error}");
-        Console.WriteLine($"[Bench] Contention Replay: ok={replayRes.Succeeded}, acq={measReplayLock.LastAcquireCount}, approxHold={replayHoldMs:F1}ms, err={replayRes.ErrorMessage}");
-        var maxWriterWaitMs = writerOutcomes.Max(w => w.WaitMs);
+            Console.WriteLine($"[Bench] Contention[{scenarioName}] Writer[{i}]: ok={writerOutcomes[i].Succeeded}, acq={writerOutcomes[i].AcquireCount}, spResult={writerOutcomes[i].FirstResultCode}, firstWait={writerOutcomes[i].FirstWaitMs:F1}ms, hold={writerOutcomes[i].TrueHoldMs:F1}ms, total={writerOutcomes[i].TotalMs:F1}ms, err={writerOutcomes[i].Error}");
+        Console.WriteLine($"[Bench] Contention[{scenarioName}] Replay: ok={replayOutcome.Result.Succeeded}, acq={replayLockSession.AcquireCount}, spResult={replayLockSession.FirstResultCode}, trueHold={replayHoldMs:F1}ms, total={replayOutcome.TotalMs:F1}ms, err={replayOutcome.Result.ErrorMessage}");
+
+        var maxWriterWaitMs = writerOutcomes.Max(w => w.FirstWaitMs);
+        var minWriterWaitMs = writerOutcomes.Min(w => w.FirstWaitMs);
+        var waitedCount = writerOutcomes.Count(w => w.FirstResultCode == 1);
         var timeouts = writerOutcomes.Count(w => !w.Succeeded && (w.Error?.Contains("in progress", StringComparison.OrdinalIgnoreCase) ?? false));
+        var failedCount = writerOutcomes.Count(w => !w.Succeeded);
         var headroomPct = (BranchStockTransactionLock.DefaultTimeoutMs - maxWriterWaitMs) / BranchStockTransactionLock.DefaultTimeoutMs * 100.0;
 
         return new ContentionSummary(
-            replayRes.Succeeded,
+            scenarioName,
+            replayOutcome.Result.Succeeded,
+            replayHoldMs,
+            replayLockSession.AcquireCount,
             BranchStockTransactionLock.DefaultTimeoutMs,
+            minWriterWaitMs,
             maxWriterWaitMs,
             writerOutcomes.Average(w => w.TotalMs),
+            waitedCount,
             timeouts,
+            failedCount,
             headroomPct);
     }
 
@@ -1320,24 +1664,80 @@ public static class Program
         return (T)Convert.ChangeType(res!, typeof(T), CultureInfo.InvariantCulture);
     }
 
-    private static List<string> ExtractRelOps(string? planXml)
+    private static readonly HashSet<string> ScalableTables = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (string.IsNullOrWhiteSpace(planXml)) return [];
+        "IvTrxHistory", "StockValuationFact", "StockPosting",
+        "StockFifoLayer", "StockFifoLayerConsumption",
+        "IvTrxBatch", "IvTrxBatchDetail", "IvBalLoc", "StockCostState",
+        "IvStockMaster", "PurchaseCostAdjustment", "PurchaseReceiptCostSettlement",
+        "StockReplayRun", "SaDo", "SaDoDetail", "SaInvoice", "SaInvoiceDetail",
+        "PoOrder", "PoOrderDetail", "PoInvoice", "PoInvoiceDetail",
+        "ProductionBalLot", "ProductionBalLotMovement"
+    };
+
+    private static (List<string> Operators, bool MissingPlan, bool HasForbiddenScan, string? FailureReason) AnalyzePlanXml(
+        string? planXml, bool allowSmallTableScans, long logicalReads)
+    {
+        if (string.IsNullOrWhiteSpace(planXml))
+            return ([], true, false, "MISSING SHOWPLAN XML");
+
         var doc = XDocument.Parse(planXml);
         var ops = new List<string>();
+        var forbiddenReasons = new List<string>();
+
         foreach (var el in doc.Descendants().Where(e => e.Name.LocalName == "RelOp"))
         {
             var phys = el.Attribute("PhysicalOp")?.Value ?? "";
-            var log = el.Attribute("LogicalOp")?.Value ?? "";
             var est = el.Attribute("EstimateRows")?.Value ?? "";
             var obj = el.Descendants().FirstOrDefault(c => c.Name.LocalName == "Object");
-            var tbl = obj?.Attribute("Table")?.Value ?? "";
+            var tblRaw = obj?.Attribute("Table")?.Value ?? "";
             var idx = obj?.Attribute("Index")?.Value ?? "";
-            var act = el.Descendants().Where(c => c.Name.LocalName == "RunTimeCountersPerThread").Sum(c => long.TryParse(c.Attribute("ActualRows")?.Value, out var r) ? r : 0);
-            if (!string.IsNullOrEmpty(tbl) || phys is "Clustered Index Scan" or "Index Seek" or "Clustered Index Seek" or "Index Scan" or "Table Scan")
-                ops.Add($"{phys} {tbl}{idx} (est={est}, act={act})");
+            var act = el.Descendants()
+                .Where(c => c.Name.LocalName == "RunTimeCountersPerThread")
+                .Sum(c => long.TryParse(c.Attribute("ActualRows")?.Value, out var r) ? r : 0);
+
+            var isScan = phys.Equals("Table Scan", StringComparison.OrdinalIgnoreCase)
+                || phys.Equals("Clustered Index Scan", StringComparison.OrdinalIgnoreCase)
+                || phys.Equals("Index Scan", StringComparison.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrEmpty(tblRaw) || isScan
+                || phys is "Index Seek" or "Clustered Index Seek" or "Constant Scan")
+            {
+                ops.Add($"{phys} {tblRaw}{idx} (est={est}, act={act})");
+            }
+
+            if (isScan)
+            {
+                var tableName = tblRaw.Trim('[', ']');
+                var isScalable = ScalableTables.Contains(tableName);
+                var isTableScan = phys.Equals("Table Scan", StringComparison.OrdinalIgnoreCase);
+                // On targeted index probes (allowSmallTableScans=false), ANY scan fails.
+                // On captured EF replay queries, any Table Scan or any scan on a scalable table
+                // that touches > 10 logical pages or > 100 rows fails; trivial 1-page metadata/sparse
+                // scans (<= 10 reads, <= 100 rows) remain listed in Operators without false-positive failure.
+                if (!allowSmallTableScans
+                    || isTableScan
+                    || (isScalable && (logicalReads > 10 || act > 100))
+                    || act > 100)
+                {
+                    forbiddenReasons.Add($"{phys} on {tblRaw}{idx} (act={act}, reads={logicalReads})");
+                }
+            }
         }
-        return ops.Distinct().ToList();
+
+        var distinctOps = ops.Distinct().ToList();
+        if (distinctOps.Count == 0)
+            return ([], true, false, "EMPTY SHOWPLAN OPERATORS");
+
+        var hasForbiddenScan = forbiddenReasons.Count > 0;
+        var reason = hasForbiddenScan ? string.Join("; ", forbiddenReasons.Distinct()) : null;
+        return (distinctOps, false, hasForbiddenScan, reason);
+    }
+
+    private static string SummarizeSql(string sql)
+    {
+        var single = string.Join(' ', sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return single.Length <= 90 ? single : single[..87] + "...";
     }
 
     private static long ParseLogicalReads(List<string> infoMessages)
@@ -1365,11 +1765,31 @@ public static class Program
         sb.AppendLine($"- **SQL Server:** `{report.SqlServer}` (disposable `{report.DatabaseName}`, dropped after run)");
         sb.AppendLine($"- **Unrelated Background Volume:** **{report.Seed.IvTrxHistoryRows:N0}** `IvTrxHistory` + **{report.Seed.StockValuationFactRows:N0}** `StockValuationFact` + **{report.Seed.StockPostingRows:N0}** `StockPosting` + **{report.Seed.StockFifoLayerRows:N0}** `StockFifoLayer` + **{report.Seed.StockFifoConsumptionRows:N0}** `StockFifoLayerConsumption` (**{report.Seed.TotalDataMb:F1} MB** data, **{report.Seed.TotalLogMb:F1} MB** log, seeded in **{report.SeedSeconds:F1}s**)");
         sb.AppendLine();
-        sb.AppendLine("## 1. Actual SQL Server Execution Plans (on 5M-Row Database)");
-        sb.AppendLine("| Query | Elapsed ms | Logical Reads | Full/Clustered Scan? | Operators |");
+        sb.AppendLine("## 1. Targeted SQL Server Index-Probe Execution Plans (Strict: Fails on Missing XML or Any Table/Clustered/Nonclustered Scan)");
+        sb.AppendLine("| Query | Elapsed ms | Logical Reads | Plan Status | Operators |");
         sb.AppendLine("| --- | ---: | ---: | --- | --- |");
         foreach (var q in report.QueryPlans)
-            sb.AppendLine($"| `{q.Name}` | {q.ElapsedMs:F2} | {q.LogicalReads:N0} | {(q.HasFullScan ? "YES (FAIL)" : "NO (Seek)")} | `{string.Join("; ", q.Operators)}` |");
+        {
+            var status = q.MissingPlan ? "FAIL (Missing XML)"
+                : q.HasForbiddenScan ? $"FAIL ({q.FailureReason})"
+                : "PASS (Seek)";
+            sb.AppendLine($"| `{q.Name}` | {q.ElapsedMs:F2} | {q.LogicalReads:N0} | {status} | `{string.Join("; ", q.Operators)}` |");
+        }
+        sb.AppendLine();
+        sb.AppendLine($"## 1b. Captured Actual EF Replay SQL Execution Plans (`WAC-100` / `FIFO-100` / `STD-100`: {report.CapturedEfQueryPlans.Count} Distinct SELECTs)");
+        var efFailures = report.CapturedEfQueryPlans.Where(q => q.PlanFailed).ToList();
+        var efMaxReads = report.CapturedEfQueryPlans.Count > 0 ? report.CapturedEfQueryPlans.Max(q => q.LogicalReads) : 0;
+        var efTotalReads = report.CapturedEfQueryPlans.Sum(q => q.LogicalReads);
+        sb.AppendLine($"- **Distinct EF SELECTs verified with Showplan XML:** `{report.CapturedEfQueryPlans.Count}` | **Missing XML:** `{report.CapturedEfQueryPlans.Count(q => q.MissingPlan)}` | **Forbidden Scalable-Table Scans (Table / Clustered / Nonclustered Index Scan):** `{report.CapturedEfQueryPlans.Count(q => q.HasForbiddenScan)}` | **Total / Max Logical Reads:** `{efTotalReads:N0}` / `{efMaxReads:N0}`");
+        sb.AppendLine("| Captured EF Query | Elapsed ms | Logical Reads | Plan Status | Operators |");
+        sb.AppendLine("| --- | ---: | ---: | --- | --- |");
+        foreach (var q in report.CapturedEfQueryPlans)
+        {
+            var status = q.MissingPlan ? $"FAIL ({q.FailureReason ?? "Missing XML"})"
+                : q.HasForbiddenScan ? $"FAIL ({q.FailureReason})"
+                : "PASS";
+            sb.AppendLine($"| `{q.Name.Replace("|", "\\|")}` | {q.ElapsedMs:F2} | {q.LogicalReads:N0} | {status} | `{string.Join("; ", q.Operators).Replace("|", "\\|")}` |");
+        }
         sb.AppendLine();
         sb.AppendLine("## 2. Planner & Locked Validation Scaling (100 / 1,000 / 10,000 / 50,000 Events)");
         sb.AppendLine("| Workload | Item | Tail Events | Planning ms | Lock-Validation ms | Plan Queries | Lock Queries | Alloc MB |");
@@ -1377,16 +1797,17 @@ public static class Program
         foreach (var p in report.PlannerScaling)
             sb.AppendLine($"| `{p.Workload}` | `{p.ItemCode}` | {p.TailCount:N0} | {p.PlanningMs:F1} | {p.LockedValidationMs:F1} | {p.PlanQueries} | {p.LockQueries} | {p.AllocatedMb:F2} |");
         sb.AppendLine();
-        sb.AppendLine("## 3. End-to-End Public `IvInventoryPostingService.PostAsync` (Backdated MR with 100-Event Online Cap)");
-        sb.AppendLine("| Method | Item | Tail Events | Expected | Actual | Planning ms | Lock-Hold ms | Total ms | Queries | Alloc MB | Outcome |");
-        sb.AppendLine("| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |");
+        sb.AppendLine("## 3. End-to-End Public `IvInventoryPostingService.PostAsync` (Backdated MR with 100-Event Online Cap & True First-Acquisition Lock Hold)");
+        sb.AppendLine("| Method | Item | Tail Events | Expected | Actual | Pre-Lock Plan ms | First Lock Wait ms | True First-to-Commit Hold ms | Lock Calls | Total ms | Queries | Alloc MB | Outcome |");
+        sb.AppendLine("| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
         foreach (var e in report.EndToEnd)
-            sb.AppendLine($"| `{e.Method}` | `{e.ItemCode}` | {e.TailCount:N0} | {(e.ExpectedSuccess ? "PASS" : "REFUSE")} | {(e.Succeeded ? "PASS" : "REFUSED")} | {e.PlanningMs:F1} | {e.LockHoldMs:F1} | {e.TotalMs:F1} | {e.Queries} | {e.AllocatedMb:F2} | {e.Note} |");
+            sb.AppendLine($"| `{e.Method}` | `{e.ItemCode}` | {e.TailCount:N0} | {(e.ExpectedSuccess ? "PASS" : "REFUSE")} | {(e.Succeeded ? "PASS" : "REFUSED")} | {e.PlanningMs:F1} | {e.FirstLockWaitMs:F1} | {e.LockHoldMs:F1} | {e.LockAcquireCount} | {e.TotalMs:F1} | {e.Queries} | {e.AllocatedMb:F2} | {e.Note} |");
         sb.AppendLine();
-        sb.AppendLine("## 4. Competing-Writer Contention vs 15,000 ms `sp_getapplock` Acquisition Timeout");
-        sb.AppendLine($"- **100-Event Concurrent Replay Succeeded:** `{report.Contention.ReplaySucceeded}`");
-        sb.AppendLine($"- **Configured `sp_getapplock` Acquisition Timeout:** `{report.Contention.ConfiguredLockTimeoutMs:N0} ms`");
-        sb.AppendLine($"- **Max Competing Writer Lock Wait:** **{report.Contention.MaxCompetingWriterWaitMs:F1} ms** (mean writer total: **{report.Contention.MeanCompetingWriterTotalMs:F1} ms**, timeouts: **{report.Contention.TimeoutCount}**, headroom below 15s: **{report.Contention.HeadroomPercent:F1}%**)");
+        sb.AppendLine("## 4. True First-Acquisition Competing-Writer Contention vs 15,000 ms `sp_getapplock` Acquisition Timeout");
+        sb.AppendLine("| Scenario | Replay OK | Replay True Hold ms | Replay Lock Calls | Timeout Budget ms | Min Writer Wait ms | Max Writer Wait ms | Writers Blocked (`sp_getapplock=1`) | Mean Writer Total ms | Timeouts / Failures | True Headroom % |");
+        sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |");
+        foreach (var c in report.Contentions)
+            sb.AppendLine($"| `{c.Scenario}` | `{c.ReplaySucceeded}` | {c.ReplayTrueHoldMs:F1} | {c.ReplayLockAcquireCount} | {c.ConfiguredLockTimeoutMs:N0} | {c.MinCompetingWriterWaitMs:F1} | {c.MaxCompetingWriterWaitMs:F1} | {c.BlockedWriterCount}/3 | {c.MeanCompetingWriterTotalMs:F1} | {c.TimeoutCount} / {c.CompetingWriterFailedCount} | {c.HeadroomPercent:F1}% |");
         return sb.ToString();
     }
 
@@ -1395,43 +1816,155 @@ public static class Program
         public AppDbContext CreateDbContext() => new(options);
     }
 
+    public sealed record CapturedParameter(string Name, object? Value, DbType DbType, int Size);
+    public sealed record CapturedEfQuery(string Label, string Sql, CapturedParameter[] Parameters);
+
     private sealed class QueryMetricsInterceptor : DbCommandInterceptor
     {
         private long _count;
+        private string? _captureLabel;
+        private readonly ConcurrentQueue<CapturedEfQuery> _captured = new();
+
         public int QueryCount => (int)Interlocked.Read(ref _count);
-        public void Reset() => Interlocked.Exchange(ref _count, 0);
+
+        public void Reset(string? captureLabel = null)
+        {
+            Interlocked.Exchange(ref _count, 0);
+            _captureLabel = captureLabel;
+            while (_captured.TryDequeue(out _)) { }
+        }
+
+        public List<CapturedEfQuery> TakeCapturedSelects()
+        {
+            _captureLabel = null;
+            var list = new List<CapturedEfQuery>();
+            while (_captured.TryDequeue(out var q))
+                list.Add(q);
+            return list;
+        }
+
+        private void Record(DbCommand command)
+        {
+            Interlocked.Increment(ref _count);
+            var label = _captureLabel;
+            if (label is null)
+                return;
+            var sql = command.CommandText?.Trim();
+            if (string.IsNullOrEmpty(sql) || !IsReadOnlySelect(sql))
+                return;
+            var prms = new CapturedParameter[command.Parameters.Count];
+            for (var i = 0; i < command.Parameters.Count; i++)
+            {
+                var p = command.Parameters[i];
+                prms[i] = new CapturedParameter(p.ParameterName, p.Value == DBNull.Value ? null : p.Value, p.DbType, p.Size);
+            }
+            _captured.Enqueue(new CapturedEfQuery(label, sql, prms));
+        }
+
+        private static bool IsReadOnlySelect(string sql)
+        {
+            var upper = sql.TrimStart().ToUpperInvariant();
+            if (upper.Contains("INSERT ") || upper.Contains("UPDATE ") || upper.Contains("DELETE ")
+                || upper.Contains("MERGE ") || upper.Contains("EXEC ") || upper.Contains("SP_GETAPPLOCK")
+                || upper.Contains("SP_SET_SESSION_CONTEXT"))
+                return false;
+            return upper.StartsWith("SELECT", StringComparison.Ordinal)
+                || upper.StartsWith("WITH", StringComparison.Ordinal)
+                || upper.StartsWith("SET NOCOUNT ON;\r\nSELECT", StringComparison.Ordinal)
+                || upper.StartsWith("SET NOCOUNT ON;\nSELECT", StringComparison.Ordinal)
+                || upper.StartsWith("SET IMPLICIT_TRANSACTIONS OFF;\r\nSET NOCOUNT ON;\r\nSELECT", StringComparison.Ordinal);
+        }
 
         public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
-        { Interlocked.Increment(ref _count); return result; }
+        { Record(command); return result; }
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
-        { Interlocked.Increment(ref _count); return ValueTask.FromResult(result); }
+        { Record(command); return ValueTask.FromResult(result); }
         public override InterceptionResult<int> NonQueryExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
         { Interlocked.Increment(ref _count); return result; }
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken ct = default)
         { Interlocked.Increment(ref _count); return ValueTask.FromResult(result); }
         public override InterceptionResult<object> ScalarExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<object> result)
-        { Interlocked.Increment(ref _count); return result; }
+        { Record(command); return result; }
         public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<object> result, CancellationToken ct = default)
-        { Interlocked.Increment(ref _count); return ValueTask.FromResult(result); }
+        { Record(command); return ValueTask.FromResult(result); }
     }
 
-    private sealed class MeasuringBranchStockLock(Action? onAcquired = null) : IBranchStockTransactionLock
+    private sealed class BranchStockLockTransactionTracker : DbTransactionInterceptor
     {
-        private readonly BranchStockTransactionLock _inner = new();
-        public int LastAcquireCount { get; private set; }
-        public double LastWaitMs { get; private set; }
-        public DateTime LastLockAcquiredUtc { get; private set; }
-        public void Reset() { LastAcquireCount = 0; LastWaitMs = 0; }
+        private readonly ConcurrentDictionary<DbTransaction, LockCaptureSession> _owners = new();
 
-        public async Task AcquireAsync(AppDbContext db, string companyCode, string branchCode, CancellationToken cancellationToken = default)
+        public void Register(DbTransaction transaction, LockCaptureSession session) =>
+            _owners.TryAdd(transaction, session);
+
+        private void Complete(DbTransaction transaction)
         {
-            var sw = Stopwatch.StartNew();
-            await _inner.AcquireAsync(db, companyCode, branchCode, cancellationToken);
-            sw.Stop();
-            LastAcquireCount++;
-            LastWaitMs = sw.Elapsed.TotalMilliseconds;
-            LastLockAcquiredUtc = DateTime.UtcNow;
-            onAcquired?.Invoke();
+            if (_owners.TryRemove(transaction, out var session))
+                session.RecordTransactionEnded(Stopwatch.GetTimestamp());
+        }
+
+        public override void TransactionCommitted(DbTransaction transaction, TransactionEndEventData eventData) =>
+            Complete(transaction);
+        public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+        { Complete(transaction); return Task.CompletedTask; }
+        public override void TransactionRolledBack(DbTransaction transaction, TransactionEndEventData eventData) =>
+            Complete(transaction);
+        public override Task TransactionRolledBackAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+        { Complete(transaction); return Task.CompletedTask; }
+    }
+
+    private sealed class LockCaptureSession(Action? onFirstAcquired = null)
+    {
+        private readonly object _gate = new();
+        private DbTransaction? _firstTransaction;
+        private long _firstAcquiredTimestamp;
+        private long _transactionEndedTimestamp;
+
+        public bool HasAcquired { get; private set; }
+        public int AcquireCount { get; private set; }
+        public double FirstAcquireWaitMs { get; private set; }
+        public int FirstResultCode { get; private set; } = int.MinValue;
+        public long FirstAcquireStartTimestamp { get; private set; }
+
+        public void RecordAcquire(BranchStockLockAcquiredEvent ev, BranchStockLockTransactionTracker tracker)
+        {
+            var invokeCallback = false;
+            lock (_gate)
+            {
+                AcquireCount++;
+                if (!HasAcquired)
+                {
+                    HasAcquired = true;
+                    _firstTransaction = ev.Transaction;
+                    FirstAcquireWaitMs = ev.WaitMs;
+                    FirstResultCode = ev.ResultCode;
+                    _firstAcquiredTimestamp = ev.AcquiredTimestamp;
+                    FirstAcquireStartTimestamp = ev.AcquiredTimestamp - (long)(ev.WaitMs / 1000.0 * Stopwatch.Frequency);
+                    tracker.Register(ev.Transaction, this);
+                    invokeCallback = true;
+                }
+            }
+            if (invokeCallback)
+                onFirstAcquired?.Invoke();
+        }
+
+        public void RecordTransactionEnded(long endedTimestamp)
+        {
+            lock (_gate)
+            {
+                if (_transactionEndedTimestamp == 0)
+                    _transactionEndedTimestamp = endedTimestamp;
+            }
+        }
+
+        public double GetHoldMs(long fallbackEndTimestamp)
+        {
+            lock (_gate)
+            {
+                if (!HasAcquired || FirstResultCode < 0)
+                    return 0;
+                var end = _transactionEndedTimestamp != 0 ? _transactionEndedTimestamp : fallbackEndTimestamp;
+                return Math.Max(0, Stopwatch.GetElapsedTime(_firstAcquiredTimestamp, end).TotalMilliseconds);
+            }
         }
     }
 
@@ -1480,9 +2013,12 @@ public static class Program
         double TotalDataMb, double TotalLogMb,
         Dictionary<string, int> ItemPileIds);
 
-    public sealed record QueryPlanResult(string Name, double ElapsedMs, long LogicalReads, List<string> Operators, bool HasFullScan);
+    public sealed record QueryPlanResult(string Name, double ElapsedMs, long LogicalReads, List<string> Operators, bool MissingPlan, bool HasForbiddenScan, string? FailureReason, string? FullSql = null)
+    {
+        public bool PlanFailed => MissingPlan || HasForbiddenScan;
+    }
     public sealed record PlannerScaleResult(string Workload, string ItemCode, int TailCount, double PlanningMs, double LockedValidationMs, int PlanQueries, int LockQueries, double AllocatedMb);
-    public sealed record EndToEndReplayResult(string Method, string ItemCode, int TailCount, bool ExpectedSuccess, bool Succeeded, double PlanningMs, double LockHoldMs, double TotalMs, int Queries, double AllocatedMb, string Note);
-    public sealed record ContentionSummary(bool ReplaySucceeded, int ConfiguredLockTimeoutMs, double MaxCompetingWriterWaitMs, double MeanCompetingWriterTotalMs, int TimeoutCount, double HeadroomPercent);
-    public sealed record BenchmarkReport(DateTime GeneratedAtUtc, string SqlServer, string DatabaseName, int TargetBackgroundRows, double SeedSeconds, SeedSummary Seed, List<QueryPlanResult> QueryPlans, List<PlannerScaleResult> PlannerScaling, List<EndToEndReplayResult> EndToEnd, ContentionSummary Contention);
+    public sealed record EndToEndReplayResult(string Method, string ItemCode, int TailCount, bool ExpectedSuccess, bool Succeeded, double PlanningMs, double FirstLockWaitMs, double LockHoldMs, int LockAcquireCount, double TotalMs, int Queries, double AllocatedMb, string Note);
+    public sealed record ContentionSummary(string Scenario, bool ReplaySucceeded, double ReplayTrueHoldMs, int ReplayLockAcquireCount, int ConfiguredLockTimeoutMs, double MinCompetingWriterWaitMs, double MaxCompetingWriterWaitMs, double MeanCompetingWriterTotalMs, int BlockedWriterCount, int TimeoutCount, int CompetingWriterFailedCount, double HeadroomPercent);
+    public sealed record BenchmarkReport(DateTime GeneratedAtUtc, string SqlServer, string DatabaseName, int TargetBackgroundRows, double SeedSeconds, SeedSummary Seed, List<QueryPlanResult> QueryPlans, List<QueryPlanResult> CapturedEfQueryPlans, List<PlannerScaleResult> PlannerScaling, List<EndToEndReplayResult> EndToEnd, List<ContentionSummary> Contentions);
 }

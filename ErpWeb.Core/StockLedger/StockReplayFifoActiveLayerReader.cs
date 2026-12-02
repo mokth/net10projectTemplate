@@ -130,10 +130,15 @@ public static class StockReplayFifoActiveLayerReader
         var facts = await db.StockValuationFacts.AsNoTracking()
             .Where(f => factIds.Contains(f.Id))
             .ToDictionaryAsync(f => f.Id, cancellationToken);
-        var factReversals = await db.StockValuationFacts.AsNoTracking()
-            .Where(f => f.ReversesValuationFactId.HasValue
-                && factIds.Contains(f.ReversesValuationFactId.Value))
-            .ToArrayAsync(cancellationToken);
+        var factReversals = factIds.Length == 0
+            ? []
+            : await db.StockValuationFacts.AsNoTracking()
+                .Where(f => f.CompanyCode == companyCode
+                    && f.BranchCode == branchCode
+                    && f.ItemCode == itemCode
+                    && f.ReversesValuationFactId.HasValue
+                    && factIds.Contains(f.ReversesValuationFactId.Value))
+                .ToArrayAsync(cancellationToken);
         var countLineage = await ReadCountLineageAsync(db, companyCode,
             branchCode, facts.Values, factReversals,
             cancellationToken);
@@ -839,11 +844,16 @@ public static class StockReplayFifoActiveLayerReader
             return [];
 
         var primaryIds = primaries.Select(f => f.Id).ToArray();
-        var reversals = await db.StockValuationFacts.AsNoTracking()
-            .Include(f => f.StockPosting)
-            .Where(f => f.ReversesValuationFactId.HasValue
-                && primaryIds.Contains(f.ReversesValuationFactId.Value))
-            .ToArrayAsync(cancellationToken);
+        var reversals = primaryIds.Length == 0
+            ? []
+            : await db.StockValuationFacts.AsNoTracking()
+                .Include(f => f.StockPosting)
+                .Where(f => f.CompanyCode == origin.CompanyCode
+                    && f.BranchCode == origin.BranchCode
+                    && f.ItemCode == origin.ItemCode
+                    && f.ReversesValuationFactId.HasValue
+                    && primaryIds.Contains(f.ReversesValuationFactId.Value))
+                .ToArrayAsync(cancellationToken);
         var byPrimaryId = primaries.ToDictionary(f => f.Id);
         foreach (var primary in primaries)
         {

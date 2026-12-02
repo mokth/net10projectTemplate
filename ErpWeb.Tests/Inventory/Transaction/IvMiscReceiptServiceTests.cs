@@ -2166,6 +2166,111 @@ public class IvMiscReceiptServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Backdated_wac_receipt_keeps_batching_issues_across_interleaved_receipts()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+            db.IvBalLocs.Add(new IvBalLoc
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", ICode = "A100",
+                WhCode = "MAIN", LocCode = "BIN1", LotNo = string.Empty,
+                IStatus = "ACTIVE", StdQty = 100m, StdUom = "EA",
+                TransDate = FixedToday.AddDays(-5)
+            });
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 100m, 10m);
+        }
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Select(b => b.Id).SingleAsync();
+        var receipt = CreateSut(withLedger: true, enableBackdatedReplay: true);
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, FixedToday);
+        var issueBatches = new List<int>();
+        for (var i = 0; i < 15; i++)
+        {
+            var mrDraft = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = FixedToday,
+                Lines = [new IvMiscReceiptLineRequest
+                {
+                    ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 2m,
+                    UnitPrice = 10m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", Reason = "ADJ"
+                }]
+            });
+            Assert.True(mrDraft.Succeeded, mrDraft.ErrorMessage);
+            var mrPost = await receipt.PostAsync([mrDraft.BatchNo]);
+            Assert.True(mrPost.Succeeded, mrPost.ErrorMessage);
+
+            var miDraft = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+            {
+                TrxDate = FixedToday,
+                Lines = [new IvMiscIssueLineRequest
+                {
+                    FromBalLocId = pileId, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                    FrLotNo = string.Empty, Quantity = 1m, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", UnitPrice = 10m
+                }]
+            });
+            Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
+            var miPost = await issue.PostAsync([miDraft.BatchNo]);
+            Assert.True(miPost.Succeeded, miPost.ErrorMessage);
+            issueBatches.Add(miDraft.BatchNo);
+        }
+
+        var backdated = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = FixedToday.AddDays(-2),
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 21m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(backdated.Succeeded, backdated.ErrorMessage);
+
+        _replayQueryCounter.Start();
+        var posted = await receipt.PostAsync([backdated.BatchNo]);
+        var postReads = _replayQueryCounter.Stop();
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        // Without skipping ordinary fixed-value receipts in AppendTailAsync, 15 interleaved MR/MI
+        // pairs flush AppendManyAsync 15 separate times (~370+ reader commands on SQLite).
+        // Batched across ordinary receipts, total reader commands (including SQLite INSERT RETURNING)
+        // stays well below 260 for 30 alternating tail events.
+        Assert.True(postReads < 260, $"Alternating MR/MI replay executed {postReads} database reader commands.");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal(125m, state.OnHandBaseQty);
+            Assert.True(state.InventoryValue > 1250m);
+            var histories = await db.IvTrxHistories
+                .Where(h => issueBatches.Contains(h.BatchNo) && h.EntryRole == "ORIGINAL")
+                .ToArrayAsync();
+            Assert.Equal(15, histories.Length);
+            var active = await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", histories);
+            Assert.All(histories, h => Assert.True(active[h.Id].Sum(f => f.CostAmount) > 10m));
+        }
+
+        _replayQueryCounter.Start();
+        var rolledBack = await receipt.RollbackAsync([backdated.BatchNo]);
+        var rollbackReads = _replayQueryCounter.Stop();
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        Assert.True(rollbackReads < 260, $"Alternating MR/MI rollback executed {rollbackReads} database reader commands.");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((115m, 1150m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+    }
+
+    [Fact]
     public async Task Backdated_wac_mr_posts_and_rolls_back_after_later_issue_is_reversed()
     {
         await using (var db = await _factory.CreateDbContextAsync())

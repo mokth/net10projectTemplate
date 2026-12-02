@@ -775,6 +775,79 @@ public sealed class StockReplayFifoLayerAllocatorTests
         Assert.Equal(2m, removal.FinalLayers[1].RemainingQuantity);
     }
 
+    [Fact]
+    public void Large_alternating_fifo_tail_projection_preserves_exact_allocations_with_bounded_memory()
+    {
+        const int pairCount = 1000;
+        var layers = new List<StockReplayFifoLayerPosition>(pairCount + 1);
+        var consumptions = new List<StockReplayFifoConsumptionPosition>(pairCount + 1);
+
+        var openQty = 50_000m;
+        var consumedFromFirst = pairCount * 5m;
+        var firstRem = openQty - consumedFromFirst;
+        var firstKey = new StockReplayEventKey(Day, StockReplayEventKey.OrdinaryClass, 1, "H0000000001", 0);
+        layers.Add(Layer(1, Day, 1, openQty, openQty * 10m) with
+        {
+            RemainingQuantity = firstRem,
+            RemainingValue = firstRem * 10m,
+            ReceiptKey = firstKey
+        });
+
+        long nextLayerId = 2;
+        long nextSeq = 2;
+        long nextConsId = 1;
+        for (var i = 0; i < pairCount; i++)
+        {
+            var rAt = Day.AddMinutes(i * 2 + 1);
+            var rSeq = nextSeq++;
+            var rId = nextLayerId++;
+            var rKey = new StockReplayEventKey(rAt, StockReplayEventKey.OrdinaryClass, rSeq, $"H{rSeq:D10}", 0);
+            layers.Add(Layer(rId, rAt, rSeq, 10m, 100m) with { ReceiptKey = rKey });
+
+            var iAt = Day.AddMinutes(i * 2 + 2);
+            var iSeq = nextSeq++;
+            var iKey = new StockReplayEventKey(iAt, StockReplayEventKey.OrdinaryClass, iSeq, $"H{iSeq:D10}", 0);
+            consumptions.Add(new StockReplayFifoConsumptionPosition(
+                nextConsId++, iSeq, 1, 5m, 50m, 0, true, iKey));
+        }
+
+        // Also include one non-depleting transfer allocation in the middle of the tail
+        var trSeq = nextSeq++;
+        var trKey = new StockReplayEventKey(Day.AddMinutes(pairCount * 2 + 5),
+            StockReplayEventKey.OrdinaryClass, trSeq, $"H{trSeq:D10}", 0);
+        consumptions.Add(new StockReplayFifoConsumptionPosition(
+            nextConsId++, trSeq, 1, 5m, 50m, 0, false, trKey));
+
+        var currentQty = firstRem + pairCount * 10m;
+        var currentVal = currentQty * 10m;
+        var snapshot = new StockReplayFifoActiveLayerSnapshot(
+            "C", "B", "A", currentQty, currentVal, layers, consumptions, "verified");
+
+        var candidateKey = new StockReplayEventKey(
+            Day.AddMinutes(-10), StockReplayEventKey.OrdinaryClass, nextSeq++, "H9999999999", 0);
+
+        // Insert a 12-unit @ 20 receipt BEFORE Layer 1 so the first 3 issues reallocate across
+        // candidate (5 + 5 + 2) and Layer 1 (3), while the rest consume Layer 1.
+        GC.Collect();
+        var beforeBytes = GC.GetTotalAllocatedBytes(true);
+        var projected = StockReplayFifoTailProjector.InsertReceipt(snapshot, candidateKey, 12m, 240m, "EA");
+        var allocatedMb = (GC.GetTotalAllocatedBytes(true) - beforeBytes) / (1024.0 * 1024.0);
+
+        Assert.Equal(pairCount + 1, projected.Issues.Count);
+        Assert.Equal(100m, projected.Issues[0].Value);
+        Assert.Equal(100m, projected.Issues[1].Value);
+        Assert.Equal(70m, projected.Issues[2].Value);
+        Assert.Equal(new[] { long.MaxValue, 1L }, projected.Issues[2].Allocations.Select(a => a.LayerId));
+        Assert.Equal(new[] { 2m, 3m }, projected.Issues[2].Allocations.Select(a => a.Quantity));
+        Assert.Equal(50m, projected.Issues[3].Value);
+        Assert.Equal(currentQty + 12m, projected.FinalQuantity);
+        Assert.Equal(currentVal + 120m, projected.FinalValue);
+        Assert.Equal(0m, projected.FinalLayers.Single(l => l.LayerId == long.MaxValue).RemainingQuantity);
+        Assert.Equal(firstRem + 12m, projected.FinalLayers.Single(l => l.LayerId == 1L).RemainingQuantity);
+        // Previously 2,000 events allocated > 250 MB due to O(N*L) cloning/sorting; cursor stays tiny.
+        Assert.True(allocatedMb < 40.0, $"FIFO 2,000-event projection allocated {allocatedMb:F2} MB.");
+    }
+
     private static StockReplayEventKey CountKey(DateTime day, long sequence) =>
         new(StockReplayEventKey.CountEndOfDay(day),
             StockReplayEventKey.CountClass, sequence, "C0000000001", 0);

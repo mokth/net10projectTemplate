@@ -376,14 +376,19 @@ public static class StockReplayFifoTailProjector
         IEnumerable<TailEvent> events, decimal candidateQuantity,
         bool candidateDepletesPool = true, bool repriceSalesReturns = false)
     {
-        var layers = opening.ToList();
-        var projectedIssues = new List<StockReplayFifoProjectedIssue>();
-        foreach (var @event in events.OrderBy(e => e.Key))
+        var orderedEvents = events.OrderBy(e => e.Key).ToList();
+        var receiptCount = 0;
+        for (var i = 0; i < orderedEvents.Count; i++)
+        {
+            if (orderedEvents[i].Receipt is not null)
+                receiptCount++;
+        }
+        var cursor = new StockReplayFifoReplayCursor(opening, opening.Count + receiptCount);
+        var projectedIssues = new List<StockReplayFifoProjectedIssue>(orderedEvents.Count - receiptCount);
+        foreach (var @event in orderedEvents)
         {
             if (@event.Receipt is { } receipt)
             {
-                if (layers.Any(l => l.LayerId == receipt.LayerId))
-                    throw Invalid($"FIFO receipt layer {receipt.LayerId} appears twice.");
                 if (repriceSalesReturns && receipt.SalesReturn is { } binding)
                 {
                     var sale = projectedIssues.SingleOrDefault(i =>
@@ -432,7 +437,7 @@ public static class StockReplayFifoTailProjector
                         };
                     }
                 }
-                layers.Add(receipt);
+                cursor.AddReceipt(receipt);
                 continue;
             }
             var previous = @event.Consumptions ?? [];
@@ -440,15 +445,12 @@ public static class StockReplayFifoTailProjector
                 : StockLedgerPrecision.Quantity(previous.Sum(c => c.Quantity));
             var depletes = @event.Candidate
                 ? candidateDepletesPool : previous[0].DepletesPool;
-            var allocation = StockReplayFifoLayerAllocator.AllocateIssue(
-                layers, @event.Key, quantity);
+            var (allocations, totalValue) = cursor.AllocateIssue(@event.Key, quantity, depletes);
             projectedIssues.Add(new(@event.Key, @event.Candidate,
-                depletes, previous, allocation.Allocations,
-                quantity, allocation.TotalValue));
-            if (depletes)
-                layers = allocation.Layers.ToList();
+                depletes, previous, allocations,
+                quantity, totalValue));
         }
-        return (layers, projectedIssues);
+        return (cursor.Complete(), projectedIssues);
     }
 
     private static decimal ChangedReturnValue(StockReplayFifoActiveLayerSnapshot snapshot,

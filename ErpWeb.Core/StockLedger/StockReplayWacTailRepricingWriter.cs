@@ -397,6 +397,15 @@ public static class StockReplayWacTailRepricingWriter
                     checked((int)movement.EventId), movement, step, reversalLine, replacementLine));
                 continue;
             }
+            if (movement.EventId is >= 0 and <= int.MaxValue
+                && movement.OldSignedQuantity > 0m
+                && movement.ReturnOfSaleEventId is null
+                && movement.ReturnOfProductionIssueEventId is null)
+            {
+                // Ordinary fixed-value receipts (MR/GR) do not write replacement facts or
+                // depend on earlier repriced issues; keep batching surrounding issues.
+                continue;
+            }
 
             // Returns, transfers, counts and other events can depend on earlier
             // issue facts. Finish each contiguous issue run before processing them.
