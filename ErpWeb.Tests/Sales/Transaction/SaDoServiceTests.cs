@@ -2097,6 +2097,12 @@ public class SaDoServiceTests : IAsyncLifetime
         Assert.Equal(6m, row1.Cogs);
         Assert.Equal(18m, row2.Cogs);
         Assert.Equal(24m, row1.Cogs + row2.Cogs);
+        Assert.True(row1.RevenueResolved);
+        Assert.True(row2.RevenueResolved);
+        Assert.Equal(20m, row1.NetSales);
+        Assert.Equal(60m, row2.NetSales);
+        Assert.Equal(14m, row1.GrossProfit);
+        Assert.Equal(42m, row2.GrossProfit);
     }
 
     [Fact]

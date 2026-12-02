@@ -69,7 +69,7 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
 
         var invoiceNos = invoices.Select(x => x.InvoiceNo).ToArray();
         var invoiceByNo = invoices.ToDictionary(x => x.InvoiceNo, StringComparer.OrdinalIgnoreCase);
-        var lines = await db.SaInvoiceDetails.AsNoTracking()
+        var allLines = await db.SaInvoiceDetails.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode
                         && x.BranchCode == scope.BranchCode
                         && invoiceNos.Contains(x.InvNo)
@@ -88,10 +88,12 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                 x.DoLine,
                 x.StockControl))
             .ToListAsync(cancellationToken);
-        if (itemCode is not null)
-            lines = lines
-                .Where(x => string.Equals(x.ItemCode, itemCode, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+        var lines = itemCode is null ? allLines : allLines
+            .Where(x => string.Equals(x.ItemCode, itemCode, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var noteRevenue = await ReadLinkedNoteRevenueAsync(
+            db, scope.CompanyCode, scope.BranchCode, invoiceNos, invoiceByNo, allLines, cancellationToken);
 
         var ownerNos = lines
             .Select(x => x.LinkDo ? x.DoNo : x.InvoiceNo)
@@ -188,7 +190,9 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                 && string.Equals(a.OriginalOwnerDocumentLine, ownerLine, StringComparison.OrdinalIgnoreCase));
             var resolved = !line.StockControl
                 || matches.Length > 0 && !staleReturnCost;
-            var netSales = ResolveNetSales(line, invoice.CurrRate);
+            var revenueResolved = !noteRevenue.UnresolvedInvoices.Contains(line.InvoiceNo);
+            var netSales = Money(ResolveNetSales(line, invoice.CurrRate)
+                + noteRevenue.Adjustments.GetValueOrDefault((line.InvoiceNo.ToUpperInvariant(), line.Line)));
             decimal? cogs = null;
             decimal? grossProfit = null;
             decimal? margin = null;
@@ -228,10 +232,13 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                     cogs = Money(totalFactCost
                                   - matches.Sum(x => returnedCostByFact.GetValueOrDefault(x.Id)));
                 }
-                grossProfit = Money(netSales - cogs.Value);
-                margin = Math.Abs(netSales) <= Epsilon
-                    ? null
-                    : Money(grossProfit.Value / netSales * 100m);
+                if (revenueResolved)
+                {
+                    grossProfit = Money(netSales - cogs.Value);
+                    margin = Math.Abs(netSales) <= Epsilon
+                        ? null
+                        : Money(grossProfit.Value / netSales * 100m);
+                }
             }
 
             rows.Add(new SalesGrossProfitInquiryRow
@@ -250,12 +257,13 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                 CogsOwnerType = line.StockControl ? ownerType : "NON_STOCK",
                 CogsOwnerNo = ownerNo ?? string.Empty,
                 CogsOwnerLine = ownerLine,
-                CogsResolved = resolved
+                CogsResolved = resolved,
+                RevenueResolved = revenueResolved
             });
         }
 
         rows = rows
-            .Where(x => query.IncludeUnresolvedRows || x.CogsResolved)
+            .Where(x => query.IncludeUnresolvedRows || x.CogsResolved && x.RevenueResolved)
             .OrderByDescending(x => x.Date)
             .ThenBy(x => x.Invoice, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.InvoiceLine)
@@ -275,7 +283,7 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
     private static SalesGrossProfitInquiryTotals BuildTotals(
         IReadOnlyCollection<SalesGrossProfitInquiryRow> rows)
     {
-        var resolved = rows.Where(x => x.CogsResolved).ToArray();
+        var resolved = rows.Where(x => x.CogsResolved && x.RevenueResolved).ToArray();
         var netSales = Money(resolved.Sum(x => x.NetSales));
         var cogs = Money(resolved.Sum(x => x.Cogs ?? 0m));
         var grossProfit = Money(resolved.Sum(x => x.GrossProfit ?? 0m));
@@ -301,6 +309,66 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
             ? line.LocalAmount
             : line.NetAmount * (currRate > 0m ? currRate : 1m);
         return Money(amount);
+    }
+
+    private static async Task<LinkedNoteRevenue> ReadLinkedNoteRevenueAsync(
+        AppDbContext db, string company, string branch, string[] invoiceNos,
+        IReadOnlyDictionary<string, InvoiceProjection> invoices,
+        IReadOnlyList<InvoiceLineProjection> invoiceLines, CancellationToken cancellationToken)
+    {
+        var adjustments = new Dictionary<(string InvoiceNo, int Line), decimal>();
+        var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var headers = await db.SaCdns.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                && x.Status == SaCdnStatuses.Posted && x.DeletedAtUtc == null
+                && x.InvNo != null && invoiceNos.Contains(x.InvNo))
+            .Select(x => new SalesNoteHeader(x.DocNo, x.InvNo!, x.CustCode, x.Type, x.CurrRate, x.GrossAmnt))
+            .ToListAsync(cancellationToken);
+        if (headers.Count == 0)
+            return new LinkedNoteRevenue(adjustments, unresolved);
+
+        var docNos = headers.Select(x => x.DocNo).ToArray();
+        var details = await db.SaCdnDetails.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && docNos.Contains(x.DocNo))
+            .Select(x => new SalesNoteLine(x.DocNo, x.SourceInvLine, x.ICode, x.NetAmount))
+            .ToListAsync(cancellationToken);
+        var byDocument = details.ToLookup(x => x.DocNo, StringComparer.OrdinalIgnoreCase);
+        var byInvoiceLine = invoiceLines.ToDictionary(
+            x => (x.InvoiceNo.ToUpperInvariant(), x.Line));
+
+        foreach (var header in headers)
+        {
+            var noteLines = byDocument[header.DocNo].ToArray();
+            if (!invoices.TryGetValue(header.InvoiceNo, out var invoice)
+                || !string.Equals(header.CustomerCode, invoice.CustomerCode, StringComparison.OrdinalIgnoreCase)
+                || header.CurrRate <= 0m || noteLines.Length == 0
+                || header.Type is not (SaCdnTypes.CreditNote or SaCdnTypes.DebitNote)
+                || SaInvoiceCalc.Money(noteLines.Sum(x => x.NetAmount)) != SaInvoiceCalc.Money(header.GrossAmount))
+            {
+                unresolved.Add(header.InvoiceNo);
+                continue;
+            }
+
+            var pending = new List<((string InvoiceNo, int Line) Key, decimal Amount)>();
+            foreach (var detail in noteLines)
+            {
+                var key = (header.InvoiceNo.ToUpperInvariant(), (int)(detail.SourceInvoiceLine ?? 0));
+                if (detail.SourceInvoiceLine is not > 0 || detail.NetAmount < 0m
+                    || !byInvoiceLine.TryGetValue(key, out var source)
+                    || !string.Equals(source.ItemCode, detail.ItemCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    unresolved.Add(header.InvoiceNo);
+                    pending.Clear();
+                    break;
+                }
+                var sign = header.Type == SaCdnTypes.CreditNote ? -1m : 1m;
+                pending.Add((key, sign * SaInvoiceCalc.Money(detail.NetAmount * header.CurrRate)));
+            }
+            foreach (var (key, amount) in pending)
+                adjustments[key] = Money(adjustments.GetValueOrDefault(key) + amount);
+        }
+
+        return new LinkedNoteRevenue(adjustments, unresolved);
     }
 
     private static IReadOnlyList<ReturnAllocationAggregate> CollapseReturnAllocationChains(
@@ -385,6 +453,15 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
         string DoNo,
         short? DoLine,
         bool StockControl);
+
+    private sealed record LinkedNoteRevenue(
+        Dictionary<(string InvoiceNo, int Line), decimal> Adjustments,
+        HashSet<string> UnresolvedInvoices);
+
+    private sealed record SalesNoteHeader(
+        string DocNo, string InvoiceNo, string CustomerCode, string Type, decimal CurrRate, decimal GrossAmount);
+
+    private sealed record SalesNoteLine(string DocNo, short? SourceInvoiceLine, string ItemCode, decimal NetAmount);
 
     private sealed record FactProjection(
         long Id,

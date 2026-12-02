@@ -2,7 +2,8 @@ namespace ErpWeb.Core.Sales;
 
 /// <summary>
 /// Stage 5 gross-profit read model. COGS is resolved only from the exact valuation owner and
-/// source line; unresolved stock lines remain visible but are excluded from final totals.
+/// source line; lines with unresolved COGS or invoice-linked note revenue remain visible but are
+/// excluded from final totals.
 /// </summary>
 public interface ISalesGrossProfitInquiryService
 {
@@ -13,6 +14,7 @@ public interface ISalesGrossProfitInquiryService
 
 public sealed class SalesGrossProfitInquiryQuery
 {
+    // Dates filter the invoice date; currently posted linked notes are reflected in the result.
     public DateTime? DateFrom { get; set; }
     public DateTime? DateTo { get; set; }
     public string? InvoiceNo { get; set; }
@@ -35,6 +37,7 @@ public sealed class SalesGrossProfitInquiryTotals
     public int ResolvedLineCount { get; init; }
     public int UnresolvedLineCount { get; init; }
     public decimal Qty { get; init; }
+    /// <summary>Total for lines whose COGS and revenue are both resolved.</summary>
     public decimal NetSales { get; init; }
     public decimal Cogs { get; init; }
     public decimal GrossProfit { get; init; }
@@ -50,6 +53,7 @@ public sealed class SalesGrossProfitInquiryRow
     public int InvoiceLine { get; init; }
     public string Item { get; init; } = string.Empty;
     public decimal Qty { get; init; }
+    /// <summary>Known invoice-line sales and attributable posted-note amounts. Check RevenueResolved before treating this as final.</summary>
     public decimal NetSales { get; init; }
     public decimal? Cogs { get; init; }
     public decimal? GrossProfit { get; init; }
@@ -58,4 +62,6 @@ public sealed class SalesGrossProfitInquiryRow
     public string CogsOwnerNo { get; init; } = string.Empty;
     public string? CogsOwnerLine { get; init; }
     public bool CogsResolved { get; init; }
+    /// <summary>False when a posted invoice-linked note cannot be attributed to an exact invoice line.</summary>
+    public bool RevenueResolved { get; init; } = true;
 }

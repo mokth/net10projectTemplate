@@ -3333,6 +3333,395 @@ public class SaInvoiceServiceTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(StockCostMethods.MovingAverage, false)]
+    [InlineData(StockCostMethods.Standard, false)]
+    [InlineData(StockCostMethods.Fifo, false)]
+    [InlineData(StockCostMethods.MovingAverage, true)]
+    [InlineData(StockCostMethods.Standard, true)]
+    [InlineData(StockCostMethods.Fifo, true)]
+    public async Task Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback(string method, bool salesReturn)
+    {
+        var day1 = new DateTime(2026, 9, 5);
+        var day2 = new DateTime(2026, 9, 6);
+        var day3 = new DateTime(2026, 9, 7);
+        var day4 = new DateTime(2026, 9, 8);
+        var day5 = new DateTime(2026, 9, 10);
+        var from = new DateTime(2026, 9, 1);
+        var to = new DateTime(2026, 9, 30);
+
+        await using (var seed = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(seed);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(seed);
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(seed, method);
+            if (method == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(seed, "A100", 10m);
+            if (!salesReturn)
+                seed.IvLocations.Add(new IvLocation { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "MAIN", LocCode = "BIN2", IsActive = true });
+            await seed.SaveChangesAsync();
+        }
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day5, enableBackdatedReplay: true);
+        async Task PostReceiptAsync(DateTime date, string location, decimal qty, decimal price)
+        {
+            var draft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = date,
+                Lines = [new IvMiscReceiptLineRequest
+                {
+                    ICode = "A100", ToWarehouse = "MAIN", ToLocation = location, Quantity = qty,
+                    UnitPrice = price, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PERIOD_TEST"
+                }]
+            });
+            Assert.True(draft.Succeeded, draft.ErrorMessage);
+            var posted = await mr.PostAsync([draft.BatchNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+
+        await PostReceiptAsync(day1, "BIN1", 10m, 10m);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = Access().Object;
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true);
+        var invoice = CreateSut(posting: posting, currentDate: new FixedCurrentDateService(day5));
+        string? invoiceNo = null;
+        if (salesReturn)
+        {
+            var sale = await invoice.SaveNewAsync(Request(qty: 4m, price: 30m, date: day2));
+            Assert.True(sale.Succeeded, sale.ErrorMessage);
+            invoiceNo = sale.InvNo!;
+            var shipped = await ShipAsync(invoice, invoiceNo);
+            Assert.True(shipped.Succeeded, shipped.ErrorMessage);
+            var posted = await invoice.PostAsync([invoiceNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+
+        await PostReceiptAsync(day4, salesReturn ? "BIN1" : "BIN2", salesReturn ? 4m : 10m, salesReturn ? 25m : 20m);
+        int issuePileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            issuePileId = await db.IvBalLocs.Where(b => b.ICode == "A100" && b.LocCode == (salesReturn ? "BIN1" : "BIN2"))
+                .Select(b => b.Id).SingleAsync();
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, day5, enableBackdatedReplay: true);
+        var mi = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = day5,
+            Lines = [new IvMiscIssueLineRequest
+            {
+                FromBalLocId = issuePileId, ICode = "A100", FrWarehouse = "MAIN",
+                FrLocation = salesReturn ? "BIN1" : "BIN2", Quantity = 8m,
+                Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", UnitPrice = 10m
+            }]
+        });
+        Assert.True(mi.Succeeded, mi.ErrorMessage);
+        var issued = await issue.PostAsync([mi.BatchNo]);
+        Assert.True(issued.Succeeded, issued.ErrorMessage);
+
+        var note = new SaCdnService(_factory, tenant, access,
+            new FakeCdnDocumentNumberingService(), new RunningNumberService(),
+            new FixedCurrentDateService(day5), new SaCdnRepository(), new SaInvoiceRepository(),
+            new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), posting, NullLogger<SaCdnService>.Instance);
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        var inquiry = new SalesGrossProfitInquiryService(_factory, tenant);
+
+        async Task CloseAsync()
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = from, PeriodTo = to });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+        async Task ReopenAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == from);
+            var result = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify direct Sales replay"
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+        async Task AssertSnapshotAsync(int revision, decimal qty, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var physical = await db.StockPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == revision);
+            Assert.Equal(qty, physical.Lines.Where(l => l.LedgerArea == "INVENTORY" && l.ItemCode == "A100").Sum(l => l.BaseQty));
+            var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == revision);
+            var line = Assert.Single(valuation.Lines, l => l.ItemCode == "A100");
+            Assert.Equal(method, line.CostMethod);
+            Assert.Equal(qty, line.ClosingQty);
+            Assert.Equal(value, line.ClosingValue);
+        }
+        async Task AssertCurrentAsync(decimal qty, decimal value, decimal issueCost, decimal? cogs, string? noteNo)
+        {
+            if (invoiceNo is not null)
+            {
+                var rows = (await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invoiceNo })).Rows;
+                if (cogs is null)
+                    Assert.Empty(rows);
+                else
+                {
+                    var row = Assert.Single(rows);
+                    Assert.True(row.CogsResolved);
+                    Assert.Equal("SA_INVOICE", row.CogsOwnerType);
+                    Assert.Equal(cogs, row.Cogs);
+                    var expectedSales = salesReturn && cogs == 20m ? 60m : 120m;
+                    Assert.Equal(expectedSales, row.NetSales);
+                    Assert.Equal(expectedSales - cogs, row.GrossProfit);
+                }
+            }
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal(qty, state.OnHandBaseQty);
+            Assert.Equal(value, state.InventoryValue);
+            Assert.Equal(qty, await db.IvBalLocs.Where(b => b.ICode == "A100").SumAsync(b => b.StdQty));
+            var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == mi.BatchNo && h.EntryRole == "ORIGINAL");
+            var active = (await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [history]))[history.Id];
+            Assert.Equal(issueCost, active.Sum(f => f.CostAmount));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "A100").ToListAsync();
+                Assert.Equal(qty, layers.Sum(l => l.RemainingQty));
+                Assert.Equal(value, layers.Sum(l => l.RemainingValue));
+            }
+            if (noteNo is not null)
+            {
+                var allocations = await db.SalesReturnCostAllocations.Where(a => a.ReturnDocumentType == "SA_CDN"
+                    && a.ReturnDocumentNo == noteNo && a.ReversesAllocationId == null
+                    && !db.SalesReturnCostAllocations.Any(r => r.ReversesAllocationId == a.Id)).ToListAsync();
+                if (cogs == 20m)
+                {
+                    var allocation = Assert.Single(allocations);
+                    Assert.Equal(2m, allocation.ReturnedBaseQty);
+                    Assert.Equal(20m, allocation.ReturnedCostAmount);
+                }
+                else
+                    Assert.Empty(allocations);
+            }
+        }
+
+        var beforeQty = salesReturn ? 2m : 12m;
+        var beforeValue = salesReturn
+            ? method switch { StockCostMethods.MovingAverage => 32m, StockCostMethods.Standard => 20m, _ => 50m }
+            : method switch { StockCostMethods.MovingAverage => 180m, StockCostMethods.Standard => 120m, _ => 220m };
+        var beforeIssue = salesReturn
+            ? method switch { StockCostMethods.MovingAverage => 128m, StockCostMethods.Standard => 80m, _ => 110m }
+            : method == StockCostMethods.MovingAverage ? 120m : 80m;
+        var afterQty = salesReturn ? 4m : 8m;
+        var afterValue = salesReturn
+            ? method switch { StockCostMethods.MovingAverage => 60m, StockCostMethods.Standard => 40m, _ => 100m }
+            : method switch { StockCostMethods.MovingAverage => 130m, StockCostMethods.Standard => 80m, _ => 160m };
+        var afterIssue = salesReturn
+            ? method == StockCostMethods.MovingAverage ? 120m : 80m
+            : method switch { StockCostMethods.MovingAverage => 130m, StockCostMethods.Standard => 80m, _ => 100m };
+
+        await CloseAsync();
+        await AssertSnapshotAsync(1, beforeQty, beforeValue);
+        await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, salesReturn ? 40m : null, null);
+        await ReopenAsync();
+
+        string? noteNo = null;
+        if (salesReturn)
+        {
+            var saved = await note.SaveNewAsync(new SaCdnSaveRequest
+            {
+                Type = "CN", DocDate = day3, CustCode = "CUST01", Currency = "MYR",
+                InvNo = invoiceNo, SalesmanCode = "SM1", ReturnStock = true,
+                Lines = [new SaCdnLineRequest
+                {
+                    ICode = "A100", Qty = 2m, UnitPrice = 30m, SourceInvLine = 1,
+                    FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+                }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            noteNo = saved.DocNo!;
+            await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, 40m, noteNo);
+            var post = await note.PostAsync([new SaCdnKeyedRequest { DocNo = noteNo, RowVersion = saved.Document!.RowVersion }]);
+            Assert.True(post.Succeeded, post.ErrorMessage);
+            if (method == StockCostMethods.MovingAverage)
+            {
+                foreach (var damage in new[] { "missing-source", "missing-rate", "header-mismatch" })
+                {
+                    await using (var db = await _factory.CreateDbContextAsync())
+                    {
+                        var header = await db.SaCdns.SingleAsync(n => n.DocNo == noteNo);
+                        var detail = await db.SaCdnDetails.SingleAsync(n => n.DocNo == noteNo);
+                        if (damage == "missing-source") detail.SourceInvLine = null;
+                        if (damage == "missing-rate") header.CurrRate = 0m;
+                        if (damage == "header-mismatch") header.GrossAmnt += 1m;
+                        await db.SaveChangesAsync();
+                    }
+                    var unresolved = await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invoiceNo });
+                    var row = Assert.Single(unresolved.Rows);
+                    Assert.True(row.CogsResolved);
+                    Assert.Equal(20m, row.Cogs);
+                    Assert.False(row.RevenueResolved);
+                    Assert.Null(row.GrossProfit);
+                    Assert.Null(row.GrossMarginPercent);
+                    Assert.Equal(1, unresolved.Totals.UnresolvedLineCount);
+                    Assert.Equal(0, unresolved.Totals.ResolvedLineCount);
+                    Assert.Empty((await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery
+                    {
+                        InvoiceNo = invoiceNo, IncludeUnresolvedRows = false
+                    })).Rows);
+                    await using (var db = await _factory.CreateDbContextAsync())
+                    {
+                        var header = await db.SaCdns.SingleAsync(n => n.DocNo == noteNo);
+                        var detail = await db.SaCdnDetails.SingleAsync(n => n.DocNo == noteNo);
+                        if (damage == "missing-source") detail.SourceInvLine = 1;
+                        if (damage == "missing-rate") header.CurrRate = 1m;
+                        if (damage == "header-mismatch") header.GrossAmnt -= 1m;
+                        await db.SaveChangesAsync();
+                    }
+                }
+
+                foreach (var type in new[] { "CN", "DN" })
+                {
+                    var financial = await note.SaveNewAsync(new SaCdnSaveRequest
+                    {
+                        Type = type, DocDate = day5, CustCode = "CUST01", Currency = "MYR",
+                        InvNo = invoiceNo, SalesmanCode = "SM1", ReturnStock = false,
+                        Lines = [new SaCdnLineRequest { ICode = "A100", Qty = 1m, UnitPrice = 10m, SourceInvLine = 1 }]
+                    });
+                    Assert.True(financial.Succeeded, financial.ErrorMessage);
+                    var financialNo = financial.DocNo!;
+                    if (type == "DN")
+                        Assert.Null(financial.Document!.InvNo); // The current DN service creates standalone notes.
+                    var financialPost = await note.PostAsync([new SaCdnKeyedRequest
+                    {
+                        DocNo = financialNo, RowVersion = financial.Document!.RowVersion
+                    }]);
+                    Assert.True(financialPost.Succeeded, financialPost.ErrorMessage);
+                    var financialRow = Assert.Single((await inquiry.SearchAsync(
+                        new SalesGrossProfitInquiryQuery { InvoiceNo = invoiceNo })).Rows);
+                    Assert.True(financialRow.RevenueResolved);
+                    Assert.Equal(type == "CN" ? 50m : 60m, financialRow.NetSales);
+                    Assert.Equal(type == "CN" ? 30m : 40m, financialRow.GrossProfit);
+                    if (type == "CN")
+                    {
+                        await using (var db = await _factory.CreateDbContextAsync())
+                        {
+                            (await db.SaCdns.SingleAsync(n => n.DocNo == financialNo)).CurrRate = 2m;
+                            await db.SaveChangesAsync();
+                        }
+                        var converted = Assert.Single((await inquiry.SearchAsync(
+                            new SalesGrossProfitInquiryQuery { InvoiceNo = invoiceNo })).Rows);
+                        Assert.Equal(40m, converted.NetSales);
+                        Assert.Equal(20m, converted.GrossProfit);
+                        await using (var db = await _factory.CreateDbContextAsync())
+                        {
+                            (await db.SaCdns.SingleAsync(n => n.DocNo == financialNo)).CurrRate = 1m;
+                            await db.SaveChangesAsync();
+                        }
+                    }
+                    var currentFinancial = (await note.GetAsync(financialNo)).Document!;
+                    var financialRollback = await note.RollbackAsync([new SaCdnKeyedRequest
+                    {
+                        DocNo = financialNo, RowVersion = currentFinancial.RowVersion
+                    }]);
+                    Assert.True(financialRollback.Succeeded, financialRollback.ErrorMessage);
+                    currentFinancial = (await note.GetAsync(financialNo)).Document!;
+                    var financialDelete = await note.DeleteAsync([new SaCdnKeyedRequest
+                    {
+                        DocNo = financialNo, RowVersion = currentFinancial.RowVersion
+                    }]);
+                    Assert.True(financialDelete.Succeeded, financialDelete.ErrorMessage);
+                }
+
+                // A valid financial credit can omit its source line. The invoice-level report
+                // must expose the ambiguity instead of inventing an allocation.
+                var ambiguous = await note.SaveNewAsync(new SaCdnSaveRequest
+                {
+                    Type = "CN", DocDate = day5, CustCode = "CUST01", Currency = "MYR",
+                    InvNo = invoiceNo, SalesmanCode = "SM1", ReturnStock = false,
+                    Lines = [new SaCdnLineRequest { ICode = "A100", Qty = 1m, UnitPrice = 5m }]
+                });
+                Assert.True(ambiguous.Succeeded, ambiguous.ErrorMessage);
+                var ambiguousNo = ambiguous.DocNo!;
+                var ambiguousPost = await note.PostAsync([new SaCdnKeyedRequest
+                {
+                    DocNo = ambiguousNo, RowVersion = ambiguous.Document!.RowVersion
+                }]);
+                Assert.True(ambiguousPost.Succeeded, ambiguousPost.ErrorMessage);
+                var ambiguousPage = await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery
+                {
+                    InvoiceNo = invoiceNo, ItemCode = "A100"
+                });
+                var ambiguousRow = Assert.Single(ambiguousPage.Rows);
+                Assert.True(ambiguousRow.CogsResolved);
+                Assert.False(ambiguousRow.RevenueResolved);
+                Assert.Null(ambiguousRow.GrossProfit);
+                Assert.Equal(1, ambiguousPage.Totals.UnresolvedLineCount);
+                var currentAmbiguous = (await note.GetAsync(ambiguousNo)).Document!;
+                var ambiguousRollback = await note.RollbackAsync([new SaCdnKeyedRequest
+                {
+                    DocNo = ambiguousNo, RowVersion = currentAmbiguous.RowVersion
+                }]);
+                Assert.True(ambiguousRollback.Succeeded, ambiguousRollback.ErrorMessage);
+                currentAmbiguous = (await note.GetAsync(ambiguousNo)).Document!;
+                var ambiguousDelete = await note.DeleteAsync([new SaCdnKeyedRequest
+                {
+                    DocNo = ambiguousNo, RowVersion = currentAmbiguous.RowVersion
+                }]);
+                Assert.True(ambiguousDelete.Succeeded, ambiguousDelete.ErrorMessage);
+            }
+        }
+        else
+        {
+            var saved = await invoice.SaveNewAsync(Request(qty: 4m, price: 30m, date: day3));
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            invoiceNo = saved.InvNo!;
+            var shipped = await ShipAsync(invoice, invoiceNo);
+            Assert.True(shipped.Succeeded, shipped.ErrorMessage);
+            var post = await invoice.PostAsync([invoiceNo]);
+            Assert.True(post.Succeeded, post.ErrorMessage);
+        }
+        await CloseAsync();
+        await AssertSnapshotAsync(2, afterQty, afterValue);
+        await AssertCurrentAsync(afterQty, afterValue, afterIssue, salesReturn ? 20m : 40m, noteNo);
+
+        if (salesReturn)
+        {
+            var current = (await note.GetAsync(noteNo!)).Document!;
+            var blocked = await note.RollbackAsync([new SaCdnKeyedRequest { DocNo = noteNo!, RowVersion = current.RowVersion }]);
+            Assert.False(blocked.Succeeded);
+        }
+        else
+        {
+            var blocked = await invoice.RollbackAsync([invoiceNo!]);
+            Assert.False(blocked.Succeeded);
+        }
+        await AssertCurrentAsync(afterQty, afterValue, afterIssue, salesReturn ? 20m : 40m, noteNo);
+
+        await ReopenAsync();
+        if (salesReturn)
+        {
+            var current = (await note.GetAsync(noteNo!)).Document!;
+            var rolledBack = await note.RollbackAsync([new SaCdnKeyedRequest { DocNo = noteNo!, RowVersion = current.RowVersion }]);
+            Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+            current = (await note.GetAsync(noteNo!)).Document!;
+            var deleted = await note.DeleteAsync([new SaCdnKeyedRequest { DocNo = noteNo!, RowVersion = current.RowVersion }]);
+            Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        }
+        else
+        {
+            var rolledBack = await invoice.RollbackAsync([invoiceNo!]);
+            Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+            var current = (await invoice.GetAsync(invoiceNo!)).Document!;
+            var deleted = await invoice.DeleteAsync([new SaInvoiceKeyedRequest { InvNo = invoiceNo!, RowVersion = current.RowVersion }]);
+            Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        }
+        await CloseAsync();
+        await AssertSnapshotAsync(1, beforeQty, beforeValue);
+        await AssertSnapshotAsync(2, afterQty, afterValue);
+        await AssertSnapshotAsync(3, beforeQty, beforeValue);
+        await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, salesReturn ? 40m : null, noteNo);
+    }
+
+    [Theory]
     [InlineData(StockCostMethods.MovingAverage, true, 180, 120, 130, 130)]
     [InlineData(StockCostMethods.MovingAverage, false, 180, 120, 130, 130)]
     [InlineData(StockCostMethods.Standard, true, 120, 80, 80, 80)]
@@ -4395,6 +4784,29 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             var gpRow = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invSaved.InvNo! })).Rows);
             Assert.True(gpRow.CogsResolved);
             Assert.Equal(posted ? 20m : 40m, gpRow.Cogs);
+            Assert.True(gpRow.RevenueResolved);
+            Assert.Equal(posted ? 60m : 120m, gpRow.NetSales);
+            Assert.Equal(posted ? 40m : 80m, gpRow.GrossProfit);
+            if (posted && costMethod == StockCostMethods.MovingAverage)
+            {
+                var detail = await db.SaCdnDetails.SingleAsync(d => d.DocNo == cdnNo);
+                detail.SourceInvLine = null;
+                await db.SaveChangesAsync();
+                try
+                {
+                    var unresolved = await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invSaved.InvNo! });
+                    var row = Assert.Single(unresolved.Rows);
+                    Assert.True(row.CogsResolved);
+                    Assert.False(row.RevenueResolved);
+                    Assert.Null(row.GrossProfit);
+                    Assert.Equal(1, unresolved.Totals.UnresolvedLineCount);
+                }
+                finally
+                {
+                    detail.SourceInvLine = 1;
+                    await db.SaveChangesAsync();
+                }
+            }
         }
 
         async Task AssertSealFailureAtomicAsync(Func<Task<bool>> action)
