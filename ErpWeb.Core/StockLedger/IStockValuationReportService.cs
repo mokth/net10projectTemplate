@@ -35,7 +35,9 @@ public sealed class StockValuationReportSummary
     public int PileCount { get; init; }
     public int ZeroQtyPileCount { get; init; }
     public decimal TotalQty { get; init; }
+    /// <summary>Known ledger value; it is incomplete whenever <see cref="UnresolvedCount"/> is nonzero.</summary>
     public decimal TotalValue { get; init; }
+    /// <summary>Groups that must be reconciled before the total is treated as final.</summary>
     public int UnresolvedCount { get; init; }
 }
 
@@ -52,6 +54,7 @@ public sealed class StockValuationReportRow
     public int ItemCount { get; init; }
     public int PileCount { get; init; }
     public int ZeroQtyPileCount { get; init; }
+    /// <summary>Known ledger value. Check <see cref="ValuationStatus"/> before treating it as final.</summary>
     public decimal InventoryValue { get; init; }
     public decimal UnitCost { get; init; }
     public string CostMethod { get; init; } = string.Empty;

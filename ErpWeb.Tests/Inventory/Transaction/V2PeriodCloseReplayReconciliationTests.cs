@@ -30,7 +30,7 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     private static readonly DateTime TodayOct = new(2026, 10, 15);
 
     private readonly SqliteConnection _connection;
-    private readonly IDbContextFactory<AppDbContext> _factory;
+    private IDbContextFactory<AppDbContext> _factory;
 
     public V2PeriodCloseReplayReconciliationTests()
     {
@@ -483,6 +483,234 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal(150m, vLine.ClosingValue);
     }
 
+    [Fact]
+    public async Task Stock_valuation_allocation_preserves_rounding_across_warehouse_status_slices()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+            db.IvWarehouses.Add(new IvWarehouse { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH2", IsActive = true });
+            db.IvLocations.Add(new IvLocation { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH2", LocCode = "BIN1", IsActive = true });
+            db.IvStatuses.Add(new IvStatus { CompanyCode = "DEMO", IStatus = "HOLD", IsActive = true });
+            await db.SaveChangesAsync();
+        }
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct, enableBackdatedReplay: true);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 8, 5), 1m, 1m);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 8, 6), 1m, 1m, "MAIN", "HOLD");
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 8, 7), 1m, 3m, "WH2", "HOLD");
+        var report = new StockValuationReportService(_factory, new InventoryAsOfStockService());
+        var query = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = AugTo, GroupBy = IvStockSummaryGroupBys.ItemWarehouse };
+        var rows = (await report.SearchAsync("DEMO", "HQ", query)).Rows;
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(3.333333m, rows.Single(x => x.WhCode == "MAIN").InventoryValue);
+        Assert.Equal(1.666667m, rows.Single(x => x.WhCode == "WH2").InventoryValue);
+        Assert.Equal(5m, (await report.SummariseAsync("DEMO", "HQ", query)).TotalValue);
+        query.IStatuses = ["HOLD"];
+        Assert.Equal(3.333333m, (await report.SummariseAsync("DEMO", "HQ", query)).TotalValue);
+    }
+
+    [Fact]
+    public Task Stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback() =>
+        ExerciseValuationFiltersAsync();
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var connectionInfo = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
+        if (!string.Equals(connectionInfo.DataSource, @".\SQLEXPRESS", StringComparison.OrdinalIgnoreCase)
+            || !System.Text.RegularExpressions.Regex.IsMatch(connectionInfo.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("The SQL test requires a dedicated SQLEXPRESS scratch database.");
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CASE WHEN DB_NAME() = @name THEN COUNT(*) ELSE -1 END FROM sys.tables";
+            command.Parameters.AddWithValue("@name", connectionInfo.InitialCatalog);
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The identity-checked scratch database must be empty.");
+        }
+        _factory = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.Database.EnsureCreatedAsync();
+        await InitializeAsync();
+        await ExerciseValuationFiltersAsync();
+    }
+
+    private async Task ExerciseValuationFiltersAsync()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+            db.IvWarehouses.Add(new IvWarehouse { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH2", IsActive = true });
+            db.IvLocations.Add(new IvLocation { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH2", LocCode = "BIN1", IsActive = true });
+            db.IvStatuses.Add(new IvStatus { CompanyCode = "DEMO", IStatus = "HOLD", IsActive = true });
+            await db.SaveChangesAsync();
+        }
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct, enableBackdatedReplay: true);
+        var mi = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct, enableBackdatedReplay: true);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 8, 5, 9, 0, 0), 10m, 10m);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 8, 6, 9, 0, 0), 10m, 10m, "WH2", "HOLD");
+        await PostMrAsync(mr, "FIFO-PC", new DateTime(2026, 8, 7, 9, 0, 0), 5m, 20m);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 8, 8, 9, 0, 0), 2m, 10m, "MAIN", "HOLD");
+        await PostMiAsync(mi, "WAC-PC", new DateTime(2026, 8, 15, 9, 0, 0), 6m);
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var service = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
+            InventoryTenantTestHelper.CreateTenantContext(), access.Object,
+            new StockValuationReportService(_factory, new InventoryAsOfStockService()));
+
+        async Task AssertReportAsync(decimal branchQty, decimal branchValue, decimal mainValue, decimal wh2Value, decimal activeValue)
+        {
+            var item = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = AugTo, GroupBy = IvStockSummaryGroupBys.Item };
+            var search = await service.SearchAsync(MenuCodes.InventoryStockValue, item);
+            Assert.True(search.Succeeded, search.Message);
+            var row = Assert.Single(search.Data!.Rows);
+            Assert.Equal("WAC-PC", row.ICode);
+            Assert.Equal((branchQty, branchValue, "RESOLVED"), (row.TotalQty, row.InventoryValue, row.ValuationStatus));
+            var summary = await service.GetSummaryAsync(MenuCodes.InventoryStockValue, item);
+            Assert.True(summary.Succeeded, summary.Message);
+            Assert.Equal(branchValue, summary.Data!.TotalValue);
+
+            var allItems = new IvStockSummaryQuery { AsOfDate = AugTo, GroupBy = IvStockSummaryGroupBys.Item };
+            var unfiltered = await service.SearchAsync(MenuCodes.InventoryStockValue, allItems);
+            Assert.True(unfiltered.Succeeded, unfiltered.Message);
+            Assert.Equal(2, unfiltered.Data!.Rows.Count);
+            Assert.Equal(branchValue + 100m, (await service.GetSummaryAsync(MenuCodes.InventoryStockValue, allItems)).Data!.TotalValue);
+            var byWarehouse = new IvStockSummaryQuery { AsOfDate = AugTo, GroupBy = IvStockSummaryGroupBys.Warehouse };
+            var warehouses = (await service.SearchAsync(MenuCodes.InventoryStockValue, byWarehouse)).Data!.Rows;
+            Assert.Equal(2, warehouses.Count);
+            Assert.Equal(mainValue + 100m, warehouses.Single(x => x.WhCode == "MAIN").InventoryValue);
+            Assert.Equal(wh2Value, warehouses.Single(x => x.WhCode == "WH2").InventoryValue);
+            var byClass = new IvStockSummaryQuery { AsOfDate = AugTo, GroupBy = IvStockSummaryGroupBys.Class };
+            Assert.Equal(branchValue + 100m,
+                Assert.Single((await service.SearchAsync(MenuCodes.InventoryStockValue, byClass)).Data!.Rows).InventoryValue);
+
+            var allocations = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = AugTo, GroupBy = IvStockSummaryGroupBys.ItemWarehouse, Take = 20 };
+            var all = await service.SearchAsync(MenuCodes.InventoryStockValue, allocations);
+            Assert.True(all.Succeeded, all.Message);
+            Assert.Equal(2, all.Data!.Rows.Count);
+            Assert.All(all.Data.Rows, x => Assert.Equal("RESOLVED", x.ValuationStatus));
+            Assert.Equal(mainValue, all.Data.Rows.Single(x => x.WhCode == "MAIN").InventoryValue);
+            Assert.Equal(wh2Value, all.Data.Rows.Single(x => x.WhCode == "WH2").InventoryValue);
+
+            allocations.WhCode = "MAIN";
+            var filtered = await service.SearchAsync(MenuCodes.InventoryStockValue, allocations);
+            Assert.True(filtered.Succeeded, filtered.Message);
+            var main = Assert.Single(filtered.Data!.Rows);
+            Assert.Equal(("WAC-PC", "MAIN", 6m, mainValue, "RESOLVED"),
+                (main.ICode, main.WhCode, main.TotalQty, main.InventoryValue, main.ValuationStatus));
+            var filteredSummary = await service.GetSummaryAsync(MenuCodes.InventoryStockValue, allocations);
+            Assert.True(filteredSummary.Succeeded, filteredSummary.Message);
+            Assert.Equal(mainValue, filteredSummary.Data!.TotalValue);
+            var exported = await service.ExportRowsAsync(MenuCodes.InventoryStockValue, allocations);
+            Assert.True(exported.Succeeded, exported.Message);
+            Assert.Equal(mainValue, Assert.Single(exported.Data!.Rows).InventoryValue);
+            var itemInMain = new IvStockSummaryQuery { ICode = "WAC-PC", WhCode = "MAIN", AsOfDate = AugTo };
+            var itemInMainRow = Assert.Single((await service.SearchAsync(MenuCodes.InventoryStockValue, itemInMain)).Data!.Rows);
+            Assert.Equal((6m, mainValue), (itemInMainRow.TotalQty, itemInMainRow.InventoryValue));
+            Assert.Equal(mainValue, (await service.GetSummaryAsync(MenuCodes.InventoryStockValue, itemInMain)).Data!.TotalValue);
+
+            var active = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = AugTo, IStatuses = ["ACTIVE"] };
+            var activeRow = Assert.Single((await service.SearchAsync(MenuCodes.InventoryStockValue, active)).Data!.Rows);
+            Assert.Equal((4m, activeValue), (activeRow.TotalQty, activeRow.InventoryValue));
+            var held = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = AugTo, IStatuses = ["HOLD"] };
+            var heldRow = Assert.Single((await service.SearchAsync(MenuCodes.InventoryStockValue, held)).Data!.Rows);
+            Assert.Equal((branchQty - 4m, branchValue - activeValue), (heldRow.TotalQty, heldRow.InventoryValue));
+            var byText = new IvStockSummaryQuery { AsOfDate = AugTo, SearchText = "WH2" };
+            var textRow = Assert.Single((await service.SearchAsync(MenuCodes.InventoryStockValue, byText)).Data!.Rows);
+            Assert.Equal(("WAC-PC", wh2Value), (textRow.ICode, textRow.InventoryValue));
+            var noClass = new IvStockSummaryQuery { AsOfDate = AugTo, IClassCode = "MISSING" };
+            Assert.Empty((await service.SearchAsync(MenuCodes.InventoryStockValue, noClass)).Data!.Rows);
+            var noWarehouse = new IvStockSummaryQuery { AsOfDate = AugTo, WhCode = "MISSING" };
+            Assert.Empty((await service.SearchAsync(MenuCodes.InventoryStockValue, noWarehouse)).Data!.Rows);
+        }
+
+        await AssertReportAsync(16m, 160m, 60m, 100m, 40m);
+        var late = await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 8, 3, 9, 0, 0), 22m, 20m, "WH2", "HOLD");
+        await AssertReportAsync(38m, 570m, 90m, 480m, 60m);
+
+        var close = CreatePeriodCloseService(TodayOct);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugFrom, PeriodTo = AugTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        await AssertReportAsync(38m, 570m, 90m, 480m, 60m);
+        var header = Assert.Single((await close.ListAsync()).ListPage!.Headers);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest { Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify valuation report after rollback" });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var rolledBack = await mr.RollbackAsync([late]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await AssertReportAsync(16m, 160m, 60m, 100m, 40m);
+        var deleted = await mr.DeleteAsync([late]);
+        Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        var reclosed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugFrom, PeriodTo = AugTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await AssertReportAsync(16m, 160m, 60m, 100m, 40m);
+
+        var noPrice = new Mock<IAccessRightService>();
+        noPrice.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string permission, CancellationToken _) => permission != PermissionCodes.ViewPrice);
+        var masked = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
+            InventoryTenantTestHelper.CreateTenantContext(), noPrice.Object,
+            new StockValuationReportService(_factory, new InventoryAsOfStockService()));
+        var maskedQuery = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = AugTo };
+        var maskedRow = Assert.Single((await masked.SearchAsync(MenuCodes.InventoryStockValue, maskedQuery)).Data!.Rows);
+        Assert.Null(maskedRow.InventoryValue);
+        Assert.Null(maskedRow.EstValue);
+        Assert.Null((await masked.GetSummaryAsync(MenuCodes.InventoryStockValue, maskedQuery)).Data!.TotalValue);
+        Assert.Null(Assert.Single((await masked.ExportRowsAsync(MenuCodes.InventoryStockValue, maskedQuery)).Data!.Rows).InventoryValue);
+
+        int activeMain;
+        int heldWh2;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            activeMain = await db.IvBalLocs.Where(x => x.ICode == "WAC-PC" && x.WhCode == "MAIN" && x.IStatus == "ACTIVE")
+                .Select(x => x.Id).SingleAsync();
+            heldWh2 = await db.IvBalLocs.Where(x => x.ICode == "WAC-PC" && x.WhCode == "WH2" && x.IStatus == "HOLD")
+                .Select(x => x.Id).SingleAsync();
+        }
+        var inconsistentPhysical = new Mock<IInventoryAsOfStockService>();
+        inconsistentPhysical.Setup(x => x.GetAsync(It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyCollection<int>>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AppDbContext _, string _, string _, IReadOnlyCollection<int> ids, DateTime _, CancellationToken _) =>
+                (IReadOnlyDictionary<int, InventoryAsOfStock>)ids.ToDictionary(id => id, id =>
+                {
+                    var qty = id == activeMain ? 1m : id == heldWh2 ? -1m : 0m;
+                    return new InventoryAsOfStock(id, qty, qty, qty);
+                }));
+        var uncertain = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
+            InventoryTenantTestHelper.CreateTenantContext(), access.Object,
+            new StockValuationReportService(_factory, inconsistentPhysical.Object));
+        var uncertainQuery = new IvStockSummaryQuery { ICode = "WAC-PC", WhCode = "MAIN", AsOfDate = AugTo };
+        var uncertainRow = Assert.Single((await uncertain.SearchAsync(MenuCodes.InventoryStockValue, uncertainQuery)).Data!.Rows);
+        Assert.Equal("QTY_MISMATCH", uncertainRow.ValuationStatus);
+        Assert.Null(uncertainRow.InventoryValue);
+        var uncertainSummary = (await uncertain.GetSummaryAsync(MenuCodes.InventoryStockValue, uncertainQuery)).Data!;
+        Assert.Null(uncertainSummary.TotalValue);
+        Assert.Equal(1, uncertainSummary.UnresolvedCount);
+
+        var missingPhysical = new Mock<IInventoryAsOfStockService>();
+        missingPhysical.Setup(x => x.GetAsync(It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyCollection<int>>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AppDbContext _, string _, string _, IReadOnlyCollection<int> ids, DateTime _, CancellationToken _) =>
+                (IReadOnlyDictionary<int, InventoryAsOfStock>)ids.ToDictionary(id => id,
+                    id => new InventoryAsOfStock(id, 0m, 0m, 0m)));
+        var missing = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
+            InventoryTenantTestHelper.CreateTenantContext(), access.Object,
+            new StockValuationReportService(_factory, missingPhysical.Object));
+        var missingQuery = new IvStockSummaryQuery { ICode = "WAC-PC", WhCode = "MAIN", AsOfDate = AugTo, IncludeZeroQty = false };
+        var missingRow = Assert.Single((await missing.SearchAsync(MenuCodes.InventoryStockValue, missingQuery)).Data!.Rows);
+        Assert.Equal("QTY_MISMATCH", missingRow.ValuationStatus);
+        Assert.Null(missingRow.InventoryValue);
+        var missingSummary = (await missing.GetSummaryAsync(MenuCodes.InventoryStockValue, missingQuery)).Data!;
+        Assert.Null(missingSummary.TotalValue);
+        Assert.Equal(1, missingSummary.UnresolvedCount);
+    }
+
     private IvPeriodCloseService CreatePeriodCloseService(DateTime today)
     {
         var access = new Mock<IAccessRightService>();
@@ -496,7 +724,7 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             NullLogger<IvPeriodCloseService>.Instance);
     }
 
-    private static async Task<int> PostMrAsync(IvMiscReceiptService mr, string item, DateTime date, decimal qty, decimal price)
+    private static async Task<int> PostMrAsync(IvMiscReceiptService mr, string item, DateTime date, decimal qty, decimal price, string warehouse = "MAIN", string status = "ACTIVE")
     {
         var save = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
         {
@@ -505,9 +733,9 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             [
                 new IvMiscReceiptLineRequest
                 {
-                    ICode = item, ToWarehouse = "MAIN", ToLocation = "BIN1",
+                    ICode = item, ToWarehouse = warehouse, ToLocation = "BIN1",
                     Quantity = qty, Uom = "EA", UnitPrice = price, PriceConfirmed = true,
-                    IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PC_TEST"
+                    IClassCode = "RAW", IStatus = status, Reason = "PC_TEST"
                 }
             ]
         });
@@ -521,7 +749,7 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     {
         int balId;
         await using (var db = await _factory.CreateDbContextAsync())
-            balId = await db.IvBalLocs.Where(b => b.ICode == item).Select(b => b.Id).SingleAsync();
+            balId = await db.IvBalLocs.Where(b => b.ICode == item && b.WhCode == "MAIN" && b.IStatus == "ACTIVE").Select(b => b.Id).SingleAsync();
         var save = await mi.SaveNewAsync(new IvMiscIssueSaveRequest
         {
             TrxDate = date,

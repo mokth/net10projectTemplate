@@ -64,6 +64,7 @@ public partial class IvStockValue : PageBase
     protected int SummaryPileCount;
     protected decimal SummaryTotalQty;
     protected decimal? SummaryTotalValue;
+    protected int SummaryUnresolvedCount;
 
     protected IReadOnlyList<IvCodeLookupRow> Warehouses { get; set; } = [];
     protected IReadOnlyList<IvCodeLookupRow> Classes { get; set; } = [];
@@ -295,6 +296,7 @@ public partial class IvStockValue : PageBase
             SummaryPileCount = result.Data.PileCount;
             SummaryTotalQty = result.Data.TotalQty;
             SummaryTotalValue = result.Data.TotalValue;
+            SummaryUnresolvedCount = result.Data.UnresolvedCount;
         }
         else
         {
@@ -303,6 +305,7 @@ public partial class IvStockValue : PageBase
             SummaryPileCount = 0;
             SummaryTotalQty = 0m;
             SummaryTotalValue = null;
+            SummaryUnresolvedCount = 0;
             if (!string.IsNullOrWhiteSpace(result.Message))
             {
                 ErrorMessage = result.Message;

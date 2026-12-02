@@ -13,7 +13,7 @@ $patterns = @(
     'StockReplayFifoLayerAllocatorTests', 'StockReplayFifoReversedIssueProjectorTests',
     'StockReplayStandardSimulatorTests', 'StockReplayValuationGenerationResolverTests',
     'InventoryValuationServiceTests', 'IvGoodsReceiptServiceTests', 'IvMiscReceiptServiceTests',
-    'IvStockTransferPostingServiceTests', 'IvPeriodCloseServiceTests', 'IvPeriodCloseGuardTests', 'V2PeriodCloseReplayReconciliationTests',
+    'IvStockTransferPostingServiceTests', 'IvPeriodCloseServiceTests', 'IvPeriodCloseGuardTests', 'V2PeriodCloseReplayReconciliationTests', 'IvStockValueServiceTests', 'IvStockSummaryServiceTests',
     'Period_close_reopen_direct_ip_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
@@ -252,6 +252,12 @@ $patterns = @(
 $required = @(
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
     'StockReplayStandardSimulatorTests', 'InventoryValuationServiceTests',
+    'IvStockSummaryServiceTests', 'IvStockValueServiceTests',
+    'Stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback',
+    'Stock_valuation_allocation_preserves_rounding_across_warehouse_status_slices',
+    'Authoritative_value_refuses_missing_ledger_report_instead_of_showing_an_estimate',
+    'Authoritative_value_does_not_present_unresolved_legacy_stock_as_a_final_zero',
+    'Authoritative_value_does_not_present_a_partial_mixed_total_as_final',
     'Standard_close_reopen_replay_rollback_and_reclose_preserve_snapshot_revisions',
     'Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback',
     'Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back',
@@ -590,6 +596,7 @@ try {
 
     if ($IncludeSqlServer) {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
+        & $sqlRunner -Server $SqlServer -NoBuild -ValuationReportFilters
         & $sqlRunner -Server $SqlServer -NoBuild -NeutralLaterPurchaseInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -FullyCapitalizedPurchaseVariance
         & $sqlRunner -Server $SqlServer -NoBuild -PartialPurchaseVariance

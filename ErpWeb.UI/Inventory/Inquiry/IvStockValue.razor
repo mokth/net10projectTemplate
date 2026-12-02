@@ -46,15 +46,22 @@
                     }
                     @if (CanViewValue)
                     {
-                        <span class="iv-chip">Inventory value: @(SummaryTotalValue?.ToString("N4") ?? "0.0000")</span>
+                        <span class="iv-chip">Inventory value: @(SummaryTotalValue?.ToString("N4") ?? "Unavailable")</span>
                     }
                 </div>
             </div>
             <div class="iv-hero__kpi">
                 <span>Inventory value</span>
-                <strong>@(CanViewValue ? SummaryTotalValue?.ToString("N2") ?? "0.00" : "—")</strong>
+                <strong>@(CanViewValue ? SummaryTotalValue?.ToString("N2") ?? "Unavailable" : "—")</strong>
             </div>
         </header>
+
+        @if (SummaryUnresolvedCount > 0)
+        {
+            <div class="iv-toast iv-toast--wait" role="status">
+                <span>Some stock values could not be verified. Review the affected rows before relying on the total.</span>
+            </div>
+        }
 
         @if (!CanViewValue)
         {

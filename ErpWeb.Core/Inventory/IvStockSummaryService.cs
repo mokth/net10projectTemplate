@@ -60,8 +60,11 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
         var prepared = Prepare(query);
         var canViewValue = await CanViewValueAsync(context.MenuCode!, cancellationToken);
 
-        if (IsAuthoritativeValueMenu(context.MenuCode) && _valuationReports is not null)
+        if (IsAuthoritativeValueMenu(context.MenuCode))
         {
+            if (_valuationReports is null)
+                return IvMasterOperationResult<IvStockSummaryPage>.Fail(IvMasterErrorCode.Validation,
+                    "Inventory valuation is temporarily unavailable. Contact support.");
             var report = await _valuationReports.SearchAsync(
                 context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
             var authoritativeRows = report.Rows.Select(x => MapAuthoritativeRow(x, canViewValue)).ToList();
@@ -99,8 +102,11 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
         var prepared = Prepare(query);
         var canViewValue = await CanViewValueAsync(context.MenuCode!, cancellationToken);
 
-        if (IsAuthoritativeValueMenu(context.MenuCode) && _valuationReports is not null)
+        if (IsAuthoritativeValueMenu(context.MenuCode))
         {
+            if (_valuationReports is null)
+                return IvMasterOperationResult<IvStockSummarySummary>.Fail(IvMasterErrorCode.Validation,
+                    "Inventory valuation is temporarily unavailable. Contact support.");
             var report = await _valuationReports.SummariseAsync(
                 context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
             return IvMasterOperationResult<IvStockSummarySummary>.Ok(new IvStockSummarySummary
@@ -110,7 +116,8 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
                 PileCount = report.PileCount,
                 ZeroQtyPileCount = report.ZeroQtyPileCount,
                 TotalQty = report.TotalQty,
-                TotalValue = canViewValue ? IvQty.Round(report.TotalValue) : null
+                TotalValue = canViewValue && report.UnresolvedCount == 0 ? IvQty.Round(report.TotalValue) : null,
+                UnresolvedCount = report.UnresolvedCount
             });
         }
 
@@ -142,8 +149,11 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
         var prepared = Prepare(query);
         var canViewValue = await CanViewValueAsync(context.MenuCode!, cancellationToken);
 
-        if (IsAuthoritativeValueMenu(context.MenuCode) && _valuationReports is not null)
+        if (IsAuthoritativeValueMenu(context.MenuCode))
         {
+            if (_valuationReports is null)
+                return IvMasterOperationResult<IvStockSummaryPage>.Fail(IvMasterErrorCode.Validation,
+                    "Inventory valuation is temporarily unavailable. Contact support.");
             var report = await _valuationReports.SearchAsync(
                 context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
             var authoritativeRows = report.Rows.Select(x => MapAuthoritativeRow(x, canViewValue)).ToList();
@@ -207,14 +217,16 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
                 ? (string.IsNullOrWhiteSpace(row.StdUom) ? null : row.StdUom)
                 : null;
 
-            row.EstValue = canViewValue ? IvQty.Round(row.EstValue ?? 0m) : null;
+            row.EstValue = canViewValue && row.EstValue.HasValue ? IvQty.Round(row.EstValue.Value) : null;
         }
     }
 
     private static IvStockSummaryRow MapAuthoritativeRow(
         StockValuationReportRow row,
-        bool canViewValue) =>
-        new()
+        bool canViewValue)
+    {
+        var showValue = canViewValue && string.Equals(row.ValuationStatus, "RESOLVED", StringComparison.OrdinalIgnoreCase);
+        return new()
         {
             ICode = row.ICode,
             IDesc = row.IDesc,
@@ -227,13 +239,14 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
             ItemCount = row.ItemCount,
             PileCount = row.PileCount,
             ZeroQtyPileCount = row.ZeroQtyPileCount,
-            InventoryValue = canViewValue ? IvQty.Round(row.InventoryValue) : null,
-            EstValue = canViewValue ? IvQty.Round(row.InventoryValue) : null,
-            UnitCost = canViewValue ? IvQty.Round(row.UnitCost) : null,
+            InventoryValue = showValue ? IvQty.Round(row.InventoryValue) : null,
+            EstValue = showValue ? IvQty.Round(row.InventoryValue) : null,
+            UnitCost = showValue ? IvQty.Round(row.UnitCost) : null,
             CostMethod = row.CostMethod,
             ValuationStatus = row.ValuationStatus,
             IsAllocatedWarehouseValue = row.IsAllocatedWarehouseValue
         };
+    }
 
     private static bool IsAuthoritativeValueMenu(string? menuCode) =>
         string.Equals(menuCode, MenuCodes.InventoryStockValue, StringComparison.OrdinalIgnoreCase);
