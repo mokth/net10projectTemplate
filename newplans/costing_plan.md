@@ -22,7 +22,7 @@ This document tracks the current work against the [v5 plan](C:/wincom/net10proje
 
 ## Direct Sales reconciliation and linked-note gross profit — 2 December 2026
 
-**Baseline:** `e434d77cb7273a4bd5c37af10431c4c86db007f1` on local `productionv2`, clean before this slice. Implementation commit: PENDING_SALES_SHA. No replay route, costing engine or posting behavior changed.
+**Baseline:** `e434d77cb7273a4bd5c37af10431c4c86db007f1` on local `productionv2`, clean before this slice. Implementation commit: `0477af6219c8fe4046fb774db43435726633f37e`. No replay route, costing engine or posting behavior changed.
 
 **Reader defect and bounded fix:** A direct invoice of 120 followed by a 60 stock-return credit previously reported net sales of 120 and COGS of 20, overstating gross profit. `SalesGrossProfitInquiryService` now attributes currently posted, non-deleted invoice-linked credit/debit lines only when the note customer, invoice, source line, item, positive exchange rate and header/line net totals can be verified. It applies the signed, currency-converted note amount to that invoice line and retains existing active COGS resolution. If any linked note cannot be attributed, `RevenueResolved` is false, gross profit/margin are null, and that invoice's rows are excluded from resolved totals. It never guesses a source line. The public Sales DN service currently creates standalone, unlinked debit notes; those and other unlinked notes cannot be allocated to invoice-level gross profit and remain a report-wide limitation. Date filters select invoice dates and this reader uses currently posted notes: it is not an as-of-period gross-profit report. Cross-document read consistency under concurrent changes is not established.
 
