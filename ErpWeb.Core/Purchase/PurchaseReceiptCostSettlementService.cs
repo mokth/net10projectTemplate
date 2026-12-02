@@ -80,13 +80,21 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
     private const decimal Epsilon = 0.0000005m;
     private const int MaxCreditNoteReplayGenerations = 8;
 
+    private sealed record FifoConsumedReplayEvidence(
+        StockReplayFifoActiveLayerSnapshot Snapshot,
+        StockReplayFifoTailProjection Projection,
+        long? InsertedReceiptFactId,
+        int BalanceLocationId,
+        string PlanHash,
+        long Watermark);
+
     /// <summary>
     /// Rebuilds one posted PI's active receipt allocation in an existing GR replay
     /// transaction. WAC and FIFO require zero variance; Standard permits
     /// purchase variance only when it has no inventory-value effect.
     /// callers must roll back their transaction if this method throws.
     /// </summary>
-    public async Task<PurchaseReceiptSettlementResult> RemapValueNeutralInvoiceAsync(
+    public Task<PurchaseReceiptSettlementResult> RemapValueNeutralInvoiceAsync(
         StockPostingContext replayRoot,
         PoInvoice invoice,
         IPurchaseCostAdjustmentPostingService adjustmentWriter,
@@ -94,7 +102,59 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
         bool removingReceipt = false,
         bool allowPostedCreditNote = false,
         string? replayPlanHash = null,
-        long? replayBranchWatermark = null)
+        long? replayBranchWatermark = null) =>
+        RemapInvoiceCoreAsync(replayRoot, invoice, adjustmentWriter, cancellationToken,
+            removingReceipt, allowPostedCreditNote, replayPlanHash, replayBranchWatermark, null);
+
+    internal Task<PurchaseReceiptSettlementResult> RemapFifoInvoiceAsync(
+        StockPostingContext root, PoInvoice invoice,
+        IPurchaseCostAdjustmentPostingService writer,
+        StockReplayFifoInsertionPlan plan, StockReplayFifoMrReceiptValuation receipt,
+        CancellationToken cancellationToken)
+    {
+        StockReplayFifoInsertionPlanner.ValidatePreparedPlan(plan);
+        if (root.CompanyCode != plan.CompanyCode || root.BranchCode != plan.BranchCode
+            || root.Posting.Id <= 0 || root.Posting.EffectiveAt != plan.PhysicalPlan.Candidate.Key.EffectiveAt
+            || root.Posting.PostingSequence != plan.PhysicalPlan.BranchWatermark + 1
+            || root.Epoch.Id != plan.PhysicalPlan.LedgerEpochId || receipt.FactId <= 0 || receipt.LayerId <= 0)
+            throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
+                "The FIFO invoice remap does not match its receipt replay plan."));
+        return RemapInvoiceCoreAsync(root, invoice, writer, cancellationToken,
+            removingReceipt: false, allowPostedCreditNote: true, plan.PlanHash,
+            plan.PhysicalPlan.BranchWatermark,
+            new(plan.Snapshot, plan.Projection, receipt.FactId, plan.PhysicalPlan.BalLocId,
+                plan.PlanHash, plan.PhysicalPlan.BranchWatermark));
+    }
+
+    internal Task<PurchaseReceiptSettlementResult> RemapFifoInvoiceAsync(
+        StockPostingContext root, PoInvoice invoice,
+        IPurchaseCostAdjustmentPostingService writer,
+        StockReplayFifoRemovalPlan plan, CancellationToken cancellationToken)
+    {
+        StockReplayFifoRemovalPlanner.ValidatePreparedPlan(plan);
+        if (root.CompanyCode != plan.CompanyCode || root.BranchCode != plan.BranchCode
+            || root.Posting.Id <= 0 || root.Posting.EffectiveAt != plan.PhysicalPlan.RemovedActiveEvent.Key.EffectiveAt
+            || root.Posting.PostingSequence != plan.PhysicalPlan.BranchWatermark + 1
+            || root.Epoch.Id != plan.PhysicalPlan.LedgerEpochId)
+            throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
+                "The FIFO invoice remap does not match its receipt removal plan."));
+        return RemapInvoiceCoreAsync(root, invoice, writer, cancellationToken,
+            removingReceipt: true, allowPostedCreditNote: true, plan.PlanHash,
+            plan.PhysicalPlan.BranchWatermark,
+            new(plan.Snapshot, plan.Projection, null, plan.PhysicalPlan.BalLocId,
+                plan.PlanHash, plan.PhysicalPlan.BranchWatermark));
+    }
+
+    private async Task<PurchaseReceiptSettlementResult> RemapInvoiceCoreAsync(
+        StockPostingContext replayRoot,
+        PoInvoice invoice,
+        IPurchaseCostAdjustmentPostingService adjustmentWriter,
+        CancellationToken cancellationToken,
+        bool removingReceipt,
+        bool allowPostedCreditNote,
+        string? replayPlanHash,
+        long? replayBranchWatermark,
+        FifoConsumedReplayEvidence? fifoEvidence)
     {
         ArgumentNullException.ThrowIfNull(replayRoot);
         ArgumentNullException.ThrowIfNull(invoice);
@@ -279,11 +339,17 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
             throw new StockLedgerException(new(
                 StockLedgerErrorCodes.ReversalDependency,
                 "The posted invoice amount or quantity changed; its purchase price variance cannot be remapped."));
-        if (!HasNoInventoryValueChange(reverse.Adjustments,
-                replayRoot.CostMethod))
-            throw new StockLedgerException(new(
-                StockLedgerErrorCodes.ReversalDependency,
-                "The active invoice has inventory-affecting purchase price variance and needs full cost replay."));
+        var consumedFifo = false;
+        if (!HasNoInventoryValueChange(reverse.Adjustments, replayRoot.CostMethod))
+        {
+            if (fifoEvidence is null || dependentNotes.Length != 0
+                || !await ProveFullyConsumedFifoInvoiceAsync(replayRoot, invoice,
+                    reverse, fifoEvidence, removingReceipt, cancellationToken))
+                throw new StockLedgerException(new(
+                    StockLedgerErrorCodes.ReversalDependency,
+                    "The active invoice has purchase price variance that needs full cost replay."));
+            consumedFifo = true;
+        }
         if (replayRoot.CostMethod == StockCostMethods.Standard
             && !MatchesStandardSettlementEvidence(reverse.Settlements, reverse.Adjustments))
             throw new StockLedgerException(new(
@@ -301,7 +367,12 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
             throw new StockLedgerException(new(
                 StockLedgerErrorCodes.ReversalDependency,
                 replacement.Error ?? "The invoice could not be reallocated after GR replay."));
-        if (!HasNoInventoryValueChange(replacement.Adjustments,
+        if (consumedFifo && !MatchesFullyConsumedFifoReplacement(
+                reverse, replacement, fifoEvidence!, removingReceipt))
+            throw new StockLedgerException(new(
+                StockLedgerErrorCodes.ReversalDependency,
+                "The revised FIFO invoice settlement is not the proven fully consumed receipt."));
+        if (!consumedFifo && !HasNoInventoryValueChange(replacement.Adjustments,
                 replayRoot.CostMethod))
             throw new StockLedgerException(new(
                 StockLedgerErrorCodes.ReversalDependency,
@@ -311,8 +382,16 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
             throw new StockLedgerException(new(
                 StockLedgerErrorCodes.ReversalDependency,
                 "The revised Standard purchase variance does not match its receipt settlement."));
-        await adjustmentWriter.AppendInTransactionAsync(replayRoot,
+        var writtenAdjustments = await adjustmentWriter.AppendInTransactionAsync(replayRoot,
             replacement.Adjustments, cancellationToken);
+        if (consumedFifo && (writtenAdjustments.Count != 1
+            || writtenAdjustments[0].InventoryAdjustmentAmount != 0m
+            || writtenAdjustments[0].ConsumedVarianceAmount != writtenAdjustments[0].TotalAdjustmentAmount
+            || writtenAdjustments[0].InventoryAdjustmentFactId is not null
+            || writtenAdjustments[0].InventoryAdjustmentFact is not null))
+            throw new StockLedgerException(new(
+                StockLedgerErrorCodes.ReversalDependency,
+                "The revised FIFO invoice variance was not fully consumed."));
         await db.SaveChangesAsync(cancellationToken);
         if (postedNote is not null)
         {
@@ -399,6 +478,180 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
             await db.SaveChangesAsync(cancellationToken);
         }
         return replacement;
+    }
+
+    private static async Task<bool> ProveFullyConsumedFifoInvoiceAsync(
+        StockPostingContext root, PoInvoice invoice, PurchaseReceiptSettlementResult reverse,
+        FifoConsumedReplayEvidence evidence, bool removingReceipt, CancellationToken cancellationToken)
+    {
+        if (root.CostMethod != StockCostMethods.Fifo || invoice.Details.Count != 1
+            || reverse.Settlements.Count != 1 || reverse.Adjustments.Count != 1
+            || evidence.PlanHash.Length != 64 || evidence.PlanHash.Any(c => !Uri.IsHexDigit(c))
+            || evidence.Watermark < 0 || root.Posting.PostingSequence != evidence.Watermark + 1
+            || evidence.Snapshot.CompanyCode != root.CompanyCode
+            || evidence.Snapshot.BranchCode != root.BranchCode
+            || evidence.Snapshot.ItemCode != invoice.Details.Single().ICode
+            || evidence.Projection.IsRemoval != removingReceipt
+            || evidence.Snapshot.Layers.Count != (removingReceipt ? 2 : 1)
+            || evidence.Snapshot.ActiveConsumptions.Count != 1
+            || evidence.Projection.Issues.Count != 1
+            || evidence.Projection.FinalLayers.Count != (removingReceipt ? 1 : 2)
+            || root.Posting.EffectiveAt.Year != invoice.DocDate.Year
+            || root.Posting.EffectiveAt.Month != invoice.DocDate.Month)
+            return false;
+
+        var settlement = reverse.Settlements[0];
+        var adjustment = reverse.Adjustments[0];
+        var line = invoice.Details.Single();
+        if (line.Qty != line.StdQty || line.StdQty <= 0m
+            || settlement.SettledBaseQty != line.StdQty
+            || !MatchesFifoConsumedAdjustment(settlement, adjustment, reversal: true))
+            return false;
+
+        var owners = await root.Db.StockPostings.AsNoTracking().Where(p =>
+            p.CompanyCode == root.CompanyCode && p.BranchCode == root.BranchCode
+            && p.SourceModule == "PROCUREMENT" && p.SourceDocumentType == "PO_INVOICE"
+            && p.SourceDocumentNo == invoice.DocNo && p.DocumentRevision == invoice.CostingRevision
+            && p.PostingRole == "PRIMARY" && p.SealedAtUtc != null).ToArrayAsync(cancellationToken);
+        if (owners.Length != 1 || owners[0].LedgerEpochId != root.Epoch.Id
+            || owners[0].CommandType != "PROCUREMENT_PO_INVOICE_PRIMARY"
+            || owners[0].EffectiveAt != invoice.DocDate
+            || !IvInventoryPostingService.MatchesPurchaseInvoiceSnapshot(owners[0], invoice, line)
+            || await root.Db.StockPostings.AsNoTracking().AnyAsync(p =>
+                p.ReversesPostingId == owners[0].Id && p.SealedAtUtc != null, cancellationToken))
+            return false;
+
+        var source = evidence.Snapshot.Layers.SingleOrDefault(l =>
+            l.OriginFactId == settlement.ReceiptValuationFactId);
+        var issue = evidence.Projection.Issues[0];
+        var oldUse = evidence.Snapshot.ActiveConsumptions[0];
+        var target = removingReceipt
+            ? evidence.Projection.FinalLayers[0]
+            : evidence.Projection.FinalLayers.SingleOrDefault(l => l.LayerId == long.MaxValue);
+        if (source is null || target is null || source.ReceiptKey is null || target.ReceiptKey is null
+            || source.OriginalQuantity != line.StdQty || target.OriginalQuantity != line.StdQty
+            || source.OriginalValue != target.OriginalValue
+            || source.OriginalValue != settlement.ReceiptValuationBaseAmount
+            || source.OriginalValue != settlement.ReceiptCommercialBaseAmount
+            || source.AccumulatedAdjustment != 0m || target.AccumulatedAdjustment != 0m
+            || source.RemainingQuantity != 0m || source.RemainingValue != 0m
+            || target.RemainingQuantity != 0m || target.RemainingValue != 0m
+            || source.BaseUom != target.BaseUom
+            || oldUse.LayerId != source.LayerId || !oldUse.DepletesPool
+            || oldUse.Quantity != line.StdQty || oldUse.Value != source.OriginalValue
+            || issue.IsCandidate || !issue.DepletesPool || issue.Key != oldUse.IssueKey
+            || issue.PreviousConsumptions.Count != 1 || issue.PreviousConsumptions[0] != oldUse
+            || issue.Allocations.Count != 1 || issue.Allocations[0].LayerId != target.LayerId
+            || issue.Allocations[0].Quantity != line.StdQty || issue.Allocations[0].Value != oldUse.Value
+            || issue.Quantity != line.StdQty || issue.Value != oldUse.Value
+            || issue.Key.EffectiveAt >= invoice.DocDate)
+            return false;
+
+        var masters = await root.Db.IvStockMasters.AsNoTracking().Where(m =>
+            m.CompanyCode == root.CompanyCode && m.ICode == line.ICode)
+            .Select(m => new { m.StockControl, m.LotControl }).ToArrayAsync(cancellationToken);
+        var targetFactId = removingReceipt ? target.OriginFactId : evidence.InsertedReceiptFactId;
+        if (masters.Length != 1 || !masters[0].StockControl || masters[0].LotControl
+            || evidence.BalanceLocationId <= 0 || targetFactId is not > 0
+            || targetFactId == source.OriginFactId)
+            return false;
+        var factIds = new[] { source.OriginFactId, targetFactId.Value };
+        var receiptFacts = await root.Db.StockValuationFacts.AsNoTracking()
+            .Include(f => f.InventoryHistory)
+            .Where(f => factIds.Contains(f.Id)).ToArrayAsync(cancellationToken);
+        if (receiptFacts.Length != 2 || receiptFacts.Any(f =>
+            f.CompanyCode != root.CompanyCode || f.BranchCode != root.BranchCode
+            || f.LedgerEpochId != root.Epoch.Id || f.CostMethod != StockCostMethods.Fifo
+            || f.ItemCode != line.ICode || f.SourceDocumentType != IvTrxTypes.GoodsReceive
+            || f.Direction != 1 || f.BaseQty != line.StdQty || f.CostAmount != source.OriginalValue
+            || f.ValuationStatus != StockValuationStatuses.Valued
+            || f.LotId is not null || !string.IsNullOrWhiteSpace(f.LotNo)
+            || f.InventoryHistory is not { } history
+            || history.ToBalLocId != evidence.BalanceLocationId || history.ToLotId is not null
+            || !string.IsNullOrWhiteSpace(history.ToLotNo)
+            || history.PoNo != line.PoNo || history.PoRelNo != line.PoRelNo
+            || history.PoLineNo != line.PoLineNo))
+            return false;
+        var sourceFact = receiptFacts.Single(f => f.Id == source.OriginFactId);
+        var targetFact = receiptFacts.Single(f => f.Id == targetFactId);
+        if (sourceFact.InventoryHistoryId != settlement.ReceiptInventoryHistoryId
+            || sourceFact.StockPostingId != source.OriginPostingId
+            || (removingReceipt ? targetFact.StockPostingId != target.OriginPostingId
+                : targetFact.StockPostingId != root.Posting.Id))
+            return false;
+
+        if (removingReceipt)
+        {
+            var other = evidence.Snapshot.Layers.SingleOrDefault(l => l.LayerId != source.LayerId);
+            return evidence.InsertedReceiptFactId is null
+                && evidence.Projection.CandidateReceipt?.OriginFactId == source.OriginFactId
+                && source.ReceiptEffectiveAt == root.Posting.EffectiveAt
+                && other is not null && other.LayerId == target.LayerId
+                && other.RemainingQuantity == line.StdQty && other.RemainingValue == source.OriginalValue
+                && source.ReceiptEffectiveAt < target.ReceiptEffectiveAt
+                && target.ReceiptEffectiveAt < issue.Key.EffectiveAt
+                && evidence.Snapshot.CurrentQuantity == line.StdQty
+                && evidence.Snapshot.CurrentValue == source.OriginalValue
+                && evidence.Projection.FinalQuantity == 0m && evidence.Projection.FinalValue == 0m;
+        }
+
+        var finalSource = evidence.Projection.FinalLayers.SingleOrDefault(l => l.LayerId == source.LayerId);
+        return evidence.InsertedReceiptFactId is > 0
+            && evidence.Projection.CandidateReceipt?.LayerId == long.MaxValue
+            && target.LayerId == long.MaxValue && target.ReceiptEffectiveAt == root.Posting.EffectiveAt
+            && finalSource is not null && finalSource.RemainingQuantity == line.StdQty
+            && finalSource.RemainingValue == source.OriginalValue
+            && target.ReceiptEffectiveAt < source.ReceiptEffectiveAt
+            && source.ReceiptEffectiveAt < issue.Key.EffectiveAt
+            && evidence.Snapshot.CurrentQuantity == 0m && evidence.Snapshot.CurrentValue == 0m
+            && evidence.Projection.FinalQuantity == line.StdQty
+            && evidence.Projection.FinalValue == source.OriginalValue;
+    }
+
+    private static bool MatchesFullyConsumedFifoReplacement(
+        PurchaseReceiptSettlementResult reverse, PurchaseReceiptSettlementResult replacement,
+        FifoConsumedReplayEvidence evidence, bool removingReceipt)
+    {
+        if (replacement.Settlements.Count != 1 || replacement.Adjustments.Count != 1)
+            return false;
+        var oldSettlement = reverse.Settlements[0];
+        var oldAdjustment = reverse.Adjustments[0];
+        var settlement = replacement.Settlements[0];
+        var adjustment = replacement.Adjustments[0];
+        var expectedFact = removingReceipt
+            ? evidence.Projection.FinalLayers[0].OriginFactId : evidence.InsertedReceiptFactId;
+        return expectedFact is > 0 && settlement.ReceiptValuationFactId == expectedFact
+            && settlement.SettledBaseQty == oldSettlement.SettledBaseQty
+            && settlement.AllocatedActualBaseAmount == oldSettlement.AllocatedActualBaseAmount
+            && settlement.ReceiptCommercialBaseAmount == oldSettlement.ReceiptCommercialBaseAmount
+            && settlement.ReceiptValuationBaseAmount == oldSettlement.ReceiptValuationBaseAmount
+            && MatchesFifoConsumedAdjustment(settlement, adjustment, reversal: false)
+            && adjustment.TotalAdjustmentAmount == -oldAdjustment.TotalAdjustmentAmount
+            && (adjustment.ValueAdjustment is null
+                || adjustment.ValueAdjustment.OriginalValuationFactId == expectedFact);
+    }
+
+    private static bool MatchesFifoConsumedAdjustment(
+        PurchaseReceiptCostSettlement settlement, PurchaseCostAdjustmentRequest adjustment, bool reversal)
+    {
+        var variance = StockLedgerPrecision.Money(
+            settlement.AllocatedActualBaseAmount - settlement.ReceiptCommercialBaseAmount);
+        return variance != 0m && settlement.ValuationVarianceAmount == variance
+            && settlement.CommercialVarianceAmount == variance
+            && adjustment.CostMethod == StockCostMethods.Fifo
+            && adjustment.SourceDocumentLine == settlement.PiLineNo
+            && string.Equals(adjustment.ItemCode, settlement.ItemCode, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(adjustment.PoNo, settlement.PoNo, StringComparison.OrdinalIgnoreCase)
+            && adjustment.PoRelNo == settlement.PoRelNo && adjustment.PoLineNo == settlement.PoLineNo
+            && adjustment.BaseQty == settlement.SettledBaseQty
+            && adjustment.ActualBaseAmount == settlement.AllocatedActualBaseAmount
+            && adjustment.ReferenceBaseAmount == settlement.ReceiptCommercialBaseAmount
+            && adjustment.CommercialReferenceAmount == settlement.ReceiptCommercialBaseAmount
+            && adjustment.TotalAdjustmentAmount == (reversal ? -variance : variance)
+            && (!reversal || adjustment.ReversesAdjustmentId is not null
+                && adjustment.InventoryAdjustmentAmount == 0m
+                && adjustment.ConsumedVarianceAmount == adjustment.TotalAdjustmentAmount
+                && adjustment.ValueAdjustment is null);
     }
 
     private static bool MatchesStandardSettlementEvidence(

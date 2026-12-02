@@ -591,7 +591,7 @@ public sealed partial class IvInventoryPostingService
         return (new(invoice, fingerprint, purchaseEvents.SingleOrDefault()?.EventId, generation, purchaseStep), null);
     }
 
-    private static bool MatchesPurchaseInvoiceSnapshot(StockPosting root, PoInvoice invoice, PoInvoiceDetail line)
+    internal static bool MatchesPurchaseInvoiceSnapshot(StockPosting root, PoInvoice invoice, PoInvoiceDetail line)
     {
         try
         {

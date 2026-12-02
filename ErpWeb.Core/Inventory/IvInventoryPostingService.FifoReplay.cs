@@ -5,6 +5,7 @@ using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace ErpWeb.Core.Inventory;
@@ -121,6 +122,9 @@ public sealed partial class IvInventoryPostingService
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
             companyCode, branchCode, cancellationToken);
+        if (replayInvoice is not null && !await LockFifoGrReplayInvoiceAsync(
+                write, companyCode, branchCode, replayInvoice.DocNo, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The purchase invoice is busy or changed. Retry posting.");
         if (neutralSubcon is not null)
         {
             var currentBatch = await _posting.LockBatchForUpdateAsync(write, companyCode, branchCode, batchNo, cancellationToken);
@@ -265,11 +269,8 @@ public sealed partial class IvInventoryPostingService
         if (replayInvoice is not null)
         {
             var remap = await new PurchaseReceiptCostSettlementService()
-                .RemapValueNeutralInvoiceAsync(context, replayInvoice,
-                    _purchaseCostAdjustments!, cancellationToken,
-                    allowPostedCreditNote: true,
-                    replayPlanHash: financial.PlanHash,
-                    replayBranchWatermark: physical.BranchWatermark);
+                .RemapFifoInvoiceAsync(context, replayInvoice,
+                    _purchaseCostAdjustments!, financial, written.Receipt, cancellationToken);
             if (!remap.Succeeded)
                 throw new StockLedgerException(new(
                     StockLedgerErrorCodes.ReversalDependency,
@@ -440,6 +441,9 @@ public sealed partial class IvInventoryPostingService
         await using var tx = await write.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(write,
             companyCode, branchCode, cancellationToken);
+        if (replayInvoice is not null && !await LockFifoGrReplayInvoiceAsync(
+                write, companyCode, branchCode, replayInvoice.DocNo, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The purchase invoice is busy or changed. Retry rollback.");
         if (neutralSubcon is not null)
         {
             var currentBatch = await _posting.LockBatchForUpdateAsync(write, companyCode, branchCode, batchNo, cancellationToken);
@@ -616,12 +620,8 @@ public sealed partial class IvInventoryPostingService
         if (replayInvoice is not null)
         {
             var remap = await new PurchaseReceiptCostSettlementService()
-                .RemapValueNeutralInvoiceAsync(context, replayInvoice,
-                    _purchaseCostAdjustments!, cancellationToken,
-                    removingReceipt: true,
-                    allowPostedCreditNote: true,
-                    replayPlanHash: financial.PlanHash,
-                    replayBranchWatermark: physical.BranchWatermark);
+                .RemapFifoInvoiceAsync(context, replayInvoice,
+                    _purchaseCostAdjustments!, financial, cancellationToken);
             if (!remap.Succeeded)
                 throw new StockLedgerException(new(
                     StockLedgerErrorCodes.ReversalDependency,
@@ -1418,6 +1418,34 @@ public sealed partial class IvInventoryPostingService
                         && !validReversalIds.Contains(historyId))))
             return "Backdated FIFO Inventory replay has a later valuation outside its verified receipt and MI/Scrap tail.";
         return null;
+    }
+
+    private static async Task<bool> LockFifoGrReplayInvoiceAsync(
+        ErpWeb.Model.Data.AppDbContext db, string companyCode, string branchCode,
+        string docNo, CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsSqlServer())
+            return true;
+        if (db.Database.CurrentTransaction is null)
+            return false;
+        try
+        {
+            // Purchase posting may hold its invoice while waiting for the branch lock.
+            // Do not wait for that row while the GR replay owns the branch lock.
+            var invoices = await db.PoInvoices.FromSqlInterpolated($@"
+                SELECT * FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND DocNo = {docNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            var details = await db.PoInvoiceDetails.FromSqlInterpolated($@"
+                SELECT * FROM dbo.POInvoiceDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND DocNo = {docNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            return invoices.Length == 1 && details.Length == 1;
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            return false;
+        }
     }
 
     internal static async Task<HashSet<long>?> ReadExactFifoReversalPairsAsync(
