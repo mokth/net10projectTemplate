@@ -22,7 +22,7 @@ This document tracks the current work against the [v5 plan](C:/wincom/net10proje
 
 ## Procurement close reconciliation across costing methods — 2 December 2026
 
-**Baseline:** `4ffa95d2772b352a32cfba1576756b888026243a` on local `productionv2`. Test commit: PENDING_PROCUREMENT_TEST_SHA. No posting, replay, SQL, lock or costing implementation changed.
+**Baseline:** `4ffa95d2772b352a32cfba1576756b888026243a` on local `productionv2`. Test commit: `250df93ddda11738ddd49d4d8246d0181a35fab2`. No posting, replay, SQL, lock or costing implementation changed.
 
 **Verification:** The existing purchase-invoice close/reopen/reclose lifecycle now also checks Standard and FIFO with positive and negative price variance, including issue cost, physical and valuation snapshots, purchase-order invoiced quantity, settlement quantity, Standard purchase-price variance and FIFO remaining layers. The financial purchase-credit-note lifecycle also covers Standard Cost and checks its variance is reversed without changing inventory value. These cases and the existing WAC/stock-return cases passed **14 / 14**, zero failures or skips (`ErpWeb.Tests/TestResults/PhaseB/phase-b-procurement-methods-check.trx`). The application and test projects built with **0 errors** (6 and 132 warnings respectively). The focused non-SQL costing gate passed **1,468 / 1,468**, zero failures or skips (`ErpWeb.Tests/TestResults/PhaseB/ProcurementCostingGate/costing-focused-21e8d6b088cd4995add505229e6c5f95.trx`). This test-only slice did not run SQL checks. Full current-HEAD non-SQL and SQL sweep, remaining procurement combinations, QA and SQL month-close cases are still open.
 
