@@ -115,6 +115,9 @@ param(
     [switch]$StockReturningCdnReplay,
     [switch]$WacStockReturningCdnReplay,
     [switch]$StandardStockReturningCdnReplay,
+    [switch]$FifoChronologicalStockReturningCdn,
+    [switch]$WacChronologicalStockReturningCdn,
+    [switch]$StandardChronologicalStockReturningCdn,
     [switch]$FifoBackdatedInvoiceReplay,
     [switch]$BackdatedSalesRootReplay,
     [switch]$WacBackdatedSalesRootReplay,
@@ -133,9 +136,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay) {
+if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
-    if ($cases.Count -ne 1) { throw 'Choose one GR invoice variance replay case on its own.' }
+    if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
 if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $WacBackdatedProductionIssueReplay -or $StandardBackdatedProductionIssueReplay -or $FifoBackdatedProductionIssueReplay -or $WacBackdatedProductionReturnReplay -or $StandardBackdatedProductionReturnReplay -or $FifoBackdatedProductionReturnReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
@@ -196,6 +199,14 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
+    if ($StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
+        $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn) {
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
+            'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
+            "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
+        [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
+    }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($FifoGrConsumedInvoiceReplay) { 'SqlServer_fifo_gr_remaps_fully_consumed_pi_variance_atomically' }
@@ -231,6 +242,9 @@ try {
         elseif ($StockReturningCdnReplay) { 'SqlServer_stock_returning_purchase_credit_note_replays_later_issue_atomically' }
         elseif ($WacStockReturningCdnReplay) { 'SqlServer_wac_stock_returning_purchase_credit_note_replays_later_issue_atomically' }
         elseif ($StandardStockReturningCdnReplay) { 'SqlServer_standard_stock_returning_purchase_credit_note_replays_later_issue_atomically' }
+        elseif ($FifoChronologicalStockReturningCdn) { 'SqlServer_fifo_chronological_purchase_credit_stock_return_updates_po_atomically' }
+        elseif ($WacChronologicalStockReturningCdn) { 'SqlServer_wac_chronological_purchase_credit_stock_return_updates_po_atomically' }
+        elseif ($StandardChronologicalStockReturningCdn) { 'SqlServer_standard_chronological_purchase_credit_stock_return_updates_po_atomically' }
         elseif ($FifoBackdatedInvoiceReplay) { 'SqlServer_fifo_backdated_purchase_invoice_replays_later_issue_atomically' }
         elseif ($BackdatedSalesRootReplay) { 'SqlServer_backdated_sales_do_and_invoice_replay_later_issue_atomically' }
         elseif ($WacBackdatedSalesRootReplay) { 'SqlServer_wac_backdated_sales_do_and_invoice_replay_later_issue_atomically' }

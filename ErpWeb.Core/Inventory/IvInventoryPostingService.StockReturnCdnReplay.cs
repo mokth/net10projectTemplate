@@ -352,6 +352,10 @@ public sealed partial class IvInventoryPostingService
         if (qaError is not null)
             return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
 
+        async Task<IvInventoryPostingBatchResult> CompletePoQuantityAsync(IvInventoryPostingBatchResult result) =>
+            await ApplyEmbeddedVendorReturnPoQtyAsync(
+                db, companyCode, branchCode, userId, batchNo, plan.TrxType, sign: +1, cancellationToken) ?? result;
+
         root.CostMethod = plan.CostMethod;
         if (plan.CostMethod == StockCostMethods.MovingAverage)
         {
@@ -360,11 +364,11 @@ public sealed partial class IvInventoryPostingService
                 root, wac, batchNo, cancellationToken, createProductionLineage: createProductionLineage);
             var op = await db.IvTrxBatches.AsNoTracking().Where(b => b.Id == plan.BatchId)
                 .Select(b => b.PostingOperationId).SingleAsync(cancellationToken);
-            return new IvInventoryPostingBatchResult
+            return await CompletePoQuantityAsync(new IvInventoryPostingBatchResult
             {
                 Succeeded = true, BatchNo = batchNo, OperationId = op,
                 ReplayActiveHistoryIds = required
-            };
+            });
         }
         if (plan.CostMethod == StockCostMethods.Fifo)
         {
@@ -378,12 +382,12 @@ public sealed partial class IvInventoryPostingService
                 root, fifo, permit, batchNo, cancellationToken, createProductionLineage);
             var op = await db.IvTrxBatches.AsNoTracking().Where(b => b.Id == plan.BatchId)
                 .Select(b => b.PostingOperationId).SingleAsync(cancellationToken);
-            return new IvInventoryPostingBatchResult
+            return await CompletePoQuantityAsync(new IvInventoryPostingBatchResult
             {
                 Succeeded = true, BatchNo = batchNo, OperationId = op,
                 ReplayActiveHistoryIds = written.RequiredActiveHistoryIds,
                 StockReturnCdnFifoVerification = new(fifo, null, permit, written.RootHistoryId)
-            };
+            });
         }
 
         var authority = (StandardMiDraft)plan.StandardDraft!;
@@ -409,11 +413,11 @@ public sealed partial class IvInventoryPostingService
         await StockReplayStandardCostStateWriter.ApplyAsync(root, stdPermit, cancellationToken);
         var stdOp = await db.IvTrxBatches.AsNoTracking().Where(b => b.Id == plan.BatchId)
             .Select(b => b.PostingOperationId).SingleAsync(cancellationToken);
-        return new IvInventoryPostingBatchResult
+        return await CompletePoQuantityAsync(new IvInventoryPostingBatchResult
         {
             Succeeded = true, BatchNo = batchNo, OperationId = stdOp,
             ReplayActiveHistoryIds = [historyId]
-        };
+        });
     }
 
     public async Task<IvInventoryPostingBatchResult> RollBackStockReturnCdnReplayInTransactionAsync(
@@ -439,6 +443,10 @@ public sealed partial class IvInventoryPostingService
         if (qaRestore is not null)
             return IvInventoryPostingBatchResult.Fail(batchNo, qaRestore);
 
+        async Task<IvInventoryPostingBatchResult> CompletePoQuantityAsync(IvInventoryPostingBatchResult result) =>
+            await ApplyEmbeddedVendorReturnPoQtyAsync(
+                db, companyCode, branchCode, userId, batchNo, plan.TrxType, sign: -1, cancellationToken) ?? result;
+
         root.CostMethod = plan.CostMethod;
         if (plan.CostMethod == StockCostMethods.MovingAverage)
         {
@@ -460,11 +468,11 @@ public sealed partial class IvInventoryPostingService
             var tail = await StockReplayWacTailRepricingWriter.AppendPreparedRemovalTailAsync(
                 root, permit, wac, 2, cancellationToken);
             await StockReplayWacCostStateWriter.ApplyAsync(root, permit, cancellationToken);
-            return new IvInventoryPostingBatchResult
+            return await CompletePoQuantityAsync(new IvInventoryPostingBatchResult
             {
                 Succeeded = true, BatchNo = batchNo, OperationId = core.OperationId,
                 ReplayActiveHistoryIds = tail.RepricedHistoryIds
-            };
+            });
         }
         if (plan.CostMethod == StockCostMethods.Fifo)
         {
@@ -477,12 +485,12 @@ public sealed partial class IvInventoryPostingService
             var written = await StockReplayFifoMiRootWriter.RemoveAsync(root, fifo, permit, batchNo, cancellationToken);
             var op = await db.IvTrxBatches.AsNoTracking().Where(b => b.Id == plan.BatchId)
                 .Select(b => b.RollbackOperationId).SingleAsync(cancellationToken);
-            return new IvInventoryPostingBatchResult
+            return await CompletePoQuantityAsync(new IvInventoryPostingBatchResult
             {
                 Succeeded = true, BatchNo = batchNo, OperationId = op,
                 ReplayActiveHistoryIds = written.RequiredActiveHistoryIds,
                 StockReturnCdnFifoVerification = new(null, fifo, permit, null)
-            };
+            });
         }
 
         var stdPhysical = plan.StandardRemovalPhysical!;
@@ -505,11 +513,11 @@ public sealed partial class IvInventoryPostingService
             stdProjection.FinalQuantity, stdProjection.FinalValue,
             ImmutableDictionary<int, decimal>.Empty.Add(stdPhysical.BalLocId, stdPhysical.Projection.FinalQuantity));
         await StockReplayStandardCostStateWriter.ApplyAsync(root, stdPermit, cancellationToken);
-        return new IvInventoryPostingBatchResult
+        return await CompletePoQuantityAsync(new IvInventoryPostingBatchResult
         {
             Succeeded = true, BatchNo = batchNo, OperationId = stdCore.OperationId,
             ReplayActiveHistoryIds = []
-        };
+        });
     }
 
     public async Task CompleteStockOutInTransactionAsync(

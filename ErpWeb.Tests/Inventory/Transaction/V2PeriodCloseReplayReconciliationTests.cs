@@ -62,6 +62,12 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
                 CompanyCode = "DEMO", ICode = "FIFO-PC", IDesc = "FIFO Period Close Item",
                 IClassCode = "RAW", StdUom = "EA", StockControl = true, LotControl = false,
                 IsActive = true, PurchasePrice = 10m
+            },
+            new IvStockMaster
+            {
+                CompanyCode = "DEMO", ICode = "STD-PC", IDesc = "Standard Period Close Item",
+                IClassCode = "RAW", StdUom = "EA", StockControl = true, LotControl = false,
+                IsActive = true, PurchasePrice = 10m
             });
         await db.SaveChangesAsync();
         await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
@@ -278,6 +284,99 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         var line2 = Assert.Single(valSnap2.Lines, l => l.ItemCode == "FIFO-PC");
         Assert.Equal(11m, line2.ClosingQty);
         Assert.Equal(120m, line2.ClosingValue);
+    }
+
+    [Fact]
+    public async Task Standard_close_reopen_replay_rollback_and_reclose_preserve_snapshot_revisions()
+    {
+        await using (var seed = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedStandardPolicyAsync(seed);
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(seed, "STD-PC", 7m);
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct, enableBackdatedReplay: true);
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct, enableBackdatedReplay: true);
+        var close = CreatePeriodCloseService(TodayOct);
+
+        // Standard valuation is $7 regardless of the entered receipt price.
+        await PostMrAsync(receipt, "STD-PC", new DateTime(2026, 8, 5, 9, 0, 0), 10m, 13m);
+        var issueBatch = await PostMiAsync(issue, "STD-PC", new DateTime(2026, 8, 15, 9, 0, 0), 4m);
+
+        async Task CloseAugustAsync()
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugFrom, PeriodTo = AugTo });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+
+        async Task ReopenAugustAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == AugFrom);
+            var result = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify Standard replay and rollback"
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+
+        async Task AssertSnapshotAsync(int revision, decimal qty, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var physical = await db.StockPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-08" && h.Revision == revision);
+            Assert.Equal(qty, Assert.Single(physical.Lines,
+                l => l.LedgerArea == "INVENTORY" && l.ItemCode == "STD-PC").BaseQty);
+            var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-08" && h.Revision == revision);
+            var line = Assert.Single(valuation.Lines, l => l.ItemCode == "STD-PC");
+            Assert.Equal(StockCostMethods.Standard, line.CostMethod);
+            Assert.Equal(qty, line.ClosingQty);
+            Assert.Equal(value, line.ClosingValue);
+        }
+
+        await CloseAugustAsync();
+        await AssertSnapshotAsync(1, 6m, 42m);
+        await ReopenAugustAsync();
+
+        var lateBatch = await PostMrAsync(receipt, "STD-PC", new DateTime(2026, 8, 3, 9, 0, 0), 5m, 25m);
+        await CloseAugustAsync();
+        await AssertSnapshotAsync(2, 11m, 77m);
+
+        // Closed-period rollback must refuse without altering the current state or snapshot.
+        var closedRollback = await receipt.RollbackAsync([lateBatch]);
+        Assert.False(closedRollback.Succeeded);
+        await AssertSnapshotAsync(2, 11m, 77m);
+
+        await ReopenAugustAsync();
+        var rollback = await receipt.RollbackAsync([lateBatch]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        var deleted = await receipt.DeleteAsync([lateBatch]);
+        Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        await CloseAugustAsync();
+
+        await AssertSnapshotAsync(1, 6m, 42m);
+        await AssertSnapshotAsync(2, 11m, 77m);
+        await AssertSnapshotAsync(3, 6m, 42m);
+
+        var closeSeptember = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closeSeptember.Succeeded, closeSeptember.ErrorMessage);
+        await using var final = await _factory.CreateDbContextAsync();
+        var state = await final.StockCostStates.SingleAsync(s => s.ItemCode == "STD-PC");
+        Assert.Equal(6m, state.OnHandBaseQty);
+        Assert.Equal(42m, state.InventoryValue);
+        Assert.Equal(6m, await final.IvBalLocs.Where(b => b.ICode == "STD-PC").SumAsync(b => b.StdQty));
+        var history = await final.IvTrxHistories.SingleAsync(h => h.BatchNo == issueBatch && h.EntryRole == "ORIGINAL");
+        var activeIssue = (await StockReplayValuationGenerationResolver.ResolveAsync(final, "DEMO", "HQ", [history]))[history.Id];
+        Assert.Equal(28m, activeIssue.Sum(f => f.CostAmount));
+        var september = await final.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+            .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == 1);
+        var carryForward = Assert.Single(september.Lines, l => l.ItemCode == "STD-PC");
+        Assert.Equal(6m, carryForward.OpeningQty);
+        Assert.Equal(42m, carryForward.OpeningValue);
+        Assert.Equal(6m, carryForward.ClosingQty);
+        Assert.Equal(42m, carryForward.ClosingValue);
     }
 
     [Fact]

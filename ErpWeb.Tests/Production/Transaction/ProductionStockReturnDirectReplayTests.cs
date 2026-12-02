@@ -20,6 +20,7 @@ using ErpWeb.Tests.Inventory.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace ErpWeb.Tests.Production.Transaction;
@@ -54,6 +55,123 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
     public async Task Direct_backdated_production_stock_return_replays_later_issue_and_repeats_rollback(string method)
     {
         await ExerciseDirectBackdatedReturnAsync(method, sqlServer: false);
+    }
+
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public async Task Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory(string method)
+    {
+        var businessDate = new DateTime(2026, 11, 15);
+        var from = new DateTime(2026, 10, 1);
+        var to = new DateTime(2026, 10, 31);
+        var wo = await SeedMasterAndWorkOrderAsync(method, $"WO-PRTN-CLOSE-{method}");
+        await PostMiscReceiptAsync(new DateTime(2026, 10, 1, 9, 0, 0), 10m, 10m, businessDate);
+        var binId = await GetBinAIdAsync();
+        var poolId = await PostMaterialIssueAsync(wo, binId, 6m, new DateTime(2026, 10, 1, 11, 0, 0), businessDate);
+        await PostMiscReceiptAsync(new DateTime(2026, 10, 4, 9, 0, 0), 2m, 25m, businessDate);
+        var laterIssue = await PostMiscIssueAsync(new DateTime(2026, 10, 5, 9, 0, 0), binId, 5m, businessDate);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = AllowAll();
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(businessDate),
+            new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        var service = CreateReturnService(businessDate, enableReplay: true);
+
+        async Task CloseAsync()
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = from, PeriodTo = to });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+
+        async Task ReopenAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == from);
+            var result = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify Production return replay"
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+
+        async Task AssertSnapshotAsync(int revision, decimal qty, decimal value, decimal wipQty)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var physical = await db.StockPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-10" && h.Revision == revision);
+            Assert.Equal(qty, physical.Lines.Where(l => l.LedgerArea == "INVENTORY" && l.ItemCode == "RM001").Sum(l => l.BaseQty));
+            Assert.Equal(wipQty, physical.Lines.Where(l => l.LedgerArea == "PRODUCTION" && l.ItemCode == "RM001").Sum(l => l.BaseQty));
+            var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-10" && h.Revision == revision);
+            var line = Assert.Single(valuation.Lines, l => l.ItemCode == "RM001");
+            Assert.Equal(method, line.CostMethod);
+            Assert.Equal(qty, line.ClosingQty);
+            Assert.Equal(value, line.ClosingValue);
+        }
+
+        async Task AssertCurrentAsync(decimal qty, decimal value, decimal wipQty, decimal wipValue, decimal laterCost)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "RM001");
+            Assert.Equal(qty, state.OnHandBaseQty);
+            Assert.Equal(value, state.InventoryValue);
+            Assert.Equal(qty, (await db.IvBalLocs.SingleAsync(b => b.Id == binId)).StdQty);
+            var lot = await db.ProductionBalLots.SingleAsync(l => l.Uid == poolId);
+            var pool = await db.ProductionPoolValuationRows.SingleAsync(p => p.ProductionBalLotId == poolId);
+            Assert.Equal(wipQty, lot.BaseQty);
+            Assert.Equal(wipValue, lot.TotalCost);
+            Assert.Equal(ProductionPoolValuationService.Verified, pool.Status);
+            Assert.Equal(wipQty, pool.TrackedBaseQty);
+            Assert.Equal(wipValue, pool.TrackedValue);
+            var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == laterIssue && h.EntryRole == "ORIGINAL");
+            var active = (await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [history]))[history.Id];
+            Assert.Equal(laterCost, active.Sum(f => f.CostAmount));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "RM001").ToListAsync();
+                Assert.Equal(qty, layers.Sum(l => l.RemainingQty));
+                Assert.Equal(value, layers.Sum(l => l.RemainingValue));
+            }
+        }
+
+        var beforeValue = method switch { StockCostMethods.MovingAverage => 15m, StockCostMethods.Standard => 12m, _ => 25m };
+        var afterValue = method switch { StockCostMethods.MovingAverage => 65m, StockCostMethods.Standard => 60m, _ => 80m };
+        var beforeWip = method == StockCostMethods.Standard ? 72m : 60m;
+        var afterWip = method == StockCostMethods.Standard ? 24m : 20m;
+        var beforeIssue = method switch { StockCostMethods.MovingAverage => 75m, StockCostMethods.Standard => 60m, _ => 65m };
+        var afterIssue = method switch { StockCostMethods.MovingAverage => 65m, StockCostMethods.Standard => 60m, _ => 50m };
+
+        await CloseAsync();
+        await AssertSnapshotAsync(1, 1m, beforeValue, 6m);
+        await AssertCurrentAsync(1m, beforeValue, 6m, beforeWip, beforeIssue);
+        await ReopenAsync();
+        var draft = await SaveReturnDraftAsync(service, wo, poolId, 4m, new DateTime(2026, 10, 3, 9, 0, 0));
+        var post = await service.PostAsync(new ProductionStockReturnCommand(draft.Id, draft.RowVersion, Guid.NewGuid()));
+        Assert.True(post.Succeeded, post.Message);
+        var document = post.Data!;
+        await CloseAsync();
+        await AssertSnapshotAsync(2, 5m, afterValue, 2m);
+        await AssertCurrentAsync(5m, afterValue, 2m, afterWip, afterIssue);
+        var blocked = await service.RollbackAsync(new ProductionStockReturnCommand(document.Id, document.RowVersion, Guid.NewGuid(), "Closed period must refuse"));
+        Assert.False(blocked.Succeeded);
+        await AssertCurrentAsync(5m, afterValue, 2m, afterWip, afterIssue);
+
+        await ReopenAsync();
+        var rollback = await service.RollbackAsync(new ProductionStockReturnCommand(document.Id, document.RowVersion, Guid.NewGuid(), "Reopened period correction"));
+        Assert.True(rollback.Succeeded, rollback.Message);
+        document = rollback.Data!;
+        var deleted = await service.DeleteAsync(document.Id, document.RowVersion);
+        Assert.True(deleted.Succeeded, deleted.Message);
+        await CloseAsync();
+        await AssertSnapshotAsync(1, 1m, beforeValue, 6m);
+        await AssertSnapshotAsync(2, 5m, afterValue, 2m);
+        await AssertSnapshotAsync(3, 1m, beforeValue, 6m);
+        await AssertCurrentAsync(1m, beforeValue, 6m, beforeWip, beforeIssue);
     }
 
     [Theory]

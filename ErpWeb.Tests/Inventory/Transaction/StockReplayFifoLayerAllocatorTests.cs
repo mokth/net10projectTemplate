@@ -3,6 +3,12 @@ using ErpWeb.Model.Entities.StockLedger;
 
 namespace ErpWeb.Tests.Inventory.Transaction;
 
+// The allocation benchmark reads a process-wide counter, so unrelated test collections must not
+// allocate on other threads while its measurement is in progress.
+[CollectionDefinition("FifoAllocationMemory", DisableParallelization = true)]
+public sealed class FifoAllocationMemoryCollection { }
+
+[Collection("FifoAllocationMemory")]
 [Trait(TestCategories.Name, TestCategories.Inventory)]
 public sealed class StockReplayFifoLayerAllocatorTests
 {

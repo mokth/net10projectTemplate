@@ -712,6 +712,144 @@ public class SaDoServiceTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public async Task Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback(string method)
+    {
+        await using (var seed = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(seed);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(seed);
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(seed, method);
+            if (method == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(seed, "A100", 7m);
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday, enableBackdatedReplay: true);
+        async Task<int> PostReceiptAsync(DateTime date, decimal price)
+        {
+            var saved = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = date,
+                Lines = [new IvMiscReceiptLineRequest
+                {
+                    ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                    UnitPrice = price, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", Reason = "PERIOD_TEST"
+                }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            var posted = await receipt.PostAsync([saved.BatchNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+            return saved.BatchNo;
+        }
+
+        await PostReceiptAsync(new DateTime(2026, 9, 2), 10m);
+        var delivery = CreateSut(withLedger: true);
+        var savedDo = await delivery.SaveNewAsync(Request(qty: 4m, price: 10m));
+        Assert.True(savedDo.Succeeded, savedDo.ErrorMessage);
+        var shipped = await ShipAsync(delivery, savedDo.DoNo!);
+        Assert.True(shipped.Succeeded, shipped.ErrorMessage);
+        var postedDo = await delivery.PostAsync([Keyed(savedDo.DoNo!, GetRowVersion(savedDo.DoNo!))]);
+        Assert.True(postedDo.Succeeded, postedDo.ErrorMessage);
+        var invoice = await PostLinkedInvoiceAsync(savedDo.DoNo!);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = Access().Object;
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        var from = new DateTime(2026, 9, 1);
+        var to = new DateTime(2026, 9, 30);
+        var inquiry = new SalesGrossProfitInquiryService(_factory, tenant);
+
+        async Task CloseAsync()
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = from, PeriodTo = to });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+
+        async Task ReopenAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == from);
+            var result = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify Sales COGS replay"
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+
+        async Task AssertSnapshotAsync(int revision, decimal qty, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var physical = await db.StockPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == revision);
+            Assert.Equal(qty, Assert.Single(physical.Lines, l => l.LedgerArea == "INVENTORY" && l.ItemCode == "A100").BaseQty);
+            var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == revision);
+            var line = Assert.Single(valuation.Lines, l => l.ItemCode == "A100");
+            Assert.Equal(method, line.CostMethod);
+            Assert.Equal(qty, line.ClosingQty);
+            Assert.Equal(value, line.ClosingValue);
+        }
+
+        async Task AssertCurrentAsync(decimal qty, decimal value, decimal cogs)
+        {
+            var row = Assert.Single((await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invoice.InvoiceNo })).Rows);
+            Assert.True(row.CogsResolved);
+            Assert.Equal(40m, row.NetSales);
+            Assert.Equal(cogs, row.Cogs);
+            Assert.Equal(40m - cogs, row.GrossProfit);
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal(qty, state.OnHandBaseQty);
+            Assert.Equal(value, state.InventoryValue);
+            Assert.Equal(qty, await db.IvBalLocs.Where(b => b.ICode == "A100").SumAsync(b => b.StdQty));
+            var history = await db.IvTrxHistories.SingleAsync(h => h.TrxType == IvTrxTypes.SalesOut && h.EntryRole == "ORIGINAL");
+            var active = (await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [history]))[history.Id];
+            Assert.Equal(cogs, active.Sum(f => f.CostAmount));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "A100").ToListAsync();
+                Assert.Equal(qty, layers.Sum(l => l.RemainingQty));
+                Assert.Equal(value, layers.Sum(l => l.RemainingValue));
+            }
+        }
+
+        var initialValue = method == StockCostMethods.Standard ? 42m : 60m;
+        var initialCogs = method == StockCostMethods.Standard ? 28m : 40m;
+        var replayValue = method switch { StockCostMethods.MovingAverage => 240m, StockCostMethods.Standard => 112m, _ => 220m };
+        var replayCogs = method switch { StockCostMethods.MovingAverage => 60m, StockCostMethods.Standard => 28m, _ => 80m };
+
+        await CloseAsync();
+        await AssertSnapshotAsync(1, 6m, initialValue);
+        await AssertCurrentAsync(6m, initialValue, initialCogs);
+        await ReopenAsync();
+        var lateBatch = await PostReceiptAsync(new DateTime(2026, 9, 1, 8, 0, 0), 20m);
+        await CloseAsync();
+        await AssertSnapshotAsync(2, 16m, replayValue);
+        await AssertCurrentAsync(16m, replayValue, replayCogs);
+        var blocked = await receipt.RollbackAsync([lateBatch]);
+        Assert.False(blocked.Succeeded);
+        await AssertCurrentAsync(16m, replayValue, replayCogs);
+
+        await ReopenAsync();
+        var rolledBack = await receipt.RollbackAsync([lateBatch]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        var deleted = await receipt.DeleteAsync([lateBatch]);
+        Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        await CloseAsync();
+        await AssertSnapshotAsync(1, 6m, initialValue);
+        await AssertSnapshotAsync(2, 16m, replayValue);
+        await AssertSnapshotAsync(3, 6m, initialValue);
+        await AssertCurrentAsync(6m, initialValue, initialCogs);
+    }
+
+    [Theory]
     [InlineData(false, false, false, false, false, false, false, false, false)]
     [InlineData(true, false, false, false, false, false, false, false, false)]
     [InlineData(false, true, false, false, false, false, false, false, false)]

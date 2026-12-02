@@ -14,6 +14,9 @@ $patterns = @(
     'StockReplayStandardSimulatorTests', 'StockReplayValuationGenerationResolverTests',
     'InventoryValuationServiceTests', 'IvGoodsReceiptServiceTests', 'IvMiscReceiptServiceTests',
     'IvStockTransferPostingServiceTests', 'IvPeriodCloseServiceTests', 'IvPeriodCloseGuardTests', 'V2PeriodCloseReplayReconciliationTests',
+    'Period_close_reopen_direct_ip_replay_and_rollback_reconcile_wip_and_inventory',
+    'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
+    'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
     'CostingDiagnosticCenterTests', 'QaPhysicalHoldTests', 'QaIncomingGrantTests',
     'QaFgGrantTests', 'QaLogicalHoldTests',
     'SubconPostBlockedTests', 'SubconModeTests', 'SubconLiveCustodyPostingTests',
@@ -248,6 +251,12 @@ $patterns = @(
 $required = @(
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
     'StockReplayStandardSimulatorTests', 'InventoryValuationServiceTests',
+    'Standard_close_reopen_replay_rollback_and_reclose_preserve_snapshot_revisions',
+    'Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback',
+    'Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back',
+    'Period_close_reopen_direct_ip_replay_and_rollback_reconcile_wip_and_inventory',
+    'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
+    'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
     'Backdated_standard_gr_remaps_posted_pi_variance_across_cost_revisions',
     'Backdated_standard_gr_refuses_inconsistent_pi_settlement_adjustment',
     'Backdated_fifo_gr_remaps_fully_consumed_pi_variance',
@@ -645,6 +654,9 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -StockReturningCdnReplay
         & $sqlRunner -Server $SqlServer -NoBuild -WacStockReturningCdnReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockReturningCdnReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoChronologicalStockReturningCdn
+        & $sqlRunner -Server $SqlServer -NoBuild -WacChronologicalStockReturningCdn
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardChronologicalStockReturningCdn
         & $sqlRunner -Server $SqlServer -NoBuild -FifoBackdatedInvoiceReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardGrInvoiceVarianceReplay
         & $sqlRunner -Server $SqlServer -NoBuild -FifoGrConsumedInvoiceReplay

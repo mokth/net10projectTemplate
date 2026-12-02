@@ -2410,8 +2410,8 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return PostInventoryMICoreAsync(
-            db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
+        return PostStockOutInTransactionAsync(
+            null, db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
     }
 
     public async Task<IvInventoryPostingBatchResult> PostStockOutInTransactionAsync(
@@ -2421,7 +2421,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
     {
         var result = await PostInventoryMICoreAsync(
             db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
-        if (result.Succeeded) StampNewHistory(postingContext, db);
+        if (!result.Succeeded) return result;
+        var poResult = await ApplyEmbeddedVendorReturnPoQtyAsync(
+            db, companyCode, branchCode, userId, batchNo, expectedTrxType, sign: +1, cancellationToken);
+        if (poResult is not null) return poResult;
+        StampNewHistory(postingContext, db);
         return result;
     }
 
@@ -2435,18 +2439,37 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return RollBackInventoryMICoreAsync(
-            db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
+        return RollBackStockOutInTransactionAsync(
+            null, db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
     }
 
-    public Task<IvInventoryPostingBatchResult> RollBackStockOutInTransactionAsync(
+    public async Task<IvInventoryPostingBatchResult> RollBackStockOutInTransactionAsync(
         StockPostingContext? postingContext,
         AppDbContext db, string companyCode, string branchCode, string userId,
         int batchNo, string expectedTrxType, CancellationToken cancellationToken = default)
     {
-        return RollBackInventoryMICoreAsync(
+        var result = await RollBackInventoryMICoreAsync(
             db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken,
             postingContext);
+        if (!result.Succeeded) return result;
+        return await ApplyEmbeddedVendorReturnPoQtyAsync(
+            db, companyCode, branchCode, userId, batchNo, expectedTrxType, sign: -1, cancellationToken) ?? result;
+    }
+
+    // Embedded vendor returns share the caller's transaction; the caller must roll back a failed result.
+    private async Task<IvInventoryPostingBatchResult?> ApplyEmbeddedVendorReturnPoQtyAsync(
+        AppDbContext db, string companyCode, string branchCode, string userId,
+        int batchNo, string trxType, int sign, CancellationToken cancellationToken)
+    {
+        if (!string.Equals(trxType, IvTrxTypes.VendorReturn, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
+        if (batch is null || !string.Equals(batch.TrxType, trxType, StringComparison.OrdinalIgnoreCase))
+            return IvInventoryPostingBatchResult.Fail(batchNo, StockOutNotFoundMessage(trxType));
+        var details = await _posting.LoadDetailsForBatchAsync(db, batch.Id, cancellationToken);
+        var error = await ApplyVendorReturnPoQtyAsync(
+            db, companyCode, branchCode, details, sign, userId, cancellationToken);
+        return error is null ? null : IvInventoryPostingBatchResult.Fail(batchNo, error);
     }
 
     public Task<IvInventoryPostingBatchResult> PostStockInInTransactionAsync(
