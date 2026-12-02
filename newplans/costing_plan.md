@@ -22,7 +22,7 @@ This document tracks the current work against the [v5 plan](C:/wincom/net10proje
 
 ## Inventory valuation filters and unresolved-value safety
 
-**Baseline:** `d0d11a29cb1f6de4c6a2e030afca91c395ec3106` on local `productionv2`. Implementation commit: PENDING_VALUATION_SHA. This is a reader/UI safeguard; the frozen replay scope, posting engines, feature defaults, event cap and lock timeout are unchanged.
+**Baseline:** `d0d11a29cb1f6de4c6a2e030afca91c395ec3106` on local `productionv2`. Implementation commit: `1441d62cd2d2f7131f80fdb9c9f5e9e07f1117b2`. This is a reader/UI safeguard; the frozen replay scope, posting engines, feature defaults, event cap and lock timeout are unchanged.
 
 **Defects and correction:** The authoritative Inventory Valuation report could include unrelated items in an item-filtered result and allocate the entire branch pool to a selected warehouse. It now applies item/class filters to financial pools, allocates each branch pool across all warehouses and then stock statuses before applying physical filters, and maintains deterministic warehouse-level rounding. Missing physical evidence stays visibly unresolved. The value screen no longer falls back to legacy estimates when the ledger reader is unavailable; it hides unverified row amounts and the total, and reports that reconciliation is needed. Operational stock-summary estimates remain a separate existing view. The raw valuation service's numeric amounts are incomplete when its `UnresolvedCount` is nonzero; callers must check the status.
 
