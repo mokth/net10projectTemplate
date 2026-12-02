@@ -8,7 +8,10 @@ public sealed class ProductionWorkOrderConfiguration : IEntityTypeConfiguration<
 {
     public void Configure(EntityTypeBuilder<ProductionWorkOrder> builder)
     {
-        builder.ToTable("PrWorkOrder");
+        builder.ToTable("PrWorkOrder", table =>
+            table.HasCheckConstraint(
+                "CK_PrWorkOrder_SnapshotFormat",
+                "[SnapshotFormatVersion] IN (1, 2, 3)"));
         builder.HasKey(x => x.Uid);
 
         builder.Property(x => x.Uid).HasColumnName("UID").ValueGeneratedOnAdd();

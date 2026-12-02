@@ -2306,6 +2306,10 @@ public sealed class SaEInvoiceService : ISaEInvoiceService
                 {
                     // Commits the SUBMITTING claims (and their RowVersion checks) before MyInvois is called.
                     await db.SaveChangesAsync(cancellationToken);
+                    foreach (var claim in claims)
+                    {
+                        claim.ClaimedRowVersion = ReadRowVersion(claim.State.Entity);
+                    }
                 }
                 catch (DbUpdateConcurrencyException)
                 {
@@ -2416,6 +2420,10 @@ public sealed class SaEInvoiceService : ISaEInvoiceService
             }
 
             ApplyState(loaded);
+            if (claim.ClaimedRowVersion is { Length: > 0 } claimedRowVersion)
+            {
+                db.Entry(loaded.Entity).Property(nameof(SaInvoice.RowVersion)).OriginalValue = claimedRowVersion;
+            }
 
             await AppendLogAsync(db, loaded, action,
                 status: classification.Status,
@@ -4105,11 +4113,21 @@ public sealed class SaEInvoiceService : ISaEInvoiceService
     {
         public BatchRowOutcome Row { get; init; } = null!;
         public EInvoiceDocumentState State { get; init; } = null!;
+        public byte[]? ClaimedRowVersion { get; set; }
         public int AttemptNo { get; init; }
         public DateTime RequestTime { get; init; }
         public long DurationMs { get; set; }
         public SubmitClassification Classification { get; set; } = new();
     }
+
+    private static byte[]? ReadRowVersion(object entity) => entity switch
+    {
+        SaInvoice invoice => invoice.RowVersion is { Length: > 0 } v ? [.. v] : null,
+        SaCdn cdn => cdn.RowVersion is { Length: > 0 } v ? [.. v] : null,
+        PoSbInvoice sbInvoice => sbInvoice.RowVersion is { Length: > 0 } v ? [.. v] : null,
+        PoSbCdn sbCdn => sbCdn.RowVersion is { Length: > 0 } v ? [.. v] : null,
+        _ => null
+    };
 
     private sealed class SubmitBatchRun
     {

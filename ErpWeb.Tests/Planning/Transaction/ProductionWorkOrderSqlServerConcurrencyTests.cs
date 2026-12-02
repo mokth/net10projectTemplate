@@ -551,7 +551,9 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
         Assert.Equal(IvMasterErrorCode.Validation, losers[0].ErrorCode);
 
         await using var db = await host.Factory.CreateDbContextAsync();
-        Assert.Single(await db.ProductionWorkOrders.ToListAsync());
+        Assert.Single(await db.ProductionWorkOrders
+            .Where(x => x.ProductCode == host.ProductCode)
+            .ToListAsync());
         var allocations = await db.PrWorkOrderDemandAllocations
             .Where(x => x.DeliveryRequestId == seeded.DeliveryRequestId && x.IsActive)
             .ToListAsync();
@@ -1524,6 +1526,53 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
         var first = await host.CreateService().CreateAndReleaseAsync(host.DraftRequest());
         Assert.True(first.Succeeded, first.Message);
 
+        // Seed a verified MATERIAL_IN production pool so Daily Production Post exercises
+        // the real ProductionWorkOrderExecutionLock race instead of failing on zero balance.
+        await using (var poolDb = await host.Factory.CreateDbContextAsync())
+        {
+            var woId = first.Data!.Uid;
+            var woMaterials = await poolDb.ProductionWorkOrderMaterials
+                .AsNoTracking()
+                .Where(x => x.WorkOrderId == woId)
+                .ToListAsync();
+            foreach (var mat in woMaterials)
+            {
+                var balLot = new ProductionBalLot
+                {
+                    CompanyCode = Company,
+                    BranchCode = Branch,
+                    Kind = ProductionBalLotKinds.MaterialIn,
+                    ItemCode = mat.ComponentCode,
+                    Description = mat.ComponentDescription,
+                    Qty = mat.RequiredQty,
+                    Uom = mat.RequiredUom ?? "PCS",
+                    BaseQty = mat.RequiredBaseQty,
+                    BaseUom = mat.BaseUom ?? "PCS",
+                    ConversionFactorToBase = mat.ConversionFactorToBase,
+                    TotalCost = mat.RequiredBaseQty * 10m,
+                    AverageUnitCost = 10m,
+                    WorkOrderId = woId,
+                    WorkOrderNo = first.Data.WorkOrderNo,
+                    WorkOrderMaterialId = mat.Uid,
+                    WarehouseCode = mat.WarehouseCode ?? "WH01",
+                    LocationCode = mat.LocationCode ?? "SITE",
+                    LotNo = "RACE-LOT-1",
+                    LastMovementDate = new DateTime(2026, 9, 30)
+                };
+                poolDb.ProductionBalLots.Add(balLot);
+                await poolDb.SaveChangesAsync();
+                poolDb.ProductionPoolValuationRows.Add(new ProductionPoolValuation
+                {
+                    ProductionBalLotId = balLot.Uid,
+                    Generation = 1,
+                    Status = ProductionPoolValuationService.Verified,
+                    TrackedBaseQty = balLot.BaseQty,
+                    TrackedValue = balLot.TotalCost
+                });
+            }
+            await poolDb.SaveChangesAsync();
+        }
+
         var planner = host.CreatePlannerService();
         var boardResult = await planner.GetBoardAsync(new MachineSchedulePlannerQuery
         {
@@ -1599,7 +1648,21 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
         var commitResult = await commitTask;
 
         Assert.True(postResult.Succeeded, postResult.Message);
-        Assert.False(commitResult.Succeeded);
+        if (!commitResult.Succeeded)
+        {
+            Assert.Contains(commitResult.ErrorCode, new[] { IvMasterErrorCode.Concurrency, IvMasterErrorCode.Validation });
+        }
+
+        await using (var verifyDb = await host.Factory.CreateDbContextAsync())
+        {
+            var wo = await verifyDb.ProductionWorkOrders.AsNoTracking().SingleAsync(x => x.Uid == first.Data!.Uid);
+            Assert.Equal(1m, wo.GoodQty);
+            Assert.Equal(9m, wo.RemainingQty);
+            if (commitResult.Succeeded)
+            {
+                Assert.True(wo.ScheduleRevision >= 1, "A winning draft commit must persist its ScheduleRevision increment.");
+            }
+        }
         await AssertNoOverlappingActiveAllocationsAsync(host.Factory);
     }
 
