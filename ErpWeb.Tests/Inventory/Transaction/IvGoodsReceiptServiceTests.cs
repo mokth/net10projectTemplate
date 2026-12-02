@@ -3163,11 +3163,22 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         ExerciseHistoricalConsumedInvoiceAsync(true, false, invoicePrice, expectIssueReplay: true);
 
     [Theory]
-    [InlineData(12)]
-    [InlineData(8)]
-    public async Task Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback(decimal invoicePrice)
+    [InlineData(StockCostMethods.MovingAverage, 12)]
+    [InlineData(StockCostMethods.MovingAverage, 8)]
+    [InlineData(StockCostMethods.Standard, 12)]
+    [InlineData(StockCostMethods.Standard, 8)]
+    [InlineData(StockCostMethods.Fifo, 12)]
+    [InlineData(StockCostMethods.Fifo, 8)]
+    public async Task Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback(string method, decimal invoicePrice)
     {
         await EnsureActiveStockLedgerAsync();
+        await using (var seed = await _factory.CreateDbContextAsync())
+        {
+            (await seed.StockCostPolicyRevisions.SingleAsync()).CostMethod = method;
+            if (method == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(seed, "A100", 10m);
+            await seed.SaveChangesAsync();
+        }
         var po = await CreatePoAsync(qty: 10m, unitPrice: 10m);
         var goods = CreateGrSut(withLedger: true, enableBackdatedReplay: true);
         var receipt = await goods.SaveNewAsync(GrRequest(po, recvQty: 10m));
@@ -3227,7 +3238,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
                 .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == revision);
             var line = Assert.Single(valuation.Lines, l => l.ItemCode == "A100");
-            Assert.Equal(StockCostMethods.MovingAverage, line.CostMethod);
+            Assert.Equal(method, line.CostMethod);
             Assert.Equal(8m, line.ClosingQty);
             Assert.Equal(value, line.ClosingValue);
         }
@@ -3246,6 +3257,19 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.Equal(issueCost, active.Sum(f => f.CostAmount));
             var settlements = await db.PurchaseReceiptCostSettlements.ToArrayAsync();
             Assert.Equal(invoicedQty, SignedPiSettlementQty(settlements));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "A100").ToArrayAsync();
+                Assert.Equal(8m, layers.Sum(l => l.RemainingQty));
+                Assert.Equal(value, layers.Sum(l => l.RemainingValue));
+            }
+            if (method == StockCostMethods.Standard)
+            {
+                var adjustments = await db.PurchaseCostAdjustments.Where(a => a.ItemCode == "A100").ToArrayAsync();
+                Assert.Equal(invoicedQty == 0m ? 0m : (invoicePrice - 10m) * 10m,
+                    adjustments.Sum(a => a.ConsumedVarianceAmount));
+                Assert.Equal(0m, adjustments.Sum(a => a.InventoryAdjustmentAmount));
+            }
         }
 
         await CloseAsync();
@@ -3268,12 +3292,13 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         var posted = await pi.PostAsync([new PoInvoiceKeyedRequest { DocNo = draft.DocNo!, RowVersion = draft.Document!.RowVersion }]);
         Assert.True(posted.Succeeded, posted.ErrorMessage);
         await CloseAsync();
-        await AssertSnapshotAsync(2, 8m * invoicePrice);
-        await AssertCurrentAsync(8m * invoicePrice, 2m * invoicePrice, 10m);
+        var revisedUnitCost = method == StockCostMethods.Standard ? 10m : invoicePrice;
+        await AssertSnapshotAsync(2, 8m * revisedUnitCost);
+        await AssertCurrentAsync(8m * revisedUnitCost, 2m * revisedUnitCost, 10m);
         var current = (await pi.GetAsync(draft.DocNo!)).Document!;
         var blocked = await pi.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = draft.DocNo!, RowVersion = current.RowVersion }]);
         Assert.False(blocked.Succeeded);
-        await AssertCurrentAsync(8m * invoicePrice, 2m * invoicePrice, 10m);
+        await AssertCurrentAsync(8m * revisedUnitCost, 2m * revisedUnitCost, 10m);
 
         await ReopenAsync();
         current = (await pi.GetAsync(draft.DocNo!)).Document!;
@@ -3281,7 +3306,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.True(rollback.Succeeded, rollback.ErrorMessage);
         await CloseAsync();
         await AssertSnapshotAsync(1, 80m);
-        await AssertSnapshotAsync(2, 8m * invoicePrice);
+        await AssertSnapshotAsync(2, 8m * revisedUnitCost);
         await AssertSnapshotAsync(3, 80m);
         await AssertCurrentAsync(80m, 20m, 0m);
     }
@@ -3433,6 +3458,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
 
     [Theory]
     [InlineData(StockCostMethods.MovingAverage, false, false)]
+    [InlineData(StockCostMethods.Standard, false, false)]
     [InlineData(StockCostMethods.MovingAverage, true, false)]
     [InlineData(StockCostMethods.Standard, true, false)]
     [InlineData(StockCostMethods.Fifo, true, false)]
@@ -3594,8 +3620,8 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         var beforeValue = stockReturn ? method switch { StockCostMethods.MovingAverage => 180m, StockCostMethods.Standard => 120m, _ => 220m } : 60m;
         var beforeIssue = stockReturn ? method == StockCostMethods.MovingAverage ? 120m : 80m : 40m;
         var afterQty = stockReturn ? 8m : 6m;
-        var afterValue = stockReturn ? method switch { StockCostMethods.MovingAverage => chronological ? 120m : 130m, StockCostMethods.Standard => 80m, _ => 160m } : 54m;
-        var afterIssue = stockReturn ? method switch { StockCostMethods.MovingAverage => chronological ? 120m : 130m, StockCostMethods.Standard => 80m, _ => chronological ? 80m : 100m } : 36m;
+        var afterValue = stockReturn ? method switch { StockCostMethods.MovingAverage => chronological ? 120m : 130m, StockCostMethods.Standard => 80m, _ => 160m } : method == StockCostMethods.Standard ? 60m : 54m;
+        var afterIssue = stockReturn ? method switch { StockCostMethods.MovingAverage => chronological ? 120m : 130m, StockCostMethods.Standard => 80m, _ => chronological ? 80m : 100m } : method == StockCostMethods.Standard ? 40m : 36m;
 
         await CloseAsync();
         await AssertSnapshotAsync(1, beforeQty, beforeValue);
@@ -3619,6 +3645,15 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         {
             var document = (await cdn.GetAsync(note.DocNo!)).Document!;
             return new PoCdnKeyedRequest { DocNo = document.DocNo, RowVersion = document.RowVersion };
+        }
+        async Task AssertStandardFinancialVarianceAsync(decimal expected)
+        {
+            if (method != StockCostMethods.Standard || stockReturn)
+                return;
+            await using var db = await _factory.CreateDbContextAsync();
+            var adjustments = await db.PurchaseCostAdjustments.Where(a => a.SourceDocumentNo == note.DocNo).ToArrayAsync();
+            Assert.Equal(0m, adjustments.Sum(a => a.InventoryAdjustmentAmount));
+            Assert.Equal(expected, adjustments.Sum(a => a.ConsumedVarianceAmount));
         }
         async Task SetReturnedQtyAsync(decimal value)
         {
@@ -3652,6 +3687,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await CloseAsync();
         await AssertSnapshotAsync(2, afterQty, afterValue);
         await AssertCurrentAsync(afterQty, afterValue, afterIssue, stockReturn ? 4m : 0m);
+        await AssertStandardFinancialVarianceAsync(-10m);
         var blocked = await cdn.RollbackAsync([await KeyAsync()]);
         Assert.False(blocked.Succeeded);
         await AssertCurrentAsync(afterQty, afterValue, afterIssue, stockReturn ? 4m : 0m);
@@ -3670,6 +3706,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         var rollback = await cdn.RollbackAsync([await KeyAsync()]);
         Assert.True(rollback.Succeeded, rollback.ErrorMessage);
         await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, 0m);
+        await AssertStandardFinancialVarianceAsync(0m);
         // The non-replay path records its reversal at the current business time. If that time
         // is after September, the reopened September snapshot must retain the original return;
         // current stock and the later reversal are reconciled at their own effective time.
