@@ -57,6 +57,8 @@ public sealed partial class IvInventoryPostingService
             string expectedTrxType = IvTrxTypes.VendorReturn)
     {
         ArgumentNullException.ThrowIfNull(db);
+        if (_coordinator is null)
+            return (null, null, null);
         if (expectedTrxType is not (IvTrxTypes.VendorReturn or IvTrxTypes.SalesOut or IvTrxTypes.IssueToProduction))
             return (null, null, $"Unsupported outbound replay transaction type {expectedTrxType}.");
         var transaction = db.Database.CurrentTransaction

@@ -60,6 +60,8 @@ public sealed partial class IvInventoryPostingService
             CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
+        if (_coordinator is null)
+            return (null, null, null);
         var transaction = db.Database.CurrentTransaction
             ?? throw new InvalidOperationException("An existing transaction is required.");
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
@@ -221,15 +223,39 @@ public sealed partial class IvInventoryPostingService
                 && f.StockPosting!.SealedAtUtc != null
                 && f.ReversesValuationFactId == null
                 && !db.StockValuationFacts.Any(r => r.ReversesValuationFactId == f.Id)
-                // Ignore same-timestamp value-only adjustments or replacement generations belonging
-                // strictly to this PRTN's own original valuation facts so terminal PRTN fast-path
+                // Ignore earlier/same-owner sealed replacement generations (matching StockReplayInventoryRouteSelector)
+                // and self-attached same-timestamp value-only adjustments so terminal PRTN fast-path
                 // rollback (and its value-only adjustment guard) stays intact.
                 && !(f.EffectiveAt == firstOwner.EffectiveAt
+                    && f.InventoryHistoryId.HasValue
                     && f.OriginalValuationFactId.HasValue
-                    && originalFactIds.Contains(f.OriginalValuationFactId.Value)
-                    && ((f.InventoryHistoryId == null && f.BaseQty == 0m)
-                        || (f.InventoryHistoryId.HasValue
-                            && originalHistoryIds.Contains(f.InventoryHistoryId.Value)))),
+                    && f.OriginalValuationFact != null
+                    && f.OriginalValuationFact.CompanyCode == f.CompanyCode
+                    && f.OriginalValuationFact.BranchCode == f.BranchCode
+                    && f.OriginalValuationFact.ItemCode == f.ItemCode
+                    && f.OriginalValuationFact.LedgerEpochId == f.LedgerEpochId
+                    && f.OriginalValuationFact.CostMethod == f.CostMethod
+                    && f.OriginalValuationFact.InventoryHistoryId == f.InventoryHistoryId
+                    && f.OriginalValuationFact.InventoryHistory != null
+                    && f.OriginalValuationFact.InventoryHistory.StockPostingId
+                        == f.OriginalValuationFact.StockPostingId
+                    && f.OriginalValuationFact.OriginalValuationFactId == null
+                    && f.OriginalValuationFact.ReversesValuationFactId == null
+                    && f.OriginalValuationFact.EffectiveAt == f.EffectiveAt
+                    && f.OriginalValuationFact.MovementCode == f.MovementCode
+                    && f.OriginalValuationFact.Direction == f.Direction
+                    && f.OriginalValuationFact.SourceDocumentType == f.SourceDocumentType
+                    && f.OriginalValuationFact.SourceDocumentId == f.SourceDocumentId
+                    && f.OriginalValuationFact.SourceDocumentNo == f.SourceDocumentNo
+                    && f.OriginalValuationFact.SourceDocumentLine == f.SourceDocumentLine
+                    && f.OriginalValuationFact.StockPosting!.SealedAtUtc != null
+                    && f.OriginalValuationFact.StockPosting.PostingSequence
+                        <= firstOwner.PostingSequence)
+                && !(f.EffectiveAt == firstOwner.EffectiveAt
+                    && f.InventoryHistoryId == null
+                    && f.BaseQty == 0m
+                    && f.OriginalValuationFactId.HasValue
+                    && originalFactIds.Contains(f.OriginalValuationFactId.Value)),
                 cancellationToken);
             if (hasLaterOtherValuation)
                 return true;

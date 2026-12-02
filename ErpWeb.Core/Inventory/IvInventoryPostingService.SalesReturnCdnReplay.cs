@@ -64,18 +64,20 @@ public sealed partial class IvInventoryPostingService
             bool reversal, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
+        if (_coordinator is null)
+            return (null, null, null);
         var transaction = db.Database.CurrentTransaction
             ?? throw new InvalidOperationException("An existing transaction is required.");
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
 
-        var route = reversal
-            ? await StockReplayInventoryRouteSelector.ReadRollbackAsync(
-                db, companyCode, branchCode, batchNo, IvTrxTypes.CustomerReturn, cancellationToken)
-            : await StockReplayInventoryRouteSelector.ReadAsync(
-                db, companyCode, branchCode, batchNo, IvTrxTypes.CustomerReturn, cancellationToken);
-        if (!route.RequiresReplay)
+        var requiresReplay = reversal
+            ? await SalesReturnCdnRequiresRollbackReplayAsync(
+                db, companyCode, branchCode, batchNo, cancellationToken)
+            : (await StockReplayInventoryRouteSelector.ReadAsync(
+                db, companyCode, branchCode, batchNo, IvTrxTypes.CustomerReturn, cancellationToken)).RequiresReplay;
+        if (!requiresReplay)
             return (null, null, null);
-        if (!_openPeriodBackdatedReplayEnabled || _coordinator is null)
+        if (!_openPeriodBackdatedReplayEnabled)
             return (null, null, reversal
                 ? UnsupportedHistoricalInventoryRollback(batchNo, IvTrxTypes.CustomerReturn).ErrorMessage
                 : UnsupportedHistoricalInventoryPost(batchNo, IvTrxTypes.CustomerReturn).ErrorMessage);
@@ -83,6 +85,147 @@ public sealed partial class IvInventoryPostingService
         return reversal
             ? await PrepareSalesReturnCdnRollbackAsync(db, transaction, companyCode, branchCode, batchNo, cancellationToken)
             : await PrepareSalesReturnCdnPostAsync(db, transaction, companyCode, branchCode, batchNo, cancellationToken);
+    }
+
+    private static async Task<bool> SalesReturnCdnRequiresRollbackReplayAsync(
+        AppDbContext db, string companyCode, string branchCode, int batchNo,
+        CancellationToken cancellationToken)
+    {
+        var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
+            b.CompanyCode == companyCode && b.BranchCode == branchCode
+            && b.BatchNo == batchNo && b.TrxType == IvTrxTypes.CustomerReturn
+            && b.BatchStatus == IvBatchStatuses.Posted, cancellationToken);
+        if (batch is null)
+            return false;
+
+        var originals = await db.IvTrxHistories.AsNoTracking()
+            .Where(h => h.CompanyCode == companyCode && h.BranchCode == branchCode
+                && h.BatchNo == batchNo && h.EntryRole == "ORIGINAL"
+                && h.LedgerVersion == 2 && h.StockPostingId != null
+                && !db.IvTrxHistories.Any(r => r.ReversesHistoryId == h.Id))
+            .ToArrayAsync(cancellationToken);
+        if (originals.Length == 0)
+            return false;
+
+        var ownerIds = originals.Select(h => h.StockPostingId!.Value).Distinct().ToArray();
+        var owners = await db.StockPostings.AsNoTracking()
+            .Where(p => ownerIds.Contains(p.Id) && p.CompanyCode == companyCode
+                && p.BranchCode == branchCode && p.SealedAtUtc != null)
+            .ToDictionaryAsync(p => p.Id, cancellationToken);
+        if (owners.Count != ownerIds.Length)
+            return true;
+
+        var originalHistoryIds = originals.Select(h => h.Id).ToArray();
+        var originalFacts = await db.StockValuationFacts.AsNoTracking()
+            .Where(f => f.CompanyCode == companyCode && f.BranchCode == branchCode
+                && f.InventoryHistoryId.HasValue
+                && originalHistoryIds.Contains(f.InventoryHistoryId.Value)
+                && f.ReversesValuationFactId == null
+                && f.OriginalValuationFactId == null)
+            .Select(f => new { f.Id, f.CostMethod, f.MovementCode, f.BaseQty })
+            .ToArrayAsync(cancellationToken);
+        var originalFactIds = originalFacts.Select(f => f.Id).ToArray();
+
+        // A FIFO SALE_RETURN_IN whose layer has an AccumulatedAdjustment from an earlier
+        // MR/GR replay and NO active consumptions is handled directly by InventoryValuationService
+        // on the fast path (reversing SALE_RETURN_VALUE and closing the unconsumed return layer
+        // without disturbing independent later issues).
+        if (originalFacts.Length > 0
+            && originalFacts.All(f => f.CostMethod == StockCostMethods.Fifo && f.MovementCode == "SALE_RETURN_IN"))
+        {
+            var returnLayers = await db.StockFifoLayers.AsNoTracking()
+                .Where(l => l.CompanyCode == companyCode && l.BranchCode == branchCode
+                    && originalFactIds.Contains(l.OriginValuationFactId))
+                .ToArrayAsync(cancellationToken);
+            if (returnLayers.Length == originalFacts.Length
+                && returnLayers.Any(l => l.AccumulatedAdjustment != 0m))
+            {
+                var layerIds = returnLayers.Select(l => l.Id).ToArray();
+                var hasActiveConsumption = await db.StockFifoLayerConsumptions.AsNoTracking()
+                    .AnyAsync(c => layerIds.Contains(c.FifoLayerId)
+                        && c.ReversesConsumptionId == null
+                        && !db.StockFifoLayerConsumptions.Any(r => r.ReversesConsumptionId == c.Id),
+                        cancellationToken);
+                if (!hasActiveConsumption
+                    && returnLayers.All(l => l.RemainingQty == l.OriginalQty))
+                    return false;
+            }
+        }
+
+        var lastKeyByPile = new Dictionary<int, StockReplayEventKey>();
+        foreach (var history in originals)
+        {
+            var owner = owners[history.StockPostingId!.Value];
+            var key = new StockReplayEventKey(owner.EffectiveAt,
+                StockReplayEventKey.OrdinaryClass, owner.PostingSequence,
+                $"H{history.Id:D10}", 0);
+            foreach (var pileId in new[] { history.FromBalLocId, history.ToBalLocId })
+            {
+                if (pileId is not > 0)
+                    continue;
+                if (!lastKeyByPile.TryGetValue(pileId.Value, out var previous)
+                    || key.CompareTo(previous) > 0)
+                    lastKeyByPile[pileId.Value] = key;
+            }
+        }
+        foreach (var (pileId, lastKey) in lastKeyByPile)
+        {
+            if ((await StockReplayPhysicalTimelineReader.ReadLaterAsync(
+                    db, companyCode, branchCode, pileId, lastKey, cancellationToken)).Count > 0)
+                return true;
+        }
+
+        foreach (var group in originals.Where(h => !string.IsNullOrWhiteSpace(h.ICode)).GroupBy(h => h.ICode!))
+        {
+            var firstOwner = group.Select(h => owners[h.StockPostingId!.Value])
+                .OrderBy(p => p.EffectiveAt).ThenBy(p => p.PostingSequence)
+                .First();
+            var hasLaterOtherValuation = await db.StockValuationFacts.AsNoTracking().AnyAsync(f =>
+                f.CompanyCode == companyCode && f.BranchCode == branchCode
+                && f.ItemCode == group.Key
+                && (f.EffectiveAt > firstOwner.EffectiveAt
+                    || (f.EffectiveAt == firstOwner.EffectiveAt
+                        && f.StockPosting!.PostingSequence > firstOwner.PostingSequence))
+                && f.StockPosting!.SealedAtUtc != null
+                && f.ReversesValuationFactId == null
+                && !db.StockValuationFacts.Any(r => r.ReversesValuationFactId == f.Id)
+                // Ignore earlier/same-owner sealed replacement generations (matching StockReplayInventoryRouteSelector)
+                // and self-attached same-timestamp SALE_RETURN_VALUE adjustments.
+                && !(f.EffectiveAt == firstOwner.EffectiveAt
+                    && f.InventoryHistoryId.HasValue
+                    && f.OriginalValuationFactId.HasValue
+                    && f.OriginalValuationFact != null
+                    && f.OriginalValuationFact.CompanyCode == f.CompanyCode
+                    && f.OriginalValuationFact.BranchCode == f.BranchCode
+                    && f.OriginalValuationFact.ItemCode == f.ItemCode
+                    && f.OriginalValuationFact.LedgerEpochId == f.LedgerEpochId
+                    && f.OriginalValuationFact.CostMethod == f.CostMethod
+                    && f.OriginalValuationFact.InventoryHistoryId == f.InventoryHistoryId
+                    && f.OriginalValuationFact.InventoryHistory != null
+                    && f.OriginalValuationFact.InventoryHistory.StockPostingId
+                        == f.OriginalValuationFact.StockPostingId
+                    && f.OriginalValuationFact.OriginalValuationFactId == null
+                    && f.OriginalValuationFact.ReversesValuationFactId == null
+                    && f.OriginalValuationFact.EffectiveAt == f.EffectiveAt
+                    && f.OriginalValuationFact.MovementCode == f.MovementCode
+                    && f.OriginalValuationFact.Direction == f.Direction
+                    && f.OriginalValuationFact.SourceDocumentType == f.SourceDocumentType
+                    && f.OriginalValuationFact.SourceDocumentId == f.SourceDocumentId
+                    && f.OriginalValuationFact.SourceDocumentNo == f.SourceDocumentNo
+                    && f.OriginalValuationFact.SourceDocumentLine == f.SourceDocumentLine
+                    && f.OriginalValuationFact.StockPosting!.SealedAtUtc != null
+                    && f.OriginalValuationFact.StockPosting.PostingSequence
+                        <= firstOwner.PostingSequence)
+                && !(f.EffectiveAt == firstOwner.EffectiveAt
+                    && f.InventoryHistoryId == null
+                    && f.BaseQty == 0m
+                    && f.OriginalValuationFactId.HasValue
+                    && originalFactIds.Contains(f.OriginalValuationFactId.Value)),
+                cancellationToken);
+            if (hasLaterOtherValuation)
+                return true;
+        }
+        return false;
     }
 
     private async Task<(SalesReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>

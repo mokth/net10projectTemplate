@@ -119,6 +119,27 @@ public sealed partial class ProductionStockReturnService
                 }
             }
 
+            if (reversal)
+            {
+                var preOriginalPosting = await db.StockPostings.AsNoTracking().SingleAsync(x => x.Id == originalPostingId!.Value, ct);
+                var prePoolIds = pools.Keys.ToArray();
+                var hasLaterPoolMovement = await (from m in db.ProductionBalLotMovements
+                    join p in db.StockPostings on m.StockPostingId equals p.Id
+                    where prePoolIds.Contains(m.ProductionBalLotId) && p.PostingSequence > preOriginalPosting.PostingSequence
+                        && p.SealedAtUtc != null && m.OriginalMovementId == null
+                        && !db.StockPostings.Any(x => x.ReversesPostingId == p.Id && x.SealedAtUtc != null)
+                    select m.Uid).AnyAsync(ct);
+                if (hasLaterPoolMovement)
+                    throw new ReturnException("Reverse later active Production pool movements first.", IvMasterErrorCode.InUse);
+                var preFactMovementIds = await db.ProductionStockReturnFacts.AsNoTracking()
+                    .Where(x => x.BatchId == r.BatchId && x.StockPostingId == originalPostingId!.Value && x.ReversesFactId == null)
+                    .Select(x => x.ProductionMovementId)
+                    .ToArrayAsync(ct);
+                if (preFactMovementIds.Length > 0
+                    && await ProductionPoolValuationService.HasActiveDependentsAsync(db, preFactMovementIds, ct))
+                    throw new ReturnException("Reverse later active Production movements that depend on this return first.", IvMasterErrorCode.InUse);
+            }
+
             var exactReturnValue = 0m;
             var destinationBalanceId = 0;
             if (r.Lines.Count == 1)
