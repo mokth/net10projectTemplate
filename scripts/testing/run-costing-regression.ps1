@@ -248,6 +248,8 @@ $patterns = @(
 $required = @(
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
     'StockReplayStandardSimulatorTests', 'InventoryValuationServiceTests',
+    'Backdated_standard_gr_remaps_posted_pi_variance_across_cost_revisions',
+    'Backdated_standard_gr_refuses_inconsistent_pi_settlement_adjustment',
     'Replay_enabled_current_day_count_anchors_and_reposts',
     'Replay_enabled_current_day_count_anchors_fifo_and_standard',
     'Replay_enabled_count_requires_coordinator_without_changing_stock',
@@ -641,6 +643,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -WacStockReturningCdnReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockReturningCdnReplay
         & $sqlRunner -Server $SqlServer -NoBuild -FifoBackdatedInvoiceReplay
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardGrInvoiceVarianceReplay
         & $sqlRunner -Server $SqlServer -NoBuild -BackdatedSalesRootReplay
         & $sqlRunner -Server $SqlServer -NoBuild -WacBackdatedSalesRootReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardBackdatedSalesRootReplay

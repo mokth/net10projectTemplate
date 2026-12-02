@@ -127,10 +127,15 @@ param(
     [switch]$FifoBackdatedProductionIssueReplay,
     [switch]$WacBackdatedProductionReturnReplay,
     [switch]$StandardBackdatedProductionReturnReplay,
-    [switch]$FifoBackdatedProductionReturnReplay
+    [switch]$FifoBackdatedProductionReturnReplay,
+    [switch]$StandardGrInvoiceVarianceReplay
 )
 
 $ErrorActionPreference = 'Stop'
+if ($StandardGrInvoiceVarianceReplay) {
+    $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
+    if ($cases.Count -ne 1) { throw 'Choose the Standard GR invoice variance replay case on its own.' }
+}
 if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $WacBackdatedProductionIssueReplay -or $StandardBackdatedProductionIssueReplay -or $FifoBackdatedProductionIssueReplay -or $WacBackdatedProductionReturnReplay -or $StandardBackdatedProductionReturnReplay -or $FifoBackdatedProductionReturnReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this replay case on its own.' }
@@ -183,7 +188,7 @@ try {
 
     [Environment]::SetEnvironmentVariable('ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION',
         "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
-    if ($SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
+    if ($StandardGrInvoiceVarianceReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -192,7 +197,8 @@ try {
     }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
-    $testName = if ($SubconWacReplay) { 'Backdated_wac_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
+    $testName = if ($StandardGrInvoiceVarianceReplay) { 'SqlServer_standard_gr_remaps_posted_pi_variance_atomically' }
+        elseif ($SubconWacReplay) { 'Backdated_wac_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
         elseif ($SubconStandardReplay) { 'Backdated_standard_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
         elseif ($SubconFifoReplay) { 'Backdated_fifo_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
         elseif ($SubconFifoRace) { 'Fifo_backdated_new_destination_receive_back_races_another_issue_without_lost_stock' }

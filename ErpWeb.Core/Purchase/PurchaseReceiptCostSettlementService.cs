@@ -284,6 +284,11 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
             throw new StockLedgerException(new(
                 StockLedgerErrorCodes.ReversalDependency,
                 "The active invoice has inventory-affecting purchase price variance and needs full cost replay."));
+        if (replayRoot.CostMethod == StockCostMethods.Standard
+            && !MatchesStandardSettlementEvidence(reverse.Settlements, reverse.Adjustments))
+            throw new StockLedgerException(new(
+                StockLedgerErrorCodes.ReversalDependency,
+                "The active Standard purchase variance does not match its receipt settlement."));
 
         await adjustmentWriter.AppendInTransactionAsync(replayRoot,
             reverse.Adjustments, cancellationToken);
@@ -301,6 +306,11 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
             throw new StockLedgerException(new(
                 StockLedgerErrorCodes.ReversalDependency,
                 "The revised invoice allocation has inventory-affecting purchase price variance and needs full cost replay."));
+        if (replayRoot.CostMethod == StockCostMethods.Standard
+            && !MatchesStandardSettlementEvidence(replacement.Settlements, replacement.Adjustments))
+            throw new StockLedgerException(new(
+                StockLedgerErrorCodes.ReversalDependency,
+                "The revised Standard purchase variance does not match its receipt settlement."));
         await adjustmentWriter.AppendInTransactionAsync(replayRoot,
             replacement.Adjustments, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
@@ -389,6 +399,44 @@ public sealed class PurchaseReceiptCostSettlementService : IPurchaseReceiptCostS
             await db.SaveChangesAsync(cancellationToken);
         }
         return replacement;
+    }
+
+    private static bool MatchesStandardSettlementEvidence(
+        IReadOnlyList<PurchaseReceiptCostSettlement> settlements,
+        IReadOnlyList<PurchaseCostAdjustmentRequest> adjustments)
+    {
+        if (settlements.Count == 0 || settlements.Count != adjustments.Count)
+            return false;
+        var unmatched = adjustments.ToList();
+        foreach (var settlement in settlements)
+        {
+            if (settlement.SettledBaseQty <= 0m
+                || settlement.ValuationVarianceAmount != StockLedgerPrecision.Money(
+                    settlement.AllocatedActualBaseAmount - settlement.ReceiptValuationBaseAmount)
+                || settlement.CommercialVarianceAmount != StockLedgerPrecision.Money(
+                    settlement.AllocatedActualBaseAmount - settlement.ReceiptCommercialBaseAmount))
+                return false;
+
+            bool Matches(PurchaseCostAdjustmentRequest adjustment) =>
+                adjustment.CostMethod == StockCostMethods.Standard
+                && adjustment.SourceDocumentLine == settlement.PiLineNo
+                && string.Equals(adjustment.ItemCode, settlement.ItemCode, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(adjustment.PoNo, settlement.PoNo, StringComparison.OrdinalIgnoreCase)
+                && adjustment.PoRelNo == settlement.PoRelNo
+                && adjustment.PoLineNo == settlement.PoLineNo
+                && adjustment.BaseQty == settlement.SettledBaseQty
+                && adjustment.ActualBaseAmount == settlement.AllocatedActualBaseAmount
+                && adjustment.ReferenceBaseAmount == settlement.ReceiptValuationBaseAmount;
+
+            var index = unmatched.FindIndex(a => Matches(a)
+                && a.CommercialReferenceAmount == settlement.ReceiptCommercialBaseAmount);
+            if (index < 0)
+                index = unmatched.FindIndex(a => Matches(a) && a.CommercialReferenceAmount is null);
+            if (index < 0)
+                return false;
+            unmatched.RemoveAt(index);
+        }
+        return unmatched.Count == 0;
     }
 
     private static bool HasNoInventoryValueChange(

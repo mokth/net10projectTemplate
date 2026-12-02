@@ -2069,6 +2069,372 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(3)]
+    [InlineData(11)]
+    public Task Backdated_standard_gr_remaps_posted_pi_variance_across_cost_revisions(
+        int invoiceUnitPrice) => ExerciseStandardGrInvoiceVarianceAsync(invoiceUnitPrice, sql: false);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Backdated_standard_gr_refuses_inconsistent_pi_settlement_adjustment(bool rollback) =>
+        ExerciseStandardGrInvoiceVarianceAsync(11, sql: false,
+            damageStandardEvidence: true, damageOnRollback: rollback);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, "SqlServer")]
+    public async Task SqlServer_standard_gr_remaps_posted_pi_variance_atomically()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await ExerciseStandardGrInvoiceVarianceAsync(11, sql: true);
+    }
+
+    private async Task ExerciseStandardGrInvoiceVarianceAsync(int invoiceUnitPrice, bool sql,
+        bool damageStandardEvidence = false, bool damageOnRollback = false)
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 5m);
+            (await db.ItemStandardCostRevisions.SingleAsync()).EffectiveTo = FixedToday.AddDays(-1);
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 7m,
+                effectiveFrom: FixedToday.AddDays(-1));
+        }
+
+        var openingService = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday);
+        var opening = await openingService.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = FixedToday.AddDays(-5), RefNo = "STD-GR-PI-OPENING",
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1",
+                Quantity = 15m, UnitPrice = 5m, PriceConfirmed = true,
+                Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "ADJ"
+            }]
+        });
+        Assert.True(opening.Succeeded, opening.ErrorMessage);
+        var openingPost = await openingService.PostAsync([opening.BatchNo]);
+        Assert.True(openingPost.Succeeded, openingPost.ErrorMessage);
+
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 10m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrders.SingleAsync()).PoDate = FixedToday.AddDays(-3);
+            await db.SaveChangesAsync();
+        }
+        var goods = CreateGrSut(withLedger: true, enableBackdatedReplay: true,
+            qaPhysical: new QaPhysicalHoldAuthorizationService(),
+            qaReceipt: new QaReceiptAuthorizationService());
+        var later = await goods.SaveNewAsync(GrRequest(po, recvQty: 3m));
+        Assert.True(later.Succeeded, later.ErrorMessage);
+        var laterPost = await goods.PostAsync([later.BatchNo]);
+        Assert.True(laterPost.Succeeded, laterPost.ErrorMessage);
+
+        var invoices = CreatePiSut(enableBackdatedReplay: true);
+        var invoice = await invoices.SaveNewAsync(new PoInvoiceSaveRequest
+        {
+            Type = PoInvoiceTypes.Invoice, DocDate = FixedToday,
+            VendorCode = "SUP01", InvNo = "SUP-STD-REVISION", Currency = "MYR", CurrRate = 1m,
+            PriceTolerance = 100m,
+            Lines = [new PoInvoiceLineRequest
+            {
+                ICode = "A100", IDesc = "Stock A", Qty = 3m,
+                UnitPrice = invoiceUnitPrice, SellingUom = "EA", PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo,
+                TaxGroup = "SR", ItemGlCode = "GLPUR"
+            }]
+        });
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        var piDocNo = invoice.DocNo!;
+        var piPost = await invoices.PostAsync([new PoInvoiceKeyedRequest
+            { DocNo = piDocNo, RowVersion = invoice.Document!.RowVersion }]);
+        Assert.True(piPost.Succeeded, piPost.ErrorMessage);
+
+        var request = GrRequest(po, recvQty: 5m);
+        request.TrxDate = FixedToday.AddDays(-2);
+        var earlier = await goods.SaveNewAsync(request);
+        Assert.True(earlier.Succeeded, earlier.ErrorMessage);
+
+        async Task AssertStateAsync(bool inserted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.AsNoTracking().SingleAsync();
+            var poLine = await db.PoOrderDetails.AsNoTracking().SingleAsync();
+            var settlement = await db.PurchaseReceiptCostSettlements.AsNoTracking()
+                .Where(s => s.PiDocNo == piDocNo && s.ReversesSettlementId == null
+                    && !db.PurchaseReceiptCostSettlements.Any(r => r.ReversesSettlementId == s.Id))
+                .SingleAsync();
+            var adjustment = await db.PurchaseCostAdjustments.AsNoTracking()
+                .Where(a => a.SourceDocumentNo == piDocNo && a.ReversesAdjustmentId == null
+                    && !db.PurchaseCostAdjustments.Any(r => r.ReversesAdjustmentId == a.Id))
+                .SingleAsync();
+            var receiptHistory = await db.IvTrxHistories.AsNoTracking().SingleAsync(h =>
+                h.BatchNo == (inserted ? earlier.BatchNo : later.BatchNo)
+                && h.EntryRole == "ORIGINAL" && !db.IvTrxHistories.Any(r => r.ReversesHistoryId == h.Id));
+            var expectedReference = inserted ? 15m : 21m;
+            var expectedVariance = 3m * invoiceUnitPrice - expectedReference;
+            Assert.Equal(inserted ? 23m : 18m, (await db.IvBalLocs.SingleAsync()).StdQty);
+            Assert.Equal((inserted ? 23m : 18m, inserted ? 121m : 96m),
+                (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal((inserted ? 8m : 3m, 3m), (poLine.RecvQty, poLine.InvoicedQty));
+            Assert.Equal(receiptHistory.Id, settlement.ReceiptInventoryHistoryId);
+            Assert.Equal((3m, expectedReference, 3m * invoiceUnitPrice),
+                (settlement.SettledBaseQty, settlement.ReceiptValuationBaseAmount,
+                    settlement.AllocatedActualBaseAmount));
+            Assert.Equal((expectedVariance, 0m, expectedVariance),
+                (adjustment.TotalAdjustmentAmount, adjustment.InventoryAdjustmentAmount,
+                    adjustment.ConsumedVarianceAmount));
+            Assert.Equal(PoInvoiceStatuses.Posted,
+                (await db.PoInvoices.SingleAsync(i => i.DocNo == piDocNo)).Status);
+            var first = new DateTime(FixedToday.Year, FixedToday.Month, 1);
+            Assert.Null(await StockValuationSnapshotBuilder.AppendAsync(db, "DEMO", "HQ", first,
+                first.AddMonths(1).AddDays(-1), "TEST", CancellationToken.None));
+            var snapshot = Assert.Single(db.ChangeTracker.Entries<StockValuationPeriodSnapshotHdr>()).Entity;
+            var snapshotLine = Assert.Single(snapshot.Lines);
+            Assert.Equal((state.OnHandBaseQty, state.InventoryValue),
+                (snapshotLine.ClosingQty, snapshotLine.ClosingValue));
+            var asOf = new StockValuationQueryService(_factory,
+                InventoryTenantTestHelper.CreateTenantContext(location: "MAIN"));
+            var beforeLaterGr = Assert.Single(await asOf.GetAsOfAsync(FixedToday.AddDays(-2)));
+            Assert.Equal((inserted ? 20m : 15m, inserted ? 100m : 75m),
+                (beforeLaterGr.BaseQty, beforeLaterGr.InventoryValue));
+        }
+
+        async Task<(int Postings, int Facts, int Settlements, int Adjustments, decimal Qty,
+            decimal Value, decimal Received, decimal Invoiced, string Status)> SnapshotAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.AsNoTracking().SingleAsync();
+            var line = await db.PoOrderDetails.AsNoTracking().SingleAsync();
+            return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.PurchaseReceiptCostSettlements.CountAsync(), await db.PurchaseCostAdjustments.CountAsync(),
+                state.OnHandBaseQty, state.InventoryValue, line.RecvQty, line.InvoicedQty,
+                (await db.IvTrxBatches.SingleAsync(b => b.BatchNo == earlier.BatchNo)).BatchStatus);
+        }
+
+        async Task AssertSealFailureAsync(bool rollback)
+        {
+            var before = await SnapshotAsync();
+            const string constraint = "TestRejectStdGrPiSeal";
+            await using (var db = await _factory.CreateDbContextAsync())
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] WITH NOCHECK ADD CONSTRAINT [{constraint}] CHECK ([SourceDocumentType] <> N'GR' OR [SealedAtUtc] IS NULL)");
+            try
+            {
+                var success = false;
+                var error = await Record.ExceptionAsync(async () =>
+                {
+                    var result = rollback ? await goods.RollbackAsync([earlier.BatchNo])
+                        : await goods.PostAsync([earlier.BatchNo]);
+                    success = result.Succeeded;
+                });
+                Assert.True(error is not null || !success);
+            }
+            finally
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] DROP CONSTRAINT [{constraint}]");
+            }
+            Assert.Equal(before, await SnapshotAsync());
+            await using var check = await _factory.CreateDbContextAsync();
+            await check.Database.OpenConnectionAsync();
+            await using var command = check.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "SELECT SESSION_CONTEXT(N'STOCK_LEDGER_V2_POSTING_ID')";
+            Assert.True(await command.ExecuteScalarAsync() is null or DBNull);
+        }
+
+        async Task AssertDamagedEvidenceIsRefusedAsync(bool rollback)
+        {
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                // Simulate corrupt legacy evidence while keeping its own PPV arithmetic balanced.
+                var changed = await db.PurchaseCostAdjustments.Where(a => a.SourceDocumentNo == piDocNo
+                    && a.ReversesAdjustmentId == null
+                    && !db.PurchaseCostAdjustments.Any(r => r.ReversesAdjustmentId == a.Id))
+                    .ExecuteUpdateAsync(u => u
+                        .SetProperty(a => a.ReferenceBaseAmount, a => a.ReferenceBaseAmount - 1m)
+                        .SetProperty(a => a.TotalAdjustmentAmount, a => a.TotalAdjustmentAmount + 1m)
+                        .SetProperty(a => a.ConsumedVarianceAmount, a => a.ConsumedVarianceAmount + 1m));
+                Assert.Equal(1, changed);
+            }
+            var before = await SnapshotAsync();
+            var refused = rollback ? await goods.RollbackAsync([earlier.BatchNo])
+                : await goods.PostAsync([earlier.BatchNo]);
+            Assert.False(refused.Succeeded);
+            Assert.Contains("settlement", refused.ErrorMessage ?? string.Empty,
+                StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(before, await SnapshotAsync());
+        }
+
+        await AssertStateAsync(inserted: false);
+        if (damageStandardEvidence && !damageOnRollback)
+        {
+            await AssertDamagedEvidenceIsRefusedAsync(rollback: false);
+            return;
+        }
+        if (sql)
+            await AssertSealFailureAsync(rollback: false);
+        if (sql)
+        {
+            var posts = await Task.WhenAll(goods.PostAsync([earlier.BatchNo]), goods.PostAsync([earlier.BatchNo]))
+                .WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Single(posts, x => x.Succeeded);
+            Assert.Single(posts, x => !x.Succeeded);
+        }
+        else
+        {
+            var posted = await goods.PostAsync([earlier.BatchNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        await AssertStateAsync(inserted: true);
+        if (damageStandardEvidence && damageOnRollback)
+        {
+            await AssertDamagedEvidenceIsRefusedAsync(rollback: true);
+            return;
+        }
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var batch = await db.IvTrxBatches.SingleAsync(b => b.BatchNo == earlier.BatchNo);
+            var detail = await db.IvTrxBatchDetails.SingleAsync(d => d.BatchId == batch.Id);
+            var delivery = Guid.NewGuid();
+            var line = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 5m };
+            var qa = new QaCase
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = "QA-STD-GR-PI-IN",
+                CaseDate = FixedToday, Status = QaCaseStatuses.Closed,
+                SourceType = QaSourceTypes.IncomingPreGrn, DeliveryInstanceId = delivery,
+                PoNo = detail.PoNo, PoRelNo = detail.PoRelNo,
+                EligibilityNote = QaEligibilityNotes.IncomingGrant,
+                CreatedDate = DateTime.UtcNow, CreatedBy = "TEST", Lines = [line]
+            };
+            var grant = new QaReceiptGrant
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = line,
+                DeliveryInstanceId = delivery, LineKey = 1, PoNo = detail.PoNo,
+                PoRelNo = detail.PoRelNo, PoLineNo = detail.PoLineNo, ItemCode = "A100",
+                Uom = "EA", AcceptedQty = 5m, Status = QaReceiptGrantStatuses.Open,
+                ApprovedAtUtc = DateTime.UtcNow
+            };
+            grant.Allocations.Add(new QaReceiptAllocation
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", Qty = 5m,
+                Status = QaReceiptAllocationStatuses.Posted, BatchNo = earlier.BatchNo,
+                BatchDetailId = detail.Id, DocumentRevision = detail.DocumentRevision,
+                PostedAtUtc = DateTime.UtcNow
+            });
+            qa.Grants.Add(grant);
+            db.QaCases.Add(qa);
+            await db.SaveChangesAsync();
+        }
+
+        async Task AssertIncomingAllocationAsync(bool reversed)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var allocation = await db.QaReceiptAllocations.AsNoTracking().SingleAsync();
+            var qa = await db.QaCases.AsNoTracking().SingleAsync(c => c.CaseNo == "QA-STD-GR-PI-IN");
+            Assert.Equal(reversed ? QaReceiptAllocationStatuses.Reversed : QaReceiptAllocationStatuses.Posted,
+                allocation.Status);
+            Assert.Equal(reversed, allocation.ReversedAtUtc is not null);
+            Assert.Equal(reversed ? QaCaseStatuses.Approved : QaCaseStatuses.Closed, qa.Status);
+        }
+
+        long holdId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.QaPolicies.Add(new QaPolicy
+            {
+                CompanyCode = "DEMO", Version = 1, Enabled = true, IsPublished = true,
+                PhysicalHoldEnabled = true, CreatedDate = DateTime.UtcNow, CreatedBy = "TEST"
+            });
+            var pile = await db.IvBalLocs.SingleAsync();
+            var line = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 19m };
+            var qa = new QaCase
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = "QA-STD-GR-PI",
+                CaseDate = FixedToday, Status = QaCaseStatuses.Approved,
+                SourceType = QaSourceTypes.InventoryStock, CreatedDate = DateTime.UtcNow,
+                CreatedBy = "TEST", Lines = [line]
+            };
+            var hold = new QaPhysicalHold
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = line, BalLocId = pile.Id,
+                ItemCode = pile.ICode, WarehouseCode = pile.WhCode, LocationCode = pile.LocCode,
+                LotNo = pile.LotNo ?? string.Empty, ItemStatus = pile.IStatus, ReservedBaseQty = 19m,
+                Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold,
+                CreatedAtUtc = DateTime.UtcNow
+            };
+            qa.PhysicalHolds.Add(hold);
+            db.QaCases.Add(qa);
+            await db.SaveChangesAsync();
+            holdId = hold.Uid;
+        }
+        var beforeHold = await SnapshotAsync();
+        var held = await goods.RollbackAsync([earlier.BatchNo]);
+        Assert.False(held.Succeeded);
+        Assert.Contains("Quality holds", held.ErrorMessage ?? string.Empty);
+        Assert.Equal(beforeHold, await SnapshotAsync());
+        await AssertStateAsync(inserted: true);
+        await AssertIncomingAllocationAsync(reversed: false);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var hold = await db.QaPhysicalHolds.SingleAsync(h => h.Uid == holdId);
+            Assert.Equal((QaLogicalHoldStatuses.Active, 19m), (hold.Status, hold.ReservedBaseQty));
+            hold.Status = QaLogicalHoldStatuses.Released;
+            hold.ReleasedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        if (sql)
+        {
+            await AssertSealFailureAsync(rollback: true);
+            await AssertIncomingAllocationAsync(reversed: false);
+        }
+        if (sql)
+        {
+            var rollbacks = await Task.WhenAll(goods.RollbackAsync([earlier.BatchNo]), goods.RollbackAsync([earlier.BatchNo]))
+                .WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Single(rollbacks, x => x.Succeeded);
+            Assert.Single(rollbacks, x => !x.Succeeded);
+        }
+        else
+        {
+            var rollback = await goods.RollbackAsync([earlier.BatchNo]);
+            Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        }
+        await AssertStateAsync(inserted: false);
+        await AssertIncomingAllocationAsync(reversed: true);
+        var repost = await goods.PostAsync([earlier.BatchNo]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await AssertStateAsync(inserted: true);
+        var rerollback = await goods.RollbackAsync([earlier.BatchNo]);
+        Assert.True(rerollback.Succeeded, rerollback.ErrorMessage);
+        await AssertStateAsync(inserted: false);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.PoInvoiceDetails.Where(d => d.DocNo == piDocNo)
+                .ExecuteUpdateAsync(u => u.SetProperty(d => d.NetAmount, 3m * invoiceUnitPrice + 1m));
+        var beforeChangedInvoice = await SnapshotAsync();
+        var rejected = await goods.PostAsync([earlier.BatchNo]);
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(beforeChangedInvoice, await SnapshotAsync());
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.PoInvoiceDetails.Where(d => d.DocNo == piDocNo)
+                .ExecuteUpdateAsync(u => u.SetProperty(d => d.NetAmount, 3m * invoiceUnitPrice));
+            (await db.QaPolicies.SingleAsync()).IncomingInspectionEnabled = true;
+            await db.SaveChangesAsync();
+        }
+        var beforeIncomingGate = await SnapshotAsync();
+        var blockedIncoming = await goods.PostAsync([earlier.BatchNo]);
+        Assert.False(blockedIncoming.Succeeded);
+        Assert.Contains(QaReadinessMessages.IncomingFrozen, blockedIncoming.ErrorMessage ?? string.Empty);
+        Assert.Equal(beforeIncomingGate, await SnapshotAsync());
+        await AssertIncomingAllocationAsync(reversed: true);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(3)]
     public async Task Backdated_standard_gr_remaps_pi_on_post_and_rollback(
@@ -10719,7 +11085,9 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     private IvGoodsReceiptService CreateGrSut(bool withLedger = false,
         DateTime? postingToday = null, bool enableBackdatedReplay = false,
         IIvFailureEvidenceReader? failureEvidence = null,
-        IProcurementApprovalGuard? approval = null)
+        IProcurementApprovalGuard? approval = null,
+        IQaPhysicalHoldAuthorization? qaPhysical = null,
+        IQaReceiptAuthorization? qaReceipt = null)
     {
         approval ??= TestDisabledProcurementApprovalGuard.Instance;
         var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
@@ -10761,7 +11129,9 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                     new StockValueAdjustmentWriter())
                 : null,
             failureEvidence: failureEvidence,
-            approval: approval);
+            approval: approval,
+            qaPhysical: qaPhysical,
+            qaReceipt: qaReceipt);
 
         return new IvGoodsReceiptService(
             _factory,
