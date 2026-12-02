@@ -52,6 +52,25 @@ public sealed class StockValuationReportService : IStockValuationReportService
         };
     }
 
+    public async Task<StockValuationReportPage> ExportAsync(
+        string companyCode,
+        string branchCode,
+        IvStockSummaryQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var built = await BuildAsync(companyCode, branchCode, query, cancellationToken);
+        var rows = Sort(built.Rows, query).ToList();
+        // The export endpoint applies its own 50,000-row limit. Match the operational
+        // summary's bounded repository contract instead of the grid's 500-row page cap.
+        var take = Math.Clamp(query.Take <= 0 ? 50 : query.Take, 1, 1_000_000);
+        return new StockValuationReportPage
+        {
+            Rows = rows.Take(take).ToArray(),
+            TotalCount = rows.Count
+        };
+    }
+
     public async Task<StockValuationReportSummary> SummariseAsync(
         string companyCode,
         string branchCode,

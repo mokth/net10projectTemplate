@@ -94,7 +94,7 @@ public static class IvStockValueExportEndpoints
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    private static byte[] BuildWorkbook(
+    internal static byte[] BuildWorkbook(
         IReadOnlyList<IvStockSummaryRow> rows,
         string groupBy,
         bool includeValue,
@@ -120,6 +120,8 @@ public static class IvStockValueExportEndpoints
         {
             headers.Add("Item");
             headers.Add("Description");
+            if (mode == IvStockSummaryGroupBys.ItemWarehouse)
+                headers.Add("Warehouse");
             headers.Add("UOM");
         }
 
@@ -159,6 +161,8 @@ public static class IvStockValueExportEndpoints
                 {
                     cells.Add(IvInquiryExportWorkbook.CellText(row.ICode));
                     cells.Add(IvInquiryExportWorkbook.CellText(row.IDesc));
+                    if (mode == IvStockSummaryGroupBys.ItemWarehouse)
+                        cells.Add(IvInquiryExportWorkbook.CellText(row.WhCode));
                     cells.Add(IvInquiryExportWorkbook.CellText(row.StdUom));
                 }
 

@@ -154,7 +154,7 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
             if (_valuationReports is null)
                 return IvMasterOperationResult<IvStockSummaryPage>.Fail(IvMasterErrorCode.Validation,
                     "Inventory valuation is temporarily unavailable. Contact support.");
-            var report = await _valuationReports.SearchAsync(
+            var report = await _valuationReports.ExportAsync(
                 context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
             var authoritativeRows = report.Rows.Select(x => MapAuthoritativeRow(x, canViewValue)).ToList();
             Decorate(authoritativeRows, prepared.GroupBy, canViewValue);

@@ -258,6 +258,8 @@ $required = @(
     'Authoritative_value_refuses_missing_ledger_report_instead_of_showing_an_estimate',
     'Authoritative_value_does_not_present_unresolved_legacy_stock_as_a_final_zero',
     'Authoritative_value_does_not_present_a_partial_mixed_total_as_final',
+    'Authoritative_value_export_returns_all_501_matching_rows_without_using_grid_paging',
+    'Authoritative_value_export_identifies_item_warehouses_and_preserves_value_masking',
     'Standard_close_reopen_replay_rollback_and_reclose_preserve_snapshot_revisions',
     'Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback',
     'Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back',

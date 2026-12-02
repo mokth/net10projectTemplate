@@ -15,6 +15,13 @@ public interface IStockValuationReportService
         IvStockSummaryQuery query,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Returns up to the requested export limit from the start of the filtered result, independent of grid paging.</summary>
+    Task<StockValuationReportPage> ExportAsync(
+        string companyCode,
+        string branchCode,
+        IvStockSummaryQuery query,
+        CancellationToken cancellationToken = default);
+
     Task<StockValuationReportSummary> SummariseAsync(
         string companyCode,
         string branchCode,
