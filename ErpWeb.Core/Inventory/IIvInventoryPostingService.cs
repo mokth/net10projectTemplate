@@ -143,6 +143,28 @@ public interface IIvInventoryPostingService
         IvInventoryPostingBatchResult result, CancellationToken cancellationToken = default) =>
         CompletePostingInTransactionAsync(context, cancellationToken);
 
+    Task<(ProductionStockReturnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
+        PrepareProductionStockReturnReplayInTransactionAsync(
+            AppDbContext db, string companyCode, string branchCode, int batchNo,
+            int documentRevision, bool reversal, decimal exactReturnValue,
+            int destinationBalanceId, long? originalPostingId = null,
+            CancellationToken cancellationToken = default) =>
+        Task.FromResult<(ProductionStockReturnReplayPlan?, DateTime?, string?)>((null, null, null));
+
+    Task<(IvInventoryPostingBatchResult Result, ErpWeb.Model.Entities.Inventory.IvTrxHistory? History)>
+        PostProductionStockReturnReplayInTransactionAsync(
+            StockPostingContext? root, AppDbContext db, string companyCode, string branchCode,
+            string userId, int batchNo, ProductionStockReturnReplayPlan plan,
+            CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This posting service does not support in-transaction Production Stock Return replay.");
+
+    Task<(IvInventoryPostingBatchResult Result, ErpWeb.Model.Entities.Inventory.IvTrxHistory? ReversalHistory)>
+        RollBackProductionStockReturnReplayInTransactionAsync(
+            StockPostingContext? root, AppDbContext db, string companyCode, string branchCode,
+            string userId, int batchNo, ProductionStockReturnReplayPlan plan,
+            CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This posting service does not support in-transaction Production Stock Return rollback replay.");
+
     Task AbortPostingInTransactionAsync(
         StockPostingContext? context, CancellationToken cancellationToken = default) =>
         Task.CompletedTask;

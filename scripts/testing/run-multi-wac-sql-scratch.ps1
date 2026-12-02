@@ -124,11 +124,14 @@ param(
     [switch]$FifoBackdatedSalesReturnCdnReplay,
     [switch]$WacBackdatedProductionIssueReplay,
     [switch]$StandardBackdatedProductionIssueReplay,
-    [switch]$FifoBackdatedProductionIssueReplay
+    [switch]$FifoBackdatedProductionIssueReplay,
+    [switch]$WacBackdatedProductionReturnReplay,
+    [switch]$StandardBackdatedProductionReturnReplay,
+    [switch]$FifoBackdatedProductionReturnReplay
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $WacBackdatedProductionIssueReplay -or $StandardBackdatedProductionIssueReplay -or $FifoBackdatedProductionIssueReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
+if ($ReceiptBeforeCountThenIssueReplay -or $GoodsReceiptBeforeCountThenIssueReplay -or $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or $FifoBackdatedInvoiceReplay -or $BackdatedSalesRootReplay -or $WacBackdatedSalesRootReplay -or $StandardBackdatedSalesRootReplay -or $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $WacBackdatedProductionIssueReplay -or $StandardBackdatedProductionIssueReplay -or $FifoBackdatedProductionIssueReplay -or $WacBackdatedProductionReturnReplay -or $StandardBackdatedProductionReturnReplay -or $FifoBackdatedProductionReturnReplay -or $SubconWacReplay -or $SubconStandardReplay -or $SubconFifoReplay -or $SubconFifoRace -or $SubconCount -or $SubconNeutralReceipt -or $SubconStandardNeutralReceipt -or $SubconFifoNeutralReceipt -or $SubconNeutralGoodsReceipt -or $SubconStandardNeutralGoodsReceipt -or $SubconFifoNeutralGoodsReceipt -or $SubconReturnWacReceipt -or $SubconReturnStandardReceipt -or $SubconReturnFifoReceipt -or $SubconReturnWacGoodsReceipt -or $SubconReturnStandardGoodsReceipt -or $SubconReturnFifoGoodsReceipt) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this replay case on its own.' }
 }
@@ -230,6 +233,9 @@ try {
         elseif ($WacBackdatedProductionIssueReplay) { 'SqlServer_wac_backdated_production_material_issue_replays_later_issue_atomically' }
         elseif ($StandardBackdatedProductionIssueReplay) { 'SqlServer_standard_backdated_production_material_issue_replays_later_issue_atomically' }
         elseif ($FifoBackdatedProductionIssueReplay) { 'SqlServer_fifo_backdated_production_material_issue_replays_later_issue_atomically' }
+        elseif ($WacBackdatedProductionReturnReplay) { 'SqlServer_wac_backdated_production_stock_return_replays_later_issue_atomically' }
+        elseif ($StandardBackdatedProductionReturnReplay) { 'SqlServer_standard_backdated_production_stock_return_replays_later_issue_atomically' }
+        elseif ($FifoBackdatedProductionReturnReplay) { 'SqlServer_fifo_backdated_production_stock_return_replays_later_issue_atomically' }
         elseif ($PartlyConsumedNoteReplay) { 'SqlServer_partly_consumed_purchase_note_replays_later_issue' }
         elseif ($PartlyConsumedNoteIssueRollback) { 'SqlServer_issue_rollback_reprices_partly_consumed_purchase_note' }
         elseif ($PurchaseCdnConsumedGuard) { 'SqlServer_issue_rollback_rejects_fully_consumed_later_note' }

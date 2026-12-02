@@ -119,6 +119,26 @@ public sealed partial class ProductionStockReturnService
                 }
             }
 
+            var exactReturnValue = 0m;
+            var destinationBalanceId = 0;
+            if (r.Lines.Count == 1)
+            {
+                var singleLine = r.Lines.Single();
+                var singlePool = pools[singleLine.ProductionBalLotId];
+                destinationBalanceId = authorities[singleLine.ProductionBalLotId].InventoryBalance.Id;
+                if (!reversal && singlePool.BaseQty > 0m && singleLine.BaseQty <= singlePool.BaseQty)
+                    exactReturnValue = FinishedGoodReceiptMath.AllocateValue(
+                        singlePool.BaseQty, singlePool.TotalCost, [(singleLine.Id, singleLine.BaseQty)])[singleLine.Id];
+            }
+            var replayPrep = await inventoryPosting.PrepareProductionStockReturnReplayInTransactionAsync(
+                db, scope.CompanyCode, scope.BranchCode!, r.Batch.BatchNo, r.DocumentRevision,
+                reversal, exactReturnValue, destinationBalanceId, reversal ? originalPostingId : null, ct);
+            if (replayPrep.Error is not null)
+                throw new ReturnException(replayPrep.Error);
+            var replayPlan = replayPrep.Plan;
+            if (reversal && replayPrep.OriginalEffectiveAt is DateTime originalEffectiveAt)
+                date = originalEffectiveAt;
+
             var snapshot = StockPostingFingerprint.Create(
                 new { request.Id, Version = Convert.ToBase64String(request.ExpectedVersion), Command = commandType, Reason = request.Reason?.Trim() },
                 new
@@ -179,8 +199,9 @@ public sealed partial class ProductionStockReturnService
             }
             context.Posting.ProductionPostingLinkId = link.Uid;
             await stock.LockStockMastersAsync(db, scope.CompanyCode, pools.Values.Select(x => x.ItemCode).Distinct().Order(StringComparer.Ordinal), ct);
-            if (reversal) await ReverseLegsAsync(context, r, pools, authorities, link, scope, request.Reason!.Trim(), ct);
-            else await PostLegsAsync(context, r, pools, authorities, link, scope, ct);
+            IvInventoryPostingBatchResult? replayInvResult;
+            if (reversal) replayInvResult = await ReverseLegsAsync(context, r, pools, authorities, link, scope, request.Reason!.Trim(), replayPlan, ct);
+            else replayInvResult = await PostLegsAsync(context, r, pools, authorities, link, scope, replayPlan, ct);
 
             link.Status = ProductionPostingLinkStatuses.Succeeded; link.CompletedDate = date;
             if (reversal)
@@ -231,7 +252,10 @@ public sealed partial class ProductionStockReturnService
                 r.Batch.PostingOperationId = request.RequestId;
             }
             await db.SaveChangesAsync(ct);
-            await coordinator.CompleteInTransactionAsync(context, ct);
+            if (replayPlan is not null)
+                await inventoryPosting.CompleteStockInInTransactionAsync(context, replayInvResult!, ct);
+            else
+                await coordinator.CompleteInTransactionAsync(context, ct);
             postingScope.MarkCompleted();
             if (context.Posting.SealedAtUtc is null) throw new ProductionPostingInvariantException("The PRTN posting was not sealed.");
             await tx.CommitAsync(ct);
@@ -248,9 +272,9 @@ public sealed partial class ProductionStockReturnService
         catch (InvalidOperationException e) { return Fail<ProductionStockReturnDocument>(e.Message); }
     }
 
-    private async Task PostLegsAsync(StockPostingContext context, ProductionStockReturn r,
+    private async Task<IvInventoryPostingBatchResult?> PostLegsAsync(StockPostingContext context, ProductionStockReturn r,
         IReadOnlyDictionary<long, ProductionBalLot> pools, IReadOnlyDictionary<long, SourceAuthority> authorities,
-        ProductionPostingLink link, InventoryTenantScope scope, CancellationToken ct)
+        ProductionPostingLink link, InventoryTenantScope scope, ProductionStockReturnReplayPlan? replayPlan, CancellationToken ct)
     {
         var db = context.Db;
         var values = new Dictionary<long, decimal>();
@@ -297,14 +321,28 @@ public sealed partial class ProductionStockReturnService
                 ? await db.IvLots.Where(x => x.Id == lotId).Select(x => x.ExpiryDate).SingleAsync(ct) : null;
         }
 
-        var inventory = await inventoryPosting.PostStockInInTransactionAsync(context, db, scope.CompanyCode,
-            scope.BranchCode!, User(scope), r.Batch.BatchNo, IvTrxTypes.ProductionStockReturn, ct);
-        if (!inventory.Succeeded) throw new ReturnException(inventory.ErrorMessage ?? "Inventory stock-in core rejected the Production Stock Return.");
-        var histories = db.ChangeTracker.Entries<IvTrxHistory>().Where(x => x.State == EntityState.Added
-                && x.Entity.StockPostingId == context.Posting.Id && x.Entity.TrxType == IvTrxTypes.ProductionStockReturn)
-            .Select(x => x.Entity).OrderBy(x => x.TrxLineNo).ToArray();
-        if (histories.Length != r.Lines.Count) throw new ReturnException("Inventory stock-in core did not create one history row per return line.");
-        await db.SaveChangesAsync(ct);
+        IvInventoryPostingBatchResult? replayInvResult = null;
+        IvTrxHistory[] histories;
+        if (replayPlan is not null)
+        {
+            var replay = await inventoryPosting.PostProductionStockReturnReplayInTransactionAsync(
+                context, db, scope.CompanyCode, scope.BranchCode!, User(scope), r.Batch.BatchNo, replayPlan, ct);
+            if (!replay.Result.Succeeded || replay.History is null)
+                throw new ReturnException(replay.Result.ErrorMessage ?? "Inventory stock-in replay rejected the Production Stock Return.");
+            replayInvResult = replay.Result;
+            histories = [replay.History];
+        }
+        else
+        {
+            var inventory = await inventoryPosting.PostStockInInTransactionAsync(context, db, scope.CompanyCode,
+                scope.BranchCode!, User(scope), r.Batch.BatchNo, IvTrxTypes.ProductionStockReturn, ct);
+            if (!inventory.Succeeded) throw new ReturnException(inventory.ErrorMessage ?? "Inventory stock-in core rejected the Production Stock Return.");
+            histories = db.ChangeTracker.Entries<IvTrxHistory>().Where(x => x.State == EntityState.Added
+                    && x.Entity.StockPostingId == context.Posting.Id && x.Entity.TrxType == IvTrxTypes.ProductionStockReturn)
+                .Select(x => x.Entity).OrderBy(x => x.TrxLineNo).ToArray();
+            if (histories.Length != r.Lines.Count) throw new ReturnException("Inventory stock-in core did not create one history row per return line.");
+            await db.SaveChangesAsync(ct);
+        }
         var historyByLine = histories.ToDictionary(x => x.TrxLineNo);
         foreach (var line in r.Lines)
         {
@@ -329,7 +367,8 @@ public sealed partial class ProductionStockReturnService
                 PostedUnitPrice = balance.UnitPrice, PostedCost = balance.Cost, PostedPriceEvidence = balance.PriceEvidence
             });
         }
-        await inventoryPosting.ValuePostingInTransactionAsync(context, ct);
+        if (replayPlan is null)
+            await inventoryPosting.ValuePostingInTransactionAsync(context, ct);
         var valuationFacts = await db.StockValuationFacts.Where(x => x.StockPostingId == context.Posting.Id
             && x.Direction > 0 && x.MovementCode == "PRODUCTION_STOCK_RETURN_IN").ToListAsync(ct);
         var legs = new List<ProductionStockLeg>();
@@ -400,6 +439,7 @@ public sealed partial class ProductionStockReturnService
         }
         await db.SaveChangesAsync(ct);
         await AssertForwardInvariantsAsync(context, r, values, ct);
+        return replayInvResult;
 
         long poolUid(ProductionStockReturnLine line) => line.ProductionBalLotId;
     }
@@ -432,9 +472,10 @@ public sealed partial class ProductionStockReturnService
         }
     }
 
-    private async Task ReverseLegsAsync(StockPostingContext context, ProductionStockReturn r,
+    private async Task<IvInventoryPostingBatchResult?> ReverseLegsAsync(StockPostingContext context, ProductionStockReturn r,
         IReadOnlyDictionary<long, ProductionBalLot> pools, IReadOnlyDictionary<long, SourceAuthority> authorities,
-        ProductionPostingLink link, InventoryTenantScope scope, string reason, CancellationToken ct)
+        ProductionPostingLink link, InventoryTenantScope scope, string reason,
+        ProductionStockReturnReplayPlan? replayPlan, CancellationToken ct)
     {
         var db = context.Db;
         var facts = await db.ProductionStockReturnFacts.Where(x => x.BatchId == r.BatchId
@@ -499,79 +540,93 @@ public sealed partial class ProductionStockReturnService
                 throw new ReturnException("The posted return Inventory and Production effective costs do not reconcile for rollback.",
                     IvMasterErrorCode.InUse);
         }
-        var snapshots = await db.ProductionStockReturnPriceSnapshots.Where(x => x.StockPostingId == r.PostingId).ToListAsync(ct);
-        if (snapshots.Count == 0) throw new ReturnException("The original PRTN operational price snapshots are missing.");
-        foreach (var group in facts.GroupBy(x => x.DestinationBalanceId).OrderBy(x => x.Key))
+        IvInventoryPostingBatchResult? replayInvResult = null;
+        IReadOnlyList<IvTrxHistory> reversedHistories;
+        if (replayPlan is not null)
         {
-            var line = r.Lines.Single(x => group.Any(f => f.ReturnLineId == x.Id));
-            var source = authorities[line.ProductionBalLotId];
-            var slice = IvStockSliceKey.Create(scope.CompanyCode, scope.BranchCode!, source.InventoryBalance.ICode,
-                source.InventoryBalance.WhCode, source.InventoryBalance.LocCode, source.InventoryBalance.LotNo, source.InventoryBalance.IStatus);
-            var locked = await stock.LockBalanceSlicesAsync(db, [slice], ct);
-            if (!locked.TryGetValue(slice, out var balance) || balance.Id != group.Key)
-                throw new ReturnException("The exact PRTN destination Inventory balance is missing.");
-            var snapshot = snapshots.SingleOrDefault(x => x.DestinationBalanceId == balance.Id)
-                ?? throw new ReturnException("The original PRTN destination price snapshot is missing.");
-            var overlappingReplayPostingIds = await db.StockReplayRuns.AsNoTracking()
-                .Where(run => run.CompanyCode == scope.CompanyCode
-                    && run.BranchCode == scope.BranchCode
-                    && run.EarliestEffectiveAt <= originalPosting.EffectiveAt
-                    && run.LatestEffectiveAt >= originalPosting.EffectiveAt
-                    && db.StockPostings.Any(p => p.Id == run.RootStockPostingId
-                        && p.SealedAtUtc != null))
-                .Select(run => run.RootStockPostingId)
-                .ToArrayAsync(ct);
-            var hasStandardReplayOverReturn = costMethod == StockCostMethods.Standard
-                && overlappingReplayPostingIds.Length > 0;
-            var hasRestatedValuation = group.Any(f =>
-                activeValuations[f.InventoryHistoryId].Any(v => v.StockPostingId != r.PostingId)
-                || valueAdjustmentByHistory.GetValueOrDefault(f.InventoryHistoryId) != 0m);
-            var matchesPostedSnapshot = balance.UnitPrice == snapshot.PostedUnitPrice
-                && balance.Cost == snapshot.PostedCost
-                && balance.PriceEvidence == snapshot.PostedPriceEvidence;
-            var matchesReplayClearedSnapshot = (hasRestatedValuation || hasStandardReplayOverReturn)
-                && balance.UnitPrice == snapshot.PostedUnitPrice
-                && balance.Cost == snapshot.PostedCost
-                && balance.PriceEvidence is null;
-            var matchesReplayReceiptSnapshot = overlappingReplayPostingIds.Length > 0
-                && balance.UnitPrice == balance.Cost
-                && await db.IvTrxHistories.AsNoTracking().AnyAsync(h =>
-                    h.StockPostingId.HasValue
-                    && overlappingReplayPostingIds.Contains(h.StockPostingId.Value)
-                    && h.ToBalLocId == balance.Id
-                    && h.EntryRole == "ORIGINAL"
-                    && (h.TrxType == IvTrxTypes.MiscellaneousReceipt
-                        || h.TrxType == IvTrxTypes.GoodsReceive)
-                    && h.UnitPrice == balance.UnitPrice
-                    && (balance.PriceEvidence == null
-                        || balance.PriceEvidence == "EXPLICIT_COMPANY_BASE_PRICE"
-                        || balance.PriceEvidence == h.PriceEvidence), ct);
-            if (!matchesPostedSnapshot && !matchesReplayClearedSnapshot && !matchesReplayReceiptSnapshot)
-                throw new ReturnException("Destination operational price evidence changed after PRTN; rollback cannot overwrite it.", IvMasterErrorCode.InUse);
-            var quantity = histories.Where(x => x.ToBalLocId == balance.Id).Sum(x => x.ToStdQty ?? 0m);
-            if (quantity <= 0m || balance.StdQty < quantity)
-                throw new ReturnException("Insufficient Inventory quantity remains at the exact original destination.", IvMasterErrorCode.InUse);
-            var maxOriginalHistoryId = await db.IvTrxHistories.Where(x => x.StockPostingId == r.PostingId)
-                .MaxAsync(x => (int?)x.Id, ct) ?? 0;
-            var laterHistory = await db.IvTrxHistories.Where(x => (x.ToBalLocId == balance.Id || x.FromBalLocId == balance.Id)
-                && x.StockPostingId != r.PostingId && x.ReversesHistoryId == null
-                && !db.IvTrxHistories.Any(y => y.ReversesHistoryId == x.Id)
-                && (x.StockPostingId == null ? x.Id > maxOriginalHistoryId
-                    : db.StockPostings.Any(p => p.Id == x.StockPostingId && p.SealedAtUtc != null
-                        && (p.EffectiveAt > originalPosting.EffectiveAt
-                            || (p.EffectiveAt == originalPosting.EffectiveAt && p.PostingSequence > originalPosting.PostingSequence)))))
-                .AnyAsync(ct);
-            if (laterHistory) throw new ReturnException("Reverse later active Inventory movements on the PRTN destination first.", IvMasterErrorCode.InUse);
-            balance.StdQty = IvQty.Round(balance.StdQty - quantity); balance.TransDate = context.Posting.EffectiveAt;
-            if (matchesPostedSnapshot)
-            {
-                balance.UnitPrice = snapshot.PreviousUnitPrice; balance.Cost = snapshot.PreviousCost; balance.PriceEvidence = snapshot.PreviousPriceEvidence;
-            }
+            var replay = await inventoryPosting.RollBackProductionStockReturnReplayInTransactionAsync(
+                context, db, scope.CompanyCode, scope.BranchCode!, User(scope), r.Batch.BatchNo, replayPlan, ct);
+            if (!replay.Result.Succeeded || replay.ReversalHistory is null)
+                throw new ReturnException(replay.Result.ErrorMessage ?? "Inventory stock-in rollback replay rejected the Production Stock Return.");
+            replayInvResult = replay.Result;
+            reversedHistories = [replay.ReversalHistory];
         }
+        else
+        {
+            var snapshots = await db.ProductionStockReturnPriceSnapshots.Where(x => x.StockPostingId == r.PostingId).ToListAsync(ct);
+            if (snapshots.Count == 0) throw new ReturnException("The original PRTN operational price snapshots are missing.");
+            foreach (var group in facts.GroupBy(x => x.DestinationBalanceId).OrderBy(x => x.Key))
+            {
+                var line = r.Lines.Single(x => group.Any(f => f.ReturnLineId == x.Id));
+                var source = authorities[line.ProductionBalLotId];
+                var slice = IvStockSliceKey.Create(scope.CompanyCode, scope.BranchCode!, source.InventoryBalance.ICode,
+                    source.InventoryBalance.WhCode, source.InventoryBalance.LocCode, source.InventoryBalance.LotNo, source.InventoryBalance.IStatus);
+                var locked = await stock.LockBalanceSlicesAsync(db, [slice], ct);
+                if (!locked.TryGetValue(slice, out var balance) || balance.Id != group.Key)
+                    throw new ReturnException("The exact PRTN destination Inventory balance is missing.");
+                var snapshot = snapshots.SingleOrDefault(x => x.DestinationBalanceId == balance.Id)
+                    ?? throw new ReturnException("The original PRTN destination price snapshot is missing.");
+                var overlappingReplayPostingIds = await db.StockReplayRuns.AsNoTracking()
+                    .Where(run => run.CompanyCode == scope.CompanyCode
+                        && run.BranchCode == scope.BranchCode
+                        && run.EarliestEffectiveAt <= originalPosting.EffectiveAt
+                        && run.LatestEffectiveAt >= originalPosting.EffectiveAt
+                        && db.StockPostings.Any(p => p.Id == run.RootStockPostingId
+                            && p.SealedAtUtc != null))
+                    .Select(run => run.RootStockPostingId)
+                    .ToArrayAsync(ct);
+                var hasStandardReplayOverReturn = costMethod == StockCostMethods.Standard
+                    && overlappingReplayPostingIds.Length > 0;
+                var hasRestatedValuation = group.Any(f =>
+                    activeValuations[f.InventoryHistoryId].Any(v => v.StockPostingId != r.PostingId)
+                    || valueAdjustmentByHistory.GetValueOrDefault(f.InventoryHistoryId) != 0m);
+                var matchesPostedSnapshot = balance.UnitPrice == snapshot.PostedUnitPrice
+                    && balance.Cost == snapshot.PostedCost
+                    && balance.PriceEvidence == snapshot.PostedPriceEvidence;
+                var matchesReplayClearedSnapshot = (hasRestatedValuation || hasStandardReplayOverReturn)
+                    && balance.UnitPrice == snapshot.PostedUnitPrice
+                    && balance.Cost == snapshot.PostedCost
+                    && balance.PriceEvidence is null;
+                var matchesReplayReceiptSnapshot = overlappingReplayPostingIds.Length > 0
+                    && balance.UnitPrice == balance.Cost
+                    && await db.IvTrxHistories.AsNoTracking().AnyAsync(h =>
+                        h.StockPostingId.HasValue
+                        && overlappingReplayPostingIds.Contains(h.StockPostingId.Value)
+                        && h.ToBalLocId == balance.Id
+                        && h.EntryRole == "ORIGINAL"
+                        && (h.TrxType == IvTrxTypes.MiscellaneousReceipt
+                            || h.TrxType == IvTrxTypes.GoodsReceive)
+                        && h.UnitPrice == balance.UnitPrice
+                        && (balance.PriceEvidence == null
+                            || balance.PriceEvidence == "EXPLICIT_COMPANY_BASE_PRICE"
+                            || balance.PriceEvidence == h.PriceEvidence), ct);
+                if (!matchesPostedSnapshot && !matchesReplayClearedSnapshot && !matchesReplayReceiptSnapshot)
+                    throw new ReturnException("Destination operational price evidence changed after PRTN; rollback cannot overwrite it.", IvMasterErrorCode.InUse);
+                var quantity = histories.Where(x => x.ToBalLocId == balance.Id).Sum(x => x.ToStdQty ?? 0m);
+                if (quantity <= 0m || balance.StdQty < quantity)
+                    throw new ReturnException("Insufficient Inventory quantity remains at the exact original destination.", IvMasterErrorCode.InUse);
+                var maxOriginalHistoryId = await db.IvTrxHistories.Where(x => x.StockPostingId == r.PostingId)
+                    .MaxAsync(x => (int?)x.Id, ct) ?? 0;
+                var laterHistory = await db.IvTrxHistories.Where(x => (x.ToBalLocId == balance.Id || x.FromBalLocId == balance.Id)
+                    && x.StockPostingId != r.PostingId && x.ReversesHistoryId == null
+                    && !db.IvTrxHistories.Any(y => y.ReversesHistoryId == x.Id)
+                    && (x.StockPostingId == null ? x.Id > maxOriginalHistoryId
+                        : db.StockPostings.Any(p => p.Id == x.StockPostingId && p.SealedAtUtc != null
+                            && (p.EffectiveAt > originalPosting.EffectiveAt
+                                || (p.EffectiveAt == originalPosting.EffectiveAt && p.PostingSequence > originalPosting.PostingSequence)))))
+                    .AnyAsync(ct);
+                if (laterHistory) throw new ReturnException("Reverse later active Inventory movements on the PRTN destination first.", IvMasterErrorCode.InUse);
+                balance.StdQty = IvQty.Round(balance.StdQty - quantity); balance.TransDate = context.Posting.EffectiveAt;
+                if (matchesPostedSnapshot)
+                {
+                    balance.UnitPrice = snapshot.PreviousUnitPrice; balance.Cost = snapshot.PreviousCost; balance.PriceEvidence = snapshot.PreviousPriceEvidence;
+                }
+            }
 
-        var reversedHistories = historyWriter.AppendReversal(context, histories, r.DocumentRevision);
-        await db.SaveChangesAsync(ct);
-        await inventoryPosting.ValuePostingInTransactionAsync(context, ct);
+            reversedHistories = historyWriter.AppendReversal(context, histories, r.DocumentRevision);
+            await db.SaveChangesAsync(ct);
+            await inventoryPosting.ValuePostingInTransactionAsync(context, ct);
+        }
         var originalMovements = await db.ProductionBalLotMovements.Where(x => facts.Select(f => f.ProductionMovementId).Contains(x.Uid)).ToListAsync(ct);
         var legs = facts.Select(f =>
         {
@@ -641,5 +696,6 @@ public sealed partial class ProductionStockReturnService
             if (valuation.TrackedBaseQty != pool.BaseQty || valuation.TrackedValue != pool.TotalCost)
                 throw new ProductionPostingInvariantException($"Rollback did not restore Production pool {pool.Uid} quantity/value.");
         }
+        return replayInvResult;
     }
 }
