@@ -3704,34 +3704,48 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                     CompanyCode = "DEMO", Version = 1, Enabled = true, IsPublished = true,
                     PhysicalHoldEnabled = true, CreatedDate = DateTime.UtcNow, CreatedBy = "TEST"
                 });
-                var line = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 9m };
-                var qa = new QaCase
+                QaCase CreateHeldCase(string caseNo, decimal quantity)
                 {
-                    CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = "QA-PERIOD-CN",
-                    CaseDate = FixedToday, Status = QaCaseStatuses.Approved, SourceType = QaSourceTypes.InventoryStock,
-                    CreatedDate = DateTime.UtcNow, CreatedBy = "TEST", Lines = [line]
-                };
-                var hold = new QaPhysicalHold
-                {
-                    CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = line, BalLocId = pileId,
-                    ItemCode = balance.ICode, WarehouseCode = balance.WhCode, LocationCode = balance.LocCode,
-                    LotNo = balance.LotNo ?? string.Empty, ItemStatus = balance.IStatus, ReservedBaseQty = 9m,
-                    Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold, CreatedAtUtc = DateTime.UtcNow
-                };
-                qa.PhysicalHolds.Add(hold);
-                db.QaCases.Add(qa);
+                    var line = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = quantity };
+                    var qa = new QaCase
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = caseNo,
+                        CaseDate = FixedToday, Status = QaCaseStatuses.Approved, SourceType = QaSourceTypes.InventoryStock,
+                        CreatedDate = DateTime.UtcNow, CreatedBy = "TEST", Lines = [line]
+                    };
+                    qa.PhysicalHolds.Add(new QaPhysicalHold
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = line, BalLocId = pileId,
+                        ItemCode = balance.ICode, WarehouseCode = balance.WhCode, LocationCode = balance.LocCode,
+                        LotNo = balance.LotNo ?? string.Empty, ItemStatus = balance.IStatus, ReservedBaseQty = quantity,
+                        Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold, CreatedAtUtc = DateTime.UtcNow
+                    });
+                    return qa;
+                }
+                var blocker = CreateHeldCase("QA-PERIOD-BLOCK", 9m);
+                var retained = CreateHeldCase("QA-PERIOD-RETAIN", 1m);
+                db.QaCases.AddRange(blocker, retained);
                 await db.SaveChangesAsync();
-                qaHoldId = hold.Uid;
+                qaHoldId = retained.PhysicalHolds.Single().Uid;
             }
             var beforeHoldRefusal = await CaptureAsync();
             var held = await cdn.PostAsync([await KeyAsync()]);
             Assert.False(held.Succeeded, "The return must not consume QA-held stock.");
             Assert.Equal(beforeHoldRefusal, await CaptureAsync());
-            await using var release = await _factory.CreateDbContextAsync();
-            var qaHold = await release.QaPhysicalHolds.SingleAsync(h => h.Uid == qaHoldId);
-            Assert.Equal((QaLogicalHoldStatuses.Active, 9m), (qaHold.Status, qaHold.ReservedBaseQty));
-            qaHold.ReservedBaseQty = 1m;
-            await release.SaveChangesAsync();
+            var cases = new QaCaseService(_factory, tenant, access.Object, new RunningNumberService(), branchLock,
+                physicalHolds: new QaPhysicalHoldAuthorizationService());
+            var blockingCase = await cases.GetAsync("QA-PERIOD-BLOCK");
+            Assert.True(blockingCase.Succeeded, blockingCase.ErrorMessage);
+            var released = await cases.ReleaseHoldAsync(new QaReviewCommand
+            {
+                CaseNo = blockingCase.Case!.CaseNo, RowVersion = blockingCase.Case.RowVersion
+            });
+            Assert.True(released.Succeeded, released.ErrorMessage);
+            await using var verify = await _factory.CreateDbContextAsync();
+            var remaining = await verify.QaPhysicalHolds.SingleAsync(h => h.Uid == qaHoldId);
+            Assert.Equal((QaLogicalHoldStatuses.Active, 1m), (remaining.Status, remaining.ReservedBaseQty));
+            var releasedHold = await verify.QaPhysicalHolds.SingleAsync(h => h.Case!.CaseNo == "QA-PERIOD-BLOCK");
+            Assert.Equal(QaLogicalHoldStatuses.Released, releasedHold.Status);
         }
         var posted = await cdn.PostAsync([await KeyAsync()]);
         Assert.True(posted.Succeeded, posted.ErrorMessage);
@@ -3758,6 +3772,15 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.True(rollback.Succeeded, rollback.ErrorMessage);
         await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, 0m);
         await AssertStandardFinancialVarianceAsync(0m);
+        if (withQa)
+        {
+            var reposted = await cdn.PostAsync([await KeyAsync()]);
+            Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+            await AssertCurrentAsync(afterQty, afterValue, afterIssue, 4m);
+            var rerolled = await cdn.RollbackAsync([await KeyAsync()]);
+            Assert.True(rerolled.Succeeded, rerolled.ErrorMessage);
+            await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, 0m);
+        }
         // The non-replay path records its reversal at the current business time. If that time
         // is after September, the reopened September snapshot must retain the original return;
         // current stock and the later reversal are reconciled at their own effective time.
@@ -6779,6 +6802,76 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await AssertStateAsync(8m, postedValue, postedIssueCost, posted: true);
         Assert.True((await cdn.RollbackAsync([await CdnKeyAsync()])).Succeeded);
         await AssertStateAsync(12m, baselineValue, baselineIssueCost, posted: false);
+
+        if (costMethod == StockCostMethods.MovingAverage && !chronological)
+        {
+            PoCdnSaveRequest OtherRequest(decimal quantity, string supplierDocNo) => new()
+            {
+                Type = "CN", DocDate = day3, VendorCode = "SUP01", InvNo = piDoc.DocNo,
+                ReturnStock = true, Currency = "MYR", ReasonCode = "RETURN",
+                SupplierDocNo = supplierDocNo, SupplierDocDate = day3, TaxGrCode = "SR",
+                Lines = [new PoCdnLineRequest
+                {
+                    InvLineNo = 1, IsStockReturn = true, ICode = "A100", Qty = quantity, UnitPrice = 10m,
+                    StdCustPSize = 1m, TaxGroup = "SR", ItemGlCode = "GLPUR",
+                    PoNo = "PO-RET-SQL", PoRelNo = 1, PoLineNo = 1,
+                    FromBalLocId = pileId, FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+                }]
+            };
+            int beforeDraftCount;
+            await using (var db = await _factory.CreateDbContextAsync())
+                beforeDraftCount = await db.PoCdns.CountAsync();
+            var tooMuch = await cdn.SaveNewAsync(OtherRequest(7m, "SUP-CN-SQL-OVER"));
+            Assert.False(tooMuch.Succeeded);
+            Assert.Contains("exceeds", tooMuch.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await using (var db = await _factory.CreateDbContextAsync())
+                Assert.Equal(beforeDraftCount, await db.PoCdns.CountAsync());
+            await AssertStateAsync(12m, baselineValue, baselineIssueCost, posted: false);
+            var other = await cdn.SaveNewAsync(OtherRequest(6m, "SUP-CN-SQL-02"));
+            Assert.True(other.Succeeded, other.ErrorMessage);
+            var otherDocument = (await cdn.GetAsync(other.DocNo!)).Document!;
+            var otherKey = new PoCdnKeyedRequest { DocNo = otherDocument.DocNo, RowVersion = otherDocument.RowVersion };
+            var firstKey = await CdnKeyAsync();
+            var competing = await Task.WhenAll(CreateCdnService().PostAsync([firstKey]),
+                CreateCdnService().PostAsync([otherKey])).WaitAsync(TimeSpan.FromSeconds(45));
+            var successCount = competing.Count(x => x.Succeeded);
+            Assert.InRange(successCount, 1, 2);
+            List<string> postedNotes;
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                var notes = await db.PoCdns.Where(n => n.DocNo == cdnDraft.DocNo || n.DocNo == other.DocNo).ToArrayAsync();
+                postedNotes = notes.Where(n => n.Status == "POSTED").Select(n => n.DocNo).ToList();
+                Assert.Equal(successCount, postedNotes.Count);
+                Assert.Equal(2 - successCount, notes.Count(n => n.Status == "NEW"));
+                var returned = (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-RET-SQL")).ReturnQty;
+                var expectedReturned = (postedNotes.Contains(cdnDraft.DocNo!) ? 4m : 0m)
+                    + (postedNotes.Contains(other.DocNo!) ? 6m : 0m);
+                Assert.Equal(expectedReturned, returned);
+                Assert.InRange(returned, 0m, 10m);
+                var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+                Assert.Equal(12m - returned, state.OnHandBaseQty);
+                Assert.Equal(state.OnHandBaseQty, (await db.IvBalLocs.SingleAsync(b => b.Id == pileId)).StdQty);
+                var facts = await db.StockValuationFacts.Where(f => f.CompanyCode == "DEMO" && f.BranchCode == "HQ"
+                    && f.ItemCode == "A100" && f.StockPosting!.SealedAtUtc != null).ToArrayAsync();
+                Assert.Equal(state.OnHandBaseQty, StockLedgerPrecision.Quantity(facts.Sum(f => f.Direction * f.BaseQty)));
+                Assert.Equal(state.InventoryValue, StockLedgerPrecision.Money(facts.Sum(f => f.Direction * f.CostAmount)));
+            }
+            while (postedNotes.Count > 0)
+            {
+                var remainingBefore = postedNotes.Count;
+                foreach (var docNo in postedNotes.ToArray())
+                {
+                    var document = (await cdn.GetAsync(docNo)).Document!;
+                    var result = await cdn.RollbackAsync([new PoCdnKeyedRequest { DocNo = docNo, RowVersion = document.RowVersion }]);
+                    if (result.Succeeded)
+                        postedNotes.Remove(docNo);
+                }
+                Assert.True(postedNotes.Count < remainingBefore, "The posted returns must be reversible in dependency order.");
+            }
+            await AssertStateAsync(12m, baselineValue, baselineIssueCost, posted: false);
+            await using var restored = await _factory.CreateDbContextAsync();
+            Assert.Equal("NEW", (await restored.PoCdns.SingleAsync(n => n.DocNo == other.DocNo)).Status);
+        }
     }
 
     [MultiWacReceiptSqlFact]
