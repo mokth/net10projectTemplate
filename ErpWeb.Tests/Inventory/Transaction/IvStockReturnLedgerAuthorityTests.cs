@@ -260,7 +260,7 @@ public sealed class IvStockReturnLedgerAuthorityTests : IAsyncLifetime
     [Fact]
     public async Task Corrected_sale_with_unrestated_return_blocks_another_return_and_gp()
     {
-        await SeedInvoiceAsync(InvoiceNo, posted: true);
+        await SeedInvoiceAsync(InvoiceNo, posted: true, stdQty: OriginalQty);
         await SeedOutboundSaleAsync(InvoiceNo, "1", OriginalQty,
             OriginalUnitCost);
         await using (var db = await _factory.CreateDbContextAsync())

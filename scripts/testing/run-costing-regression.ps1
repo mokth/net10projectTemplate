@@ -18,6 +18,7 @@ $patterns = @(
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
     'Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback',
+    'Corrected_sale_with_unrestated_return_blocks_another_return_and_gp',
     'CostingDiagnosticCenterTests', 'QaPhysicalHoldTests', 'QaIncomingGrantTests',
     'QaFgGrantTests', 'QaLogicalHoldTests',
     'SubconPostBlockedTests', 'SubconModeTests', 'SubconLiveCustodyPostingTests',
@@ -268,6 +269,7 @@ $required = @(
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
     'Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback',
+    'Corrected_sale_with_unrestated_return_blocks_another_return_and_gp',
     'Backdated_standard_gr_remaps_posted_pi_variance_across_cost_revisions',
     'Backdated_standard_gr_refuses_inconsistent_pi_settlement_adjustment',
     'Backdated_fifo_gr_remaps_fully_consumed_pi_variance',
@@ -599,6 +601,8 @@ try {
 
     if ($IncludeSqlServer) {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
+        & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDirect
+        & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDelivery
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -ValuationReportFilters

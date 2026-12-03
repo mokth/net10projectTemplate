@@ -461,6 +461,81 @@ public class SaInvoiceServiceTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
+    private async Task AssertIncompleteSalesCostEvidenceIsUnresolvedAsync(
+        string ownerType, string ownerNo, string[] invoiceNos, params decimal[] alteredQuantities)
+    {
+        long factId;
+        decimal originalQty;
+        bool sqlServer;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var fact = await db.StockValuationFacts.AsNoTracking().SingleAsync(f =>
+                f.SourceDocumentType == ownerType && f.SourceDocumentNo == ownerNo
+                && f.Direction == -1 && f.BaseQty > 0m
+                && !db.StockValuationFacts.Any(r => r.ReversesValuationFactId == f.Id));
+            factId = fact.Id;
+            originalQty = fact.BaseQty;
+            sqlServer = db.Database.IsSqlServer();
+            if (sqlServer)
+            {
+                // SQL Server protects valuation facts from updates. Create an inconsistent
+                // source-line quantity instead, then restore it before continuing the lifecycle.
+                var sourceQty = ownerType == "SA_DO"
+                    ? await db.SaDoDetails.Where(x => x.DoNo == ownerNo && x.Line == 1).Select(x => x.StdQty).SingleAsync()
+                    : await db.SaInvoiceDetails.Where(x => x.InvNo == ownerNo && x.Line == 1).Select(x => x.StdQty).SingleAsync();
+                Assert.Equal(originalQty, sourceQty);
+            }
+        }
+        async Task SetEvidenceQtyAsync(decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var updated = !sqlServer
+                ? await db.StockValuationFacts.Where(f => f.Id == factId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(f => f.BaseQty, value))
+                : ownerType == "SA_DO"
+                    ? await db.SaDoDetails.Where(x => x.DoNo == ownerNo && x.Line == 1)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.StdQty, value))
+                    : await db.SaInvoiceDetails.Where(x => x.InvNo == ownerNo && x.Line == 1)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.StdQty, value));
+            Assert.Equal(1, updated);
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var profit = new SalesGrossProfitInquiryService(_factory, tenant);
+        var valuation = new StockValuationQueryService(_factory, tenant);
+        try
+        {
+            foreach (var alteredQty in alteredQuantities)
+            {
+                Assert.NotEqual(originalQty, alteredQty);
+                await SetEvidenceQtyAsync(alteredQty);
+
+                foreach (var invoiceNo in invoiceNos)
+                {
+                    var page = await profit.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invoiceNo });
+                    var row = Assert.Single(page.Rows);
+                    Assert.False(row.CogsResolved);
+                    Assert.Null(row.Cogs);
+                    Assert.Null(row.GrossProfit);
+                    Assert.Equal((0, 1), (page.Totals.ResolvedLineCount, page.Totals.UnresolvedLineCount));
+                    Assert.Empty((await profit.SearchAsync(new SalesGrossProfitInquiryQuery
+                    {
+                        InvoiceNo = invoiceNo, IncludeUnresolvedRows = false
+                    })).Rows);
+                    var costs = await valuation.GetInvoiceCogsAsync(invoiceNo);
+                    Assert.False(costs.IsFullyResolved);
+                    var costLine = Assert.Single(costs.Lines);
+                    Assert.False(costLine.IsResolved);
+                    Assert.Equal(0m, costLine.Cogs);
+                    Assert.Equal(0m, costs.TotalCogs);
+                }
+            }
+        }
+        finally
+        {
+            await SetEvidenceQtyAsync(originalQty);
+        }
+    }
+
     [Fact]
     public async Task SaveNew_allocates_period_number_inside_transaction()
     {
@@ -3320,6 +3395,9 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         }
 
         await AssertCogsAsync(60m, 40m, 20m);
+        await AssertIncompleteSalesCostEvidenceIsUnresolvedAsync(
+            "SA_DO", doDraft.DoNo!, [inv1, inv2], 3m, 7m);
+        await AssertCogsAsync(60m, 40m, 20m);
         for (var cycle = 0; cycle < 2; cycle++)
         {
             var post = await cdn.PostAsync([await CdnKeyAsync()]);
@@ -3330,6 +3408,24 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.True(rollback.Succeeded, rollback.ErrorMessage);
             await AssertCogsAsync(60m, 40m, 20m);
         }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_direct_sales_cost_evidence_mismatch_is_unresolved()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        await Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback(
+            StockCostMethods.MovingAverage, true);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_split_delivery_cost_evidence_mismatch_is_unresolved()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        await Backdated_purchase_credit_note_reprices_partially_billed_delivery_and_rolls_back(
+            "CN", 2m, 48m, 32m, 16m);
     }
 
     [Theory]
@@ -3425,6 +3521,10 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             new IvInventoryReconciliationService(_factory, tenant, access),
             NullLogger<IvPeriodCloseService>.Instance);
         var inquiry = new SalesGrossProfitInquiryService(_factory, tenant);
+
+        if (salesReturn && method == StockCostMethods.MovingAverage)
+            await AssertIncompleteSalesCostEvidenceIsUnresolvedAsync(
+                "SA_INVOICE", invoiceNo!, [invoiceNo!], 3m, 5m);
 
         async Task CloseAsync()
         {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Entities.StockLedger;
@@ -125,6 +126,11 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                     x.BaseQty,
                     x.CostAmount))
                 .ToListAsync(cancellationToken);
+        var deliveryOwners = await SalesCostEvidence.ReadDeliveryOwnersAsync(
+            db, scope.CompanyCode, scope.BranchCode,
+            lines.Where(x => x.StockControl && x.LinkDo).Select(x => x.DoNo)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), cancellationToken);
 
         var allocations = ownerNos.Length == 0
             ? []
@@ -188,8 +194,10 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                 && string.Equals(a.OriginalOwnerType, ownerType, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(a.OriginalOwnerDocumentNo, ownerNo, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(a.OriginalOwnerDocumentLine, ownerLine, StringComparison.OrdinalIgnoreCase));
-            var resolved = !line.StockControl
-                || matches.Length > 0 && !staleReturnCost;
+            var shippedQty = matches.Sum(x => x.BaseQty);
+            var resolved = !line.StockControl || !staleReturnCost
+                && SalesCostEvidence.IsComplete(line.LinkDo, line.ItemCode, line.StdQty,
+                    ownerNo, line.DoLine, shippedQty, matches.Length, deliveryOwners);
             var revenueResolved = !noteRevenue.UnresolvedInvoices.Contains(line.InvoiceNo);
             var netSales = Money(ResolveNetSales(line, invoice.CurrRate)
                 + noteRevenue.Adjustments.GetValueOrDefault((line.InvoiceNo.ToUpperInvariant(), line.Line)));
@@ -199,7 +207,6 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
             if (resolved)
             {
                 var totalFactCost = matches.Sum(x => x.CostAmount);
-                var shippedQty = matches.Sum(x => x.BaseQty);
                 var isPartialLinkedDo = line.StockControl && line.LinkDo
                     && shippedQty > Epsilon
                     && line.StdQty < shippedQty - Epsilon;

@@ -1007,8 +1007,28 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
-        var cogs = await new StockValuationQueryService(_factory, new Tenant())
-            .GetInvoiceCogsAsync("INV-1");
+        var query = new StockValuationQueryService(_factory, new Tenant());
+        var missingDelivery = await query.GetInvoiceCogsAsync("INV-1");
+        Assert.False(missingDelivery.IsFullyResolved);
+        Assert.False(Assert.Single(missingDelivery.Lines, x => x.LinkDo).IsResolved);
+        Assert.Equal(15m, missingDelivery.TotalCogs);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var delivery = new SaDo
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-1",
+                DoDate = new DateTime(2026, 10, 2), Status = "POSTED", CustCode = "CUST-1"
+            };
+            delivery.Details.Add(new SaDoDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-1", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StockControl = true
+            });
+            db.SaDos.Add(delivery);
+            await db.SaveChangesAsync();
+        }
+        var cogs = await query.GetInvoiceCogsAsync("INV-1");
         Assert.True(cogs.IsFullyResolved);
         Assert.Equal(25m, cogs.TotalCogs);
         Assert.Equal(10m, Assert.Single(cogs.Lines, x => x.LinkDo).Cogs);
