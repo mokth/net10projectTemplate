@@ -483,6 +483,123 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal(150m, vLine.ClosingValue);
     }
 
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage, 2)]
+    [InlineData(StockCostMethods.MovingAverage, -2)]
+    [InlineData(StockCostMethods.Standard, 2)]
+    [InlineData(StockCostMethods.Standard, -2)]
+    [InlineData(StockCostMethods.Fifo, 2)]
+    [InlineData(StockCostMethods.Fifo, -2)]
+    public async Task Closed_period_inventory_is_corrected_in_the_current_period_without_rewriting_history(string method, decimal adjustment)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, method);
+            if (method == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "WAC-PC", 10m);
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct, enableBackdatedReplay: true);
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct, enableBackdatedReplay: true);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 8, 5), 10m, 10m);
+        await PostMiAsync(issue, "WAC-PC", new DateTime(2026, 8, 15), 4m);
+        var close = CreatePeriodCloseService(TodayOct);
+        var closedAugust = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugFrom, PeriodTo = AugTo });
+        Assert.True(closedAugust.Succeeded, closedAugust.ErrorMessage);
+
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            pileId = await db.IvBalLocs.Where(x => x.ICode == "WAC-PC").Select(x => x.Id).SingleAsync();
+        var service = InventoryLedgerTestFixture.CreateStockAdjustment(_factory, new DateTime(2026, 9, 20));
+        IvStockAdjustmentSaveRequest Request(DateTime date) => new()
+        {
+            TrxDate = date, RefNo = "CLOSED-PERIOD-CORRECTION",
+            Lines = [new IvStockAdjustmentLineRequest
+            {
+                BalLocId = pileId, ICode = "WAC-PC", Warehouse = "MAIN", Location = "BIN1",
+                AdjustQty = adjustment, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE",
+                UnitPrice = 10m, CostEvidenceType = adjustment > 0m ? InventoryCostEvidenceTypes.ManualApproved : null,
+                CostOverrideReason = adjustment > 0m ? "Approved count correction" : null,
+                Reason = IvAdjustmentReasons.Data
+            }]
+        };
+        var refused = await service.SaveNewAsync(Request(new DateTime(2026, 8, 20)));
+        Assert.False(refused.Succeeded);
+        Assert.Contains("closed", refused.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var saved = await service.SaveNewAsync(Request(new DateTime(2026, 9, 5)));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var posted = await service.PostAsync([saved.BatchNo]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var batch = await db.IvTrxBatches.SingleAsync(x => x.BatchNo == saved.BatchNo);
+            Assert.Equal("CLOSED-PERIOD-CORRECTION", batch.RefNo);
+            Assert.False(string.IsNullOrWhiteSpace(batch.CreatedBy));
+            var detail = await db.IvTrxBatchDetails.SingleAsync(x => x.BatchId == batch.Id);
+            Assert.Equal(IvAdjustmentReasons.Data, IvStockAdjustmentLineInvariant.ParseStoredRemarks(detail.Remarks).Reason);
+            if (adjustment > 0m)
+                Assert.Equal((InventoryCostEvidenceTypes.ManualApproved, "Approved count correction"),
+                    (detail.CostEvidenceType, detail.CostOverrideReason));
+        }
+
+        async Task AssertStateAsync(decimal qty)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+            Assert.Equal((qty, qty * 10m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(qty, (await db.IvBalLocs.SingleAsync(x => x.Id == pileId)).StdQty);
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(x => x.ItemCode == "WAC-PC").ToArrayAsync();
+                Assert.Equal(qty, layers.Sum(x => x.RemainingQty));
+                Assert.Equal(qty * 10m, layers.Sum(x => x.RemainingValue));
+            }
+        }
+        async Task AssertSnapshotsAsync(int revision, decimal septemberQty)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var august = await db.StockValuationPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-08" && x.Revision == 1);
+            var augLine = Assert.Single(august.Lines, x => x.ItemCode == "WAC-PC");
+            Assert.Equal((6m, 60m), (augLine.ClosingQty, augLine.ClosingValue));
+            Assert.Equal(1, await db.StockValuationPeriodSnapshotHdrs.CountAsync(x => x.PeriodKey == "2026-08"));
+            var september = await db.StockValuationPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-09" && x.Revision == revision);
+            var line = Assert.Single(september.Lines, x => x.ItemCode == "WAC-PC");
+            Assert.Equal((6m, 60m, septemberQty, septemberQty * 10m),
+                (line.OpeningQty, line.OpeningValue, line.ClosingQty, line.ClosingValue));
+            var physical = await db.StockPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-09" && x.Revision == revision);
+            Assert.Equal(septemberQty, Assert.Single(physical.Lines,
+                x => x.LedgerArea == "INVENTORY" && x.ItemCode == "WAC-PC").BaseQty);
+        }
+
+        await AssertStateAsync(6m + adjustment);
+        var closedSeptember = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closedSeptember.Succeeded, closedSeptember.ErrorMessage);
+        await AssertSnapshotsAsync(1, 6m + adjustment);
+        var blockedRollback = await service.RollbackAsync([saved.BatchNo]);
+        Assert.False(blockedRollback.Succeeded);
+        await AssertStateAsync(6m + adjustment);
+        var list = await close.ListAsync();
+        Assert.True(list.Succeeded, list.ErrorMessage);
+        var header = Assert.Single(list.ListPage!.Headers, x => x.PeriodFrom == SepFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify current-period correction rollback"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var rollback = await service.RollbackAsync([saved.BatchNo]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await AssertStateAsync(6m);
+        var deleted = await service.DeleteAsync([saved.BatchNo]);
+        Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        var reclosed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await AssertSnapshotsAsync(1, 6m + adjustment);
+        await AssertSnapshotsAsync(2, 6m);
+        await AssertStateAsync(6m);
+    }
+
     [Fact]
     public async Task Stock_valuation_allocation_preserves_rounding_across_warehouse_status_slices()
     {
@@ -517,6 +634,21 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback()
     {
+        await PrepareSqlScratchAsync();
+        await ExerciseValuationFiltersAsync();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_closed_period_inventory_correction_preserves_closed_snapshot()
+    {
+        await PrepareSqlScratchAsync();
+        await Closed_period_inventory_is_corrected_in_the_current_period_without_rewriting_history(
+            StockCostMethods.MovingAverage, 2m);
+    }
+
+    private async Task PrepareSqlScratchAsync()
+    {
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
         var connectionInfo = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
@@ -537,7 +669,6 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
         await InitializeAsync();
-        await ExerciseValuationFiltersAsync();
     }
 
     private async Task ExerciseValuationFiltersAsync()
