@@ -324,10 +324,30 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates()
+    public Task Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates() =>
+        ExerciseStockCardReplayAsync(StockCostMethods.MovingAverage, 210m, 90m);
+
+    [Theory]
+    [InlineData(StockCostMethods.Fifo, 180, 120)]
+    [InlineData(StockCostMethods.Standard, 140, 60)]
+    public Task Standard_and_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates(
+        string method, decimal replayValue, decimal replayIssueCost) =>
+        ExerciseStockCardReplayAsync(method, replayValue, replayIssueCost);
+
+    private async Task ExerciseStockCardReplayAsync(string method, decimal replayValue, decimal replayIssueCost)
     {
         await using (var db = await _factory.CreateDbContextAsync())
-            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        {
+            if (method == StockCostMethods.Fifo)
+                await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+            else if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "WAC-PC", 10m);
+            }
+            else
+                await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
         var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct, enableBackdatedReplay: true);
         var mi = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct, enableBackdatedReplay: true);
         await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 5, 9, 0, 0), 10m, 10m);
@@ -362,12 +382,18 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             await using var db = await _factory.CreateDbContextAsync();
             var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "WAC-PC");
             Assert.Equal((qty, inventoryValue), (state.OnHandBaseQty, state.InventoryValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "WAC-PC").ToListAsync();
+                Assert.Equal(qty, layers.Sum(l => l.RemainingQty));
+                Assert.Equal(inventoryValue, layers.Sum(l => l.RemainingValue));
+            }
             var original = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == issueBatch && h.EntryRole == "ORIGINAL");
             var active = (await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [original]))[original.Id];
             Assert.Equal(issueCost, active.Sum(f => f.CostAmount));
         }
 
-        await AssertInquiryAsync(14m, 210m, 90m, 3);
+        await AssertInquiryAsync(14m, replayValue, replayIssueCost, 3);
         var rollback = await mr.RollbackAsync([lateBatch]);
         Assert.True(rollback.Succeeded, rollback.ErrorMessage);
         await AssertInquiryAsync(4m, 40m, 60m, 4);
@@ -388,6 +414,17 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             Assert.Null(r.EstValue);
             Assert.Null(r.ExactTransferredValue);
         });
+
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), PermissionCodes.ViewPrice, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var repost = await mr.PostAsync([lateBatch]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await AssertInquiryAsync(14m, replayValue, replayIssueCost, 5);
+        var reposted = (await history.GetStockCardAsync(MenuCodes.InventoryStockCard, query)).Data!.Rows
+            .Where(r => r.BatchNo == lateBatch).ToArray();
+        Assert.Equal(3, reposted.Length);
+        Assert.Equal(2, reposted.Count(r => r.NetQty == 10m));
+        Assert.Single(reposted, r => r.NetQty == -10m);
     }
 
     [Theory]
@@ -852,6 +889,22 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     {
         await PrepareSqlScratchAsync();
         await Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_standard_stock_card_shows_replay_and_rollback_movements_with_operational_estimates()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseStockCardReplayAsync(StockCostMethods.Standard, 140m, 60m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseStockCardReplayAsync(StockCostMethods.Fifo, 180m, 120m);
     }
 
     [MultiWacReceiptSqlFact]

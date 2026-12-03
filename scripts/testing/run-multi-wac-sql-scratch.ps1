@@ -143,11 +143,13 @@ param(
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
     [switch]$LegacyPartialReclose,
-    [switch]$StockCardReplay
+    [switch]$StockCardReplay,
+    [switch]$StandardStockCardReplay,
+    [switch]$FifoStockCardReplay
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $StockCardReplay) {
+if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $StockCardReplay -or $StandardStockCardReplay -or $FifoStockCardReplay) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -212,7 +214,7 @@ try {
     }
     if ($StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
         $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or
-        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $StockCardReplay -or $PartialPurchaseVariance) {
+        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $StockCardReplay -or $StandardStockCardReplay -or $FifoStockCardReplay -or $PartialPurchaseVariance) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -221,7 +223,9 @@ try {
     }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
-    $testName = if ($StockCardReplay) { 'SqlServer_wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
+    $testName = if ($StandardStockCardReplay) { 'SqlServer_standard_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
+        elseif ($FifoStockCardReplay) { 'SqlServer_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
+        elseif ($StockCardReplay) { 'SqlServer_wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
         elseif ($LegacyPartialReclose) { 'SqlServer_legacy_partial_reclose_snapshot_is_not_used_as_a_full_month' }
         elseif ($PeriodCloseReport) { 'SqlServer_month_end_report_totals_match_snapshot_and_serialize_reclose' }
         elseif ($PurchaseEstimate) { 'SqlServer_purchase_cost_estimate_respects_pack_and_currency' }
