@@ -612,6 +612,8 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDelivery
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacQaPurchaseReturnClose
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardQaPurchaseReturnClose
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -ValuationReportFilters
         & $sqlRunner -Server $SqlServer -NoBuild -NeutralLaterPurchaseInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -FullyCapitalizedPurchaseVariance

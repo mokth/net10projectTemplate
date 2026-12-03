@@ -3934,6 +3934,24 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             StockCostMethods.MovingAverage, stockReturn: true, chronological: false, withQa: true);
     }
 
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_standard_qa_hold_purchase_return_close_reopen_and_rollback()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back(
+            StockCostMethods.Standard, stockReturn: true, chronological: false, withQa: true);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_fifo_qa_hold_purchase_return_close_reopen_and_rollback()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back(
+            StockCostMethods.Fifo, stockReturn: true, chronological: false, withQa: true);
+    }
+
     [Theory]
     [InlineData("CN")]
     [InlineData("DN")]

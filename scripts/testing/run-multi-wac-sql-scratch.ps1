@@ -135,6 +135,8 @@ param(
     [switch]$FifoGrConsumedInvoiceReplay,
     [switch]$ValuationReportFilters,
     [switch]$WacQaPurchaseReturnClose,
+    [switch]$StandardQaPurchaseReturnClose,
+    [switch]$FifoQaPurchaseReturnClose,
     [switch]$WacClosedPeriodCorrection,
     [switch]$SalesEvidenceDirect,
     [switch]$SalesEvidenceDelivery,
@@ -144,7 +146,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose) {
+if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -209,7 +211,7 @@ try {
     }
     if ($StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
         $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or
-        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $PartialPurchaseVariance) {
+        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $PartialPurchaseVariance) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -225,6 +227,8 @@ try {
         elseif ($SalesEvidenceDelivery) { 'SqlServer_split_delivery_cost_evidence_mismatch_is_unresolved' }
         elseif ($WacClosedPeriodCorrection) { 'SqlServer_closed_period_inventory_correction_preserves_closed_snapshot' }
         elseif ($WacQaPurchaseReturnClose) { 'SqlServer_qa_hold_purchase_return_close_reopen_and_rollback' }
+        elseif ($StandardQaPurchaseReturnClose) { 'SqlServer_standard_qa_hold_purchase_return_close_reopen_and_rollback' }
+        elseif ($FifoQaPurchaseReturnClose) { 'SqlServer_fifo_qa_hold_purchase_return_close_reopen_and_rollback' }
         elseif ($ValuationReportFilters) { 'SqlServer_stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback' }
         elseif ($FifoGrConsumedInvoiceReplay) { 'SqlServer_fifo_gr_remaps_fully_consumed_pi_variance_atomically' }
         elseif ($StandardGrInvoiceVarianceReplay) { 'SqlServer_standard_gr_remaps_posted_pi_variance_atomically' }
