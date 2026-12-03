@@ -323,6 +323,73 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             document.Header.TotalInValue, document.Header.TotalOutValue, document.Header.TotalClosingValue));
     }
 
+    [Fact]
+    public async Task Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct, enableBackdatedReplay: true);
+        var mi = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct, enableBackdatedReplay: true);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 5, 9, 0, 0), 10m, 10m);
+        var issueBatch = await PostMiAsync(mi, "WAC-PC", new DateTime(2026, 9, 15, 9, 0, 0), 6m);
+        var lateBatch = await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 3, 9, 0, 0), 10m, 20m);
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var history = new IvTrxHistoryService(new IvStockHistoryRepository(_factory),
+            new IvStockInquiryRepository(_factory), InventoryTenantTestHelper.CreateTenantContext(), access.Object);
+        var query = new IvTrxHistoryQuery { ICode = "WAC-PC", TrxDateFrom = SepFrom, Take = 50 };
+
+        async Task AssertInquiryAsync(decimal qty, decimal inventoryValue, decimal issueCost, int rowCount)
+        {
+            var result = await history.GetStockCardAsync(MenuCodes.InventoryStockCard, query);
+            Assert.True(result.Succeeded, result.Message);
+            var card = result.Data!;
+            Assert.Equal(rowCount, card.Rows.Count);
+            Assert.Equal(qty, card.LedgerClosingQty);
+            Assert.Equal(qty, card.LiveQty);
+            var issue = Assert.Single(card.Rows, r => r.BatchNo == issueBatch);
+            Assert.Equal(-6m, issue.NetQty);
+            Assert.Equal(10m, issue.UnitPrice);
+            Assert.Equal(-60m, issue.EstValue); // Stored operational price, not replayed financial COGS.
+            var search = await history.SearchAsync(MenuCodes.InventoryTrxInquiry, query);
+            var export = await history.ExportRowsAsync(MenuCodes.InventoryTrxInquiry, query);
+            Assert.True(search.Succeeded, search.Message);
+            Assert.True(export.Succeeded, export.Message);
+            Assert.Equal(card.Rows.Select(r => r.Id).Order(), search.Data!.Rows.Select(r => r.Id).Order());
+            Assert.Equal(card.Rows.Select(r => r.Id).Order(), export.Data!.Rows.Select(r => r.Id).Order());
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "WAC-PC");
+            Assert.Equal((qty, inventoryValue), (state.OnHandBaseQty, state.InventoryValue));
+            var original = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == issueBatch && h.EntryRole == "ORIGINAL");
+            var active = (await StockReplayValuationGenerationResolver.ResolveAsync(db, "DEMO", "HQ", [original]))[original.Id];
+            Assert.Equal(issueCost, active.Sum(f => f.CostAmount));
+        }
+
+        await AssertInquiryAsync(14m, 210m, 90m, 3);
+        var rollback = await mr.RollbackAsync([lateBatch]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await AssertInquiryAsync(4m, 40m, 60m, 4);
+
+        var reversed = (await history.GetStockCardAsync(MenuCodes.InventoryStockCard, query)).Data!.Rows
+            .Where(r => r.BatchNo == lateBatch).ToArray();
+        Assert.Equal(2, reversed.Length);
+        Assert.Contains(reversed, r => r.NetQty == 10m);
+        Assert.Contains(reversed, r => r.NetQty == -10m);
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), PermissionCodes.ViewPrice, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        var restricted = (await history.GetStockCardAsync(MenuCodes.InventoryStockCard, query)).Data!;
+        Assert.Equal(4m, restricted.LedgerClosingQty);
+        Assert.Null(restricted.TotalValue);
+        Assert.All(restricted.Rows, r =>
+        {
+            Assert.Null(r.UnitPrice);
+            Assert.Null(r.EstValue);
+            Assert.Null(r.ExactTransferredValue);
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -777,6 +844,14 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     {
         await PrepareSqlScratchAsync();
         await ExerciseValuationFiltersAsync();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates()
+    {
+        await PrepareSqlScratchAsync();
+        await Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates();
     }
 
     [MultiWacReceiptSqlFact]
