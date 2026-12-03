@@ -598,6 +598,7 @@ try {
 
     if ($IncludeSqlServer) {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
+        & $sqlRunner -Server $SqlServer -NoBuild -WacQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -ValuationReportFilters
         & $sqlRunner -Server $SqlServer -NoBuild -NeutralLaterPurchaseInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -FullyCapitalizedPurchaseVariance

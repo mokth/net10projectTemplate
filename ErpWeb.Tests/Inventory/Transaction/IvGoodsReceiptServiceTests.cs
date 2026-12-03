@@ -3457,15 +3457,19 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             invoiceUnitPrice: 11m, testBackdatedCreditNote: type == "CN" ? "cdn-replay" : "cdn-replay-dn");
 
     [Theory]
-    [InlineData(StockCostMethods.MovingAverage, false, false)]
-    [InlineData(StockCostMethods.Standard, false, false)]
-    [InlineData(StockCostMethods.MovingAverage, true, false)]
-    [InlineData(StockCostMethods.Standard, true, false)]
-    [InlineData(StockCostMethods.Fifo, true, false)]
-    [InlineData(StockCostMethods.MovingAverage, true, true)]
-    [InlineData(StockCostMethods.Standard, true, true)]
-    [InlineData(StockCostMethods.Fifo, true, true)]
-    public async Task Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back(string method, bool stockReturn, bool chronological)
+    [InlineData(StockCostMethods.MovingAverage, false, false, false)]
+    [InlineData(StockCostMethods.Standard, false, false, false)]
+    [InlineData(StockCostMethods.Fifo, false, false, false)]
+    [InlineData(StockCostMethods.MovingAverage, true, false, false)]
+    [InlineData(StockCostMethods.Standard, true, false, false)]
+    [InlineData(StockCostMethods.Fifo, true, false, false)]
+    [InlineData(StockCostMethods.MovingAverage, true, true, false)]
+    [InlineData(StockCostMethods.Standard, true, true, false)]
+    [InlineData(StockCostMethods.Fifo, true, true, false)]
+    [InlineData(StockCostMethods.MovingAverage, true, false, true)]
+    [InlineData(StockCostMethods.Standard, true, false, true)]
+    [InlineData(StockCostMethods.Fifo, true, false, true)]
+    public async Task Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back(string method, bool stockReturn, bool chronological, bool withQa)
     {
         var day1 = FixedToday.AddDays(-5);
         var day2 = FixedToday.AddDays(-4);
@@ -3549,7 +3553,8 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         var branchLock = new BranchStockTransactionLock();
         var coordinator = new StockPostingCoordinator(_factory, tenant, branchLock,
             new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
-        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true);
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true,
+            qaPhysical: withQa ? new QaPhysicalHoldAuthorizationService() : null);
         var cdn = new PoCdnService(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
             new RunningNumberService(), new FixedCurrentDateService(FixedToday), new PoCdnRepository(),
             new PoInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
@@ -3594,6 +3599,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.Equal(qty, line.ClosingQty);
             Assert.Equal(value, line.ClosingValue);
         }
+        long? qaHoldId = null;
         async Task AssertCurrentAsync(decimal qty, decimal value, decimal issueCost, decimal returned)
         {
             await using var db = await _factory.CreateDbContextAsync();
@@ -3613,6 +3619,12 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                 var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "A100").ToListAsync();
                 Assert.Equal(qty, layers.Sum(l => l.RemainingQty));
                 Assert.Equal(value, layers.Sum(l => l.RemainingValue));
+            }
+            if (qaHoldId is long holdId)
+            {
+                var hold = await db.QaPhysicalHolds.SingleAsync(h => h.Uid == holdId);
+                Assert.Equal((QaLogicalHoldStatuses.Active, 1m, pileId),
+                    (hold.Status, hold.ReservedBaseQty, hold.BalLocId));
             }
         }
 
@@ -3682,6 +3694,45 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.Equal(beforeRefusal, await CaptureAsync());
             await SetReturnedQtyAsync(0m);
         }
+        if (withQa)
+        {
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                var balance = await db.IvBalLocs.SingleAsync(b => b.Id == pileId);
+                db.QaPolicies.Add(new QaPolicy
+                {
+                    CompanyCode = "DEMO", Version = 1, Enabled = true, IsPublished = true,
+                    PhysicalHoldEnabled = true, CreatedDate = DateTime.UtcNow, CreatedBy = "TEST"
+                });
+                var line = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 9m };
+                var qa = new QaCase
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = "QA-PERIOD-CN",
+                    CaseDate = FixedToday, Status = QaCaseStatuses.Approved, SourceType = QaSourceTypes.InventoryStock,
+                    CreatedDate = DateTime.UtcNow, CreatedBy = "TEST", Lines = [line]
+                };
+                var hold = new QaPhysicalHold
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = line, BalLocId = pileId,
+                    ItemCode = balance.ICode, WarehouseCode = balance.WhCode, LocationCode = balance.LocCode,
+                    LotNo = balance.LotNo ?? string.Empty, ItemStatus = balance.IStatus, ReservedBaseQty = 9m,
+                    Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold, CreatedAtUtc = DateTime.UtcNow
+                };
+                qa.PhysicalHolds.Add(hold);
+                db.QaCases.Add(qa);
+                await db.SaveChangesAsync();
+                qaHoldId = hold.Uid;
+            }
+            var beforeHoldRefusal = await CaptureAsync();
+            var held = await cdn.PostAsync([await KeyAsync()]);
+            Assert.False(held.Succeeded, "The return must not consume QA-held stock.");
+            Assert.Equal(beforeHoldRefusal, await CaptureAsync());
+            await using var release = await _factory.CreateDbContextAsync();
+            var qaHold = await release.QaPhysicalHolds.SingleAsync(h => h.Uid == qaHoldId);
+            Assert.Equal((QaLogicalHoldStatuses.Active, 9m), (qaHold.Status, qaHold.ReservedBaseQty));
+            qaHold.ReservedBaseQty = 1m;
+            await release.SaveChangesAsync();
+        }
         var posted = await cdn.PostAsync([await KeyAsync()]);
         Assert.True(posted.Succeeded, posted.ErrorMessage);
         await CloseAsync();
@@ -3726,6 +3777,15 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await AssertSnapshotAsync(3, reversalAfterPeriod ? afterQty : beforeQty,
             reversalAfterPeriod ? afterValue : beforeValue);
         await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, 0m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_qa_hold_purchase_return_close_reopen_and_rollback()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Period_close_reopen_purchase_credit_note_replay_reconciles_and_rolls_back(
+            StockCostMethods.MovingAverage, stockReturn: true, chronological: false, withQa: true);
     }
 
     [Theory]

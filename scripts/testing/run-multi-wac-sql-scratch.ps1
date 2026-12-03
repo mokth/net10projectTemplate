@@ -133,11 +133,12 @@ param(
     [switch]$FifoBackdatedProductionReturnReplay,
     [switch]$StandardGrInvoiceVarianceReplay,
     [switch]$FifoGrConsumedInvoiceReplay,
-    [switch]$ValuationReportFilters
+    [switch]$ValuationReportFilters,
+    [switch]$WacQaPurchaseReturnClose
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters) {
+if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters -or $WacQaPurchaseReturnClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -202,7 +203,7 @@ try {
     }
     if ($StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
         $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or
-        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters) {
+        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -211,7 +212,8 @@ try {
     }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
-    $testName = if ($ValuationReportFilters) { 'SqlServer_stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback' }
+    $testName = if ($WacQaPurchaseReturnClose) { 'SqlServer_qa_hold_purchase_return_close_reopen_and_rollback' }
+        elseif ($ValuationReportFilters) { 'SqlServer_stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback' }
         elseif ($FifoGrConsumedInvoiceReplay) { 'SqlServer_fifo_gr_remaps_fully_consumed_pi_variance_atomically' }
         elseif ($StandardGrInvoiceVarianceReplay) { 'SqlServer_standard_gr_remaps_posted_pi_variance_atomically' }
         elseif ($SubconWacReplay) { 'Backdated_wac_custody_transfer_replay_is_atomic_and_serializes_duplicates' }
