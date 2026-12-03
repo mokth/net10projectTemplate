@@ -138,11 +138,12 @@ param(
     [switch]$WacClosedPeriodCorrection,
     [switch]$SalesEvidenceDirect,
     [switch]$SalesEvidenceDelivery,
-    [switch]$PurchaseEstimate
+    [switch]$PurchaseEstimate,
+    [switch]$PeriodCloseReport
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate) {
+if ($StandardGrInvoiceVarianceReplay -or $FifoGrConsumedInvoiceReplay -or $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -207,7 +208,7 @@ try {
     }
     if ($StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
         $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or
-        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PartialPurchaseVariance) {
+        $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $PartialPurchaseVariance) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -216,7 +217,8 @@ try {
     }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
-    $testName = if ($PurchaseEstimate) { 'SqlServer_purchase_cost_estimate_respects_pack_and_currency' }
+    $testName = if ($PeriodCloseReport) { 'SqlServer_month_end_report_totals_match_snapshot_and_serialize_reclose' }
+        elseif ($PurchaseEstimate) { 'SqlServer_purchase_cost_estimate_respects_pack_and_currency' }
         elseif ($SalesEvidenceDirect) { 'SqlServer_direct_sales_cost_evidence_mismatch_is_unresolved' }
         elseif ($SalesEvidenceDelivery) { 'SqlServer_split_delivery_cost_evidence_mismatch_is_unresolved' }
         elseif ($WacClosedPeriodCorrection) { 'SqlServer_closed_period_inventory_correction_preserves_closed_snapshot' }

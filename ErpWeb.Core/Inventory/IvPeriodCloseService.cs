@@ -59,10 +59,12 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.CompanyCode == context.CompanyCode && x.BranchCode == context.BranchCode)
             .OrderByDescending(x => x.PeriodFrom)
             .ToListAsync(cancellationToken);
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        var mappedHeaders = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
 
         return IvPeriodCloseResult.OkList(new IvPeriodCloseListPage
         {
-            Headers = headers.Select(MapHeader).ToList(),
+            Headers = mappedHeaders,
             Next = ComputeNextPeriod(headers, _currentDate.Today)
         });
     }
@@ -85,7 +87,8 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             return IvPeriodCloseResult.Fail("Closed period was not found.");
         }
 
-        return IvPeriodCloseResult.OkDocument(await BuildDocumentAsync(db, header, cancellationToken));
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        return IvPeriodCloseResult.OkDocument(await BuildDocumentAsync(db, header, canViewPrice, cancellationToken));
     }
 
     // ── Close / reopen ───────────────────────────────────────────────────────────────────────────
@@ -139,6 +142,10 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         {
             return IvPeriodCloseResult.Fail(
                 $"Period {periodFrom:yyyy-MM} for {branch} has already been closed.");
+        }
+        if (existing is not null && existing.PeriodTo.Date != periodTo)
+        {
+            return IvPeriodCloseResult.Fail("A reopened period must be reclosed with its original end date.");
         }
 
         var closedHeaders = await db.IvPeriodCloseHdrs.AsNoTracking()
@@ -344,6 +351,20 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             return IvPeriodCloseResult.Fail(valuationCloseError);
         }
 
+        // The physical snapshot excludes zero-closing slices and its price is an allocation
+        // estimate. Financial totals must come from the full sealed valuation generation.
+        var valuationSnapshot = db.ChangeTracker.Entries<StockValuationPeriodSnapshotHdr>()
+            .Where(x => x.State == EntityState.Added && x.Entity.CompanyCode == company
+                        && x.Entity.BranchCode == branch && x.Entity.PeriodKey == periodFrom.ToString("yyyy-MM"))
+            .Select(x => x.Entity).SingleOrDefault();
+        if (valuationSnapshot is not null)
+        {
+            header.TotalOpeningValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.OpeningValue));
+            header.TotalInValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.InValue));
+            header.TotalOutValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.OutValue));
+            header.TotalClosingValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.ClosingValue));
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -490,11 +511,13 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.PeriodCloseId == header.Id)
             .OrderBy(x => x.ICode).ThenBy(x => x.WhCode).ThenBy(x => x.LocCode).ThenBy(x => x.LotNo).ThenBy(x => x.IStatus)
             .ToListAsync(cancellationToken);
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        var mappedHeader = (await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken))[0];
 
         return IvPeriodCloseResult.OkInquiry(new IvPeriodCloseInquiryPage
         {
-            Header = MapHeader(header),
-            Lines = lines.Select(MapBal).ToList()
+            Header = mappedHeader,
+            Lines = lines.Select(x => MapBal(x, canViewPrice)).ToList()
         });
     }
 
@@ -511,10 +534,12 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.CompanyCode == context.CompanyCode && x.BranchCode == context.BranchCode)
             .OrderByDescending(x => x.PeriodFrom)
             .ToListAsync(cancellationToken);
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        var mappedHeaders = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
 
         return IvPeriodCloseResult.OkList(new IvPeriodCloseListPage
         {
-            Headers = headers.Select(MapHeader).ToList(),
+            Headers = mappedHeaders,
             Next = new IvPeriodCloseNextPeriod()
         });
     }
@@ -529,6 +554,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
     private async Task<IvPeriodCloseDocument> BuildDocumentAsync(
         AppDbContext db,
         IvPeriodCloseHdr header,
+        bool canViewPrice,
         CancellationToken cancellationToken)
     {
         var blockingBatches = header.Status == IvPeriodCloseStatuses.Closed
@@ -546,16 +572,91 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.PeriodCloseId == header.Id)
             .OrderBy(x => x.ICode).ThenBy(x => x.WhCode).ThenBy(x => x.LocCode).ThenBy(x => x.LotNo).ThenBy(x => x.IStatus)
             .ToListAsync(cancellationToken);
+        var mappedHeader = (await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken))[0];
 
         return new IvPeriodCloseDocument
         {
             Id = header.Id,
-            Header = MapHeader(header),
+            Header = mappedHeader,
             BlockingNewBatches = blockingBatches
                 .Select(x => new IvPeriodClosePrecondition { Code = "NEW_BATCH", Message = $"Batch {x} is unposted and dated inside the period." })
                 .ToList(),
-            Lines = lines.Select(MapBal).ToList()
+            Lines = lines.Select(x => MapBal(x, canViewPrice)).ToList()
         };
+    }
+
+    private static async Task<IReadOnlyList<IvPeriodCloseHeaderRow>> MapHeadersForUserAsync(
+        AppDbContext db, IReadOnlyList<IvPeriodCloseHdr> headers, bool canViewPrice, CancellationToken cancellationToken)
+    {
+        if (canViewPrice)
+            return await MapHeadersWithValuationAsync(db, headers, cancellationToken);
+        var rows = headers.Select(MapHeader).ToList();
+        foreach (var row in rows)
+        {
+            row.TotalOpeningValue = null;
+            row.TotalInValue = null;
+            row.TotalOutValue = null;
+            row.TotalAdjustmentValue = null;
+            row.TotalClosingValue = null;
+            row.LastReopenClosingValue = null;
+        }
+        return rows;
+    }
+
+    private static async Task<IReadOnlyList<IvPeriodCloseHeaderRow>> MapHeadersWithValuationAsync(
+        AppDbContext db, IReadOnlyList<IvPeriodCloseHdr> headers, CancellationToken cancellationToken)
+    {
+        var rows = headers.Select(MapHeader).ToList();
+        if (headers.Count == 0)
+            return rows;
+
+        // Snapshot keys contain a month, not an arbitrary date range. Restrict the overlay to a
+        // closed calendar month; older snapshots do not separately record their original end date.
+        static bool IsClosedMonth(IvPeriodCloseHdr h) =>
+            string.Equals(h.Status, IvPeriodCloseStatuses.Closed, StringComparison.OrdinalIgnoreCase)
+            && h.PeriodFrom.Day == 1
+            && h.PeriodTo.Date == h.PeriodFrom.Date.AddMonths(1).AddDays(-1);
+        var periods = headers.Where(IsClosedMonth).Select(h => h.PeriodFrom.ToString("yyyy-MM"))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (periods.Length == 0)
+            return rows;
+
+        var company = headers[0].CompanyCode;
+        var branch = headers[0].BranchCode;
+        var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                        && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => (long?)x.Id).SingleOrDefaultAsync(cancellationToken);
+        if (activeEpochId is null)
+            return rows;
+        var snapshots = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                        && x.LedgerEpochId == activeEpochId.Value && x.ValuationStatus == "SEALED"
+                        && periods.Contains(x.PeriodKey))
+            .Select(x => new
+            {
+                x.PeriodKey, x.Revision,
+                Opening = x.Lines.Sum(l => (decimal?)l.OpeningValue) ?? 0m,
+                In = x.Lines.Sum(l => (decimal?)l.InValue) ?? 0m,
+                Out = x.Lines.Sum(l => (decimal?)l.OutValue) ?? 0m,
+                Adjustment = x.Lines.Sum(l => (decimal?)l.AdjustmentValue) ?? 0m,
+                Closing = x.Lines.Sum(l => (decimal?)l.ClosingValue) ?? 0m
+            }).ToListAsync(cancellationToken);
+        var latest = snapshots.GroupBy(x => x.PeriodKey, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.OrderByDescending(y => y.Revision).First(), StringComparer.Ordinal);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            var header = headers[i];
+            if (!IsClosedMonth(header) || !latest.TryGetValue(header.PeriodFrom.ToString("yyyy-MM"), out var snapshot))
+                continue;
+            rows[i].TotalOpeningValue = snapshot.Opening;
+            rows[i].TotalInValue = snapshot.In;
+            rows[i].TotalOutValue = snapshot.Out;
+            rows[i].TotalAdjustmentValue = snapshot.Adjustment;
+            rows[i].TotalClosingValue = snapshot.Closing;
+            rows[i].HasAuthoritativeValuation = true;
+        }
+        return rows;
     }
 
     private static IvPeriodCloseHeaderRow MapHeader(IvPeriodCloseHdr h) =>
@@ -595,7 +696,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             ModifiedBy = h.ModifiedBy
         };
 
-    private static IvPeriodCloseBalRow MapBal(IvPeriodCloseBal b) =>
+    private static IvPeriodCloseBalRow MapBal(IvPeriodCloseBal b, bool canViewPrice) =>
         new()
         {
             Id = b.Id,
@@ -611,8 +712,8 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             AdjustNetQty = b.AdjustNetQty,
             ClosingQty = b.ClosingQty,
             StdUom = b.StdUom,
-            UnitPrice = b.UnitPrice,
-            ClosingValue = b.ClosingValue,
+            UnitPrice = canViewPrice ? b.UnitPrice : null,
+            ClosingValue = canViewPrice ? b.ClosingValue : null,
             LegCount = b.LegCount,
             CarryForwardOk = b.CarryForwardOk,
             CurrentBalanceDelta = b.CurrentBalanceDelta,

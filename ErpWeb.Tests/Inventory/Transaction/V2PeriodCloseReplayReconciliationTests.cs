@@ -10,6 +10,7 @@ using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Tests.Procurement.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -238,10 +239,88 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal(40m, sepLine.OpeningValue);
         Assert.Equal(15m, sepLine.ClosingQty);
         Assert.Equal(307.50m, sepLine.ClosingValue);
+        var closeHeader = await db.IvPeriodCloseHdrs.SingleAsync(h => h.PeriodFrom == SepFrom);
+        Assert.Equal((sepLine.OpeningValue, sepLine.InValue, sepLine.OutValue, sepLine.ClosingValue),
+            (closeHeader.TotalOpeningValue, closeHeader.TotalInValue,
+                closeHeader.TotalOutValue, closeHeader.TotalClosingValue));
+
+        // Older close headers can contain the former estimates. All public readers must use the
+        // sealed generation without rewriting those stored historical rows.
+        await db.IvPeriodCloseHdrs.Where(h => h.Id == closeHeader.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(h => h.TotalOpeningValue, 999m)
+            .SetProperty(h => h.TotalInValue, 999m)
+            .SetProperty(h => h.TotalOutValue, 999m)
+            .SetProperty(h => h.TotalClosingValue, 999m));
+        void AssertReported(IvPeriodCloseHeaderRow row)
+        {
+            Assert.True(row.HasAuthoritativeValuation);
+            Assert.Equal(sepLine.AdjustmentValue, row.TotalAdjustmentValue);
+            Assert.Equal((sepLine.OpeningValue, sepLine.InValue, sepLine.OutValue, sepLine.ClosingValue),
+                (row.TotalOpeningValue, row.TotalInValue, row.TotalOutValue, row.TotalClosingValue));
+            Assert.Equal(row.TotalClosingValue, row.TotalOpeningValue + row.TotalInValue
+                + row.TotalAdjustmentValue - row.TotalOutValue);
+        }
+        AssertReported(Assert.Single((await closeSvc.ListAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id));
+        AssertReported((await closeSvc.GetAsync(closeHeader.Id)).Document!.Header);
+        AssertReported((await closeSvc.InquiryAsync(closeHeader.Id)).InquiryPage!.Header);
+        AssertReported(Assert.Single((await closeSvc.ListInquiryPeriodsAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id));
+        var restricted = CreatePeriodCloseService(TodayOct, denyPrice: true);
+        var restrictedDocument = (await restricted.GetAsync(closeHeader.Id)).Document!;
+        var restrictedInquiry = (await restricted.InquiryAsync(closeHeader.Id)).InquiryPage!;
+        var restrictedHeaders = new[]
+        {
+            Assert.Single((await restricted.ListAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id),
+            Assert.Single((await restricted.ListInquiryPeriodsAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id),
+            restrictedDocument.Header, restrictedInquiry.Header
+        };
+        Assert.All(restrictedHeaders, h =>
+        {
+            Assert.Null(h.TotalOpeningValue);
+            Assert.Null(h.TotalInValue);
+            Assert.Null(h.TotalOutValue);
+            Assert.Null(h.TotalAdjustmentValue);
+            Assert.Null(h.TotalClosingValue);
+            Assert.Null(h.LastReopenClosingValue);
+        });
+        Assert.All(restrictedDocument.Lines.Concat(restrictedInquiry.Lines), line =>
+        {
+            Assert.Null(line.UnitPrice);
+            Assert.Null(line.ClosingValue);
+        });
+        Assert.Equal(15m, Assert.Single(restrictedInquiry.Lines).ClosingQty);
+        Assert.Equal(999m, await db.IvPeriodCloseHdrs.AsNoTracking().Where(h => h.Id == closeHeader.Id)
+            .Select(h => h.TotalOpeningValue).SingleAsync());
+        await db.StockLedgerEpochs.Where(e => e.Status == StockLedgerEpochStatuses.Active)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Retired));
+        var withoutActiveEpoch = Assert.Single((await closeSvc.ListAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id);
+        Assert.False(withoutActiveEpoch.HasAuthoritativeValuation);
+        Assert.Null(withoutActiveEpoch.TotalAdjustmentValue);
+        Assert.Equal(999m, withoutActiveEpoch.TotalOpeningValue);
+        await db.StockLedgerEpochs.Where(e => e.Status == StockLedgerEpochStatuses.Retired)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Active));
 
         var st = await db.StockCostStates.SingleAsync(s => s.ItemCode == "WAC-PC" && s.CostMethod == StockCostMethods.MovingAverage);
         Assert.Equal(15m, st.OnHandBaseQty);
         Assert.Equal(307.50m, st.InventoryValue);
+    }
+
+    [Fact]
+    public async Task Wac_close_report_includes_movements_of_fully_consumed_stock()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var mi = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        await PostMiAsync(mi, "WAC-PC", new DateTime(2026, 9, 10), 10m);
+        var close = CreatePeriodCloseService(TodayOct);
+        var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        var document = (await close.GetAsync(result.Id)).Document!;
+        Assert.Empty(document.Lines); // The physical inquiry intentionally omits zero closers.
+        Assert.True(document.Header.HasAuthoritativeValuation);
+        Assert.Equal((0m, 100m, 100m, 0m), (document.Header.TotalOpeningValue,
+            document.Header.TotalInValue, document.Header.TotalOutValue, document.Header.TotalClosingValue));
     }
 
     [Fact]
@@ -588,6 +667,12 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify current-period correction rollback"
         });
         Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var changedEnd = await close.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = SepFrom, PeriodTo = SepTo.AddDays(-1)
+        });
+        Assert.False(changedEnd.Succeeded);
+        Assert.Contains("original end date", changedEnd.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         var rollback = await service.RollbackAsync([saved.BatchNo]);
         Assert.True(rollback.Succeeded, rollback.ErrorMessage);
         await AssertStateAsync(6m);
@@ -647,7 +732,65 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             StockCostMethods.MovingAverage, 2m);
     }
 
-    private async Task PrepareSqlScratchAsync()
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_month_end_report_totals_match_snapshot_and_serialize_reclose()
+    {
+        var failure = new FailAfterCloseSaveInterceptor();
+        await PrepareSqlScratchAsync(failure);
+        await Wac_closed_august_allows_open_september_backdated_replay_without_mutating_august();
+        var close = CreatePeriodCloseService(TodayOct);
+        var header = Assert.Single((await close.ListAsync()).ListPage!.Headers, h => h.PeriodFrom == SepFrom);
+        IvPeriodCloseRequest Reopen() => new()
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify concurrent reclose"
+        };
+        var reopens = await Task.WhenAll(close.ReopenAsync(Reopen()), close.ReopenAsync(Reopen()));
+        Assert.Single(reopens, x => x.Succeeded);
+        IvPeriodCloseRequest Close() => new() { PeriodFrom = SepFrom, PeriodTo = SepTo };
+        var changedEnd = await close.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = SepFrom, PeriodTo = SepTo.AddDays(-1)
+        });
+        Assert.False(changedEnd.Succeeded);
+        Assert.Contains("original end date", changedEnd.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        failure.Arm();
+        var injected = await Assert.ThrowsAnyAsync<Exception>(() => close.CloseAsync(Close()));
+        Assert.Contains("Injected close-save failure", injected.ToString(), StringComparison.Ordinal);
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(IvPeriodCloseStatuses.Reopened,
+                (await verify.IvPeriodCloseHdrs.SingleAsync(h => h.Id == header.Id)).Status);
+            Assert.Equal(0, await verify.IvPeriodCloseBals.CountAsync(x => x.PeriodCloseId == header.Id));
+            Assert.Equal(1, await verify.StockValuationPeriodSnapshotHdrs.CountAsync(h => h.PeriodKey == "2026-09"));
+            Assert.Equal(1, await verify.StockPeriodSnapshotHdrs.CountAsync(h => h.PeriodKey == "2026-09"));
+        }
+        var closes = await Task.WhenAll(close.CloseAsync(Close()), close.CloseAsync(Close()));
+        Assert.Single(closes, x => x.Succeeded);
+        await using var db = await _factory.CreateDbContextAsync();
+        var snapshot = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+            .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == 2);
+        var line = Assert.Single(snapshot.Lines, x => x.ItemCode == "WAC-PC");
+        var current = await db.IvPeriodCloseHdrs.SingleAsync(h => h.Id == header.Id);
+        Assert.Equal((line.OpeningValue, line.InValue, line.OutValue, line.ClosingValue),
+            (current.TotalOpeningValue, current.TotalInValue, current.TotalOutValue, current.TotalClosingValue));
+        Assert.Equal(2, await db.StockValuationPeriodSnapshotHdrs.CountAsync(h => h.PeriodKey == "2026-09"));
+    }
+
+    private sealed class FailAfterCloseSaveInterceptor : SaveChangesInterceptor
+    {
+        private int _armed;
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 1)
+                throw new InvalidOperationException("Injected close-save failure");
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private async Task PrepareSqlScratchAsync(SaveChangesInterceptor? interceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
@@ -665,7 +808,10 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
                 throw new InvalidOperationException("The identity-checked scratch database must be empty.");
         }
-        _factory = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options);
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString);
+        if (interceptor is not null)
+            options.AddInterceptors(interceptor);
+        _factory = new TestDbContextFactory(options.Options);
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
         await InitializeAsync();
@@ -842,11 +988,14 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal(1, missingSummary.UnresolvedCount);
     }
 
-    private IvPeriodCloseService CreatePeriodCloseService(DateTime today)
+    private IvPeriodCloseService CreatePeriodCloseService(DateTime today, bool denyPrice = false)
     {
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
+        if (denyPrice)
+            access.Setup(x => x.CanAsync(It.IsAny<string>(), PermissionCodes.ViewPrice, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(false);
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
         var reconciliation = new IvInventoryReconciliationService(_factory, tenant, access.Object);
         return new IvPeriodCloseService(

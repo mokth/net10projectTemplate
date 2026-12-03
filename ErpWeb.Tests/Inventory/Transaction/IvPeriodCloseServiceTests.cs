@@ -300,6 +300,9 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         await SeedPileAsync("A100", 100m);
         var svc = CreateService();
         Assert.True((await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo })).Succeeded);
+        var legacyHeader = Assert.Single((await svc.ListAsync()).ListPage!.Headers);
+        Assert.False(legacyHeader.HasAuthoritativeValuation);
+        Assert.Null(legacyHeader.TotalAdjustmentValue);
 
         var reopen = await svc.ReopenAsync(new IvPeriodCloseRequest
         {
@@ -396,9 +399,54 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         Assert.All(lines, l => Assert.Equal("A100", l.ICode));
     }
 
+    [Fact]
+    public async Task View_price_denied_masks_period_close_values_in_all_readers()
+    {
+        await SeedPileAsync("A100", 100m);
+        var result = await CreateService().CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.IvPeriodCloseHdrs.SingleAsync();
+            header.TotalOpeningValue = 1m;
+            header.TotalInValue = 2m;
+            header.TotalOutValue = 3m;
+            header.TotalClosingValue = 4m;
+            header.LastReopenClosingValue = 5m;
+            var line = await db.IvPeriodCloseBals.SingleAsync();
+            line.UnitPrice = 6m;
+            line.ClosingValue = 600m;
+            await db.SaveChangesAsync();
+        }
+        var restricted = CreateService(denyPrice: true);
+        void AssertMasked(IvPeriodCloseHeaderRow header)
+        {
+            Assert.Null(header.TotalOpeningValue);
+            Assert.Null(header.TotalInValue);
+            Assert.Null(header.TotalOutValue);
+            Assert.Null(header.TotalAdjustmentValue);
+            Assert.Null(header.TotalClosingValue);
+            Assert.Null(header.LastReopenClosingValue);
+        }
+        AssertMasked(Assert.Single((await restricted.ListAsync()).ListPage!.Headers));
+        AssertMasked(Assert.Single((await restricted.ListInquiryPeriodsAsync()).ListPage!.Headers));
+        var document = (await restricted.GetAsync(result.Id)).Document!;
+        AssertMasked(document.Header);
+        var documentLine = Assert.Single(document.Lines);
+        Assert.Equal(100m, documentLine.ClosingQty);
+        Assert.Null(documentLine.UnitPrice);
+        Assert.Null(documentLine.ClosingValue);
+        var inquiry = (await restricted.InquiryAsync(result.Id)).InquiryPage!;
+        AssertMasked(inquiry.Header);
+        var inquiryLine = Assert.Single(inquiry.Lines);
+        Assert.Equal(100m, inquiryLine.ClosingQty);
+        Assert.Null(inquiryLine.UnitPrice);
+        Assert.Null(inquiryLine.ClosingValue);
+    }
+
     // ── Fixture ──────────────────────────────────────────────────────────────────────────────────
 
-    private IvPeriodCloseService CreateService(bool denyInquiry = false)
+    private IvPeriodCloseService CreateService(bool denyInquiry = false, bool denyPrice = false)
     {
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -406,6 +454,11 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         if (denyInquiry)
         {
             access.Setup(x => x.CanAsync(MenuCodes.InventoryPeriodCloseInq, PermissionCodes.Access, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(false);
+        }
+        if (denyPrice)
+        {
+            access.Setup(x => x.CanAsync(It.IsAny<string>(), PermissionCodes.ViewPrice, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(false);
         }
 

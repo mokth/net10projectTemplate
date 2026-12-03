@@ -96,7 +96,16 @@
                             </DxGridDataColumn>
                             <DxGridDataColumn FieldName="@nameof(IvPeriodCloseHeaderRow.Status)" Caption="Status" Width="110px" />
                             <DxGridDataColumn FieldName="@nameof(IvPeriodCloseHeaderRow.LineCount)" Caption="Lines" Width="70px" />
-                            <DxGridDataColumn FieldName="@nameof(IvPeriodCloseHeaderRow.TotalClosingValue)" Caption="Closing value" Width="120px" DisplayFormat="N2" />
+                            @if (CanViewPrice)
+                            {
+                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseHeaderRow.TotalClosingValue)" Caption="Closing value" Width="140px">
+                                    <CellDisplayTemplate>
+                                        @{ var row = (IvPeriodCloseHeaderRow)context.DataItem;
+                                           var value = row.TotalClosingValue?.ToString("N2") ?? "—"; }
+                                        <span>@(row.HasAuthoritativeValuation ? value : $"Est. {value}")</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                            }
                             <DxGridDataColumn FieldName="@nameof(IvPeriodCloseHeaderRow.OpeningAdjustSlices)" Caption="Opening adjust" Width="110px" />
                             <DxGridDataColumn FieldName="@nameof(IvPeriodCloseHeaderRow.ReopenCount)" Caption="Reopens" Width="80px" />
                             <DxGridDataColumn FieldName="@nameof(IvPeriodCloseHeaderRow.ClosedBy)" Caption="Closed by" Width="100px" />

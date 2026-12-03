@@ -3349,6 +3349,21 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.Equal(method, line.CostMethod);
             Assert.Equal(8m, line.ClosingQty);
             Assert.Equal(value, line.ClosingValue);
+            if (revision == 2 && method != StockCostMethods.Standard)
+                Assert.NotEqual(0m, line.AdjustmentValue);
+            var latestRevision = await db.StockValuationPeriodSnapshotHdrs.Where(h => h.PeriodKey == "2026-09")
+                .MaxAsync(h => h.Revision);
+            if (revision == latestRevision)
+            {
+                var closeId = await db.IvPeriodCloseHdrs.Where(h => h.PeriodFrom == from).Select(h => h.Id).SingleAsync();
+                var report = (await close.GetAsync(closeId)).Document!.Header;
+                Assert.True(report.HasAuthoritativeValuation);
+                Assert.Equal((line.OpeningValue, line.InValue, line.OutValue, line.AdjustmentValue, line.ClosingValue),
+                    (report.TotalOpeningValue, report.TotalInValue, report.TotalOutValue,
+                        report.TotalAdjustmentValue, report.TotalClosingValue));
+                Assert.Equal(report.TotalClosingValue, report.TotalOpeningValue + report.TotalInValue
+                    + report.TotalAdjustmentValue - report.TotalOutValue);
+            }
         }
         async Task AssertCurrentAsync(decimal value, decimal issueCost, decimal invoicedQty)
         {

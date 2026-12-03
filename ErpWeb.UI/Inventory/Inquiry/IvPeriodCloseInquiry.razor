@@ -74,7 +74,8 @@
                 <p class="iv-subtitle">
                     Zero-closing slices are intentionally excluded. Historical movement remains available
                     through Transaction Inquiry / Stock Card. This screen represents <strong>ending
-                    stock, not a complete movement ledger</strong>.
+                    stock, not a complete movement ledger</strong>. Values by location are estimates
+                    based on the branch valuation and can differ from financial totals.
                 </p>
                 @if (Page.Header is { CurrentBalanceCheckApplies: false })
                 {
@@ -108,8 +109,8 @@
                             </DxGridDataColumn>
                             @if (CanViewPrice)
                             {
-                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.UnitPrice)" Caption="Unit price" Width="90px" DisplayFormat="N4" />
-                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.ClosingValue)" Caption="Closing value" Width="110px" DisplayFormat="N2" />
+                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.UnitPrice)" Caption="Est. unit cost" Width="100px" DisplayFormat="N4" />
+                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.ClosingValue)" Caption="Est. closing value" Width="130px" DisplayFormat="N2" />
                             }
                         </Columns>
                     </DxGrid>
