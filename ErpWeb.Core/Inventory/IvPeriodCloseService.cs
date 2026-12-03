@@ -610,8 +610,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         if (headers.Count == 0)
             return rows;
 
-        // Snapshot keys contain a month, not an arbitrary date range. Restrict the overlay to a
-        // closed calendar month; older snapshots do not separately record their original end date.
+        // A month key alone cannot prove the snapshot's date range; only a bound fingerprint can.
         static bool IsClosedMonth(IvPeriodCloseHdr h) =>
             string.Equals(h.Status, IvPeriodCloseStatuses.Closed, StringComparison.OrdinalIgnoreCase)
             && h.PeriodFrom.Day == 1
@@ -629,31 +628,29 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Select(x => (long?)x.Id).SingleOrDefaultAsync(cancellationToken);
         if (activeEpochId is null)
             return rows;
-        var snapshots = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
+        var candidates = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                         && x.LedgerEpochId == activeEpochId.Value && x.ValuationStatus == "SEALED"
                         && periods.Contains(x.PeriodKey))
-            .Select(x => new
-            {
-                x.PeriodKey, x.Revision,
-                Opening = x.Lines.Sum(l => (decimal?)l.OpeningValue) ?? 0m,
-                In = x.Lines.Sum(l => (decimal?)l.InValue) ?? 0m,
-                Out = x.Lines.Sum(l => (decimal?)l.OutValue) ?? 0m,
-                Adjustment = x.Lines.Sum(l => (decimal?)l.AdjustmentValue) ?? 0m,
-                Closing = x.Lines.Sum(l => (decimal?)l.ClosingValue) ?? 0m
-            }).ToListAsync(cancellationToken);
-        var latest = snapshots.GroupBy(x => x.PeriodKey, StringComparer.Ordinal)
-            .ToDictionary(x => x.Key, x => x.OrderByDescending(y => y.Revision).First(), StringComparer.Ordinal);
+            .Select(x => new { x.Id, x.PeriodKey, x.Revision }).ToListAsync(cancellationToken);
+        var latestIds = candidates.GroupBy(x => x.PeriodKey, StringComparer.Ordinal)
+            .Select(x => x.OrderByDescending(y => y.Revision).First().Id).ToArray();
+        var snapshots = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
+            .Where(x => latestIds.Contains(x.Id)).Include(x => x.Lines).ToListAsync(cancellationToken);
+        var latest = snapshots.ToDictionary(x => x.PeriodKey, StringComparer.Ordinal);
         for (var i = 0; i < headers.Count; i++)
         {
             var header = headers[i];
-            if (!IsClosedMonth(header) || !latest.TryGetValue(header.PeriodFrom.ToString("yyyy-MM"), out var snapshot))
+            if (!IsClosedMonth(header) || !latest.TryGetValue(header.PeriodFrom.ToString("yyyy-MM"), out var snapshot)
+                || !string.Equals(snapshot.SourceDataHash,
+                    ErpWeb.Core.StockLedger.StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(
+                        snapshot, header.PeriodFrom, header.PeriodTo), StringComparison.Ordinal))
                 continue;
-            rows[i].TotalOpeningValue = snapshot.Opening;
-            rows[i].TotalInValue = snapshot.In;
-            rows[i].TotalOutValue = snapshot.Out;
-            rows[i].TotalAdjustmentValue = snapshot.Adjustment;
-            rows[i].TotalClosingValue = snapshot.Closing;
+            rows[i].TotalOpeningValue = snapshot.Lines.Sum(x => x.OpeningValue);
+            rows[i].TotalInValue = snapshot.Lines.Sum(x => x.InValue);
+            rows[i].TotalOutValue = snapshot.Lines.Sum(x => x.OutValue);
+            rows[i].TotalAdjustmentValue = snapshot.Lines.Sum(x => x.AdjustmentValue);
+            rows[i].TotalClosingValue = snapshot.Lines.Sum(x => x.ClosingValue);
             rows[i].HasAuthoritativeValuation = true;
         }
         return rows;

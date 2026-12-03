@@ -330,21 +330,40 @@ public static class StockValuationSnapshotBuilder
             }
         }
 
-        header.SourceDataHash = StockPostingFingerprint.Hash(StockPostingFingerprint.Canonicalize(
-            System.Text.Json.JsonSerializer.Serialize(new
-            {
-                company, branch, header.PeriodKey, revision, watermark,
-                lines = header.Lines.OrderBy(x => x.ItemCode, StringComparer.Ordinal)
-                    .Select(x => new
-                    {
-                        x.ItemCode, x.BaseUom, x.CostMethod,
-                        x.OpeningQty, x.OpeningValue, x.InQty, x.InValue,
-                        x.AdjustmentQty, x.AdjustmentValue, x.OutQty, x.OutValue,
-                        x.ClosingQty, x.ClosingValue
-                    }).ToArray()
-            })));
+        header.SourceDataHash = ComputeBoundSourceDataHash(header, periodFrom, periodTo);
         db.StockValuationPeriodSnapshotHdrs.Add(header);
         return null;
+    }
+
+    // Version the fingerprint and bind it to both dates: PeriodKey alone cannot distinguish
+    // a full month from an older reclose that supplied a different end date. Fixed six-place
+    // strings are stable before and after SQL decimal(19,6) persistence.
+    internal static string ComputeBoundSourceDataHash(
+        StockValuationPeriodSnapshotHdr header, DateTime periodFrom, DateTime periodTo)
+    {
+        static string Amount(decimal value) => value.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture);
+        var evidence = new
+        {
+            version = "valuation-period-bounds-v1",
+            header.CompanyCode, header.BranchCode, header.LedgerEpochId, header.PeriodKey,
+            header.Revision, header.PostingSequenceWatermark,
+            periodFrom = periodFrom.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+            periodTo = periodTo.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+            lines = header.Lines.OrderBy(x => x.ItemCode, StringComparer.Ordinal)
+                .ThenBy(x => x.CostMethod, StringComparer.Ordinal)
+                .ThenBy(x => x.BaseUom, StringComparer.Ordinal)
+                .Select(x => new
+                {
+                    x.ItemCode, x.BaseUom, x.CostMethod,
+                    OpeningQty = Amount(x.OpeningQty), OpeningValue = Amount(x.OpeningValue),
+                    InQty = Amount(x.InQty), InValue = Amount(x.InValue),
+                    AdjustmentQty = Amount(x.AdjustmentQty), AdjustmentValue = Amount(x.AdjustmentValue),
+                    OutQty = Amount(x.OutQty), OutValue = Amount(x.OutValue),
+                    ClosingQty = Amount(x.ClosingQty), ClosingValue = Amount(x.ClosingValue)
+                }).ToArray()
+        };
+        return StockPostingFingerprint.Hash(StockPostingFingerprint.Canonicalize(
+            System.Text.Json.JsonSerializer.Serialize(evidence)));
     }
 
     internal static async Task<bool> ValidateReversedSaleCorrectionsAsync(

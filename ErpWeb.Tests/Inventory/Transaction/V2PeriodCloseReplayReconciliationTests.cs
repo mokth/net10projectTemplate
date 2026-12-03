@@ -323,6 +323,62 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             document.Header.TotalInValue, document.Header.TotalOutValue, document.Header.TotalClosingValue));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Legacy_partial_reclose_snapshot_is_not_used_as_a_full_month(bool unversionedHash) =>
+        ExerciseLegacyPartialRecloseAsync(unversionedHash);
+
+    private async Task ExerciseLegacyPartialRecloseAsync(bool unversionedHash)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct, enableBackdatedReplay: true);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 25), 10m, 20m);
+        // The later-dated receipt was posted first, so its sequence is below the partial snapshot watermark.
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 10), 1m, 10m);
+        var close = CreatePeriodCloseService(TodayOct);
+        var initial = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(initial.Succeeded, initial.ErrorMessage);
+        var header = (await close.GetAsync(initial.Id)).Document!.Header;
+        Assert.True((await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Simulate an old reclose"
+        })).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // Before the end-date guard, an old reclose could seal a partial snapshot while the
+            // existing header still retained the original full-month PeriodTo.
+            Assert.Null(await StockValuationSnapshotBuilder.AppendAsync(
+                db, "DEMO", "HQ", SepFrom, new DateTime(2026, 9, 20), "LEGACY", CancellationToken.None));
+            if (unversionedHash)
+                db.ChangeTracker.Entries<StockValuationPeriodSnapshotHdr>()
+                    .Single(e => e.State == EntityState.Added).Entity.SourceDataHash = new string('A', 64);
+            await db.SaveChangesAsync();
+            await db.IvPeriodCloseHdrs.Where(h => h.Id == header.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.Status, IvPeriodCloseStatuses.Closed));
+        }
+
+        var report = new StockValuationReportService(_factory, new InventoryAsOfStockService());
+        var query = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = SepTo };
+        Assert.Equal(310m, (await report.SummariseAsync("DEMO", "HQ", query)).TotalValue);
+        var unproven = (await close.GetAsync(header.Id)).Document!.Header;
+        Assert.False(unproven.HasAuthoritativeValuation);
+        Assert.Null(unproven.TotalAdjustmentValue);
+
+        Assert.True((await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = unproven.Id, RowVersion = unproven.RowVersion, ReopenReason = "Reclose with full month evidence"
+        })).Succeeded);
+        var corrected = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(corrected.Succeeded, corrected.ErrorMessage);
+        var verified = (await close.GetAsync(header.Id)).Document!.Header;
+        Assert.True(verified.HasAuthoritativeValuation);
+        Assert.Equal(310m, verified.TotalClosingValue);
+        Assert.Equal(310m, (await report.SummariseAsync("DEMO", "HQ", query)).TotalValue);
+    }
+
     [Fact]
     public async Task Fifo_close_reopen_backdated_replay_and_reclose_reconciles_layers_and_snapshots()
     {
@@ -775,6 +831,14 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal((line.OpeningValue, line.InValue, line.OutValue, line.ClosingValue),
             (current.TotalOpeningValue, current.TotalInValue, current.TotalOutValue, current.TotalClosingValue));
         Assert.Equal(2, await db.StockValuationPeriodSnapshotHdrs.CountAsync(h => h.PeriodKey == "2026-09"));
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_legacy_partial_reclose_snapshot_is_not_used_as_a_full_month()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseLegacyPartialRecloseAsync(unversionedHash: true);
     }
 
     private sealed class FailAfterCloseSaveInterceptor : SaveChangesInterceptor

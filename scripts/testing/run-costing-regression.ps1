@@ -258,6 +258,7 @@ $required = @(
     'Stock_valuation_allocation_preserves_rounding_across_warehouse_status_slices',
     'Closed_period_inventory_is_corrected_in_the_current_period_without_rewriting_history',
     'Wac_close_report_includes_movements_of_fully_consumed_stock',
+    'Legacy_partial_reclose_snapshot_is_not_used_as_a_full_month',
     'View_price_denied_masks_period_close_values_in_all_readers',
     'Purchase_cost_inquiry_provisional_estimate_respects_pack_and_currency',
     'Authoritative_value_refuses_missing_ledger_report_instead_of_showing_an_estimate',
@@ -605,6 +606,7 @@ try {
     if ($IncludeSqlServer) {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
         & $sqlRunner -Server $SqlServer -NoBuild -PeriodCloseReport
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -PurchaseEstimate
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDirect
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDelivery

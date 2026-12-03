@@ -217,14 +217,23 @@ public sealed class StockValuationReportService : IStockValuationReportService
                         && x.ValuationStatus == "SEALED")
             .ToListAsync(cancellationToken);
 
-        return headers
+        var latest = headers
             .Select(x => (Header: x, PeriodEnd: TryPeriodEnd(x.PeriodKey)))
             .Where(x => x.PeriodEnd is not null && x.PeriodEnd.Value <= asOf)
             .GroupBy(x => x.Header.PeriodKey, StringComparer.OrdinalIgnoreCase)
             .Select(x => x.OrderByDescending(y => y.Header.Revision).First())
             .OrderByDescending(x => x.PeriodEnd)
-            .Select(x => x.Header)
             .FirstOrDefault();
+        if (latest.Header is null || latest.PeriodEnd is null)
+            return null;
+
+        var snapshot = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
+            .Include(x => x.Lines).SingleAsync(x => x.Id == latest.Header.Id, cancellationToken);
+        var periodEnd = latest.PeriodEnd.Value;
+        var periodStart = new DateTime(periodEnd.Year, periodEnd.Month, 1);
+        return string.Equals(snapshot.SourceDataHash,
+            StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(snapshot, periodStart, periodEnd),
+            StringComparison.Ordinal) ? snapshot : null;
     }
 
     private static IReadOnlyList<ItemBucket> BuildItemBuckets(
