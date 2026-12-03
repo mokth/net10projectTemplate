@@ -22,7 +22,7 @@ This document tracks the current work against the [v5 plan](C:/wincom/net10proje
 
 ## QA release, repost and competing purchase returns
 
-**Baseline:** `e16d8b4073a1274526a84805eedbc206e4e86545` on local `productionv2`. Test commit: PENDING_QA_RELEASE_SHA. No posting, replay, costing or lock implementation changed.
+**Baseline:** `e16d8b4073a1274526a84805eedbc206e4e86545` on local `productionv2`. Test commit: `57136fe030341e050dabbc7b87b51eed5a3ddb6d`. No posting, replay, costing or lock implementation changed.
 
 **Verification:** The month-close test now seeds two approved QA holds, proves the purchase return is refused while stock is reserved, releases one hold through `QaCaseService.ReleaseHoldAsync`, and verifies the other stays active through post, close, reopen, rollback, repost and a second rollback. WAC/Standard/FIFO SQLite cases passed as part of **12 / 12** (`ErpWeb.Tests/TestResults/PhaseB/qa-release-repost-final.trx`); the WAC lifecycle passed **1 / 1** on identity-checked disposable SQL Server (`ErpWeb.Tests/TestResults/MultiWacScratch/multi-wac-sql-Codex_ReplayNeutral_Test_61a90fd3cea6.trx`). The cases themselves are seeded, so this does not certify the complete QA case-creation/approval workflow.
 
