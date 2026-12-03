@@ -235,7 +235,11 @@ public sealed class IvTrxHistoryService : IIvTrxHistoryService
             row.EstValue = !canViewValue ? null : row.TrxType == "FG"
                 ? row.ExactTransferredValue * Math.Sign(row.NetQty)
                 : IvQty.Round(row.NetQty * (row.UnitPrice ?? 0m));
-            if (!canViewValue) row.ExactTransferredValue = null;
+            if (!canViewValue)
+            {
+                row.UnitPrice = null;
+                row.ExactTransferredValue = null;
+            }
         }
     }
 

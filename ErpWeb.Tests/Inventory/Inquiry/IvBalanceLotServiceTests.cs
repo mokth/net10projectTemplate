@@ -365,13 +365,19 @@ public class IvBalanceLotServiceTests : IAsyncLifetime
     public async Task CanViewPrice_false_returns_null_value_on_grid_and_export()
     {
         await SeedBalLocAsync("A100", 2m, unitPrice: 3m);
+        await SeedBalLocAsync("A101", 2m, unitPrice: null);
 
         var svc = CreateService(canViewPrice: false);
         var grid = await svc.SearchAsync(Q());
-        Assert.All(grid.Data!.Rows, r => Assert.Null(r.Value));
-
         var export = await svc.ExportRowsAsync(Q(take: 50_000));
-        Assert.All(export.Data!.Rows, r => Assert.Null(r.Value));
+        Assert.Equal(2, grid.Data!.Rows.Count);
+        Assert.Equal(2, export.Data!.Rows.Count);
+        Assert.All(grid.Data.Rows.Concat(export.Data.Rows), r =>
+        {
+            Assert.Null(r.UnitPrice);
+            Assert.Null(r.Value);
+            Assert.Equal(2m, r.StdQty);
+        });
     }
 
     [Fact]
@@ -383,6 +389,8 @@ public class IvBalanceLotServiceTests : IAsyncLifetime
         var result = await CreateService(canViewPrice: true).SearchAsync(Q());
         var rows = result.Data!.Rows.ToList();
         var byCode = rows.ToDictionary(r => r.ICode);
+        Assert.Equal(3m, byCode["A100"].UnitPrice);
+        Assert.Equal(7m, byCode["A101"].UnitPrice);
         Assert.Equal(6m, byCode["A100"].Value);
         Assert.Equal(14m, byCode["A101"].Value);
     }

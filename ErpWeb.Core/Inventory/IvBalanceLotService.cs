@@ -125,6 +125,7 @@ public sealed class IvBalanceLotService : IIvBalanceLotService
             }
             else
             {
+                row.UnitPrice = null;
                 row.Value = null;
             }
         }
