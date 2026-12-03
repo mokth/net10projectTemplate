@@ -257,6 +257,7 @@ $required = @(
     'Stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback',
     'Stock_valuation_allocation_preserves_rounding_across_warehouse_status_slices',
     'Closed_period_inventory_is_corrected_in_the_current_period_without_rewriting_history',
+    'Purchase_cost_inquiry_provisional_estimate_respects_pack_and_currency',
     'Authoritative_value_refuses_missing_ledger_report_instead_of_showing_an_estimate',
     'Authoritative_value_does_not_present_unresolved_legacy_stock_as_a_final_zero',
     'Authoritative_value_does_not_present_a_partial_mixed_total_as_final',
@@ -601,6 +602,7 @@ try {
 
     if ($IncludeSqlServer) {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
+        & $sqlRunner -Server $SqlServer -NoBuild -PurchaseEstimate
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDirect
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDelivery
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection

@@ -132,6 +132,114 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
+    public async Task Purchase_cost_inquiry_provisional_estimate_respects_pack_and_currency()
+    {
+        async Task AddInvoiceAsync(string suffix, string currency)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var order = new PoOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = $"PO-{suffix}", PoRelNo = 1,
+                PoDate = FixedToday, Status = "OPEN", VendCode = "SUP01", CurCode = currency
+            };
+            order.Details.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = order.PoNo, PoRelNo = 1, Line = 1,
+                ICode = "A100", PoQty = 20m, PoPurQty = 2m, PoUnitPrice = 50m,
+                PackSz = 10m, PurchaseUom = "BOX", StdUom = "EA", CurCode = currency
+            });
+            var invoice = new PoInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DocNo = $"PI-{suffix}", DocDate = FixedToday,
+                Type = PoInvoiceTypes.Invoice, Status = PoInvoiceStatuses.Posted, VendorCode = "SUP01",
+                Currency = currency, CurrRate = 1m
+            };
+            invoice.Details.Add(new PoInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DocNo = invoice.DocNo, Line = 1,
+                ICode = "A100", Qty = 2m, StdQty = 20m, StdUom = "EA",
+                PoNo = order.PoNo, PoRelNo = 1, PoLineNo = 1
+            });
+            db.PoOrders.Add(order);
+            db.PoInvoices.Add(invoice);
+            await db.SaveChangesAsync();
+        }
+
+        await AddInvoiceAsync("PACK", "MYR");
+        var inquiry = new PurchaseCostInquiryService(_factory, InventoryTenantTestHelper.CreateTenantContext());
+        var page = await inquiry.SearchAsync(new PurchaseCostInquiryQuery());
+        Assert.Equal(100m, Assert.Single(page.Rows).PoProvisionalCost);
+        Assert.Equal(100m, page.Totals.PoProvisionalCost);
+        Assert.Equal("MYR", page.Totals.PoProvisionalCurrencyCode);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-PACK")).PackSz = 0m;
+            await db.SaveChangesAsync();
+        }
+        var missingPack = await inquiry.SearchAsync(new PurchaseCostInquiryQuery());
+        Assert.Null(Assert.Single(missingPack.Rows).PoProvisionalCost);
+        Assert.Null((object?)missingPack.Totals.PoProvisionalCost);
+        Assert.Null(missingPack.Totals.PoProvisionalCurrencyCode);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var line = await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-PACK");
+            line.PackSz = 10m;
+            line.PurchaseUom = null;
+            await db.SaveChangesAsync();
+        }
+        var missingUnit = await inquiry.SearchAsync(new PurchaseCostInquiryQuery());
+        Assert.Null(Assert.Single(missingUnit.Rows).PoProvisionalCost);
+        Assert.Null(missingUnit.Totals.PoProvisionalCost);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var line = await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-PACK");
+            line.PackSz = 0m;
+            line.PurchaseUom = "EA";
+            line.PoPurQty = 20m;
+            await db.SaveChangesAsync();
+        }
+        var sameUnit = await inquiry.SearchAsync(new PurchaseCostInquiryQuery());
+        Assert.Equal(1000m, Assert.Single(sameUnit.Rows).PoProvisionalCost);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var line = await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-PACK");
+            line.PackSz = 10m;
+            line.PurchaseUom = "BOX";
+            line.PoPurQty = 2m;
+            await db.SaveChangesAsync();
+        }
+        await AddInvoiceAsync("USD", "USD");
+        var mixed = await inquiry.SearchAsync(new PurchaseCostInquiryQuery());
+        Assert.Equal(2, mixed.Rows.Count);
+        Assert.All(mixed.Rows, x => Assert.Equal(100m, x.PoProvisionalCost));
+        Assert.Null((object?)mixed.Totals.PoProvisionalCost);
+        Assert.Null(mixed.Totals.PoProvisionalCurrencyCode);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD")).CurCode = "MYR";
+            (await db.PoOrders.SingleAsync(x => x.PoNo == "PO-USD")).CurCode = "MYR";
+            (await db.PoInvoices.SingleAsync(x => x.DocNo == "PI-USD")).Currency = "MYR";
+            await db.SaveChangesAsync();
+        }
+        var sameCurrency = await inquiry.SearchAsync(new PurchaseCostInquiryQuery());
+        Assert.Equal(200m, sameCurrency.Totals.PoProvisionalCost);
+        Assert.Equal("MYR", sameCurrency.Totals.PoProvisionalCurrencyCode);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_purchase_cost_estimate_respects_pack_and_currency()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Purchase_cost_inquiry_provisional_estimate_respects_pack_and_currency();
+    }
+
+    [Fact]
     public async Task SaveNew_draft_does_not_change_PoOrderDetail_RecvQty()
     {
         var po = await CreatePoAsync(qty: 10m);
@@ -9550,10 +9658,13 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                 Assert.Equal(totalVariance - expectedInventory, adjustments.Sum(a => a.ConsumedVarianceAmount));
                 var inquiry = new PurchaseCostInquiryService(_factory,
                     InventoryTenantTestHelper.CreateTenantContext(location: "MAIN"));
-                var report = Assert.Single((await inquiry.SearchAsync(new PurchaseCostInquiryQuery
-                    { PiDocNo = piDocNo })).Rows);
+                var page = await inquiry.SearchAsync(new PurchaseCostInquiryQuery { PiDocNo = piDocNo });
+                var report = Assert.Single(page.Rows);
                 Assert.Equal((3m, expectedInventory, totalVariance - expectedInventory),
                     (report.SettledBaseQty, report.InventoryCapitalizedVariance, report.ConsumedVariance));
+                Assert.Equal(30m, report.PoProvisionalCost);
+                Assert.Equal(30m, page.Totals.PoProvisionalCost);
+                Assert.Equal("MYR", page.Totals.PoProvisionalCurrencyCode);
                 var invoiceDateFacts = await db.StockValuationFacts.AsNoTracking().Where(f =>
                     f.CompanyCode == "DEMO" && f.BranchCode == "HQ" && f.ItemCode == "A100"
                     && f.EffectiveAt <= FixedToday && f.StockPosting!.SealedAtUtc != null).ToArrayAsync();
@@ -9586,6 +9697,10 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.Equal(issueCost, Assert.Single(active[history.Id]).CostAmount);
             Assert.Single(await db.PurchaseReceiptCostSettlements.Where(s => s.ReversesSettlementId == settlementId).ToArrayAsync());
             Assert.Single(await db.PurchaseCostAdjustments.Where(a => a.ReversesAdjustmentId == adjustmentId).ToArrayAsync());
+            if (allowPartialVariance)
+                Assert.Empty((await new PurchaseCostInquiryService(_factory,
+                    InventoryTenantTestHelper.CreateTenantContext(location: "MAIN"))
+                    .SearchAsync(new PurchaseCostInquiryQuery { PiDocNo = piDocNo })).Rows);
             var first = new DateTime(FixedToday.Year, FixedToday.Month, 1);
             Assert.Null(await StockValuationSnapshotBuilder.AppendAsync(db, "DEMO", "HQ", first,
                 first.AddMonths(1).AddDays(-1), "TEST", CancellationToken.None));
@@ -9605,6 +9720,10 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync()).InvoicedQty);
             Assert.Single(await db.PurchaseReceiptCostSettlements.Where(s => s.ReversesSettlementId == settlementId).ToArrayAsync());
             Assert.Single(await db.PurchaseCostAdjustments.Where(a => a.ReversesAdjustmentId == adjustmentId).ToArrayAsync());
+            if (allowPartialVariance)
+                Assert.Empty((await new PurchaseCostInquiryService(_factory,
+                    InventoryTenantTestHelper.CreateTenantContext(location: "MAIN"))
+                    .SearchAsync(new PurchaseCostInquiryQuery { PiDocNo = piDocNo })).Rows);
             var first = new DateTime(FixedToday.Year, FixedToday.Month, 1);
             Assert.Null(await StockValuationSnapshotBuilder.AppendAsync(db, "DEMO", "HQ", first,
                 first.AddMonths(1).AddDays(-1), "TEST", CancellationToken.None));

@@ -88,6 +88,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
                 x.Line,
                 x.ICode!,
                 x.StdQty,
+                x.StdUom,
                 x.PoNo,
                 x.PoRelNo,
                 x.PoLineNo))
@@ -142,6 +143,10 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
                     x.ICode,
                     x.PoUnitPrice,
                     x.PoPurQty,
+                    x.PoQty,
+                    x.PackSz,
+                    x.PurchaseUom,
+                    x.StdUom,
                     x.CurCode))
                 .ToListAsync(cancellationToken);
         var poByKey = poDetails
@@ -260,8 +265,25 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
             .Sum(x => x.TotalAdjustmentAmount);
 
         decimal? provisional = null;
-        if (po is not null && provisionalQty > Epsilon)
-            provisional = Money(po.PoUnitPrice * provisionalQty);
+        if (po is not null && provisionalQty > Epsilon
+            && po.PoUnitPrice >= 0m && po.PoPurQty > 0m && po.PoQty > 0m
+            && !string.IsNullOrWhiteSpace(po.CurrencyCode)
+            && !string.IsNullOrWhiteSpace(line.StdUom)
+            && !string.IsNullOrWhiteSpace(po.StdUom)
+            && !string.IsNullOrWhiteSpace(po.PurchaseUom)
+            && string.Equals(line.ItemCode, po.ICode, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(line.StdUom.Trim(), po.StdUom.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            // PO price is per purchase unit; settlement and invoice quantities are base units.
+            // A zero legacy factor is safe only when both units are explicitly identical.
+            var packSize = po.PackSz > 0m ? po.PackSz
+                : po.PackSz == 0m && !string.IsNullOrWhiteSpace(po.PurchaseUom)
+                    && string.Equals(po.PurchaseUom.Trim(), po.StdUom.Trim(), StringComparison.OrdinalIgnoreCase)
+                    ? 1m : 0m;
+            if (packSize > 0m
+                && Math.Abs(po.PoQty - PoOrderCalc.ComputeStdQty(po.PoPurQty, packSize)) <= Epsilon)
+                provisional = Money(po.PoUnitPrice * provisionalQty / packSize);
+        }
 
         var methods = settlement is null
             ? []
@@ -310,13 +332,19 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         };
     }
 
-    private static PurchaseCostInquiryTotals BuildTotals(IReadOnlyCollection<PurchaseCostInquiryRow> rows) =>
-        new()
+    private static PurchaseCostInquiryTotals BuildTotals(IReadOnlyCollection<PurchaseCostInquiryRow> rows)
+    {
+        var currencies = rows.Select(x => Normalize(x.CurrencyCode))
+            .Where(x => x is not null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var provisionalResolved = rows.Count > 0 && currencies.Length == 1
+            && rows.All(x => x.PoProvisionalCost is not null && Normalize(x.CurrencyCode) is not null);
+        return new PurchaseCostInquiryTotals
         {
             ResolvedLineCount = rows.Count(x => x.ValuationStatus == "VALUED"),
             UnresolvedLineCount = rows.Count(x => x.ValuationStatus != "VALUED"),
             SettledBaseQty = Qty(rows.Sum(x => x.SettledBaseQty)),
-            PoProvisionalCost = Money(rows.Sum(x => x.PoProvisionalCost ?? 0m)),
+            PoProvisionalCost = provisionalResolved ? Money(rows.Sum(x => x.PoProvisionalCost!.Value)) : null,
+            PoProvisionalCurrencyCode = provisionalResolved ? currencies[0] : null,
             GrReceiptCost = Money(rows.Sum(x => x.GrReceiptCost)),
             PiActualCost = Money(rows.Sum(x => x.PiActualCost)),
             PiVariance = Money(rows.Sum(x => x.PiVariance)),
@@ -324,6 +352,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
             ConsumedVariance = Money(rows.Sum(x => x.ConsumedVariance)),
             LandedCost = Money(rows.Sum(x => x.LandedCost))
         };
+    }
 
     private static IReadOnlyList<SettlementAggregate> CollapseSettlementChains(
         IReadOnlyCollection<PurchaseReceiptCostSettlement> rows)
@@ -503,6 +532,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         short Line,
         string ItemCode,
         decimal StdQty,
+        string? StdUom,
         string? PoNo,
         short? PoRelNo,
         short? PoLineNo);
@@ -514,6 +544,10 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         string? ICode,
         decimal PoUnitPrice,
         decimal PoPurQty,
+        decimal PoQty,
+        decimal PackSz,
+        string? PurchaseUom,
+        string? StdUom,
         string? CurrencyCode);
 
     private sealed record FactProjection(long Id, string CostMethod);
