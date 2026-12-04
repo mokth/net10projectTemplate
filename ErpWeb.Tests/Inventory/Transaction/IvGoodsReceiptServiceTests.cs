@@ -5575,12 +5575,54 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             }
         }
 
+        var missingInventoryLedger = new Mock<IIvInventoryPostingService>();
+        missingInventoryLedger.Setup(p => p.PrepareStockReturnCdnReplayInTransactionAsync(
+                It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
+            .ReturnsAsync((default(StockReturnCdnReplayPlan?), default(DateTime?), default(string?)));
+        missingInventoryLedger.Setup(p => p.BeginPostingInTransactionAsync(
+                It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<bool>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StockPostingBeginResult(false, false, null, null));
+        PoCdnService IncompleteCdn(string missing) => new(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
+            new RunningNumberService(), new FixedCurrentDateService(day5), new PoCdnRepository(),
+            new PoInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), missing == "inventory" ? missingInventoryLedger.Object : posting,
+            NullLogger<PoCdnService>.Instance, stockCoordinator: coordinator,
+            costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: missing == "adjustments" ? null : new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            cdnCostAdjustments: missing == "cdn" ? null : new PurchaseCdnCostAdjustmentService(), branchStockLock: branchLock,
+            configuration: new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build());
+        async Task<(int Postings, int Facts, int Histories, int Batches)> RecordCountsAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            return (await db.StockPostings.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.IvTrxHistories.CountAsync(), await db.IvTrxBatches.CountAsync());
+        }
+        async Task AssertIncompleteRefusedAsync(bool rollback, bool posted)
+        {
+            foreach (var missing in new[] { "adjustments", "cdn", "inventory" })
+            {
+                var before = await RecordCountsAsync();
+                var service = IncompleteCdn(missing);
+                var result = rollback ? await service.RollbackAsync([await CdnKeyAsync()]) : await service.PostAsync([await CdnKeyAsync()]);
+                Assert.False(result.Succeeded);
+                Assert.Contains("cost", result.ErrorMessage ?? result.Posting.FirstOrDefault()?.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(before, await RecordCountsAsync());
+                await AssertLedgerAsync(posted ? 8m : 12m, posted ? postedValue : baselineValue,
+                    posted ? postedIssueCost : baselineIssueCost, posted);
+            }
+        }
         await AssertLedgerAsync(12m, baselineValue, baselineIssueCost, posted: false);
+        await AssertIncompleteRefusedAsync(rollback: false, posted: false);
         for (var cycle = 0; cycle < 2; cycle++)
         {
             var post = await cdn.PostAsync([await CdnKeyAsync()]);
             Assert.True(post.Succeeded, post.ErrorMessage ?? post.Posting.FirstOrDefault()?.ErrorMessage);
             await AssertLedgerAsync(8m, postedValue, postedIssueCost, posted: true);
+
+            if (cycle == 0)
+                await AssertIncompleteRefusedAsync(rollback: true, posted: true);
 
             var rollback = await cdn.RollbackAsync([await CdnKeyAsync()]);
             Assert.True(rollback.Succeeded, rollback.ErrorMessage ?? rollback.Posting.FirstOrDefault()?.ErrorMessage);
@@ -7197,13 +7239,22 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.True(miDraft.Succeeded, miDraft.ErrorMessage);
         Assert.True((await issue.PostAsync([miDraft.BatchNo])).Succeeded);
 
-        PoCdnService CreateCdnService() => new(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
+        var missingInventoryLedger = new Mock<IIvInventoryPostingService>();
+        missingInventoryLedger.Setup(p => p.PrepareStockReturnCdnReplayInTransactionAsync(
+                It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
+            .ReturnsAsync((default(StockReturnCdnReplayPlan?), default(DateTime?), default(string?)));
+        missingInventoryLedger.Setup(p => p.BeginPostingInTransactionAsync(
+                It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<bool>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StockPostingBeginResult(false, false, null, null));
+        PoCdnService CreateCdnService(string? missing = null) => new(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
             new RunningNumberService(), new FixedCurrentDateService(day5), new PoCdnRepository(),
             new PoInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
-            new IvStockCommonRepository(_factory), posting, NullLogger<PoCdnService>.Instance,
+            new IvStockCommonRepository(_factory), missing == "inventory" ? missingInventoryLedger.Object : posting, NullLogger<PoCdnService>.Instance,
             stockCoordinator: coordinator, costPostingCommands: new PurchaseCostPostingCommandFactory(),
-            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
-            cdnCostAdjustments: new PurchaseCdnCostAdjustmentService(), branchStockLock: branchLock,
+            costAdjustments: missing == "adjustments" ? null : new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            cdnCostAdjustments: missing == "cdn" ? null : new PurchaseCdnCostAdjustmentService(), branchStockLock: branchLock,
             configuration: new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build());
 
         var cdn = CreateCdnService();
@@ -7294,6 +7345,25 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.True(await command.ExecuteScalarAsync() is null or DBNull);
         }
 
+        async Task AssertMissingServiceRefusedAsync(bool rollback, bool posted)
+        {
+            foreach (var missing in new[] { "adjustments", "cdn", "inventory" })
+            {
+                await using var beforeDb = await _factory.CreateDbContextAsync();
+                var before = (await beforeDb.StockPostings.CountAsync(), await beforeDb.StockValuationFacts.CountAsync(),
+                    await beforeDb.IvTrxHistories.CountAsync(), await beforeDb.IvTrxBatches.CountAsync());
+                var service = CreateCdnService(missing);
+                var result = rollback ? await service.RollbackAsync([await CdnKeyAsync()]) : await service.PostAsync([await CdnKeyAsync()]);
+                Assert.False(result.Succeeded);
+                Assert.Contains("cost", result.ErrorMessage ?? result.Posting.FirstOrDefault()?.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                await using var afterDb = await _factory.CreateDbContextAsync();
+                Assert.Equal(before, (await afterDb.StockPostings.CountAsync(), await afterDb.StockValuationFacts.CountAsync(),
+                    await afterDb.IvTrxHistories.CountAsync(), await afterDb.IvTrxBatches.CountAsync()));
+                await AssertStateAsync(posted ? 8m : 12m, posted ? postedValue : baselineValue,
+                    posted ? postedIssueCost : baselineIssueCost, posted);
+            }
+        }
+        await AssertMissingServiceRefusedAsync(rollback: false, posted: false);
         await AssertSealFailureAtomicAsync(rollback: false);
         var key1 = await CdnKeyAsync();
         var posts = await Task.WhenAll(CreateCdnService().PostAsync([key1]), CreateCdnService().PostAsync([key1]))
@@ -7302,6 +7372,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.Single(posts, x => !x.Succeeded);
         await AssertStateAsync(8m, postedValue, postedIssueCost, posted: true);
 
+        await AssertMissingServiceRefusedAsync(rollback: true, posted: true);
         await AssertSealFailureAtomicAsync(rollback: true);
         var key2 = await CdnKeyAsync();
         var rollbacks = await Task.WhenAll(CreateCdnService().RollbackAsync([key2]), CreateCdnService().RollbackAsync([key2]))

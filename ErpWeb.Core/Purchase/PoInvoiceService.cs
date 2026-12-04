@@ -1289,27 +1289,6 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         }
     }
 
-    private static async Task<string?> MissingCostingServicesErrorAsync(
-        AppDbContext db, InventoryTenantScope write, CancellationToken cancellationToken)
-    {
-        bool active;
-        if (db.Database.IsSqlServer())
-        {
-            // Hold the active-epoch key range until the caller commits or rolls back.
-            // NOWAIT avoids waiting on activation while holding purchase source rows.
-            var epochs = await db.StockLedgerEpochs.FromSqlInterpolated($@"SELECT * FROM dbo.StockLedgerEpoch WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_StockLedgerEpoch_ActiveBranch))
-                WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND Status = N'ACTIVE'")
-                .AsNoTracking().ToArrayAsync(cancellationToken);
-            active = epochs.Length != 0;
-        }
-        else
-        {
-            active = await db.StockLedgerEpochs.AsNoTracking().AnyAsync(x => x.CompanyCode == write.CompanyCode
-                && x.BranchCode == write.BranchCode && x.Status == StockLedgerEpochStatuses.Active, cancellationToken);
-        }
-        return active ? "Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying." : null;
-    }
-
     private async Task<(string? Error, ErpOperatorError? OperatorError)> PostInvoiceCostingAsync(
         AppDbContext db,
         InventoryTenantScope write,
@@ -1327,7 +1306,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         if (!isInvoice && !isCreditNote)
             return (null, null);
         if (_stockCoordinator is null || _costPostingCommands is null || _costAdjustments is null || _receiptSettlements is null)
-            return (await MissingCostingServicesErrorAsync(db, write, cancellationToken), null);
+            return (await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(db, write.CompanyCode, write.BranchCode!, cancellationToken), null);
 
         PoInvoice? referencedInvoice = null;
         if (isCreditNote)
@@ -1886,7 +1865,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         if (!isInvoice && !isCreditNote)
             return (null, null);
         if (_stockCoordinator is null || _costPostingCommands is null || _costAdjustments is null || _receiptSettlements is null)
-            return (await MissingCostingServicesErrorAsync(db, write, cancellationToken), null);
+            return (await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(db, write.CompanyCode, write.BranchCode!, cancellationToken), null);
 
         // The coordinator is registered on all branches, but the V2 ledger is only
         // authoritative after its epoch is activated. Preserve the legacy rollback

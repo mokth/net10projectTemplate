@@ -54,6 +54,8 @@ public sealed partial class PoCdnService : IPoCdnService
     /// <summary>Test-only: invoked after the VR stock-out rollback succeeds, before the CN is NEW.</summary>
     internal Action? TestHookAfterStockRollback { get; set; }
 
+    internal Action? TestHookAfterLegacyCostingCheck { get; set; }
+
     public PoCdnService(
         IDbContextFactory<AppDbContext> dbFactory,
         IInventoryTenantContext tenant,
@@ -2211,6 +2213,28 @@ public sealed partial class PoCdnService : IPoCdnService
                     return PoCdnPostingItemResult.Failed(no, ledger.Error.Message);
                 }
                 activePosting = ledger.Context;
+                if (ledger.Context is null)
+                {
+                    // Without a known branch lock, a later financial coordinator could
+                    // invert lock ordering against the active-epoch range held here.
+                    if (HasFinancialCosting && !branchLockHeld)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, "The purchase stock ledger is unavailable. Check the service configuration and retry.");
+                    }
+                    var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                        db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                    if (unavailable is not null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, unavailable);
+                    }
+                }
+                else if (_cdnCostAdjustments is null || _costAdjustments is null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying.");
+                }
                 var core = stockReturnReplay.Plan is not null
                     ? await _posting.PostStockReturnCdnReplayInTransactionAsync(
                         ledger.Context,
@@ -2308,6 +2332,11 @@ public sealed partial class PoCdnService : IPoCdnService
             await tx.RollbackAsync(cancellationToken);
             return PoCdnPostingItemResult.Failed(no, "The purchase document is busy. Try again.");
         }
+        catch (SqlException ex) when (ex.Number == 308)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, "A required purchase or costing index is missing. Check the database setup before retrying.");
+        }
         catch (StockLedgerException ex)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -2335,7 +2364,7 @@ public sealed partial class PoCdnService : IPoCdnService
         CancellationToken cancellationToken)
     {
         if (_cdnCostAdjustments is null || _costAdjustments is null)
-            return (null, null);
+            return ("Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying.", null);
 
         try
         {
@@ -2384,7 +2413,11 @@ public sealed partial class PoCdnService : IPoCdnService
             || _costAdjustments is null
             || _cdnCostAdjustments is null)
         {
-            return (null, null);
+            var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            if (unavailable is null)
+                TestHookAfterLegacyCostingCheck?.Invoke();
+            return (unavailable, null);
         }
 
         var snapshot = new
@@ -2489,7 +2522,8 @@ public sealed partial class PoCdnService : IPoCdnService
             || _costAdjustments is null
             || _cdnCostAdjustments is null)
         {
-            return (null, null);
+            return (await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                db, write.CompanyCode!, write.BranchCode!, cancellationToken), null);
         }
 
         var original = await db.StockPostings.AsNoTracking()
@@ -2756,6 +2790,17 @@ public sealed partial class PoCdnService : IPoCdnService
             // C7/C31: roll back only the VR batch owned by this CN, exactly once.
             var vrBatch = await PoCdnVrLock.LockByVrRefAsync(
                 db, _postingRepo, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
+            if (cdn.ReturnStock && (vrBatch is null
+                    || !string.Equals(vrBatch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase)))
+            {
+                var activeLedger = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                if (activeLedger is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The posted vendor return evidence is missing. Contact your administrator before retrying.");
+                }
+            }
             if (vrBatch is not null
                 && string.Equals(vrBatch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
@@ -2788,6 +2833,21 @@ public sealed partial class PoCdnService : IPoCdnService
                     return PoCdnPostingItemResult.Failed(no, ledger.Error.Message);
                 }
                 activePosting = ledger.Context;
+                if (ledger.Context is null)
+                {
+                    var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                        db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                    if (unavailable is not null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, unavailable);
+                    }
+                }
+                else if (_cdnCostAdjustments is null || _costAdjustments is null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying.");
+                }
                 var core = stockReturnReplay.Plan is not null
                     ? await _posting.RollBackStockReturnCdnReplayInTransactionAsync(
                         ledger.Context,
@@ -2892,6 +2952,11 @@ public sealed partial class PoCdnService : IPoCdnService
         {
             await tx.RollbackAsync(cancellationToken);
             return PoCdnPostingItemResult.Failed(no, "The purchase document is busy. Try again.");
+        }
+        catch (SqlException ex) when (ex.Number == 308)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, "A required purchase or costing index is missing. Check the database setup before retrying.");
         }
         catch (StockLedgerException ex)
         {

@@ -262,6 +262,8 @@ $patterns = @(
 $required = @(
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
     'Active_ledger_refuses_purchase_post_or_rollback_without_costing_services',
+    'Active_ledger_refuses_financial_purchase_note_without_costing_services',
+    'Active_ledger_refuses_stock_return_rollback_when_vendor_return_evidence_is_missing',
     'Closed_period_purchase_invoice_post_refuses_then_reopens_and_reposts',
     'StockReplayStandardSimulatorTests', 'InventoryValuationServiceTests',
     'IvStockSummaryServiceTests', 'IvStockValueServiceTests',
@@ -650,6 +652,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoicePostCloseRace
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoicePostCloseRaceNoCoordinator
         & $sqlRunner -Server $SqlServer -NoBuild -ActiveLedgerMissingPurchaseCosting
+        & $sqlRunner -Server $SqlServer -NoBuild -ActiveLedgerMissingFinancialCdnCosting
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodLinkedSalesInvoice

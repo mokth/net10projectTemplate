@@ -148,6 +148,7 @@ param(
     [switch]$LegacyPurchaseInvoicePostCloseRace,
     [switch]$LegacyPurchaseInvoicePostCloseRaceNoCoordinator,
     [switch]$ActiveLedgerMissingPurchaseCosting,
+    [switch]$ActiveLedgerMissingFinancialCdnCosting,
     [switch]$WacClosedPeriodSalesCredit,
     [switch]$WacClosedPeriodSalesInvoice,
     [switch]$WacClosedPeriodLinkedSalesInvoice,
@@ -165,7 +166,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $LegacyClosedPeriodPurchaseInvoice -or $LegacyPurchaseInvoiceCloseRace -or $LegacyPurchaseInvoiceCloseRaceNoCoordinator -or $LegacyPurchaseInvoicePostCloseRace -or $LegacyPurchaseInvoicePostCloseRaceNoCoordinator -or $ActiveLedgerMissingPurchaseCosting -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice -or $WacClosedPeriodDirectOrderInvoice -or $WacClosedPeriodMultiLineDeliveryInvoice) {
+if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $LegacyClosedPeriodPurchaseInvoice -or $LegacyPurchaseInvoiceCloseRace -or $LegacyPurchaseInvoiceCloseRaceNoCoordinator -or $LegacyPurchaseInvoicePostCloseRace -or $LegacyPurchaseInvoicePostCloseRaceNoCoordinator -or $ActiveLedgerMissingPurchaseCosting -or $ActiveLedgerMissingFinancialCdnCosting -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice -or $WacClosedPeriodDirectOrderInvoice -or $WacClosedPeriodMultiLineDeliveryInvoice) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -232,7 +233,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $LegacyClosedPeriodPurchaseInvoice -or $LegacyPurchaseInvoiceCloseRace -or $LegacyPurchaseInvoiceCloseRaceNoCoordinator -or $LegacyPurchaseInvoicePostCloseRace -or $LegacyPurchaseInvoicePostCloseRaceNoCoordinator -or $ActiveLedgerMissingPurchaseCosting -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice -or $WacClosedPeriodDirectOrderInvoice -or $WacClosedPeriodMultiLineDeliveryInvoice -or
+    if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $LegacyClosedPeriodPurchaseInvoice -or $LegacyPurchaseInvoiceCloseRace -or $LegacyPurchaseInvoiceCloseRaceNoCoordinator -or $LegacyPurchaseInvoicePostCloseRace -or $LegacyPurchaseInvoicePostCloseRaceNoCoordinator -or $ActiveLedgerMissingPurchaseCosting -or $ActiveLedgerMissingFinancialCdnCosting -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice -or $WacClosedPeriodDirectOrderInvoice -or $WacClosedPeriodMultiLineDeliveryInvoice -or
         $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
         $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or
         $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $StockCardReplay -or $StandardStockCardReplay -or $FifoStockCardReplay -or $PartialPurchaseVariance) {
@@ -263,6 +264,7 @@ try {
         elseif ($LegacyPurchaseInvoicePostCloseRace) { 'SqlServer_legacy_purchase_invoice_post_waits_for_period_close' }
         elseif ($LegacyPurchaseInvoicePostCloseRaceNoCoordinator) { 'SqlServer_legacy_purchase_invoice_post_without_coordinator_waits_for_period_close' }
         elseif ($ActiveLedgerMissingPurchaseCosting) { 'SqlServer_active_ledger_missing_purchase_costing_refuses_atomically' }
+        elseif ($ActiveLedgerMissingFinancialCdnCosting) { 'SqlServer_active_ledger_missing_financial_cdn_costing_refuses_atomically' }
         elseif ($WacClosedPeriodSalesCredit) { 'SqlServer_closed_month_sales_financial_credit_reconciles_through_rollback' }
         elseif ($WacClosedPeriodSalesInvoice) { 'SqlServer_standalone_service_invoice_serializes_with_period_close' }
         elseif ($WacClosedPeriodLinkedSalesInvoice) { 'SqlServer_delivery_linked_invoice_serializes_with_period_close' }

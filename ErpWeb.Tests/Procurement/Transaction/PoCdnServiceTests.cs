@@ -3,6 +3,7 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Inventory;
@@ -12,8 +13,10 @@ using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using ErpWeb.Tests.Inventory.Transaction;
 
 using ErpWeb.Tests.Procurement.Transaction;
 namespace ErpWeb.Tests.Procurement.Transaction;
@@ -65,7 +68,7 @@ public class PoCdnServiceTests : IAsyncLifetime
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
     private readonly SqliteConnection _connection;
-    private readonly IDbContextFactory<AppDbContext> _factory;
+    private IDbContextFactory<AppDbContext> _factory;
     private readonly FakePoCdnDocumentNumberingService _numbering = new();
 
     public PoCdnServiceTests()
@@ -229,12 +232,17 @@ public class PoCdnServiceTests : IAsyncLifetime
 
     // ─────────────────────────── Harness ───────────────────────────
 
-    private PoCdnService CreateSut(Mock<IAccessRightService>? access = null)
+    private PoCdnService CreateSut(Mock<IAccessRightService>? access = null, string? missingCostService = null)
     {
         access ??= AlwaysAllowed();
         var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
         var postingRepo = new IvStockPostingRepository();
         var common = new IvStockCommonRepository(_factory);
+        var configured = missingCostService is not null && missingCostService != "all";
+        var branchLock = configured ? new BranchStockTransactionLock() : null;
+        var coordinator = configured
+            ? new StockPostingCoordinator(_factory, tenant, branchLock!, new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService())
+            : null;
         return new PoCdnService(
             _factory,
             tenant,
@@ -252,7 +260,12 @@ public class PoCdnServiceTests : IAsyncLifetime
                 common, new PoOrderRepository(), NullLogger<IvInventoryPostingService>.Instance,
                 currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
             approval: TestDisabledProcurementApprovalGuard.Instance),
-            NullLogger<PoCdnService>.Instance);
+            NullLogger<PoCdnService>.Instance,
+            stockCoordinator: missingCostService == "coordinator" ? null : coordinator,
+            costPostingCommands: configured && missingCostService != "commands" ? new PurchaseCostPostingCommandFactory() : null,
+            costAdjustments: configured && missingCostService != "adjustments" ? new PurchaseCostAdjustmentPostingService(coordinator!, new StockValueAdjustmentWriter()) : null,
+            cdnCostAdjustments: configured && missingCostService != "cdn" ? new PurchaseCdnCostAdjustmentService() : null,
+            branchStockLock: branchLock);
     }
 
     private static Mock<IAccessRightService> AlwaysAllowed()
@@ -333,6 +346,240 @@ public class PoCdnServiceTests : IAsyncLifetime
     }
 
     // ─────────────────────────── Save: invoice target (C4) ───────────────────────────
+
+    public static IEnumerable<object[]> MissingFinancialCostingScenarios()
+    {
+        foreach (var debit in new[] { false, true })
+        foreach (var rollback in new[] { false, true })
+        foreach (var missing in new[] { "all", "coordinator", "commands", "adjustments", "cdn" })
+            yield return [debit, rollback, missing];
+    }
+
+    [Theory]
+    [MemberData(nameof(MissingFinancialCostingScenarios))]
+    public async Task Active_ledger_refuses_financial_purchase_note_without_costing_services(bool debit, bool rollback, string missing)
+    {
+        var sut = CreateSut();
+        var request = debit ? CNRequest(reasonCode: "FREIGHT_ADJUSTMENT", supplierDocNo: "SUP-DN-1") : CNRequest();
+        if (debit)
+        {
+            request.Type = "DN";
+            request.InvNo = null;
+            request.Lines![0].InvLineNo = null;
+        }
+        var save = await sut.SaveNewAsync(request);
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var saved = (await LoadAsync(save.DocNo!))!;
+        if (rollback)
+        {
+            var post = await sut.PostAsync([new PoCdnKeyedRequest { DocNo = saved.DocNo, RowVersion = saved.RowVersion }]);
+            Assert.True(post.Succeeded, post.ErrorMessage);
+            saved = (await LoadAsync(save.DocNo!))!;
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+        sut = CreateSut(missingCostService: missing);
+        var key = new PoCdnKeyedRequest { DocNo = saved.DocNo, RowVersion = saved.RowVersion };
+        var result = rollback ? await sut.RollbackAsync([key]) : await sut.PostAsync([key]);
+        Assert.False(result.Succeeded);
+        Assert.Contains("cost", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var note = await verify.PoCdns.SingleAsync(x => x.DocNo == saved.DocNo);
+        Assert.Equal(rollback ? "POSTED" : "NEW", note.Status);
+        Assert.Null(note.VrBatchNo);
+        Assert.Equal(0m, (await verify.PoOrderDetails.SingleAsync(d => d.PoNo == "PO1")).ReturnQty);
+        Assert.Empty(await verify.StockPostings.ToListAsync());
+        Assert.Empty(await verify.StockValuationFacts.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Active_ledger_refuses_stock_return_rollback_when_vendor_return_evidence_is_missing()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(CNRequest());
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var note = (await LoadAsync(save.DocNo!))!;
+        var post = await sut.PostAsync([new PoCdnKeyedRequest { DocNo = note.DocNo, RowVersion = note.RowVersion }]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.PoCdns.Where(n => n.DocNo == save.DocNo).ExecuteUpdateAsync(u => u.SetProperty(n => n.ReturnStock, true));
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+        }
+        note = (await LoadAsync(save.DocNo!))!;
+        var result = await sut.RollbackAsync([new PoCdnKeyedRequest { DocNo = note.DocNo, RowVersion = note.RowVersion }]);
+        Assert.False(result.Succeeded);
+        Assert.Contains("vendor return", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal("POSTED", (await verify.PoCdns.SingleAsync(n => n.DocNo == save.DocNo)).Status);
+        Assert.Equal(0m, (await verify.PoOrderDetails.SingleAsync(d => d.PoNo == "PO1")).ReturnQty);
+        Assert.Empty(await verify.StockPostings.ToListAsync());
+    }
+
+    private async Task PrepareScratchAsync()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var connectionInfo = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
+        if (!System.Text.RegularExpressions.Regex.IsMatch(connectionInfo.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("A dedicated, randomly named scratch database is required.");
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM sys.tables";
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The scratch database must be empty.");
+        }
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options;
+        _factory = new TestDbContextFactory(options);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.Database.EnsureCreatedAsync();
+        await InitializeAsync();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_active_ledger_missing_financial_cdn_costing_refuses_atomically()
+    {
+        await PrepareScratchAsync();
+        var sut = CreateSut();
+        async Task<string> SaveAsync(bool debit, bool post)
+        {
+            var supplierNo = Guid.NewGuid().ToString("N")[..12];
+            var request = debit ? CNRequest(reasonCode: "FREIGHT_ADJUSTMENT", supplierDocNo: supplierNo) : CNRequest(supplierDocNo: supplierNo);
+            if (debit)
+            {
+                request.Type = "DN";
+                request.InvNo = null;
+                request.Lines![0].InvLineNo = null;
+            }
+            var saved = await sut.SaveNewAsync(request);
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            if (post)
+            {
+                var note = (await LoadAsync(saved.DocNo!))!;
+                var result = await sut.PostAsync([new PoCdnKeyedRequest { DocNo = note.DocNo, RowVersion = note.RowVersion }]);
+                Assert.True(result.Succeeded, result.ErrorMessage);
+            }
+            return saved.DocNo!;
+        }
+        var cnDraft = await SaveAsync(debit: false, post: false);
+        var cnPosted = await SaveAsync(debit: false, post: true);
+        var dnDraft = await SaveAsync(debit: true, post: false);
+        var dnPosted = await SaveAsync(debit: true, post: true);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+        async Task<PoCdnKeyedRequest> KeyAsync(string docNo)
+        {
+            var note = (await LoadAsync(docNo))!;
+            return new PoCdnKeyedRequest { DocNo = docNo, RowVersion = note.RowVersion };
+        }
+        async Task AssertStateAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var statuses = await db.PoCdns.AsNoTracking().ToDictionaryAsync(n => n.DocNo, n => n.Status);
+            Assert.Equal("NEW", statuses[cnDraft]);
+            Assert.Equal("POSTED", statuses[cnPosted]);
+            Assert.Equal("NEW", statuses[dnDraft]);
+            Assert.Equal("POSTED", statuses[dnPosted]);
+            Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO1")).ReturnQty);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+        }
+        foreach (var (docNo, rollback) in new[] { (cnDraft, false), (cnPosted, true), (dnDraft, false), (dnPosted, true) })
+        {
+            var key = await KeyAsync(docNo);
+            var result = rollback ? await sut.RollbackAsync([key]) : await sut.PostAsync([key]);
+            Assert.False(result.Succeeded);
+            Assert.Contains("costing services", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await AssertStateAsync();
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.PoCdns.Where(n => n.DocNo == cnPosted).ExecuteUpdateAsync(u => u.SetProperty(n => n.ReturnStock, true));
+        try
+        {
+            var orphan = await sut.RollbackAsync([await KeyAsync(cnPosted)]);
+            Assert.False(orphan.Succeeded);
+            Assert.Contains("vendor return", orphan.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            await db.PoCdns.Where(n => n.DocNo == cnPosted).ExecuteUpdateAsync(u => u.SetProperty(n => n.ReturnStock, false));
+        }
+        await AssertStateAsync();
+        var busyKey = await KeyAsync(dnDraft);
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = "SELECT Id FROM dbo.StockLedgerEpoch WITH (UPDLOCK, HOLDLOCK, INDEX(UQ_StockLedgerEpoch_ActiveBranch)) WHERE CompanyCode = 'DEMO' AND BranchCode = 'HQ' AND Status = N'ACTIVE'";
+            Assert.NotNull(await command.ExecuteScalarAsync());
+            var operation = sut.PostAsync([busyKey]);
+            var returnedWhileLocked = false;
+            try { returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation; }
+            finally { await transaction.RollbackAsync(); }
+            var busy = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked, "Busy epoch evidence must be refused without waiting.");
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        }
+        await AssertStateAsync();
+        var duplicateKey = await KeyAsync(dnDraft);
+        var duplicates = await Task.WhenAll(sut.PostAsync([duplicateKey]), sut.PostAsync([duplicateKey])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.All(duplicates, x => Assert.False(x.Succeeded));
+        await AssertStateAsync();
+
+        // When the legacy note gets the epoch range first, activation must wait
+        // until that note has either committed or rolled back.
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.StockLedgerEpochs.Where(e => e.CompanyCode == "DEMO" && e.BranchCode == "HQ")
+                .ExecuteUpdateAsync(u => u.SetProperty(e => e.Status, "RETIRED"));
+        var checkedEpoch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var activationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var resume = new ManualResetEventSlim())
+        {
+            sut.TestHookAfterLegacyCostingCheck = () =>
+            {
+                checkedEpoch.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The legacy costing check was not released.");
+            };
+            var key = await KeyAsync(dnDraft);
+            var legacyPost = Task.Run(() => sut.PostAsync([key]));
+            Task? activation = null;
+            var waited = false;
+            try
+            {
+                await checkedEpoch.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                activation = Task.Run(async () =>
+                {
+                    await using var db = await _factory.CreateDbContextAsync();
+                    activationStarted.TrySetResult();
+                    await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+                });
+                await activationStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await Task.Delay(500);
+                waited = !activation.IsCompleted;
+            }
+            finally { resume.Set(); }
+            try
+            {
+                var posted = await legacyPost.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.True(posted.Succeeded, posted.ErrorMessage);
+                Assert.NotNull(activation);
+                await activation.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.True(waited, "Ledger activation must wait for the legacy note transaction.");
+            }
+            finally { sut.TestHookAfterLegacyCostingCheck = null; }
+        }
+        await using var final = await _factory.CreateDbContextAsync();
+        Assert.Equal("POSTED", (await final.PoCdns.SingleAsync(n => n.DocNo == dnDraft)).Status);
+        Assert.Equal(1, await final.StockLedgerEpochs.CountAsync(e => e.CompanyCode == "DEMO" && e.BranchCode == "HQ" && e.Status == "ACTIVE"));
+        Assert.Empty(await final.StockPostings.ToListAsync());
+    }
 
     [Fact]
     public async Task Credit_note_against_a_posted_invoice_saves_as_new()
