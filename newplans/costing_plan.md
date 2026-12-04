@@ -23,7 +23,7 @@ This document tracks the current work against the [v5 plan](C:/wincom/net10proje
 
 ## Controlled correction: later-period financial purchase credit
 
-**Scope:** This test-only slice is based on local `productionv2` commit `5d8a0f6bc4bcde9601bfa45fe6269f2879a9403f`. It exercises a single-line, non-lot, fully unconsumed purchase receipt and matching invoice in a closed month, followed by a financial-only purchase credit in the next open month. Replay is disabled. No posting, valuation, SQL locking or replay implementation was changed.
+**Scope:** Test commit `d58f658edae2ce2ee6887226b13ad70a206d50aa` is based on local `productionv2` commit `5d8a0f6bc4bcde9601bfa45fe6269f2879a9403f`. It exercises a single-line, non-lot, fully unconsumed purchase receipt and matching invoice in a closed month, followed by a financial-only purchase credit in the next open month. Replay is disabled. No posting, valuation, SQL locking or replay implementation was changed.
 
 1. Identify the posted invoice and the reason for its price correction. Follow the organization's authorization and documentation rules; these tests do not establish or enforce accountant approval.
 2. Leave the original month closed. Post an invoice-linked financial `PO_CDN` dated in the later open month. In the tested case all ten units remain on hand: a credit of 10 reduces WAC/FIFO inventory value from 100 to 90; Standard keeps inventory value at 100 and records -10 purchase variance. Physical stock and PO received, invoiced and returned quantities do not change; FIFO remaining layers reconcile. The prior financial snapshot ID and hash, closing values and physical snapshot quantity remain unchanged.
