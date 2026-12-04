@@ -3,12 +3,14 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Purchase;
+using ErpWeb.Tests.Inventory.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -114,7 +116,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
     private static readonly DateTime FixedToday = new(2026, 9, 12);
 
     private readonly SqliteConnection _connection;
-    private readonly IDbContextFactory<AppDbContext> _factory;
+    private IDbContextFactory<AppDbContext> _factory;
 
     public PoInvoiceServiceTests()
     {
@@ -227,6 +229,157 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         Assert.Equal(100m, po.Details.Single().InvoicedQty);
         Assert.True(po.FinClosed);
         Assert.NotNull(po.FinClosedBy);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback(bool creditNote, bool configuredCoordinator)
+    {
+        var sut = CreateSut(configuredCoordinator: configuredCoordinator);
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        var post = await sut.PostAsync([Keyed(invoice)]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+        var targetNo = invoice.DocNo!;
+        if (creditNote)
+        {
+            var credit = await sut.SaveNewAsync(CnRequest(invoice.DocNo!, qty: 10m, price: 10m));
+            Assert.True(credit.Succeeded, credit.ErrorMessage);
+            var creditPost = await sut.PostAsync([Keyed(credit)]);
+            Assert.True(creditPost.Succeeded, creditPost.ErrorMessage);
+            targetNo = credit.DocNo!;
+        }
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: "DEMO", branch: "HQ", location: "MAIN", userId: "user");
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var close = new IvPeriodCloseService(_factory, tenant, access.Object,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access.Object), NullLogger<IvPeriodCloseService>.Instance);
+        var september = new DateTime(2026, 9, 1);
+        async Task CloseAsync()
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = september, PeriodTo = september.AddMonths(1).AddDays(-1) });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+        async Task ReopenAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == september);
+            var reopened = await close.ReopenAsync(new IvPeriodCloseRequest { Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify purchase rollback" });
+            Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        }
+        await CloseAsync();
+        var current = (await sut.GetAsync(targetNo)).Document!;
+        var blocked = await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = targetNo, RowVersion = current.RowVersion }]);
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("closed", blocked.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(PoInvoiceStatuses.Posted, (await db.PoInvoices.SingleAsync(i => i.DocNo == targetNo)).Status);
+            var line = await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST");
+            Assert.Equal(creditNote ? 30m : 40m, line.InvoicedQty);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+        }
+        await ReopenAsync();
+        current = (await sut.GetAsync(targetNo)).Document!;
+        var rolledBack = await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = targetNo, RowVersion = current.RowVersion }]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(PoInvoiceStatuses.New, (await db.PoInvoices.SingleAsync(i => i.DocNo == targetNo)).Status);
+            Assert.Equal(creditNote ? 40m : 0m, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+        }
+        if (creditNote)
+        {
+            await CloseAsync();
+            var postedInvoice = (await sut.GetAsync(invoice.DocNo!)).Document!;
+            var blockedInvoice = await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = postedInvoice.DocNo, RowVersion = postedInvoice.RowVersion }]);
+            Assert.False(blockedInvoice.Succeeded);
+            Assert.Contains("closed", blockedInvoice.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                Assert.Equal(PoInvoiceStatuses.Posted, (await db.PoInvoices.SingleAsync(i => i.DocNo == invoice.DocNo)).Status);
+                Assert.Equal(40m, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+            }
+            await ReopenAsync();
+            postedInvoice = (await sut.GetAsync(invoice.DocNo!)).Document!;
+            var invoiceRollback = await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = postedInvoice.DocNo, RowVersion = postedInvoice.RowVersion }]);
+            Assert.True(invoiceRollback.Succeeded, invoiceRollback.ErrorMessage);
+            await using var verify = await _factory.CreateDbContextAsync();
+            Assert.Equal(0m, (await verify.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+        }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_closed_period_legacy_purchase_invoice_and_credit_refuse_rollback()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var connectionInfo = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
+        if (!System.Text.RegularExpressions.Regex.IsMatch(connectionInfo.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("A dedicated, randomly named scratch database is required.");
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM sys.tables";
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The scratch database must be empty.");
+        }
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options;
+        _factory = new TestDbContextFactory(options);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.Database.EnsureCreatedAsync();
+        await InitializeAsync();
+        await Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback(creditNote: true, configuredCoordinator: true);
+    }
+
+    [Fact]
+    public async Task Later_period_legacy_purchase_credit_can_roll_back_without_reopening_invoice_month()
+    {
+        var sut = CreateSut(today: new DateTime(2026, 10, 15));
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        var invoicePost = await sut.PostAsync([Keyed(invoice)]);
+        Assert.True(invoicePost.Succeeded, invoicePost.ErrorMessage);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: "DEMO", branch: "HQ", location: "MAIN", userId: "user");
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var close = new IvPeriodCloseService(_factory, tenant, access.Object,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access.Object), NullLogger<IvPeriodCloseService>.Instance);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = new DateTime(2026, 9, 1), PeriodTo = new DateTime(2026, 9, 30) });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+
+        var request = CnRequest(invoice.DocNo!, qty: 10m, price: 10m);
+        request.DocDate = new DateTime(2026, 10, 5);
+        var credit = await sut.SaveNewAsync(request);
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+        var posted = await sut.PostAsync([Keyed(credit)]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        var current = (await sut.GetAsync(credit.DocNo!)).Document!;
+        var rolledBack = await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion }]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(40m, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Equal(PoInvoiceStatuses.Posted, (await db.PoInvoices.SingleAsync(i => i.DocNo == invoice.DocNo)).Status);
+            Assert.Equal(IvPeriodCloseStatuses.Closed, (await db.IvPeriodCloseHdrs.SingleAsync()).Status);
+        }
+        current = (await sut.GetAsync(credit.DocNo!)).Document!;
+        var reposted = await sut.PostAsync([new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion }]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(30m, (await verify.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+        Assert.Equal(IvPeriodCloseStatuses.Closed, (await verify.IvPeriodCloseHdrs.SingleAsync()).Status);
+        Assert.Empty(await verify.StockPostings.ToListAsync());
     }
 
     [Fact]
@@ -556,7 +709,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
-    private PoInvoiceService CreateSut(FakePoInvoiceDocumentNumberingService? numbering = null)
+    private PoInvoiceService CreateSut(FakePoInvoiceDocumentNumberingService? numbering = null, bool configuredCoordinator = false, DateTime? today = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(
             company: "DEMO",
@@ -570,16 +723,25 @@ public class PoInvoiceServiceTests : IAsyncLifetime
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
+        var branchLock = configuredCoordinator ? new BranchStockTransactionLock() : null;
+        var coordinator = configuredCoordinator
+            ? new StockPostingCoordinator(_factory, tenant, branchLock!, new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService())
+            : null;
         return new PoInvoiceService(
             _factory,
             tenant,
             access.Object,
             numbering ?? new FakePoInvoiceDocumentNumberingService(),
-            new FixedCurrentDateService(FixedToday),
+            new FixedCurrentDateService(today ?? FixedToday),
             new PoInvoiceRepository(),
             new PoOrderRepository(),
             new PoCdnRepository(),
             Options.Create(new PoOrderOptions()),
-            NullLogger<PoInvoiceService>.Instance);
+            NullLogger<PoInvoiceService>.Instance,
+            stockCoordinator: coordinator,
+            costPostingCommands: configuredCoordinator ? new PurchaseCostPostingCommandFactory() : null,
+            costAdjustments: configuredCoordinator ? new PurchaseCostAdjustmentPostingService(coordinator!, new StockValueAdjustmentWriter()) : null,
+            receiptSettlements: configuredCoordinator ? new PurchaseReceiptCostSettlementService() : null,
+            branchStockLock: branchLock);
     }
 }

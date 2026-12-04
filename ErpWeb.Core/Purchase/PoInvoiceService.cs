@@ -1571,6 +1571,14 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 return PoInvoicePostingItemResult.Failed(docNo, "Only POSTED documents can be rolled back.");
             }
 
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, write.CompanyCode, write.BranchCode, invoice.DocDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoInvoicePostingItemResult.Failed(docNo, rollbackPeriodError);
+            }
+
             if (string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase))
             {
                 var hasCn = await _invoices.HasPostedCnReferencingInvAsync(

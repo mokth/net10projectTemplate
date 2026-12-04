@@ -333,6 +333,8 @@ $required = @(
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
     'Issue_before_zero_count_rejects_insufficient_stock_or_an_unhandled_later_movement',
     'IvPeriodCloseServiceTests', 'QaPhysicalHoldTests', 'QaFgGrantTests', 'QaLogicalHoldTests', 'PoInvoiceServiceTests',
+    'Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback',
+    'Later_period_legacy_purchase_credit_can_roll_back_without_reopening_invoice_month',
     'SubconPostBlockedTests', 'SubconModeTests', 'SubconLiveCustodyPostingTests',
     'Backdated_wac_send_out_before_later_issue_posts_rolls_back_and_reposts',
     'Backdated_wac_receive_back_before_later_issue_posts_rolls_back_and_reposts',
@@ -639,6 +641,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -StandardClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -FifoClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacFinancialCreditLockOrder
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyClosedPeriodPurchaseInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodLinkedSalesInvoice
