@@ -19,6 +19,9 @@ $patterns = @(
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
     'Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback',
+    'Closed_month_sales_invoice_financial_credit_reconciles_through_rollback',
+    'Closed_financial_sales_note_cannot_roll_back_until_its_period_reopens',
+    'Closed_non_stock_sales_invoice_cannot_roll_back_until_its_period_reopens',
     'Corrected_sale_with_unrestated_return_blocks_another_return_and_gp',
     'CostingDiagnosticCenterTests', 'QaPhysicalHoldTests', 'QaIncomingGrantTests',
     'QaFgGrantTests', 'QaLogicalHoldTests',
@@ -262,6 +265,9 @@ $required = @(
     'Stock_valuation_allocation_preserves_rounding_across_warehouse_status_slices',
     'Closed_period_inventory_is_corrected_in_the_current_period_without_rewriting_history',
     'Closed_month_purchase_credit_preserves_original_snapshot_through_rollback',
+    'Closed_month_sales_invoice_financial_credit_reconciles_through_rollback',
+    'Closed_financial_sales_note_cannot_roll_back_until_its_period_reopens',
+    'Closed_non_stock_sales_invoice_cannot_roll_back_until_its_period_reopens',
     'Wac_close_report_includes_movements_of_fully_consumed_stock',
     'Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates',
     'Standard_and_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates',
@@ -625,6 +631,8 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -StandardClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -FifoClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacFinancialCreditLockOrder
+        & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesCredit
+        & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -StandardQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -FifoQaPurchaseReturnClose

@@ -142,6 +142,8 @@ param(
     [switch]$StandardClosedPeriodPurchaseCredit,
     [switch]$FifoClosedPeriodPurchaseCredit,
     [switch]$WacFinancialCreditLockOrder,
+    [switch]$WacClosedPeriodSalesCredit,
+    [switch]$WacClosedPeriodSalesInvoice,
     [switch]$SalesEvidenceDirect,
     [switch]$SalesEvidenceDelivery,
     [switch]$PurchaseEstimate,
@@ -153,7 +155,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder) {
+if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -220,7 +222,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or
+    if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or
         $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
         $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or
         $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $StockCardReplay -or $StandardStockCardReplay -or $FifoStockCardReplay -or $PartialPurchaseVariance) {
@@ -245,6 +247,8 @@ try {
         elseif ($StandardClosedPeriodPurchaseCredit) { 'SqlServer_standard_closed_month_purchase_credit_preserves_original_snapshot_through_rollback' }
         elseif ($FifoClosedPeriodPurchaseCredit) { 'SqlServer_fifo_closed_month_purchase_credit_preserves_original_snapshot_through_rollback' }
         elseif ($WacFinancialCreditLockOrder) { 'SqlServer_financial_purchase_credit_does_not_hold_documents_while_waiting_for_branch' }
+        elseif ($WacClosedPeriodSalesCredit) { 'SqlServer_closed_month_sales_financial_credit_reconciles_through_rollback' }
+        elseif ($WacClosedPeriodSalesInvoice) { 'SqlServer_standalone_service_invoice_serializes_with_period_close' }
         elseif ($WacQaPurchaseReturnClose) { 'SqlServer_qa_hold_purchase_return_close_reopen_and_rollback' }
         elseif ($StandardQaPurchaseReturnClose) { 'SqlServer_standard_qa_hold_purchase_return_close_reopen_and_rollback' }
         elseif ($FifoQaPurchaseReturnClose) { 'SqlServer_fifo_qa_hold_purchase_return_close_reopen_and_rollback' }

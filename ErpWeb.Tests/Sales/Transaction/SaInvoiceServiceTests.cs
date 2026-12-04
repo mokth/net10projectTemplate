@@ -23,6 +23,7 @@ using ErpWeb.Tests.Procurement.Transaction;
 using SaInvoiceLineVm = ErpWeb.UI.Sales.Transactions.SaInvoiceLineVm;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -1196,6 +1197,226 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         var blockedSave = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
         Assert.False(blockedSave.Succeeded);
         Assert.Contains("closed", blockedSave.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Closed_non_stock_sales_invoice_cannot_roll_back_until_its_period_reopens()
+    {
+        var sut = CreateSut();
+        var saved = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var posted = await sut.PostAsync([saved.InvNo!]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ",
+                PeriodFrom = new DateTime(2026, 9, 1), PeriodTo = new DateTime(2026, 9, 30),
+                Status = IvPeriodCloseStatuses.Closed
+            });
+            await db.SaveChangesAsync();
+        }
+        var blocked = await sut.RollbackAsync([saved.InvNo!]);
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("closed", blocked.Posting.Single().ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(SaInvoiceStatuses.Posted, (await sut.GetAsync(saved.InvNo!)).Document!.Status);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.IvPeriodCloseHdrs.SingleAsync()).Status = IvPeriodCloseStatuses.Reopened;
+            await db.SaveChangesAsync();
+        }
+        var rollback = await sut.RollbackAsync([saved.InvNo!]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        Assert.Equal(SaInvoiceStatuses.New, (await sut.GetAsync(saved.InvNo!)).Document!.Status);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_standalone_service_invoice_serializes_with_period_close()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, StockCostMethods.MovingAverage);
+            await db.SaveChangesAsync();
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = Access().Object;
+        var sut = CreateSut();
+        var saved = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access), NullLogger<IvPeriodCloseService>.Instance);
+        var september = new DateTime(2026, 9, 1);
+
+        async Task AssertStateAsync(string status)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(status, (await db.SaInvoices.SingleAsync(i => i.InvNo == saved.InvNo)).Status);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+            Assert.Empty(await db.IvTrxHistories.ToListAsync());
+            Assert.Empty(await db.SaDocApplications.ToListAsync());
+        }
+        async Task ReopenAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == september);
+            var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify invoice close"
+            });
+            Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        }
+        async Task CloseWhileInvoiceWaitsAsync(bool postingInvoice)
+        {
+            var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closeTask = Task.Run(async () =>
+            {
+                using var observe = BranchStockTransactionLock.Observe(_ =>
+                {
+                    acquired.TrySetResult();
+                    if (!release.Task.Wait(TimeSpan.FromSeconds(30)))
+                        throw new TimeoutException("The invoice period-close test was not released.");
+                });
+                return await close.CloseAsync(new IvPeriodCloseRequest
+                {
+                    PeriodFrom = september, PeriodTo = september.AddMonths(1).AddDays(-1)
+                });
+            });
+            Task<SaInvoiceOperationResult>? invoiceTask = null;
+            var waited = false;
+            try
+            {
+                await acquired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                invoiceTask = postingInvoice ? sut.PostAsync([saved.InvNo!]) : sut.RollbackAsync([saved.InvNo!]);
+                await Task.Delay(500);
+                waited = !invoiceTask.IsCompleted;
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+            var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(closed.Succeeded, closed.ErrorMessage);
+            Assert.NotNull(invoiceTask);
+            var result = await invoiceTask.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(waited, "The standalone invoice must wait for an in-progress close.");
+            Assert.False(result.Succeeded);
+            Assert.Contains("closed", result.Posting.Single().ErrorMessage, StringComparison.OrdinalIgnoreCase);
+            await AssertStateAsync(postingInvoice ? "NEW" : "POSTED");
+        }
+        async Task AssertFailureAtomicAsync(bool postingInvoice)
+        {
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                if (postingInvoice)
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE [SaInvoice] WITH NOCHECK ADD CONSTRAINT [TestRejectStandaloneInvoiceState] CHECK ([Status] <> N'POSTED')");
+                else
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE [SaInvoice] WITH NOCHECK ADD CONSTRAINT [TestRejectStandaloneInvoiceState] CHECK ([Status] <> N'NEW')");
+            }
+            try
+            {
+                var succeeded = false;
+                var error = await Record.ExceptionAsync(async () =>
+                {
+                    var result = postingInvoice ? await sut.PostAsync([saved.InvNo!]) : await sut.RollbackAsync([saved.InvNo!]);
+                    succeeded = result.Succeeded;
+                });
+                Assert.True(error is not null || !succeeded, "The injected invoice failure must abort the transaction.");
+            }
+            finally
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE [SaInvoice] DROP CONSTRAINT [TestRejectStandaloneInvoiceState]");
+            }
+            await AssertStateAsync(postingInvoice ? "NEW" : "POSTED");
+        }
+        async Task AssertBusyInvoiceRefusedAsync()
+        {
+            await using var holder = await _factory.CreateDbContextAsync();
+            await using var transaction = await holder.Database.BeginTransactionAsync();
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = "SELECT InvNo FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND InvNo = @invoice";
+            foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@invoice", saved.InvNo!) })
+            {
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = name;
+                parameter.Value = value;
+                command.Parameters.Add(parameter);
+            }
+            Assert.NotNull(await command.ExecuteScalarAsync());
+            var operation = sut.PostAsync([saved.InvNo!]);
+            var returnedWhileLocked = false;
+            try
+            {
+                returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation;
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked);
+            Assert.False(result.Succeeded);
+            Assert.Contains("busy", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await AssertStateAsync("NEW");
+        }
+        async Task AssertChangedInvoiceShapeRefusedAsync()
+        {
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            sut.TestHookAfterStandalonePreflight = () =>
+            {
+                reached.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException("The invoice source-change test was not released.");
+            };
+            var operation = Task.Run(() => sut.PostAsync([saved.InvNo!]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.SaInvoiceDetails.Where(d => d.InvNo == saved.InvNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.StockControl, true)));
+            }
+            finally
+            {
+                release.Set();
+            }
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            sut.TestHookAfterStandalonePreflight = null;
+            Assert.False(result.Succeeded);
+            Assert.Contains("changed", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await using (var db = await _factory.CreateDbContextAsync())
+                Assert.Equal(1, await db.SaInvoiceDetails.Where(d => d.InvNo == saved.InvNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.StockControl, false)));
+            await AssertStateAsync("NEW");
+        }
+
+        await CloseWhileInvoiceWaitsAsync(postingInvoice: true);
+        await ReopenAsync();
+        await AssertChangedInvoiceShapeRefusedAsync();
+        await AssertBusyInvoiceRefusedAsync();
+        await AssertFailureAtomicAsync(postingInvoice: true);
+        var posts = await Task.WhenAll(sut.PostAsync([saved.InvNo!]), sut.PostAsync([saved.InvNo!])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(posts, p => p.Succeeded);
+        Assert.Single(posts, p => !p.Succeeded);
+        await AssertStateAsync("POSTED");
+        await CloseWhileInvoiceWaitsAsync(postingInvoice: false);
+        await ReopenAsync();
+        await AssertFailureAtomicAsync(postingInvoice: false);
+        var rollbacks = await Task.WhenAll(sut.RollbackAsync([saved.InvNo!]), sut.RollbackAsync([saved.InvNo!])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(rollbacks, r => r.Succeeded);
+        Assert.Single(rollbacks, r => !r.Succeeded);
+        await AssertStateAsync("NEW");
     }
 
     [Fact]
@@ -3819,6 +4040,347 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await AssertSnapshotAsync(2, afterQty, afterValue);
         await AssertSnapshotAsync(3, beforeQty, beforeValue);
         await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, salesReturn ? 40m : null, noteNo);
+    }
+
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public async Task Closed_month_sales_invoice_financial_credit_reconciles_through_rollback(string method)
+        => await ExerciseClosedMonthSalesCreditAsync(method, checkSqlRace: false);
+
+    private async Task ExerciseClosedMonthSalesCreditAsync(string method, bool checkSqlRace)
+    {
+        var august = new DateTime(2026, 8, 1);
+        var september = new DateTime(2026, 9, 1);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, method);
+            if (method == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+            await db.SaveChangesAsync();
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday);
+        var draft = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = august.AddDays(4),
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 10m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PERIOD_TEST"
+            }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        var receiptPost = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(receiptPost.Succeeded, receiptPost.ErrorMessage);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = Access().Object;
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory);
+        var invoice = CreateSut(posting: posting, currentDate: new FixedCurrentDateService(FixedToday));
+        var savedInvoice = await invoice.SaveNewAsync(Request(qty: 4m, price: 30m, date: august.AddDays(5)));
+        Assert.True(savedInvoice.Succeeded, savedInvoice.ErrorMessage);
+        var shipped = await ShipAsync(invoice, savedInvoice.InvNo!);
+        Assert.True(shipped.Succeeded, shipped.ErrorMessage);
+        var invoicePost = await invoice.PostAsync([savedInvoice.InvNo!]);
+        Assert.True(invoicePost.Succeeded, invoicePost.ErrorMessage);
+
+        var note = new SaCdnService(_factory, tenant, access, new FakeCdnDocumentNumberingService(),
+            new RunningNumberService(), new FixedCurrentDateService(FixedToday), new SaCdnRepository(),
+            new SaInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), posting, NullLogger<SaCdnService>.Instance);
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access), NullLogger<IvPeriodCloseService>.Instance);
+        var inquiry = new SalesGrossProfitInquiryService(_factory, tenant);
+
+        async Task CloseAsync(DateTime from)
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest
+            {
+                PeriodFrom = from, PeriodTo = from.AddMonths(1).AddDays(-1)
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+        async Task<(long Id, string Hash, decimal Opening, decimal Adjustment, decimal Qty, decimal Value, decimal Physical)> SnapshotAsync(string period, int revision)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == period && h.Revision == revision);
+            var line = Assert.Single(valuation.Lines, l => l.ItemCode == "A100");
+            var physical = await db.StockPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == period && h.Revision == revision);
+            var physicalLine = Assert.Single(physical.Lines, l => l.LedgerArea == "INVENTORY" && l.ItemCode == "A100");
+            Assert.Equal(method, line.CostMethod);
+            return (valuation.Id, valuation.SourceDataHash, line.OpeningValue, line.AdjustmentValue,
+                line.ClosingQty, line.ClosingValue, physicalLine.BaseQty);
+        }
+        await CloseAsync(august);
+        var original = await SnapshotAsync("2026-08", 1);
+        Assert.Equal((6m, 60m, 6m), (original.Qty, original.Value, original.Physical));
+        int originalFacts, originalPostings, originalHistories;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            originalFacts = await db.StockValuationFacts.CountAsync();
+            originalPostings = await db.StockPostings.CountAsync();
+            originalHistories = await db.IvTrxHistories.CountAsync();
+        }
+
+        var saved = await note.SaveNewAsync(new SaCdnSaveRequest
+        {
+            Type = "CN", DocDate = september.AddDays(1), CustCode = "CUST01", Currency = "MYR",
+            InvNo = savedInvoice.InvNo, SalesmanCode = "SM1", ReturnStock = false,
+            Lines = [new SaCdnLineRequest { ICode = "A100", Qty = 1m, UnitPrice = 10m, SourceInvLine = 1 }]
+        });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        async Task<SaCdnKeyedRequest> KeyAsync()
+        {
+            var current = (await note.GetAsync(saved.DocNo!)).Document!;
+            return new SaCdnKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion };
+        }
+        async Task AssertCurrentAsync(decimal netSales)
+        {
+            var row = Assert.Single((await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery
+            {
+                InvoiceNo = savedInvoice.InvNo
+            })).Rows);
+            Assert.True(row.CogsResolved);
+            Assert.True(row.RevenueResolved);
+            Assert.Equal((netSales, 40m, netSales - 40m), (row.NetSales, row.Cogs, row.GrossProfit));
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((6m, 60m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(6m, await db.IvBalLocs.Where(b => b.ICode == "A100").SumAsync(b => b.StdQty));
+            Assert.Equal(originalFacts, await db.StockValuationFacts.CountAsync());
+            Assert.Equal(originalPostings, await db.StockPostings.CountAsync());
+            Assert.Equal(originalHistories, await db.IvTrxHistories.CountAsync());
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "A100").ToListAsync();
+                Assert.Equal((6m, 60m), (layers.Sum(l => l.RemainingQty), layers.Sum(l => l.RemainingValue)));
+            }
+            Assert.Equal(original, await SnapshotAsync("2026-08", 1));
+        }
+        async Task AssertFailureAtomicAsync(bool postingNote)
+        {
+            var key = await KeyAsync();
+            var expectedStatus = postingNote ? "NEW" : "POSTED";
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                if (postingNote)
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE [SaCDN] WITH NOCHECK ADD CONSTRAINT [TestRejectFinancialSalesNoteState] CHECK ([Status] <> N'POSTED')");
+                else
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE [SaCDN] WITH NOCHECK ADD CONSTRAINT [TestRejectFinancialSalesNoteState] CHECK ([Status] <> N'NEW')");
+            }
+            try
+            {
+                var succeeded = false;
+                var error = await Record.ExceptionAsync(async () =>
+                {
+                    var result = postingNote ? await note.PostAsync([key]) : await note.RollbackAsync([key]);
+                    succeeded = result.Succeeded;
+                });
+                Assert.True(error is not null || !succeeded, "The injected Sales note failure must abort the transaction.");
+            }
+            finally
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE [SaCDN] DROP CONSTRAINT [TestRejectFinancialSalesNoteState]");
+            }
+            Assert.Equal(expectedStatus, (await note.GetAsync(saved.DocNo!)).Document!.Status);
+            await AssertCurrentAsync(postingNote ? 120m : 110m);
+        }
+        async Task AssertBusyInvoiceRefusedAsync()
+        {
+            var key = await KeyAsync();
+            await using var holder = await _factory.CreateDbContextAsync();
+            await using var transaction = await holder.Database.BeginTransactionAsync();
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = "SELECT InvNo FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND InvNo = @invoice";
+            foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@invoice", savedInvoice.InvNo!) })
+            {
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = name;
+                parameter.Value = value;
+                command.Parameters.Add(parameter);
+            }
+            Assert.NotNull(await command.ExecuteScalarAsync());
+            var operation = note.PostAsync([key]);
+            var returnedWhileLocked = false;
+            try
+            {
+                returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation;
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked, "A busy invoice must not be awaited under the branch lock.");
+            Assert.False(result.Succeeded);
+            Assert.Contains("busy", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("NEW", (await note.GetAsync(saved.DocNo!)).Document!.Status);
+            await AssertCurrentAsync(120m);
+        }
+        async Task AssertChangedInvoiceReferenceRefusedAsync()
+        {
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            note.TestHookAfterInvoicePeek = () =>
+            {
+                reached.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException("The Sales note source-change test was not released.");
+            };
+            var operation = Task.Run(() => note.PostAsync([new SaCdnKeyedRequest { DocNo = saved.DocNo! }]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.SaCdns.Where(x => x.DocNo == saved.DocNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(x => x.InvNo, (string?)null)));
+            }
+            finally
+            {
+                release.Set();
+            }
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            note.TestHookAfterInvoicePeek = null;
+            Assert.False(result.Succeeded);
+            Assert.Contains("changed", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await using (var db = await _factory.CreateDbContextAsync())
+                Assert.Equal(1, await db.SaCdns.Where(x => x.DocNo == saved.DocNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(x => x.InvNo, savedInvoice.InvNo)));
+            Assert.Equal("NEW", (await note.GetAsync(saved.DocNo!)).Document!.Status);
+            await AssertCurrentAsync(120m);
+        }
+        async Task ReopenSeptemberAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == september);
+            var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Correct sales credit"
+            });
+            Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        }
+        async Task<SaCdnOperationResult> CloseWhileNoteWaitsAsync(bool postingNote)
+        {
+            var key = await KeyAsync();
+            var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closeTask = Task.Run(async () =>
+            {
+                using var observe = BranchStockTransactionLock.Observe(_ =>
+                {
+                    acquired.TrySetResult();
+                    if (!release.Task.Wait(TimeSpan.FromSeconds(30)))
+                        throw new TimeoutException("The period-close test did not release the branch lock.");
+                });
+                return await close.CloseAsync(new IvPeriodCloseRequest
+                {
+                    PeriodFrom = september, PeriodTo = september.AddMonths(1).AddDays(-1)
+                });
+            });
+            Task<SaCdnOperationResult>? noteTask = null;
+            var waitedForClose = false;
+            try
+            {
+                await acquired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                noteTask = postingNote ? note.PostAsync([key]) : note.RollbackAsync([key]);
+                await Task.Delay(500);
+                waitedForClose = !noteTask.IsCompleted;
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+            var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(closed.Succeeded, closed.ErrorMessage);
+            Assert.NotNull(noteTask);
+            var result = await noteTask.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(waitedForClose, "Sales note posting or rollback must wait for an in-progress period close.");
+            Assert.False(result.Succeeded);
+            Assert.Contains("closed", result.Posting.Single().ErrorMessage, StringComparison.OrdinalIgnoreCase);
+            return result;
+        }
+        if (checkSqlRace)
+        {
+            await CloseWhileNoteWaitsAsync(postingNote: true);
+            await AssertCurrentAsync(120m);
+            await ReopenSeptemberAsync();
+            await AssertChangedInvoiceReferenceRefusedAsync();
+            await AssertBusyInvoiceRefusedAsync();
+            await AssertFailureAtomicAsync(postingNote: true);
+            var key = await KeyAsync();
+            var posts = await Task.WhenAll(note.PostAsync([key]), note.PostAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Single(posts, p => p.Succeeded);
+            Assert.Single(posts, p => !p.Succeeded);
+        }
+        else
+        {
+            var posted = await note.PostAsync([await KeyAsync()]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        await AssertCurrentAsync(110m);
+        SaCdnOperationResult blocked;
+        if (checkSqlRace)
+            blocked = await CloseWhileNoteWaitsAsync(postingNote: false);
+        else
+        {
+            await CloseAsync(september);
+            blocked = await note.RollbackAsync([await KeyAsync()]);
+        }
+        var creditRevision = checkSqlRace ? 2 : 1;
+        var creditSnapshot = await SnapshotAsync("2026-09", creditRevision);
+        Assert.Equal((60m, 0m, 6m, 60m, 6m),
+            (creditSnapshot.Opening, creditSnapshot.Adjustment, creditSnapshot.Qty, creditSnapshot.Value, creditSnapshot.Physical));
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("closed", blocked.Posting.Single().ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        await AssertCurrentAsync(110m);
+        Assert.Equal(creditSnapshot, await SnapshotAsync("2026-09", creditRevision));
+
+        await ReopenSeptemberAsync();
+        if (checkSqlRace)
+        {
+            await AssertFailureAtomicAsync(postingNote: false);
+            var key = await KeyAsync();
+            var rollbacks = await Task.WhenAll(note.RollbackAsync([key]), note.RollbackAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Single(rollbacks, r => r.Succeeded);
+            Assert.Single(rollbacks, r => !r.Succeeded);
+        }
+        else
+        {
+            var rolledBack = await note.RollbackAsync([await KeyAsync()]);
+            Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        }
+        await AssertCurrentAsync(120m);
+        var reposted = await note.PostAsync([await KeyAsync()]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await AssertCurrentAsync(110m);
+        var rerolled = await note.RollbackAsync([await KeyAsync()]);
+        Assert.True(rerolled.Succeeded, rerolled.ErrorMessage);
+        await AssertCurrentAsync(120m);
+        var deleted = await note.DeleteAsync([await KeyAsync()]);
+        Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        await CloseAsync(september);
+        var final = await SnapshotAsync("2026-09", creditRevision + 1);
+        Assert.Equal((60m, 0m, 6m, 60m, 6m), (final.Opening, final.Adjustment, final.Qty, final.Value, final.Physical));
+        Assert.Equal(creditSnapshot, await SnapshotAsync("2026-09", creditRevision));
+        await AssertCurrentAsync(120m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_closed_month_sales_financial_credit_reconciles_through_rollback()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        await ExerciseClosedMonthSalesCreditAsync(StockCostMethods.MovingAverage, checkSqlRace: true);
     }
 
     [Theory]

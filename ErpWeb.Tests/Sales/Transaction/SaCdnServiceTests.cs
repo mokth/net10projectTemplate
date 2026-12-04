@@ -1756,6 +1756,60 @@ public class SaCdnServiceTests : IAsyncLifetime
         Assert.Contains("closed", blockedSave.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("CN")]
+    [InlineData("DN")]
+    public async Task Closed_financial_sales_note_cannot_roll_back_until_its_period_reopens(string type)
+    {
+        var sut = CreateSut();
+        var saved = await sut.SaveNewAsync(CdnRequest(type));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var posted = await sut.PostAsync([new SaCdnKeyedRequest
+        {
+            DocNo = saved.DocNo!, RowVersion = saved.Document!.RowVersion
+        }]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        var postedDocument = (await sut.GetAsync(saved.DocNo!)).Document!;
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ",
+                PeriodFrom = new DateTime(2026, 9, 1), PeriodTo = new DateTime(2026, 9, 30),
+                Status = IvPeriodCloseStatuses.Closed
+            });
+            await db.SaveChangesAsync();
+        }
+        async Task<(string Status, int Batches, int Histories, decimal Qty)> CaptureAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            return ((await db.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo)).Status,
+                await db.IvTrxBatches.CountAsync(), await db.IvTrxHistories.CountAsync(),
+                await db.IvBalLocs.SumAsync(x => (decimal?)x.StdQty) ?? 0m);
+        }
+        var before = await CaptureAsync();
+        var blocked = await sut.RollbackAsync([new SaCdnKeyedRequest
+        {
+            DocNo = saved.DocNo!, RowVersion = postedDocument.RowVersion
+        }]);
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("closed", blocked.Posting.Single().ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(before, await CaptureAsync());
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.IvPeriodCloseHdrs.SingleAsync()).Status = IvPeriodCloseStatuses.Reopened;
+            await db.SaveChangesAsync();
+        }
+        var rolledBack = await sut.RollbackAsync([new SaCdnKeyedRequest
+        {
+            DocNo = saved.DocNo!, RowVersion = postedDocument.RowVersion
+        }]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        Assert.Equal(CdnStatuses.New, (await sut.GetAsync(saved.DocNo!)).Document!.Status);
+    }
+
     [Fact]
     public async Task Future_CN_edit_remains_allowed_and_stale_rowversion_fails_before_date_guard()
     {

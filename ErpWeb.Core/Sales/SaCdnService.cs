@@ -27,6 +27,7 @@ public sealed class SaCdnService : ISaCdnService
     private readonly IDocumentNumberingService _documentNumbers;
     private readonly IRunningNumberService _runningNumbers;
     private readonly ICurrentDateService _dates;
+    internal Action? TestHookAfterInvoicePeek { get; set; }
     private readonly ISaCdnRepository _cdns;
     private readonly ISaInvoiceRepository _invoices;
     private readonly IIvStockPostingRepository _postingRepo;
@@ -1424,15 +1425,17 @@ public sealed class SaCdnService : ISaCdnService
         CancellationToken cancellationToken)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var peekInvNo = await PeekInvNoAsync(
+            db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+        TestHookAfterInvoicePeek?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
-                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(
-                    db, context.CompanyCode!, context.BranchCode!, cancellationToken);
-            // Invoice → CN lock order (peek InvNo without UPDLOCK first).
-            var peekInvNo = await PeekInvNoAsync(
-                db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+            await new BranchStockTransactionLock().AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockCdnSourcesWithoutWaitingAsync(db, context, peekInvNo, docNo, cancellationToken);
+            // Invoice → CN lock order; recheck the earlier, unlocked invoice reference below.
             var locked = await SaCdnLockOrder.AcquireAsync(
                 db, _invoices, _cdns,
                 context.CompanyCode!, context.BranchCode!,
@@ -1442,6 +1445,11 @@ public sealed class SaCdnService : ISaCdnService
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SaCdnPostingItemResult.Failed(docNo, "Document was not found.");
+            }
+            if (!SameInvoiceReference(peekInvNo, cdn.InvNo))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, "The sales document changed. Reload and retry.");
             }
 
             if (!await CanAsync(cdn.Type, PermissionCodes.Post, cancellationToken))
@@ -1699,6 +1707,11 @@ public sealed class SaCdnService : ISaCdnService
             await tx.CommitAsync(cancellationToken);
             return SaCdnPostingItemResult.Posted(docNo);
         }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaCdnPostingItemResult.Failed(docNo, "The sales document is busy. Try again.");
+        }
         catch (DbUpdateConcurrencyException)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1718,15 +1731,17 @@ public sealed class SaCdnService : ISaCdnService
         CancellationToken cancellationToken)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var peekInvNo = await PeekInvNoAsync(
+            db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+        TestHookAfterInvoicePeek?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
-                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(
-                    db, context.CompanyCode!, context.BranchCode!, cancellationToken);
-            // Invoice → CN lock order (peek InvNo without UPDLOCK first).
-            var peekInvNo = await PeekInvNoAsync(
-                db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+            await new BranchStockTransactionLock().AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockCdnSourcesWithoutWaitingAsync(db, context, peekInvNo, docNo, cancellationToken);
+            // Invoice → CN lock order; recheck the earlier, unlocked invoice reference below.
             var locked = await SaCdnLockOrder.AcquireAsync(
                 db, _invoices, _cdns,
                 context.CompanyCode!, context.BranchCode!,
@@ -1736,6 +1751,11 @@ public sealed class SaCdnService : ISaCdnService
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SaCdnPostingItemResult.Failed(docNo, "Document was not found.");
+            }
+            if (!SameInvoiceReference(peekInvNo, cdn.InvNo))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, "The sales document changed. Reload and retry.");
             }
 
             if (cdn.DeletedAtUtc is not null)
@@ -1777,6 +1797,14 @@ public sealed class SaCdnService : ISaCdnService
                         "Document was changed by another user.");
                 }
                 db.Entry(cdn).Property(x => x.RowVersion).OriginalValue = expectedRowVersion;
+            }
+
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, cdn.DocDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, rollbackPeriodError);
             }
 
             // Find CR batch
@@ -1853,6 +1881,11 @@ public sealed class SaCdnService : ISaCdnService
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return SaCdnPostingItemResult.RolledBack(docNo);
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaCdnPostingItemResult.Failed(docNo, "The sales document is busy. Try again.");
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -2635,6 +2668,28 @@ public sealed class SaCdnService : ISaCdnService
     }
 
     // ─────────────────────────── Misc helpers ───────────────────────────
+
+    private static bool SameInvoiceReference(string? left, string? right) =>
+        string.Equals(left, right, StringComparison.Ordinal);
+
+    private static async Task LockCdnSourcesWithoutWaitingAsync(
+        AppDbContext db, UserContext context, string? invoiceNo, string docNo, CancellationToken cancellationToken)
+    {
+        // Other Sales paths may hold document locks before seeking the branch lock.
+        // Do not wait on those rows while holding the lock used by period close.
+        if (!string.IsNullOrWhiteSpace(invoiceNo))
+            await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {invoiceNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        await db.SaCdns.FromSqlInterpolated($@"SELECT * FROM dbo.SaCDN WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DocNo = {docNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var returnReference = SaCdnSpRefs.ToRefNo(docNo);
+        await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                AND TrxType = {IvTrxTypes.CustomerReturn} AND RefNo = {returnReference}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
 
     private static async Task<string?> PeekInvNoAsync(
         AppDbContext db,

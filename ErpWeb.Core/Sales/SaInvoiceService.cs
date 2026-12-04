@@ -24,6 +24,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
 {
     /// <summary>Test-only: after stock Core succeeds, before invoice status mutation.</summary>
     internal Action? TestHookAfterStockCore { get; set; }
+    internal Action? TestHookAfterStandalonePreflight { get; set; }
 
     /// <summary>Test-only: after invoice status set, before outer Commit.</summary>
     internal Action? TestHookAfterInvoiceStatus { get; set; }
@@ -1482,15 +1483,21 @@ public sealed class SaInvoiceService : ISaInvoiceService
         byte[]? expectedRowVersion = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var standaloneCandidate = await IsStandaloneNonStockInvoiceAsync(
+            db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
+        TestHookAfterStandalonePreflight?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
         try
         {
-            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
+            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || standaloneCandidate;
+            if (branchLockHeld)
             {
                 await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
                     .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             }
+            if (standaloneCandidate && db.Database.IsSqlServer())
+                await LockStandaloneInvoiceSourcesWithoutWaitingAsync(db, context, invNo, cancellationToken);
 
             var invoice = await _invoices.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
             if (invoice is null)
@@ -1545,6 +1552,16 @@ public sealed class SaInvoiceService : ISaInvoiceService
             }
 
             await db.Entry(invoice).Collection(x => x.Details).LoadAsync(cancellationToken);
+            if (standaloneCandidate != IsStandaloneNonStock(invoice.Details))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaInvoicePostingItemResult.Failed(invNo, "The invoice changed. Reload and retry.");
+            }
+            if (standaloneCandidate && await HasStandaloneInvoiceSourcesAsync(db, context, invNo, cancellationToken))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaInvoicePostingItemResult.Failed(invNo, "The invoice has unexpected allocation or shipment evidence. Review it before posting.");
+            }
 
             var readiness = await ValidateCommercialReadinessAsync(db, invoice, context.CompanyCode!, cancellationToken);
             if (!readiness.Ok)
@@ -1743,6 +1760,11 @@ public sealed class SaInvoiceService : ISaInvoiceService
             await tx.CommitAsync(cancellationToken);
             return SaInvoicePostingItemResult.Posted(invNo);
         }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaInvoicePostingItemResult.Failed(invNo, "The invoice or its source documents are busy. Try again.");
+        }
         catch (DbUpdateConcurrencyException)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1760,14 +1782,20 @@ public sealed class SaInvoiceService : ISaInvoiceService
         byte[]? expectedRowVersion = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var standaloneCandidate = await IsStandaloneNonStockInvoiceAsync(
+            db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
+        TestHookAfterStandalonePreflight?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
+            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || standaloneCandidate;
+            if (branchLockHeld)
             {
                 await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
                     .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             }
+            if (standaloneCandidate && db.Database.IsSqlServer())
+                await LockStandaloneInvoiceSourcesWithoutWaitingAsync(db, context, invNo, cancellationToken);
 
             var invoice = await _invoices.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
             if (invoice is null)
@@ -1815,7 +1843,25 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 db.Entry(invoice).Property(x => x.RowVersion).OriginalValue = expectedRowVersion;
             }
 
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, invoice.InvDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaInvoicePostingItemResult.Failed(invNo, rollbackPeriodError);
+            }
+
             await db.Entry(invoice).Collection(x => x.Details).LoadAsync(cancellationToken);
+            if (standaloneCandidate != IsStandaloneNonStock(invoice.Details))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaInvoicePostingItemResult.Failed(invNo, "The invoice changed. Reload and retry.");
+            }
+            if (standaloneCandidate && await HasStandaloneInvoiceSourcesAsync(db, context, invNo, cancellationToken))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaInvoicePostingItemResult.Failed(invNo, "The invoice has unexpected allocation or shipment evidence. Review it before rollback.");
+            }
 
             var cnBlocker = await FindCreditNoteBlockerAsync(
                 db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
@@ -1924,6 +1970,11 @@ public sealed class SaInvoiceService : ISaInvoiceService
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return SaInvoicePostingItemResult.RolledBack(invNo);
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaInvoicePostingItemResult.Failed(invNo, "The invoice or its source documents are busy. Try again.");
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -2914,6 +2965,47 @@ public sealed class SaInvoiceService : ISaInvoiceService
             });
         }
     }
+
+    private static bool IsStandaloneNonStock(IEnumerable<SaInvoiceDetail> details)
+    {
+        var lines = details.ToArray();
+        return lines.Length > 0 && lines.All(d => !d.StockControl && !d.LinkDo
+            && string.IsNullOrWhiteSpace(d.SoNo) && d.SoLine is not > 0
+            && string.IsNullOrWhiteSpace(d.DoNo) && d.DoLine is not > 0);
+    }
+
+    private static async Task<bool> IsStandaloneNonStockInvoiceAsync(
+        AppDbContext db, string company, string branch, string invNo, CancellationToken cancellationToken)
+    {
+        var lines = await db.SaInvoiceDetails.AsNoTracking()
+            .Where(d => d.CompanyCode == company && d.BranchCode == branch && d.InvNo == invNo)
+            .ToArrayAsync(cancellationToken);
+        return IsStandaloneNonStock(lines);
+    }
+
+    private static async Task LockStandaloneInvoiceSourcesWithoutWaitingAsync(
+        AppDbContext db, UserContext context, string invNo, CancellationToken cancellationToken)
+    {
+        // A document or source lock held by a transaction waiting for the branch lock must not block us.
+        await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {invNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                AND TargetDocType = {SaDocTypes.Inv} AND TargetDocId = {invNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                AND TrxType = {IvTrxTypes.SalesOut} AND RefNo = {invNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
+    private static async Task<bool> HasStandaloneInvoiceSourcesAsync(
+        AppDbContext db, UserContext context, string invNo, CancellationToken cancellationToken) =>
+        await db.SaDocApplications.AsNoTracking().AnyAsync(a => a.CompanyCode == context.CompanyCode
+            && a.BranchCode == context.BranchCode && a.TargetDocType == SaDocTypes.Inv && a.TargetDocId == invNo, cancellationToken)
+        || await db.IvTrxBatches.AsNoTracking().AnyAsync(b => b.CompanyCode == context.CompanyCode
+            && b.BranchCode == context.BranchCode && b.TrxType == IvTrxTypes.SalesOut && b.RefNo == invNo, cancellationToken);
 
     private async Task<IvTrxBatch?> FindSpBatchAsync(
         AppDbContext db,
