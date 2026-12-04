@@ -3925,6 +3925,216 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await AssertCurrentAsync(beforeQty, beforeValue, beforeIssue, 0m);
     }
 
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public async Task Closed_month_purchase_credit_preserves_original_snapshot_through_rollback(string method)
+    {
+        var august = new DateTime(2026, 8, 1);
+        var september = new DateTime(2026, 9, 1);
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.StockCostPolicyRevisions.SingleAsync()).CostMethod = method;
+            if (method == StockCostMethods.Standard)
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+            await db.SaveChangesAsync();
+        }
+
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 10m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrders.SingleAsync(p => p.PoNo == po.PoNo)).PoDate = august;
+            await db.SaveChangesAsync();
+        }
+        var goods = CreateGrSut(withLedger: true);
+        var grRequest = GrRequest(po, recvQty: 10m);
+        grRequest.TrxDate = august.AddDays(4);
+        var receipt = await goods.SaveNewAsync(grRequest);
+        Assert.True(receipt.Succeeded, receipt.ErrorMessage);
+        var receiptPost = await goods.PostAsync([receipt.BatchNo]);
+        Assert.True(receiptPost.Succeeded, receiptPost.ErrorMessage);
+
+        var pi = CreatePiSut();
+        var invoice = await pi.SaveNewAsync(new PoInvoiceSaveRequest
+        {
+            Type = PoInvoiceTypes.Invoice, DocDate = august.AddDays(5), VendorCode = "SUP01", InvNo = "CLOSED-PI",
+            Currency = "MYR", CurrRate = 1m, PriceTolerance = 20m,
+            Lines = [new PoInvoiceLineRequest
+            {
+                PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo,
+                ICode = "A100", IDesc = "Stock A", Qty = 10m, UnitPrice = 10m,
+                SellingUom = "EA", TaxGroup = "SR", ItemGlCode = "GLPUR"
+            }]
+        });
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        var invoicePost = await pi.PostAsync([new PoInvoiceKeyedRequest
+        {
+            DocNo = invoice.DocNo!, RowVersion = invoice.Document!.RowVersion
+        }]);
+        Assert.True(invoicePost.Succeeded, invoicePost.ErrorMessage);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var branchLock = new BranchStockTransactionLock();
+        var coordinator = new StockPostingCoordinator(_factory, tenant, branchLock,
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var cdn = new PoCdnService(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
+            new RunningNumberService(), new FixedCurrentDateService(FixedToday), new PoCdnRepository(),
+            new PoInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), InventoryLedgerTestFixture.CreateInventoryPosting(_factory),
+            NullLogger<PoCdnService>.Instance, stockCoordinator: coordinator,
+            costPostingCommands: new PurchaseCostPostingCommandFactory(),
+            costAdjustments: new PurchaseCostAdjustmentPostingService(coordinator, new StockValueAdjustmentWriter()),
+            cdnCostAdjustments: new PurchaseCdnCostAdjustmentService(), branchStockLock: branchLock);
+        var close = new IvPeriodCloseService(_factory, tenant, access.Object,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access.Object),
+            NullLogger<IvPeriodCloseService>.Instance);
+
+        async Task CloseAsync(DateTime from)
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest
+            {
+                PeriodFrom = from, PeriodTo = from.AddMonths(1).AddDays(-1)
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+        async Task ReopenSeptemberAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == september);
+            var result = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Correct purchase credit"
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+        async Task<(long Id, string Hash, decimal Opening, decimal Adjustment, decimal Qty, decimal Value, decimal Physical)> SnapshotAsync(string period, int revision)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == period && h.Revision == revision);
+            var line = Assert.Single(valuation.Lines, l => l.ItemCode == "A100");
+            var physical = await db.StockPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == period && h.Revision == revision);
+            var physicalLine = Assert.Single(physical.Lines, l => l.LedgerArea == "INVENTORY" && l.ItemCode == "A100");
+            Assert.Equal(method, line.CostMethod);
+            return (valuation.Id, valuation.SourceDataHash, line.OpeningValue, line.AdjustmentValue,
+                line.ClosingQty, line.ClosingValue, physicalLine.BaseQty);
+        }
+        await CloseAsync(august);
+        var original = await SnapshotAsync("2026-08", 1);
+        Assert.Equal((10m, 100m, 10m), (original.Qty, original.Value, original.Physical));
+
+        var note = await cdn.SaveNewAsync(new PoCdnSaveRequest
+        {
+            Type = "CN", DocDate = september.AddDays(9), VendorCode = "SUP01", InvNo = invoice.DocNo,
+            ReturnStock = false, Currency = "MYR", ReasonCode = "PRICE_ADJUSTMENT",
+            SupplierDocNo = "CLOSED-CN", SupplierDocDate = september.AddDays(9), TaxGrCode = "SR",
+            Lines = [new PoCdnLineRequest
+            {
+                InvLineNo = 1, IsStockReturn = false, ICode = "A100", Qty = 10m,
+                UnitPrice = 1m, StdCustPSize = 1m, TaxGroup = "SR", ItemGlCode = "GLPUR",
+                PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo
+            }]
+        });
+        Assert.True(note.Succeeded, note.ErrorMessage);
+        async Task<PoCdnKeyedRequest> KeyAsync()
+        {
+            var document = (await cdn.GetAsync(note.DocNo!)).Document!;
+            return new PoCdnKeyedRequest { DocNo = document.DocNo, RowVersion = document.RowVersion };
+        }
+        async Task AssertCurrentAsync(decimal value, decimal variance)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
+            Assert.Equal((10m, value), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(10m, (await db.IvBalLocs.SingleAsync()).StdQty);
+            var line = await db.PoOrderDetails.SingleAsync(d => d.PoNo == po.PoNo);
+            Assert.Equal((10m, 10m, 0m), (line.RecvQty, line.InvoicedQty, line.ReturnQty));
+            var adjustments = await db.PurchaseCostAdjustments.Where(a => a.SourceDocumentNo == note.DocNo).ToArrayAsync();
+            Assert.Equal(variance, adjustments.Sum(a => a.ConsumedVarianceAmount));
+            Assert.Equal(value - 100m, adjustments.Sum(a => a.InventoryAdjustmentAmount));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "A100").ToListAsync();
+                Assert.Equal((10m, value), (layers.Sum(l => l.RemainingQty), layers.Sum(l => l.RemainingValue)));
+            }
+            Assert.Equal(original, await SnapshotAsync("2026-08", 1));
+        }
+        async Task<(int Facts, int Postings, int Adjustments, int Histories, string Status)> CaptureAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            return (await db.StockValuationFacts.CountAsync(), await db.StockPostings.CountAsync(),
+                await db.PurchaseCostAdjustments.CountAsync(), await db.IvTrxHistories.CountAsync(),
+                (await db.PoCdns.SingleAsync(n => n.DocNo == note.DocNo)).Status);
+        }
+
+        var posted = await cdn.PostAsync([await KeyAsync()]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        var creditedValue = method == StockCostMethods.Standard ? 100m : 90m;
+        var creditedVariance = method == StockCostMethods.Standard ? -10m : 0m;
+        await AssertCurrentAsync(creditedValue, creditedVariance);
+        await CloseAsync(september);
+        var creditedSnapshot = await SnapshotAsync("2026-09", 1);
+        Assert.Equal((100m, creditedValue - 100m, 10m, creditedValue, 10m),
+            (creditedSnapshot.Opening, creditedSnapshot.Adjustment, creditedSnapshot.Qty, creditedSnapshot.Value, creditedSnapshot.Physical));
+
+        var beforeRefusal = await CaptureAsync();
+        var refused = await cdn.RollbackAsync([await KeyAsync()]);
+        Assert.False(refused.Succeeded);
+        Assert.Equal(beforeRefusal, await CaptureAsync());
+        await AssertCurrentAsync(creditedValue, creditedVariance);
+        Assert.Equal(creditedSnapshot, await SnapshotAsync("2026-09", 1));
+
+        await ReopenSeptemberAsync();
+        var rolledBack = await cdn.RollbackAsync([await KeyAsync()]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await AssertCurrentAsync(100m, 0m);
+        var reposted = await cdn.PostAsync([await KeyAsync()]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await AssertCurrentAsync(creditedValue, creditedVariance);
+        var rerolled = await cdn.RollbackAsync([await KeyAsync()]);
+        Assert.True(rerolled.Succeeded, rerolled.ErrorMessage);
+        await AssertCurrentAsync(100m, 0m);
+        var deleted = await cdn.DeleteAsync([await KeyAsync()]);
+        Assert.True(deleted.Succeeded, deleted.ErrorMessage);
+        await CloseAsync(september);
+        var finalSnapshot = await SnapshotAsync("2026-09", 2);
+        Assert.Equal((100m, 0m, 10m, 100m, 10m),
+            (finalSnapshot.Opening, finalSnapshot.Adjustment, finalSnapshot.Qty, finalSnapshot.Value, finalSnapshot.Physical));
+        Assert.Equal(creditedSnapshot, await SnapshotAsync("2026-09", 1));
+        await AssertCurrentAsync(100m, 0m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_wac_closed_month_purchase_credit_preserves_original_snapshot_through_rollback()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Closed_month_purchase_credit_preserves_original_snapshot_through_rollback(StockCostMethods.MovingAverage);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_standard_closed_month_purchase_credit_preserves_original_snapshot_through_rollback()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Closed_month_purchase_credit_preserves_original_snapshot_through_rollback(StockCostMethods.Standard);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_fifo_closed_month_purchase_credit_preserves_original_snapshot_through_rollback()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Closed_month_purchase_credit_preserves_original_snapshot_through_rollback(StockCostMethods.Fifo);
+    }
+
     [MultiWacReceiptSqlFact]
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_qa_hold_purchase_return_close_reopen_and_rollback()

@@ -261,6 +261,7 @@ $required = @(
     'Stock_valuation_filters_reconcile_branch_allocation_after_replay_close_and_rollback',
     'Stock_valuation_allocation_preserves_rounding_across_warehouse_status_slices',
     'Closed_period_inventory_is_corrected_in_the_current_period_without_rewriting_history',
+    'Closed_month_purchase_credit_preserves_original_snapshot_through_rollback',
     'Wac_close_report_includes_movements_of_fully_consumed_stock',
     'Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates',
     'Standard_and_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates',
@@ -620,6 +621,9 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDirect
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDelivery
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
+        & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardClosedPeriodPurchaseCredit
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -StandardQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -FifoQaPurchaseReturnClose
