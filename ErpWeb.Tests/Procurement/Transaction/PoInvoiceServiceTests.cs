@@ -232,6 +232,55 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         Assert.NotNull(po.FinClosedBy);
     }
 
+    public static IEnumerable<object[]> MissingCostingScenarios()
+    {
+        foreach (var scenario in new[] { "invoice-post", "invoice-rollback", "credit-post", "credit-rollback" })
+        foreach (var missing in new[] { "all", "coordinator", "commands", "adjustments", "settlements" })
+            yield return [scenario, missing];
+    }
+
+    [Theory]
+    [MemberData(nameof(MissingCostingScenarios))]
+    public async Task Active_ledger_refuses_purchase_post_or_rollback_without_costing_services(string scenario, string missing)
+    {
+        var sut = CreateSut();
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        var isCredit = scenario.StartsWith("credit", StringComparison.Ordinal);
+        var isRollback = scenario.EndsWith("rollback", StringComparison.Ordinal);
+        if (isCredit || isRollback)
+        {
+            var posted = await sut.PostAsync([Keyed(invoice)]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        var targetNo = invoice.DocNo!;
+        if (isCredit)
+        {
+            var credit = await sut.SaveNewAsync(CnRequest(invoice.DocNo!, qty: 10m, price: 10m));
+            Assert.True(credit.Succeeded, credit.ErrorMessage);
+            if (isRollback)
+            {
+                var posted = await sut.PostAsync([Keyed(credit)]);
+                Assert.True(posted.Succeeded, posted.ErrorMessage);
+            }
+            targetNo = credit.DocNo!;
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+        sut = CreateSut(configuredCoordinator: missing != "all", missingCostService: missing);
+        var current = (await sut.GetAsync(targetNo)).Document!;
+        var key = new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion };
+        var result = isRollback ? await sut.RollbackAsync([key]) : await sut.PostAsync([key]);
+        Assert.False(result.Succeeded);
+        Assert.Contains("cost", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(isRollback ? PoInvoiceStatuses.Posted : PoInvoiceStatuses.New,
+            (await verify.PoInvoices.SingleAsync(i => i.DocNo == targetNo)).Status);
+        Assert.Equal(isCredit ? (isRollback ? 30m : 40m) : (isRollback ? 40m : 0m),
+            (await verify.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+        Assert.Empty(await verify.StockPostings.ToListAsync());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -387,6 +436,119 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
         await InitializeAsync();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_active_ledger_missing_purchase_costing_refuses_atomically()
+    {
+        await PrepareScratchAsync();
+        var sut = CreateSut();
+        var pendingInvoice = await sut.SaveNewAsync(InvRequest(qty: 10m, price: 10m));
+        Assert.True(pendingInvoice.Succeeded, pendingInvoice.ErrorMessage);
+        var postedInvoice = await sut.SaveNewAsync(InvRequest(qty: 20m, price: 10m));
+        Assert.True(postedInvoice.Succeeded, postedInvoice.ErrorMessage);
+        var firstPost = await sut.PostAsync([Keyed(postedInvoice)]);
+        Assert.True(firstPost.Succeeded, firstPost.ErrorMessage);
+        var creditSource = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(creditSource.Succeeded, creditSource.ErrorMessage);
+        var secondPost = await sut.PostAsync([Keyed(creditSource)]);
+        Assert.True(secondPost.Succeeded, secondPost.ErrorMessage);
+        var pendingCredit = await sut.SaveNewAsync(CnRequest(creditSource.DocNo!, qty: 5m, price: 10m));
+        Assert.True(pendingCredit.Succeeded, pendingCredit.ErrorMessage);
+        var postedCredit = await sut.SaveNewAsync(CnRequest(creditSource.DocNo!, qty: 10m, price: 10m));
+        Assert.True(postedCredit.Succeeded, postedCredit.ErrorMessage);
+        var creditPost = await sut.PostAsync([Keyed(postedCredit)]);
+        Assert.True(creditPost.Succeeded, creditPost.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+
+        async Task<PoInvoiceKeyedRequest> KeyAsync(string docNo)
+        {
+            var document = (await sut.GetAsync(docNo)).Document!;
+            return new PoInvoiceKeyedRequest { DocNo = document.DocNo, RowVersion = document.RowVersion };
+        }
+        async Task AssertStateAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var statuses = await db.PoInvoices.AsNoTracking().ToDictionaryAsync(x => x.DocNo, x => x.Status);
+            Assert.Equal(PoInvoiceStatuses.New, statuses[pendingInvoice.DocNo!]);
+            Assert.Equal(PoInvoiceStatuses.Posted, statuses[postedInvoice.DocNo!]);
+            Assert.Equal(PoInvoiceStatuses.Posted, statuses[creditSource.DocNo!]);
+            Assert.Equal(PoInvoiceStatuses.New, statuses[pendingCredit.DocNo!]);
+            Assert.Equal(PoInvoiceStatuses.Posted, statuses[postedCredit.DocNo!]);
+            Assert.Equal(50m, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+            Assert.Empty(await db.PurchaseReceiptCostSettlements.ToListAsync());
+        }
+        async Task AssertRefusedAsync(string docNo, bool rollback)
+        {
+            var key = await KeyAsync(docNo);
+            var result = rollback ? await sut.RollbackAsync([key]) : await sut.PostAsync([key]);
+            Assert.False(result.Succeeded);
+            Assert.Contains("costing services", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await AssertStateAsync();
+        }
+        await AssertRefusedAsync(pendingInvoice.DocNo!, rollback: false);
+        await AssertRefusedAsync(postedInvoice.DocNo!, rollback: true);
+        await AssertRefusedAsync(pendingCredit.DocNo!, rollback: false);
+        await AssertRefusedAsync(postedCredit.DocNo!, rollback: true);
+
+        // Do not wait on the active-epoch row while holding purchase records.
+        var busyKey = await KeyAsync(pendingCredit.DocNo!);
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = "SELECT Id FROM dbo.StockLedgerEpoch WITH (UPDLOCK, HOLDLOCK, INDEX(UQ_StockLedgerEpoch_ActiveBranch)) WHERE CompanyCode = 'DEMO' AND BranchCode = 'HQ' AND Status = N'ACTIVE'";
+            Assert.NotNull(await command.ExecuteScalarAsync());
+            var operation = sut.PostAsync([busyKey]);
+            var returnedWhileLocked = false;
+            try { returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation; }
+            finally { await transaction.RollbackAsync(); }
+            var busy = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked, "Busy epoch evidence must be refused without waiting.");
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        }
+        await AssertStateAsync();
+
+        // Activation after a credit-note preflight must be observed before it commits.
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.StockLedgerEpochs.Where(e => e.CompanyCode == "DEMO" && e.BranchCode == "HQ")
+                .ExecuteUpdateAsync(u => u.SetProperty(e => e.Status, "RETIRED"));
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var resume = new ManualResetEventSlim())
+        {
+            sut.TestHookAfterSingleLinePostPreflight = () =>
+            {
+                reached.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The costing activation test was not released.");
+            };
+            var key = await KeyAsync(pendingCredit.DocNo!);
+            var operation = Task.Run(() => sut.PostAsync([key]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            }
+            finally { resume.Set(); }
+            try
+            {
+                var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.False(result.Succeeded);
+                Assert.Contains("costing services", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { sut.TestHookAfterSingleLinePostPreflight = null; }
+        }
+        await AssertStateAsync();
+        var duplicateKey = await KeyAsync(pendingInvoice.DocNo!);
+        var duplicates = await Task.WhenAll(sut.PostAsync([duplicateKey]), sut.PostAsync([duplicateKey])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.All(duplicates, x => Assert.False(x.Succeeded));
+        await AssertStateAsync();
     }
 
     [MultiWacReceiptSqlFact]
@@ -1200,7 +1362,8 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
-    private PoInvoiceService CreateSut(FakePoInvoiceDocumentNumberingService? numbering = null, bool configuredCoordinator = false, DateTime? today = null)
+    private PoInvoiceService CreateSut(FakePoInvoiceDocumentNumberingService? numbering = null, bool configuredCoordinator = false,
+        DateTime? today = null, string? missingCostService = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(
             company: "DEMO",
@@ -1229,10 +1392,10 @@ public class PoInvoiceServiceTests : IAsyncLifetime
             new PoCdnRepository(),
             Options.Create(new PoOrderOptions()),
             NullLogger<PoInvoiceService>.Instance,
-            stockCoordinator: coordinator,
-            costPostingCommands: configuredCoordinator ? new PurchaseCostPostingCommandFactory() : null,
-            costAdjustments: configuredCoordinator ? new PurchaseCostAdjustmentPostingService(coordinator!, new StockValueAdjustmentWriter()) : null,
-            receiptSettlements: configuredCoordinator ? new PurchaseReceiptCostSettlementService() : null,
+            stockCoordinator: missingCostService == "coordinator" ? null : coordinator,
+            costPostingCommands: configuredCoordinator && missingCostService != "commands" ? new PurchaseCostPostingCommandFactory() : null,
+            costAdjustments: configuredCoordinator && missingCostService != "adjustments" ? new PurchaseCostAdjustmentPostingService(coordinator!, new StockValueAdjustmentWriter()) : null,
+            receiptSettlements: configuredCoordinator && missingCostService != "settlements" ? new PurchaseReceiptCostSettlementService() : null,
             branchStockLock: branchLock);
     }
 }
