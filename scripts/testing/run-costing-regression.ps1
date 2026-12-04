@@ -24,6 +24,7 @@ $patterns = @(
     'Order_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
     'Direct_order_non_stock_invoice_close_reopen_reconciles_order_and_snapshots',
     'Multi_line_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
+    'Closed_period_purchase_invoice_post_refuses_then_reopens_and_reposts',
     'Closed_financial_sales_note_cannot_roll_back_until_its_period_reopens',
     'Closed_non_stock_sales_invoice_cannot_roll_back_until_its_period_reopens',
     'Corrected_sale_with_unrestated_return_blocks_another_return_and_gp',
@@ -260,6 +261,7 @@ $patterns = @(
 )
 $required = @(
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
+    'Closed_period_purchase_invoice_post_refuses_then_reopens_and_reposts',
     'StockReplayStandardSimulatorTests', 'InventoryValuationServiceTests',
     'IvStockSummaryServiceTests', 'IvStockValueServiceTests',
     'ViewPrice_denied_nulls_the_value_on_grid_summary_and_export',
@@ -644,6 +646,8 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyClosedPeriodPurchaseInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoiceCloseRace
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoiceCloseRaceNoCoordinator
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoicePostCloseRace
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoicePostCloseRaceNoCoordinator
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodLinkedSalesInvoice

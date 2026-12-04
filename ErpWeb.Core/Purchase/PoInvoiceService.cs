@@ -41,6 +41,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
     private readonly IBranchStockTransactionLock? _branchStockLock;
     private readonly bool _openPeriodBackdatedReplayEnabled;
     internal Action? TestHookAfterSingleLineRollbackPreflight { get; set; }
+    internal Action? TestHookAfterSingleLinePostPreflight { get; set; }
 
     public PoInvoiceService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -990,6 +991,21 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         CancellationToken cancellationToken)
     {
         var docNo = (item.DocNo ?? string.Empty).Trim();
+        SingleLineLegacyInvoicePostPlan? legacyPostPlan;
+        try
+        {
+            await using var preview = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            var snapshot = await preview.PoInvoices.AsNoTracking().Include(x => x.Details)
+                .SingleOrDefaultAsync(x => x.CompanyCode == write.CompanyCode
+                    && x.BranchCode == write.BranchCode && x.DocNo == docNo, cancellationToken);
+            legacyPostPlan = await PlanSingleLineLegacyInvoicePostAsync(preview, write, snapshot, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Unable to check purchase invoice posting state for {DocNo}", docNo);
+            return PoInvoicePostingItemResult.Failed(docNo, "Unable to check the purchase document or costing state. Try again.");
+        }
+        TestHookAfterSingleLinePostPreflight?.Invoke();
         ConsumedInvoicePlan? consumedPlan = null;
         CanceledSaleInvoiceReplayPlan? canceledSaleRepost = null;
         if (_openPeriodBackdatedReplayEnabled && _branchStockLock is not null && _receiptSettlements is not null)
@@ -1020,10 +1036,13 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            if (consumedPlan is not null || canceledSaleRepost is not null)
+            if (consumedPlan is not null || canceledSaleRepost is not null || legacyPostPlan is not null)
             {
-                await _branchStockLock!.AcquireAsync(db, write.CompanyCode, write.BranchCode!, cancellationToken);
-                if (db.Database.IsSqlServer())
+                await (_branchStockLock ?? new BranchStockTransactionLock())
+                    .AcquireAsync(db, write.CompanyCode, write.BranchCode!, cancellationToken);
+                if (legacyPostPlan is not null && db.Database.IsSqlServer())
+                    await LockSingleLineLegacyInvoicePostSourcesWithoutWaitingAsync(db, write, docNo, legacyPostPlan, cancellationToken);
+                if ((consumedPlan is not null || canceledSaleRepost is not null) && db.Database.IsSqlServer())
                 {
                     var poNo = consumedPlan?.PoNo ?? canceledSaleRepost!.PoNo;
                     var poRelNo = consumedPlan?.PoRelNo ?? canceledSaleRepost!.PoRelNo;
@@ -1122,6 +1141,11 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             }
 
             await db.Entry(invoice).Collection(x => x.Details).LoadAsync(cancellationToken);
+            if (legacyPostPlan != await PlanSingleLineLegacyInvoicePostAsync(db, write, invoice, cancellationToken))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoInvoicePostingItemResult.Failed(docNo, "The purchase invoice or costing state changed. Reload and retry.");
+            }
             if (consumedPlan is not null)
             {
                 var lockedPlan = await PlanConsumedInvoiceAsync(db, invoice, cancellationToken);
@@ -1176,6 +1200,11 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             await tx.RollbackAsync(cancellationToken);
             return PoInvoicePostingItemResult.Failed(docNo, "Document was changed by another user.");
         }
+        catch (SqlException ex) when (ex.Number == 308 && legacyPostPlan is not null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoInvoicePostingItemResult.Failed(docNo, "A required purchase or costing index is missing. Check the database setup before retrying.");
+        }
         catch (SqlException ex) when (ex.Number == 1205)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1196,6 +1225,65 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             _logger.LogError(ex, "PO invoice post failed for {DocNo}", docNo);
             await tx.RollbackAsync(cancellationToken);
             return PoInvoicePostingItemResult.Failed(docNo, "Unable to post the document.");
+        }
+    }
+
+    private sealed record SingleLineLegacyInvoicePostPlan(
+        string PoNo, short PoRelNo, short PoLineNo, short InvoiceLine, string ItemCode,
+        decimal Qty, decimal StdQty, decimal UnitPrice, string? SellingUom, DateTime DocDate,
+        int CostingRevision, string RowVersion);
+
+    private static async Task<SingleLineLegacyInvoicePostPlan?> PlanSingleLineLegacyInvoicePostAsync(
+        AppDbContext db, InventoryTenantScope write, PoInvoice? invoice, CancellationToken cancellationToken)
+    {
+        if (invoice is null || invoice.DeletedAtUtc is not null
+            || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(invoice.Status, PoInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var lines = invoice.Details.ToArray();
+        if (lines.Length != 1 || string.IsNullOrWhiteSpace(lines[0].PoNo)
+            || lines[0].PoRelNo is null || lines[0].PoLineNo is not > 0)
+            return null;
+        if (await db.StockLedgerEpochs.AsNoTracking().AnyAsync(x => x.CompanyCode == write.CompanyCode
+                && x.BranchCode == write.BranchCode && x.Status == StockLedgerEpochStatuses.Active, cancellationToken))
+            return null;
+        var line = lines[0];
+        return new SingleLineLegacyInvoicePostPlan(line.PoNo.Trim(), line.PoRelNo.Value, line.PoLineNo!.Value,
+            line.Line, line.ICode, line.Qty, line.StdQty, line.UnitPrice, line.SellingUom, invoice.DocDate,
+            invoice.CostingRevision, Convert.ToBase64String(invoice.RowVersion ?? []));
+    }
+
+    private static async Task LockSingleLineLegacyInvoicePostSourcesWithoutWaitingAsync(
+        AppDbContext db, InventoryTenantScope write, string docNo, SingleLineLegacyInvoicePostPlan plan,
+        CancellationToken cancellationToken)
+    {
+        // Other purchase operations can hold source rows while seeking the branch lock.
+        await db.PoInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND DocNo = {docNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        await db.PoInvoiceDetails.FromSqlInterpolated($@"SELECT * FROM dbo.POInvoiceDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND DocNo = {docNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var orders = await db.PoOrders.FromSqlInterpolated($@"SELECT * FROM dbo.POOrder WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
+                AND PONo = {plan.PoNo} AND PORelNo = {plan.PoRelNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var lines = await db.PoOrderDetails.FromSqlInterpolated($@"SELECT * FROM dbo.PODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
+                AND PONo = {plan.PoNo} AND PORelNo = {plan.PoRelNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        // Lock the active-epoch range so the no-ledger decision cannot change before commit.
+        await db.StockLedgerEpochs.FromSqlInterpolated($@"SELECT * FROM dbo.StockLedgerEpoch WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_StockLedgerEpoch_ActiveBranch))
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND Status = N'ACTIVE'")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var vendor = (orders.SingleOrDefault()?.VendCode ?? string.Empty).Trim();
+        var itemCode = (lines.SingleOrDefault(x => x.Line == plan.PoLineNo)?.ICode ?? string.Empty).Trim();
+        if (vendor.Length > 0 && itemCode.Length > 0)
+        {
+            await db.PoVendorByItems.FromSqlInterpolated($@"SELECT * FROM dbo.POVendorByItem WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_POVendorByItem_Company_ICode_Vendor))
+                WHERE CompanyCode = {write.CompanyCode} AND ICode = {itemCode} AND Vendor = {vendor}
+                    AND (BranchCode = {write.BranchCode} OR BranchCode IS NULL OR BranchCode = N'')")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
         }
     }
 
