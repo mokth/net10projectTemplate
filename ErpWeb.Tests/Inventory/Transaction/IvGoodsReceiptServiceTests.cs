@@ -3312,6 +3312,35 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         var issued = await issue.PostAsync([savedIssue.BatchNo]);
         Assert.True(issued.Succeeded, issued.ErrorMessage);
 
+        long holdId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var balance = await db.IvBalLocs.SingleAsync(b => b.Id == pileId);
+            db.QaPolicies.Add(new QaPolicy
+            {
+                CompanyCode = "DEMO", Version = 1, Enabled = true, IsPublished = true,
+                PhysicalHoldEnabled = true, CreatedDate = DateTime.UtcNow, CreatedBy = "TEST"
+            });
+            var line = new QaCaseLine { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 1m };
+            var qa = new QaCase
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseNo = "QA-ACTIVE-PI-CLOSE",
+                CaseDate = FixedToday, Status = QaCaseStatuses.Approved, SourceType = QaSourceTypes.InventoryStock,
+                CreatedDate = DateTime.UtcNow, CreatedBy = "TEST", Lines = [line]
+            };
+            var hold = new QaPhysicalHold
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CaseLine = line, BalLocId = pileId,
+                ItemCode = balance.ICode, WarehouseCode = balance.WhCode, LocationCode = balance.LocCode,
+                LotNo = balance.LotNo ?? string.Empty, ItemStatus = balance.IStatus, ReservedBaseQty = 1m,
+                Status = QaLogicalHoldStatuses.Active, Cause = QaLogicalHoldCauses.KeepHold, CreatedAtUtc = DateTime.UtcNow
+            };
+            qa.PhysicalHolds.Add(hold);
+            db.QaCases.Add(qa);
+            await db.SaveChangesAsync();
+            holdId = hold.Uid;
+        }
+
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -3373,6 +3402,10 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             Assert.Equal(8m, state.OnHandBaseQty);
             Assert.Equal(value, state.InventoryValue);
             Assert.Equal(8m, (await db.IvBalLocs.SingleAsync(b => b.Id == pileId)).StdQty);
+            var hold = await db.QaPhysicalHolds.SingleAsync(h => h.Uid == holdId);
+            Assert.Equal(QaLogicalHoldStatuses.Active, hold.Status);
+            Assert.Equal(1m, hold.ReservedBaseQty);
+            Assert.Null(hold.ReleasedAtUtc);
             var orderLine = await db.PoOrderDetails.SingleAsync(d => d.PoNo == po.PoNo);
             Assert.Equal(10m, orderLine.RecvQty);
             Assert.Equal(invoicedQty, orderLine.InvoicedQty);
@@ -3433,6 +3466,14 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await AssertSnapshotAsync(2, 8m * revisedUnitCost);
         await AssertSnapshotAsync(3, 80m);
         await AssertCurrentAsync(80m, 20m, 0m);
+
+        await ReopenAsync();
+        current = (await pi.GetAsync(draft.DocNo!)).Document!;
+        var repost = await pi.PostAsync([new PoInvoiceKeyedRequest { DocNo = draft.DocNo!, RowVersion = current.RowVersion }]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await AssertCurrentAsync(8m * revisedUnitCost, 2m * revisedUnitCost, 10m);
+        await CloseAsync();
+        await AssertSnapshotAsync(4, 8m * revisedUnitCost);
     }
 
     [Fact]
@@ -6074,6 +6115,30 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await ExerciseMiscReceiptBeforeInvoicedGoodsAsync(10m, 0m, 0m,
             invoiceUnitPrice: 11m, priorIssueQuantity: 18m,
             rollbackInvoiceFirst: true, testZeroOriginalVariance: true);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, "SqlServer")]
+    public async Task SqlServer_wac_purchase_invoice_close_reopen_repost_reconciles()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback(StockCostMethods.MovingAverage, 12m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, "SqlServer")]
+    public async Task SqlServer_standard_purchase_invoice_close_reopen_repost_reconciles()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback(StockCostMethods.Standard, 12m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, "SqlServer")]
+    public async Task SqlServer_fifo_purchase_invoice_close_reopen_repost_reconciles()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await Period_close_reopen_backdated_purchase_invoice_reconciles_variance_and_rollback(StockCostMethods.Fifo, 12m);
     }
 
     [MultiWacReceiptSqlFact]

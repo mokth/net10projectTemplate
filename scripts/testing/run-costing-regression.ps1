@@ -653,6 +653,10 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoicePostCloseRaceNoCoordinator
         & $sqlRunner -Server $SqlServer -NoBuild -ActiveLedgerMissingPurchaseCosting
         & $sqlRunner -Server $SqlServer -NoBuild -ActiveLedgerMissingFinancialCdnCosting
+        & $sqlRunner -Server $SqlServer -NoBuild -ActivePurchaseInvoiceLockOrder
+        & $sqlRunner -Server $SqlServer -NoBuild -WacActivePurchaseInvoiceClose
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardActivePurchaseInvoiceClose
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoActivePurchaseInvoiceClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodLinkedSalesInvoice

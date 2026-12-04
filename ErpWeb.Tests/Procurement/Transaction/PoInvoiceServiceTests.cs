@@ -553,6 +553,177 @@ public class PoInvoiceServiceTests : IAsyncLifetime
 
     [MultiWacReceiptSqlFact]
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_active_purchase_invoice_does_not_hold_sources_while_waiting_for_branch()
+    {
+        await PrepareScratchAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observedLock = new Mock<IBranchStockTransactionLock>();
+        observedLock.Setup(x => x.AcquireAsync(It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(async (AppDbContext db, string company, string branch, CancellationToken ct) =>
+            {
+                requested.TrySetResult();
+                await new BranchStockTransactionLock().AcquireAsync(db, company, branch, ct);
+            });
+        var sut = CreateSut(configuredCoordinator: true, branchLockOverride: observedLock.Object);
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        var sourcesAvailable = false;
+        Task<PoInvoiceOperationResult>? posting = null;
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await new BranchStockTransactionLock().AcquireAsync(holder, "DEMO", "HQ");
+            try
+            {
+                posting = sut.PostAsync([Keyed(invoice)]);
+                await requested.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.False(posting.IsCompleted);
+                await using var probe = await _factory.CreateDbContextAsync();
+                await using var probeTransaction = await probe.Database.BeginTransactionAsync();
+                await using var command = probe.Database.GetDbConnection().CreateCommand();
+                command.Transaction = probe.Database.CurrentTransaction!.GetDbTransaction();
+                command.CommandText = "SELECT DocNo FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @invoice; SELECT PONo FROM dbo.POOrder WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE CompanyCode = @company AND BranchCode = @branch AND PONo = 'PO-TEST' AND PORelNo = 0";
+                foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@invoice", invoice.DocNo!) })
+                {
+                    var parameter = command.CreateParameter(); parameter.ParameterName = name; parameter.Value = value; command.Parameters.Add(parameter);
+                }
+                try
+                {
+                    await using var reader = await command.ExecuteReaderAsync();
+                    Assert.True(await reader.ReadAsync());
+                    Assert.True(await reader.NextResultAsync());
+                    Assert.True(await reader.ReadAsync());
+                    sourcesAvailable = true;
+                }
+                catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222) { }
+                await probeTransaction.RollbackAsync();
+            }
+            finally { await transaction.RollbackAsync(); }
+        }
+        Assert.NotNull(posting);
+        var result = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(result.Succeeded); // This fixture intentionally has no GR valuation evidence.
+        Assert.True(sourcesAvailable, "An active-ledger invoice waiting for the branch lock must not hold its invoice or PO rows.");
+
+        async Task AssertUnchangedAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(PoInvoiceStatuses.New, (await db.PoInvoices.SingleAsync(i => i.DocNo == invoice.DocNo)).Status);
+            Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+        }
+        await AssertUnchangedAsync();
+
+        // Force a close to win the branch lock after the invoice draft was created.
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: "DEMO", branch: "HQ", location: "MAIN", userId: "user");
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var close = new IvPeriodCloseService(_factory, tenant, access.Object,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access.Object), NullLogger<IvPeriodCloseService>.Instance);
+        var closeAcquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closeTask = Task.Run(async () =>
+        {
+            using var observer = BranchStockTransactionLock.Observe(_ =>
+            {
+                closeAcquired.TrySetResult();
+                if (!releaseClose.Task.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The active purchase close test was not released.");
+            });
+            return await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = new DateTime(2026, 9, 1), PeriodTo = new DateTime(2026, 9, 30) });
+        });
+        Task<PoInvoiceOperationResult>? closeRacePost = null;
+        try
+        {
+            await closeAcquired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            closeRacePost = sut.PostAsync([Keyed(invoice)]);
+            await Task.Delay(500);
+            Assert.False(closeRacePost.IsCompleted);
+        }
+        finally { releaseClose.TrySetResult(); }
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        Assert.NotNull(closeRacePost);
+        var closedPost = await closeRacePost.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(closedPost.Succeeded);
+        Assert.Contains("closed", closedPost.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await AssertUnchangedAsync();
+        var list = await close.ListAsync();
+        var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == new DateTime(2026, 9, 1));
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest { Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify active purchase posting" });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        async Task AssertBusyAsync(string source)
+        {
+            await using var holder = await _factory.CreateDbContextAsync();
+            await using var transaction = await holder.Database.BeginTransactionAsync();
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = source switch
+            {
+                "invoice" => "SELECT DocNo FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @invoice",
+                "invoice-detail" => "SELECT Line FROM dbo.POInvoiceDetail WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @invoice",
+                "order" => "SELECT PONo FROM dbo.POOrder WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND PONo = 'PO-TEST' AND PORelNo = 0",
+                "order-detail" => "SELECT Line FROM dbo.PODetail WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND PONo = 'PO-TEST' AND PORelNo = 0",
+                "vendor-item" => "SELECT ID FROM dbo.POVendorByItem WITH (UPDLOCK, HOLDLOCK, INDEX(IX_POVendorByItem_Company_ICode_Vendor)) WHERE CompanyCode = @company AND ICode = 'A100' AND Vendor = 'SUP01'",
+                "epoch" => "SELECT Id FROM dbo.StockLedgerEpoch WITH (UPDLOCK, HOLDLOCK, INDEX(UQ_StockLedgerEpoch_ActiveBranch)) WHERE CompanyCode = @company AND BranchCode = @branch AND Status = N'ACTIVE'",
+                _ => throw new ArgumentOutOfRangeException(nameof(source))
+            };
+            foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@invoice", invoice.DocNo!) })
+            {
+                var parameter = command.CreateParameter(); parameter.ParameterName = name; parameter.Value = value; command.Parameters.Add(parameter);
+            }
+            Assert.NotNull(await command.ExecuteScalarAsync());
+            var operation = sut.PostAsync([Keyed(invoice)]);
+            var returnedWhileLocked = false;
+            try { returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation; }
+            finally { await transaction.RollbackAsync(); }
+            var busy = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked, $"The busy {source} must be refused without waiting.");
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await AssertUnchangedAsync();
+        }
+        foreach (var source in new[] { "invoice", "invoice-detail", "order", "order-detail", "vendor-item", "epoch" })
+            await AssertBusyAsync(source);
+
+        // Replacing the active epoch while the invoice waits invalidates its plan.
+        var planned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var resume = new ManualResetEventSlim())
+        {
+            sut.TestHookAfterSingleLinePostPreflight = () =>
+            {
+                planned.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The active purchase epoch test was not released.");
+            };
+            var stale = Task.Run(() => sut.PostAsync([Keyed(invoice)]));
+            try
+            {
+                await planned.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.StockLedgerEpochs.Where(e => e.CompanyCode == "DEMO" && e.BranchCode == "HQ" && e.Status == "ACTIVE")
+                    .ExecuteUpdateAsync(u => u.SetProperty(e => e.Status, "RETIRED"));
+                await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            }
+            finally { resume.Set(); }
+            try
+            {
+                var staleResult = await stale.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.False(staleResult.Succeeded);
+                Assert.Contains("changed", staleResult.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { sut.TestHookAfterSingleLinePostPreflight = null; }
+        }
+        await AssertUnchangedAsync();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_legacy_purchase_invoice_post_waits_for_period_close()
     {
         await PrepareScratchAsync();
@@ -1363,7 +1534,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
     }
 
     private PoInvoiceService CreateSut(FakePoInvoiceDocumentNumberingService? numbering = null, bool configuredCoordinator = false,
-        DateTime? today = null, string? missingCostService = null)
+        DateTime? today = null, string? missingCostService = null, IBranchStockTransactionLock? branchLockOverride = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(
             company: "DEMO",
@@ -1377,7 +1548,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
-        var branchLock = configuredCoordinator ? new BranchStockTransactionLock() : null;
+        var branchLock = configuredCoordinator ? branchLockOverride ?? new BranchStockTransactionLock() : null;
         var coordinator = configuredCoordinator
             ? new StockPostingCoordinator(_factory, tenant, branchLock!, new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService())
             : null;
