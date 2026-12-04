@@ -13,6 +13,7 @@ using ErpWeb.Model.Repositories.Purchase;
 using ErpWeb.Tests.Inventory.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -319,6 +320,12 @@ public class PoInvoiceServiceTests : IAsyncLifetime
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_closed_period_legacy_purchase_invoice_and_credit_refuse_rollback()
     {
+        await PrepareScratchAsync();
+        await Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback(creditNote: true, configuredCoordinator: true);
+    }
+
+    private async Task PrepareScratchAsync()
+    {
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
         var connectionInfo = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
@@ -338,7 +345,213 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
         await InitializeAsync();
-        await Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback(creditNote: true, configuredCoordinator: true);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_legacy_purchase_invoice_rollback_waits_for_period_close()
+    {
+        await PrepareScratchAsync();
+        await ExerciseSingleLinePurchaseInvoiceCloseRaceAsync(configuredCoordinator: true);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_legacy_purchase_invoice_without_coordinator_waits_for_period_close()
+    {
+        await PrepareScratchAsync();
+        await ExerciseSingleLinePurchaseInvoiceCloseRaceAsync(configuredCoordinator: false);
+    }
+
+    private async Task ExerciseSingleLinePurchaseInvoiceCloseRaceAsync(bool configuredCoordinator)
+    {
+        var sut = CreateSut(configuredCoordinator: configuredCoordinator);
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        var posted = await sut.PostAsync([Keyed(invoice)]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        var current = (await sut.GetAsync(invoice.DocNo!)).Document!;
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: "DEMO", branch: "HQ", location: "MAIN", userId: "user");
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var close = new IvPeriodCloseService(_factory, tenant, access.Object,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access.Object), NullLogger<IvPeriodCloseService>.Instance);
+        var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closeTask = Task.Run(async () =>
+        {
+            using var observe = BranchStockTransactionLock.Observe(_ =>
+            {
+                acquired.TrySetResult();
+                if (!release.Task.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The purchase close test was not released.");
+            });
+            return await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = new DateTime(2026, 9, 1), PeriodTo = new DateTime(2026, 9, 30) });
+        });
+        Task<PoInvoiceOperationResult>? rollback = null;
+        var waited = false;
+        try
+        {
+            await acquired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            rollback = sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion }]);
+            await Task.Delay(500);
+            waited = !rollback.IsCompleted;
+        }
+        finally { release.TrySetResult(); }
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        Assert.NotNull(rollback);
+        var result = await rollback.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(waited, $"Purchase rollback must wait for month-end close. Success: {result.Succeeded}; error: {result.ErrorMessage}");
+        Assert.False(result.Succeeded);
+        Assert.Contains("closed", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        async Task AssertStateAsync(bool isPosted)
+        {
+            await using var verify = await _factory.CreateDbContextAsync();
+            Assert.Equal(isPosted ? PoInvoiceStatuses.Posted : PoInvoiceStatuses.New,
+                (await verify.PoInvoices.SingleAsync(i => i.DocNo == invoice.DocNo)).Status);
+            Assert.Equal(isPosted ? 40m : 0m, (await verify.PoOrderDetails.SingleAsync(d => d.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Empty(await verify.StockPostings.ToListAsync());
+        }
+        async Task<PoInvoiceKeyedRequest> KeyAsync()
+        {
+            var document = (await sut.GetAsync(invoice.DocNo!)).Document!;
+            return new PoInvoiceKeyedRequest { DocNo = document.DocNo, RowVersion = document.RowVersion };
+        }
+        await AssertStateAsync(true);
+        var list = await close.ListAsync();
+        Assert.True(list.Succeeded, list.ErrorMessage);
+        var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == new DateTime(2026, 9, 1));
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest { Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify purchase rollback" });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        // A rollback waiting for the branch lock must not hold the invoice or PO rows.
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await new BranchStockTransactionLock().AcquireAsync(holder, "DEMO", "HQ");
+            var waiting = sut.RollbackAsync([await KeyAsync()]);
+            var waitedForBranch = false;
+            try
+            {
+                await Task.Delay(500);
+                waitedForBranch = !waiting.IsCompleted;
+                await using var probe = await _factory.CreateDbContextAsync();
+                await using var probeTransaction = await probe.Database.BeginTransactionAsync();
+                await using var command = probe.Database.GetDbConnection().CreateCommand();
+                command.Transaction = probe.Database.CurrentTransaction!.GetDbTransaction();
+                command.CommandText = "SELECT DocNo FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @invoice; SELECT PONo FROM dbo.POOrder WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE CompanyCode = @company AND BranchCode = @branch AND PONo = 'PO-TEST' AND PORelNo = 0";
+                foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@invoice", invoice.DocNo!) })
+                {
+                    var parameter = command.CreateParameter(); parameter.ParameterName = name; parameter.Value = value; command.Parameters.Add(parameter);
+                }
+                await using var reader = await command.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.True(await reader.NextResultAsync());
+                Assert.True(await reader.ReadAsync());
+                await reader.DisposeAsync();
+                await probeTransaction.RollbackAsync();
+            }
+            finally { await transaction.RollbackAsync(); }
+            var branchResult = await waiting.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(waitedForBranch);
+            Assert.True(branchResult.Succeeded, branchResult.ErrorMessage);
+        }
+        await AssertStateAsync(false);
+        var reposted = await sut.PostAsync([await KeyAsync()]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await AssertStateAsync(true);
+
+        async Task AssertBusyAsync(string source)
+        {
+            await using var holder = await _factory.CreateDbContextAsync();
+            await using var transaction = await holder.Database.BeginTransactionAsync();
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = source switch
+            {
+                "invoice" => "SELECT DocNo FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @invoice",
+                "invoice-detail" => "SELECT Line FROM dbo.POInvoiceDetail WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @invoice",
+                "order" => "SELECT PONo FROM dbo.POOrder WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND PONo = 'PO-TEST' AND PORelNo = 0",
+                "order-detail" => "SELECT Line FROM dbo.PODetail WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND PONo = 'PO-TEST' AND PORelNo = 0",
+                "invoice-reference" => "SELECT DocNo FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, INDEX(IX_POInvoice_Company_Branch_InvNo)) WHERE CompanyCode = @company AND BranchCode = @branch AND InvNo = @invoice",
+                "credit-reference" => "SELECT DocNo FROM dbo.PoCdn WITH (UPDLOCK, HOLDLOCK, INDEX(IX_PoCdn_Company_Branch_InvNo)) WHERE CompanyCode = @company AND BranchCode = @branch AND InvNo = @invoice",
+                _ => throw new ArgumentOutOfRangeException(nameof(source))
+            };
+            foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@invoice", invoice.DocNo!) })
+            {
+                var parameter = command.CreateParameter(); parameter.ParameterName = name; parameter.Value = value; command.Parameters.Add(parameter);
+            }
+            var found = await command.ExecuteScalarAsync();
+            if (source is "invoice" or "invoice-detail" or "order" or "order-detail") Assert.NotNull(found);
+            var operation = sut.RollbackAsync([await KeyAsync()]);
+            var returnedWhileLocked = false;
+            try { returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation; }
+            finally { await transaction.RollbackAsync(); }
+            var busy = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked, $"The busy {source} must be refused without waiting.");
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await AssertStateAsync(true);
+        }
+        await AssertBusyAsync("invoice");
+        await AssertBusyAsync("invoice-detail");
+        await AssertBusyAsync("order");
+        await AssertBusyAsync("order-detail");
+        await AssertBusyAsync("invoice-reference");
+        await AssertBusyAsync("credit-reference");
+
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var resume = new ManualResetEventSlim())
+        {
+            sut.TestHookAfterSingleLineRollbackPreflight = () =>
+            {
+                reached.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The purchase source-change test was not released.");
+            };
+            var stale = Task.Run(async () => await sut.RollbackAsync([await KeyAsync()]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.PoInvoiceDetails.Where(d => d.DocNo == invoice.DocNo)
+                    .ExecuteUpdateAsync(u => u.SetProperty(d => d.PoNo, "PO-CHANGED")));
+            }
+            finally { resume.Set(); }
+            try
+            {
+                var staleResult = await stale.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.False(staleResult.Succeeded);
+                Assert.Contains("changed", staleResult.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                sut.TestHookAfterSingleLineRollbackPreflight = null;
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.PoInvoiceDetails.Where(d => d.DocNo == invoice.DocNo)
+                    .ExecuteUpdateAsync(u => u.SetProperty(d => d.PoNo, "PO-TEST"));
+            }
+        }
+        await AssertStateAsync(true);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE [POInvoice] WITH NOCHECK ADD CONSTRAINT [TestRejectPurchaseRollback] CHECK ([Status] <> N'NEW')");
+        try
+        {
+            var failed = await sut.RollbackAsync([await KeyAsync()]);
+            Assert.False(failed.Succeeded);
+        }
+        finally
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE [POInvoice] DROP CONSTRAINT [TestRejectPurchaseRollback]");
+        }
+        await AssertStateAsync(true);
+        var key = await KeyAsync();
+        var duplicates = await Task.WhenAll(sut.RollbackAsync([key]), sut.RollbackAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(duplicates, x => x.Succeeded);
+        Assert.Single(duplicates, x => !x.Succeeded);
+        await AssertStateAsync(false);
     }
 
     [Fact]

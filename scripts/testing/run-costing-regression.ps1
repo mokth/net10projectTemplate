@@ -642,6 +642,8 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -FifoClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacFinancialCreditLockOrder
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyClosedPeriodPurchaseInvoice
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoiceCloseRace
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoiceCloseRaceNoCoordinator
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodLinkedSalesInvoice
