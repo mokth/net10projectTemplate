@@ -1424,7 +1424,15 @@ public class SaInvoiceServiceTests : IAsyncLifetime
     public async Task SqlServer_delivery_linked_invoice_serializes_with_period_close()
     {
         await PrepareSqlReceiptFixtureAsync();
-        await ExerciseStandaloneDeliveryInvoiceCloseAsync(StockCostMethods.MovingAverage, checkSqlRace: true);
+        await ExerciseDeliveryInvoiceCloseAsync(StockCostMethods.MovingAverage, checkSqlRace: true);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_order_delivery_linked_invoice_serializes_with_period_close()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        await ExerciseDeliveryInvoiceCloseAsync(StockCostMethods.MovingAverage, checkSqlRace: true, linkedOrder: true);
     }
 
     [Theory]
@@ -1432,10 +1440,18 @@ public class SaInvoiceServiceTests : IAsyncLifetime
     [InlineData(StockCostMethods.Standard)]
     [InlineData(StockCostMethods.Fifo)]
     public async Task Delivery_linked_invoice_close_reopen_reconciles_stock_and_sales(string method)
-        => await ExerciseStandaloneDeliveryInvoiceCloseAsync(method, checkSqlRace: false);
+        => await ExerciseDeliveryInvoiceCloseAsync(method, checkSqlRace: false);
 
-    private async Task ExerciseStandaloneDeliveryInvoiceCloseAsync(string method, bool checkSqlRace)
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public async Task Order_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales(string method)
+        => await ExerciseDeliveryInvoiceCloseAsync(method, checkSqlRace: false, linkedOrder: true);
+
+    private async Task ExerciseDeliveryInvoiceCloseAsync(string method, bool checkSqlRace, bool linkedOrder = false)
     {
+        const string soNo = "SO-PERIOD-INVOICE";
         await using (var db = await _factory.CreateDbContextAsync())
         {
             await InventoryLedgerTestFixture.SeedCompanyAsync(db);
@@ -1443,6 +1459,23 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, method);
             if (method == StockCostMethods.Standard)
                 await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+            if (linkedOrder)
+            {
+                db.SaSos.Add(new SaSo
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", SoNo = soNo, CustRel = 1,
+                    IsCurrent = true, LastCustRel = 1, SoDate = FixedToday, Status = SaSoStatuses.New,
+                    CustCode = "CUST01", Currency = "MYR", CurrRate = 1m, PayCode = "NET30", LocationCode = "SITE",
+                    RowVersion = [1, 0, 0, 0, 0, 0, 0, 0],
+                    Details = [new SaSoDetail
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", SoNo = soNo, CustRel = 1, Line = 1,
+                        ICode = "A100", IDesc = "Item A", OrderQty = 10m, BalanceQty = 10m,
+                        StdQty = 10m, StdPsize = 1m, StdUom = "EA", SellingUom = "EA",
+                        UnitPrice = 30m, Warehouse = "MAIN", StockControl = true
+                    }]
+                });
+            }
             await db.SaveChangesAsync();
         }
 
@@ -1476,7 +1509,11 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         var deliveryDraft = await delivery.SaveNewAsync(new SaDoSaveRequest
         {
             DoDate = FixedToday, CustCode = "CUST01", Currency = "MYR", PayCode = "NET30", SalesRep = "SM1",
-            Lines = [new SaDoLineRequest { ICode = "A100", Qty = 4m, UnitPrice = 30m, FrWarehouse = "MAIN" }]
+            Lines = [new SaDoLineRequest
+            {
+                ICode = "A100", Qty = 4m, UnitPrice = 30m, FrWarehouse = "MAIN",
+                SoNo = linkedOrder ? soNo : null, SoLine = linkedOrder ? (short)1 : null, CustRel = linkedOrder ? (short)1 : null
+            }]
         });
         Assert.True(deliveryDraft.Succeeded, deliveryDraft.ErrorMessage);
         var deliveryToken = (await delivery.GetAsync(deliveryDraft.DoNo!)).Document!.RowVersion;
@@ -1522,6 +1559,11 @@ public class SaInvoiceServiceTests : IAsyncLifetime
                 && a.TargetDocId == invoiceDraft.InvNo).ToListAsync();
             Assert.Equal(posted ? 4m : 0m, allocations.Sum(a => a.AppliedQty));
             Assert.Equal(posted ? 1 : 0, allocations.Count);
+            if (linkedOrder)
+            {
+                var orderLine = await db.SaSoDetails.SingleAsync(s => s.SoNo == soNo && s.Line == 1);
+                Assert.Equal((4m, posted ? 4m : 0m, 6m), (orderLine.DeliveredQty, orderLine.InvoicedQty, orderLine.BalanceQty));
+            }
             var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "A100");
             Assert.Equal((6m, 60m), (state.OnHandBaseQty, state.InventoryValue));
             Assert.Equal(6m, await db.IvBalLocs.Where(b => b.ICode == "A100").SumAsync(b => b.StdQty));
@@ -1632,6 +1674,40 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.Contains("busy", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
             await AssertStateAsync(!postingInvoice);
         }
+        async Task AssertBusyOrderSourceRefusedAsync(bool postingInvoice, string source)
+        {
+            await using var holder = await _factory.CreateDbContextAsync();
+            await using var transaction = await holder.Database.BeginTransactionAsync();
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = source switch
+            {
+                "order" => "SELECT SONo FROM dbo.SaSO WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND SONo = @order AND IsCurrent = 1",
+                "allocation" => "SELECT ID FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND SourceDocType = 'SO' AND SourceDocId = @order",
+                "source-range" => "SELECT ID FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, INDEX(IX_SaDocApplication_Source)) WHERE CompanyCode = @company AND BranchCode = @branch AND SourceDocType = 'DO' AND SourceDocId = @delivery",
+                "target-range" => "SELECT ID FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, INDEX(UQ_SaDocApplication_TargetLine)) WHERE CompanyCode = @company AND BranchCode = @branch AND TargetDocType = 'INV' AND TargetDocId = @invoice",
+                "related-range" => "SELECT ID FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, INDEX(IX_SaDocApplication_RelatedSO)) WHERE CompanyCode = @company AND BranchCode = @branch AND TargetDocType = 'INV' AND RelatedSONo = @order",
+                _ => throw new ArgumentOutOfRangeException(nameof(source))
+            };
+            foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@order", linkedOrder ? soNo : string.Empty), ("@delivery", deliveryDraft.DoNo!), ("@invoice", invoiceDraft.InvNo!) })
+            {
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = name;
+                parameter.Value = value;
+                command.Parameters.Add(parameter);
+            }
+            var lockedValue = await command.ExecuteScalarAsync();
+            if (source is "order" or "allocation") Assert.NotNull(lockedValue);
+            var operation = postingInvoice ? invoice.PostAsync([invoiceDraft.InvNo!]) : invoice.RollbackAsync([invoiceDraft.InvNo!]);
+            var returnedWhileLocked = false;
+            try { returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation; }
+            finally { await transaction.RollbackAsync(); }
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked, $"The busy {source} must be refused without waiting for its transaction.");
+            Assert.False(result.Succeeded);
+            Assert.Contains("busy", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            await AssertStateAsync(!postingInvoice);
+        }
         async Task AssertChangedSourceRefusedAsync()
         {
             var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1661,9 +1737,49 @@ public class SaInvoiceServiceTests : IAsyncLifetime
                 invoice.TestHookAfterStandalonePreflight = null;
                 await using var db = await _factory.CreateDbContextAsync();
                 await db.SaDoDetails.Where(d => d.DoNo == deliveryDraft.DoNo)
-                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.SoNo, string.Empty));
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.SoNo, linkedOrder ? soNo : string.Empty));
             }
             await AssertStateAsync(false);
+        }
+        async Task AssertBusyRelatedInvoiceRefusedAsync()
+        {
+            var other = await invoice.SaveNewAsync(new SaInvoiceSaveRequest
+            {
+                InvDate = FixedToday, CustCode = "CUST01", Currency = "MYR", PayCode = "NET30", SalesmanCode = "SM1",
+                Lines = [new SaInvoiceLineRequest
+                {
+                    ICode = "A100", Qty = 1m, UnitPrice = 30m, FrWarehouse = "MAIN", SoNo = soNo, SoLine = 1
+                }]
+            });
+            Assert.True(other.Succeeded, other.ErrorMessage);
+            await using (var holder = await _factory.CreateDbContextAsync())
+            await using (var transaction = await holder.Database.BeginTransactionAsync())
+            await using (var command = holder.Database.GetDbConnection().CreateCommand())
+            {
+                command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+                command.CommandText = "SELECT InvNo FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND InvNo = @invoice";
+                foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@invoice", other.InvNo!) })
+                {
+                    var parameter = command.CreateParameter();
+                    parameter.ParameterName = name;
+                    parameter.Value = value;
+                    command.Parameters.Add(parameter);
+                }
+                Assert.NotNull(await command.ExecuteScalarAsync());
+                var operation = invoice.PostAsync([invoiceDraft.InvNo!]);
+                var returnedWhileLocked = false;
+                try { returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation; }
+                finally { await transaction.RollbackAsync(); }
+                var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.True(returnedWhileLocked, "A busy related invoice must be refused without waiting.");
+                Assert.False(result.Succeeded);
+                Assert.Contains("busy", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            }
+            await AssertStateAsync(false);
+            var current = await invoice.GetAsync(other.InvNo!);
+            Assert.True(current.Succeeded, current.ErrorMessage);
+            var deleted = await invoice.DeleteAsync([new SaInvoiceKeyedRequest { InvNo = other.InvNo!, RowVersion = current.Document!.RowVersion }]);
+            Assert.True(deleted.Succeeded, deleted.ErrorMessage);
         }
         async Task AssertFailureAtomicAsync(bool postingInvoice)
         {
@@ -1696,6 +1812,15 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         {
             await AssertChangedSourceRefusedAsync();
             await AssertBusyDeliveryRefusedAsync(postingInvoice: true);
+            if (linkedOrder)
+            {
+                await AssertBusyOrderSourceRefusedAsync(postingInvoice: true, source: "order");
+                await AssertBusyOrderSourceRefusedAsync(postingInvoice: true, source: "allocation");
+                await AssertBusyRelatedInvoiceRefusedAsync();
+            }
+            await AssertBusyOrderSourceRefusedAsync(postingInvoice: true, source: "source-range");
+            await AssertBusyOrderSourceRefusedAsync(postingInvoice: true, source: "target-range");
+            await AssertBusyOrderSourceRefusedAsync(postingInvoice: true, source: "related-range");
             await AssertFailureAtomicAsync(postingInvoice: true);
             var posts = await Task.WhenAll(invoice.PostAsync([invoiceDraft.InvNo!]), invoice.PostAsync([invoiceDraft.InvNo!])).WaitAsync(TimeSpan.FromSeconds(45));
             Assert.Single(posts, p => p.Succeeded);
@@ -1722,13 +1847,15 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
         {
             var allocation = await db.SaDocApplications.SingleAsync(a => a.TargetDocType == SaDocTypes.Inv && a.TargetDocId == invoiceDraft.InvNo);
-            allocation.RelatedSoNo = string.Empty;
+            allocation.RelatedSoNo = linkedOrder ? soNo : string.Empty;
             await db.SaveChangesAsync();
         }
         await AssertStateAsync(true);
         if (checkSqlRace)
         {
             await AssertBusyDeliveryRefusedAsync(postingInvoice: false);
+            if (linkedOrder)
+                await AssertBusyOrderSourceRefusedAsync(postingInvoice: false, source: "order");
             await AssertFailureAtomicAsync(postingInvoice: false);
             var rollbacks = await Task.WhenAll(invoice.RollbackAsync([invoiceDraft.InvNo!]), invoice.RollbackAsync([invoiceDraft.InvNo!])).WaitAsync(TimeSpan.FromSeconds(45));
             Assert.Single(rollbacks, r => r.Succeeded);

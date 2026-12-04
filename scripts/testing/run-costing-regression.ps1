@@ -21,6 +21,7 @@ $patterns = @(
     'Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback',
     'Closed_month_sales_invoice_financial_credit_reconciles_through_rollback',
     'Delivery_linked_invoice_close_reopen_reconciles_stock_and_sales',
+    'Order_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
     'Closed_financial_sales_note_cannot_roll_back_until_its_period_reopens',
     'Closed_non_stock_sales_invoice_cannot_roll_back_until_its_period_reopens',
     'Corrected_sale_with_unrestated_return_blocks_another_return_and_gp',
@@ -268,6 +269,7 @@ $required = @(
     'Closed_month_purchase_credit_preserves_original_snapshot_through_rollback',
     'Closed_month_sales_invoice_financial_credit_reconciles_through_rollback',
     'Delivery_linked_invoice_close_reopen_reconciles_stock_and_sales',
+    'Order_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
     'Closed_financial_sales_note_cannot_roll_back_until_its_period_reopens',
     'Closed_non_stock_sales_invoice_cannot_roll_back_until_its_period_reopens',
     'Wac_close_report_includes_movements_of_fully_consumed_stock',
@@ -636,6 +638,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodSalesInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodLinkedSalesInvoice
+        & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodOrderDeliveryInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -WacQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -StandardQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -FifoQaPurchaseReturnClose
