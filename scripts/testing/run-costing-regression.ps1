@@ -624,6 +624,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -StandardClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -FifoClosedPeriodPurchaseCredit
+        & $sqlRunner -Server $SqlServer -NoBuild -WacFinancialCreditLockOrder
         & $sqlRunner -Server $SqlServer -NoBuild -WacQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -StandardQaPurchaseReturnClose
         & $sqlRunner -Server $SqlServer -NoBuild -FifoQaPurchaseReturnClose

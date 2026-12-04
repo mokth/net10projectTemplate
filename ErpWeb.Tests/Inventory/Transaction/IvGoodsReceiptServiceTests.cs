@@ -21,6 +21,7 @@ using ErpWeb.Model.Repositories.Sales;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -3930,6 +3931,9 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     [InlineData(StockCostMethods.Standard)]
     [InlineData(StockCostMethods.Fifo)]
     public async Task Closed_month_purchase_credit_preserves_original_snapshot_through_rollback(string method)
+        => await ExerciseClosedMonthPurchaseCreditAsync(method, checkLockOrder: false);
+
+    private async Task ExerciseClosedMonthPurchaseCreditAsync(string method, bool checkLockOrder)
     {
         var august = new DateTime(2026, 8, 1);
         var september = new DateTime(2026, 9, 1);
@@ -3978,7 +3982,8 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
-        var branchLock = new BranchStockTransactionLock();
+        var branchProbe = new BranchLockProbe();
+        IBranchStockTransactionLock branchLock = checkLockOrder ? branchProbe : new BranchStockTransactionLock();
         var coordinator = new StockPostingCoordinator(_factory, tenant, branchLock,
             new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
         var cdn = new PoCdnService(_factory, tenant, access.Object, new FakePoCdnDocumentNumberingService(),
@@ -4074,7 +4079,123 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                 (await db.PoCdns.SingleAsync(n => n.DocNo == note.DocNo)).Status);
         }
 
-        var posted = await cdn.PostAsync([await KeyAsync()]);
+        async Task AssertBusyDocumentRefusesAsync(bool invoiceLocked, bool posting)
+        {
+            var before = await CaptureAsync();
+            var key = await KeyAsync();
+            await using var holder = await _factory.CreateDbContextAsync();
+            await using var transaction = await holder.Database.BeginTransactionAsync();
+            await using var command = holder.Database.GetDbConnection().CreateCommand();
+            command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+            command.CommandText = invoiceLocked
+                ? "SELECT DocNo FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @document"
+                : "SELECT DocNo FROM dbo.PoCdn WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @document";
+            foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@document", invoiceLocked ? invoice.DocNo! : note.DocNo!) })
+            {
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = name;
+                parameter.Value = value;
+                command.Parameters.Add(parameter);
+            }
+            Assert.NotNull(await command.ExecuteScalarAsync());
+            var operation = posting ? cdn.PostAsync([key]) : cdn.RollbackAsync([key]);
+            var returnedWhileLocked = false;
+            try
+            {
+                returnedWhileLocked = await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(10))) == operation;
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(returnedWhileLocked, "A busy purchase document must be refused without waiting under the branch lock.");
+            Assert.False(result.Succeeded);
+            Assert.Contains("busy", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(before, await CaptureAsync());
+        }
+
+        async Task AssertSealFailureAtomicAsync(bool posting)
+        {
+            var before = await CaptureAsync();
+            var key = await KeyAsync();
+            const string constraint = "TestRejectFinancialCdnSeal";
+            await using (var db = await _factory.CreateDbContextAsync())
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] WITH NOCHECK ADD CONSTRAINT [{constraint}] CHECK ([SourceDocumentType] <> N'PO_CDN' OR [SealedAtUtc] IS NULL)");
+            try
+            {
+                var succeeded = false;
+                var error = await Record.ExceptionAsync(async () =>
+                {
+                    var result = posting ? await cdn.PostAsync([key]) : await cdn.RollbackAsync([key]);
+                    succeeded = result.Succeeded;
+                });
+                Assert.True(error is not null || !succeeded, "A failed financial credit seal must abort the transaction.");
+            }
+            finally
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE [StockPosting] DROP CONSTRAINT [{constraint}]");
+            }
+            Assert.Equal(before, await CaptureAsync());
+            await using var check = await _factory.CreateDbContextAsync();
+            await check.Database.OpenConnectionAsync();
+            await using var command = check.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "SELECT SESSION_CONTEXT(N'STOCK_LEDGER_V2_POSTING_ID')";
+            Assert.True(await command.ExecuteScalarAsync() is null or DBNull);
+        }
+
+        async Task<PoCdnOperationResult> WithBusyBranchAsync(Func<PoCdnKeyedRequest, Task<PoCdnOperationResult>> action)
+        {
+            var key = await KeyAsync();
+            await using var holder = await _factory.CreateDbContextAsync();
+            await using var transaction = await holder.Database.BeginTransactionAsync();
+            await new BranchStockTransactionLock().AcquireAsync(holder, "DEMO", "HQ");
+            var attempted = branchProbe.Arm();
+            var operation = action(key);
+            var invoiceFree = false;
+            var noteFree = false;
+            try
+            {
+                await attempted.WaitAsync(TimeSpan.FromSeconds(20));
+                async Task<bool> CanLockAsync(string table, string document)
+                {
+                    await using var command = holder.Database.GetDbConnection().CreateCommand();
+                    command.Transaction = holder.Database.CurrentTransaction!.GetDbTransaction();
+                    command.CommandText = table == "invoice"
+                        ? "SELECT DocNo FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @document"
+                        : "SELECT DocNo FROM dbo.PoCdn WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE CompanyCode = @company AND BranchCode = @branch AND DocNo = @document";
+                    foreach (var (name, value) in new[] { ("@company", "DEMO"), ("@branch", "HQ"), ("@document", document) })
+                    {
+                        var parameter = command.CreateParameter();
+                        parameter.ParameterName = name;
+                        parameter.Value = value;
+                        command.Parameters.Add(parameter);
+                    }
+                    try { return await command.ExecuteScalarAsync() is not null; }
+                    catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222) { return false; }
+                }
+                invoiceFree = await CanLockAsync("invoice", invoice.DocNo!);
+                noteFree = await CanLockAsync("note", note.DocNo!);
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(invoiceFree, "A purchase credit waiting for the branch lock must not hold its invoice lock.");
+            Assert.True(noteFree, "A purchase credit waiting for the branch lock must not hold its document lock.");
+            return result;
+        }
+        if (checkLockOrder)
+        {
+            await AssertBusyDocumentRefusesAsync(invoiceLocked: true, posting: true);
+            await AssertSealFailureAtomicAsync(posting: true);
+            await AssertCurrentAsync(100m, 0m);
+        }
+        var posted = checkLockOrder
+            ? await WithBusyBranchAsync(key => cdn.PostAsync([key]))
+            : await cdn.PostAsync([await KeyAsync()]);
         Assert.True(posted.Succeeded, posted.ErrorMessage);
         var creditedValue = method == StockCostMethods.Standard ? 100m : 90m;
         var creditedVariance = method == StockCostMethods.Standard ? -10m : 0m;
@@ -4092,14 +4213,42 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.Equal(creditedSnapshot, await SnapshotAsync("2026-09", 1));
 
         await ReopenSeptemberAsync();
-        var rolledBack = await cdn.RollbackAsync([await KeyAsync()]);
+        if (checkLockOrder)
+        {
+            await AssertBusyDocumentRefusesAsync(invoiceLocked: false, posting: false);
+            await AssertSealFailureAtomicAsync(posting: false);
+            await AssertCurrentAsync(creditedValue, creditedVariance);
+        }
+        var rolledBack = checkLockOrder
+            ? await WithBusyBranchAsync(key => cdn.RollbackAsync([key]))
+            : await cdn.RollbackAsync([await KeyAsync()]);
         Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
         await AssertCurrentAsync(100m, 0m);
-        var reposted = await cdn.PostAsync([await KeyAsync()]);
-        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        if (checkLockOrder)
+        {
+            var key = await KeyAsync();
+            var reposts = await Task.WhenAll(cdn.PostAsync([key]), cdn.PostAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Single(reposts, r => r.Succeeded);
+            Assert.Single(reposts, r => !r.Succeeded);
+        }
+        else
+        {
+            var reposted = await cdn.PostAsync([await KeyAsync()]);
+            Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        }
         await AssertCurrentAsync(creditedValue, creditedVariance);
-        var rerolled = await cdn.RollbackAsync([await KeyAsync()]);
-        Assert.True(rerolled.Succeeded, rerolled.ErrorMessage);
+        if (checkLockOrder)
+        {
+            var key = await KeyAsync();
+            var rerolls = await Task.WhenAll(cdn.RollbackAsync([key]), cdn.RollbackAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Single(rerolls, r => r.Succeeded);
+            Assert.Single(rerolls, r => !r.Succeeded);
+        }
+        else
+        {
+            var rerolled = await cdn.RollbackAsync([await KeyAsync()]);
+            Assert.True(rerolled.Succeeded, rerolled.ErrorMessage);
+        }
         await AssertCurrentAsync(100m, 0m);
         var deleted = await cdn.DeleteAsync([await KeyAsync()]);
         Assert.True(deleted.Succeeded, deleted.ErrorMessage);
@@ -4109,6 +4258,33 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             (finalSnapshot.Opening, finalSnapshot.Adjustment, finalSnapshot.Qty, finalSnapshot.Value, finalSnapshot.Physical));
         Assert.Equal(creditedSnapshot, await SnapshotAsync("2026-09", 1));
         await AssertCurrentAsync(100m, 0m);
+    }
+
+    private sealed class BranchLockProbe : IBranchStockTransactionLock
+    {
+        private readonly BranchStockTransactionLock _inner = new();
+        private TaskCompletionSource? _attempt;
+
+        public Task Arm()
+        {
+            var attempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref _attempt, attempt);
+            return attempt.Task;
+        }
+
+        public async Task AcquireAsync(AppDbContext db, string companyCode, string branchCode, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Exchange(ref _attempt, null)?.TrySetResult();
+            await _inner.AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_financial_purchase_credit_does_not_hold_documents_while_waiting_for_branch()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await ExerciseClosedMonthPurchaseCreditAsync(StockCostMethods.MovingAverage, checkLockOrder: true);
     }
 
     [MultiWacReceiptSqlFact]

@@ -1950,6 +1950,25 @@ public sealed partial class PoCdnService : IPoCdnService
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    private bool HasFinancialCosting => _stockCoordinator is not null
+        && _costPostingCommands is not null && _costAdjustments is not null && _cdnCostAdjustments is not null;
+
+    private static async Task LockCdnWithoutWaitingAsync(
+        AppDbContext db, UserContext write, string docNo, CancellationToken cancellationToken)
+    {
+        await db.PoCdns.FromSqlInterpolated($@"SELECT * FROM dbo.PoCdn WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND DocNo = {docNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
+    private static async Task LockInvoiceWithoutWaitingAsync(
+        AppDbContext db, UserContext write, string invoiceNo, CancellationToken cancellationToken)
+    {
+        await db.PoInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND DocNo = {invoiceNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
     private async Task<PoCdnPostingItemResult> PostOneAsync(
         UserContext write,
         PoCdnKeyedRequest item,
@@ -1976,11 +1995,15 @@ public sealed partial class PoCdnService : IPoCdnService
                     return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
                 }
             }
-            else if (isStockReturnCandidate && _branchStockLock is not null)
+            else if (_branchStockLock is not null && (isStockReturnCandidate || HasFinancialCosting))
             {
                 await _branchStockLock.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
                 branchLockHeld = true;
             }
+            // Other purchase operations can hold document rows before seeking the stock lock.
+            // Once this transaction holds that lock, refuse busy rows instead of forming a cycle.
+            if (branchLockHeld && replay is null && db.Database.IsSqlServer())
+                await LockCdnWithoutWaitingAsync(db, write, no, cancellationToken);
             var cdn = await _cdns.LockForUpdateAsync(
                 db, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
             if (cdn is null)
@@ -2049,6 +2072,8 @@ public sealed partial class PoCdnService : IPoCdnService
             IvInventoryPostingBatchResult? vendorReturnResult = null;
             if (!string.IsNullOrWhiteSpace(cdn.InvNo))
             {
+                if (branchLockHeld && replay is null && db.Database.IsSqlServer())
+                    await LockInvoiceWithoutWaitingAsync(db, write, cdn.InvNo!, cancellationToken);
                 referencedInvoice = await _invoices.LockForUpdateAsync(
                     db, write.CompanyCode!, write.BranchCode!, cdn.InvNo!, cancellationToken);
                 if (referencedInvoice is null)
@@ -2667,11 +2692,13 @@ public sealed partial class PoCdnService : IPoCdnService
                     return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
                 }
             }
-            else if (isStockReturnCandidate && _branchStockLock is not null)
+            else if (_branchStockLock is not null && (isStockReturnCandidate || HasFinancialCosting))
             {
                 await _branchStockLock.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
                 branchLockHeld = true;
             }
+            if (branchLockHeld && replay is null && db.Database.IsSqlServer())
+                await LockCdnWithoutWaitingAsync(db, write, no, cancellationToken);
             var cdn = await _cdns.LockForUpdateAsync(
                 db, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
             if (cdn is null)
