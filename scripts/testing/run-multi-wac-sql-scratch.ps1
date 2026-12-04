@@ -146,6 +146,8 @@ param(
     [switch]$WacClosedPeriodSalesInvoice,
     [switch]$WacClosedPeriodLinkedSalesInvoice,
     [switch]$WacClosedPeriodOrderDeliveryInvoice,
+    [switch]$WacClosedPeriodDirectOrderInvoice,
+    [switch]$WacClosedPeriodMultiLineDeliveryInvoice,
     [switch]$SalesEvidenceDirect,
     [switch]$SalesEvidenceDelivery,
     [switch]$PurchaseEstimate,
@@ -157,7 +159,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice) {
+if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice -or $WacClosedPeriodDirectOrderInvoice -or $WacClosedPeriodMultiLineDeliveryInvoice) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -224,7 +226,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice -or
+    if ($WacClosedPeriodPurchaseCredit -or $StandardClosedPeriodPurchaseCredit -or $FifoClosedPeriodPurchaseCredit -or $WacFinancialCreditLockOrder -or $WacClosedPeriodSalesCredit -or $WacClosedPeriodSalesInvoice -or $WacClosedPeriodLinkedSalesInvoice -or $WacClosedPeriodOrderDeliveryInvoice -or $WacClosedPeriodDirectOrderInvoice -or $WacClosedPeriodMultiLineDeliveryInvoice -or
         $StockReturningCdnReplay -or $WacStockReturningCdnReplay -or $StandardStockReturningCdnReplay -or
         $FifoChronologicalStockReturningCdn -or $WacChronologicalStockReturningCdn -or $StandardChronologicalStockReturningCdn -or
         $WacBackdatedSalesReturnCdnReplay -or $StandardBackdatedSalesReturnCdnReplay -or $FifoBackdatedSalesReturnCdnReplay -or $ValuationReportFilters -or $WacQaPurchaseReturnClose -or $StandardQaPurchaseReturnClose -or $FifoQaPurchaseReturnClose -or $WacClosedPeriodCorrection -or $SalesEvidenceDirect -or $SalesEvidenceDelivery -or $PurchaseEstimate -or $PeriodCloseReport -or $LegacyPartialReclose -or $StockCardReplay -or $StandardStockCardReplay -or $FifoStockCardReplay -or $PartialPurchaseVariance) {
@@ -253,6 +255,8 @@ try {
         elseif ($WacClosedPeriodSalesInvoice) { 'SqlServer_standalone_service_invoice_serializes_with_period_close' }
         elseif ($WacClosedPeriodLinkedSalesInvoice) { 'SqlServer_delivery_linked_invoice_serializes_with_period_close' }
         elseif ($WacClosedPeriodOrderDeliveryInvoice) { 'SqlServer_order_delivery_linked_invoice_serializes_with_period_close' }
+        elseif ($WacClosedPeriodDirectOrderInvoice) { 'SqlServer_direct_order_non_stock_invoice_serializes_with_period_close' }
+        elseif ($WacClosedPeriodMultiLineDeliveryInvoice) { 'SqlServer_multi_line_delivery_linked_invoice_serializes_with_period_close' }
         elseif ($WacQaPurchaseReturnClose) { 'SqlServer_qa_hold_purchase_return_close_reopen_and_rollback' }
         elseif ($StandardQaPurchaseReturnClose) { 'SqlServer_standard_qa_hold_purchase_return_close_reopen_and_rollback' }
         elseif ($FifoQaPurchaseReturnClose) { 'SqlServer_fifo_qa_hold_purchase_return_close_reopen_and_rollback' }

@@ -1484,23 +1484,20 @@ public sealed class SaInvoiceService : ISaInvoiceService
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var preflightLines = await LoadInvoiceLinesForPreflightAsync(db, context, invNo, cancellationToken);
-        var standaloneCandidate = IsStandaloneNonStock(preflightLines);
-        var linkedCandidate = await GetDeliveryInvoiceCandidateAsync(db, context, preflightLines, cancellationToken);
+        var closePlan = await GetNonStockOrLinkedInvoiceClosePlanAsync(db, context, preflightLines, cancellationToken);
         TestHookAfterStandalonePreflight?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
         try
         {
-            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || standaloneCandidate || linkedCandidate is not null;
+            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || closePlan is not null;
             if (branchLockHeld)
             {
                 await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
                     .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             }
-            if ((standaloneCandidate || linkedCandidate is not null) && db.Database.IsSqlServer())
-                await LockStandaloneInvoiceSourcesWithoutWaitingAsync(db, context, invNo, cancellationToken);
-            if (linkedCandidate is not null && db.Database.IsSqlServer())
-                await LockDeliveryInvoiceSourcesWithoutWaitingAsync(db, context, invNo, linkedCandidate, cancellationToken);
+            if (closePlan is not null && db.Database.IsSqlServer())
+                await LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, closePlan, cancellationToken);
 
             var invoice = await _invoices.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
             if (invoice is null)
@@ -1555,23 +1552,18 @@ public sealed class SaInvoiceService : ISaInvoiceService
             }
 
             await db.Entry(invoice).Collection(x => x.Details).LoadAsync(cancellationToken);
-            if (standaloneCandidate != IsStandaloneNonStock(invoice.Details))
+            var refreshedClosePlan = await GetNonStockOrLinkedInvoiceClosePlanAsync(db, context, invoice.Details, cancellationToken);
+            if (!NonStockOrLinkedInvoiceClosePlan.Same(closePlan, refreshedClosePlan))
             {
                 await tx.RollbackAsync(cancellationToken);
-                return SaInvoicePostingItemResult.Failed(invNo, "The invoice changed. Reload and retry.");
+                return SaInvoicePostingItemResult.Failed(
+                    invNo,
+                    (closePlan?.HasAllocations == true || refreshedClosePlan?.HasAllocations == true)
+                        ? "The invoice or source document changed. Reload and retry."
+                        : "The invoice changed. Reload and retry.");
             }
-            if (linkedCandidate != await GetDeliveryInvoiceCandidateAsync(db, context, invoice.Details, cancellationToken))
-            {
-                await tx.RollbackAsync(cancellationToken);
-                return SaInvoicePostingItemResult.Failed(invNo, "The invoice or delivery source changed. Reload and retry.");
-            }
-            if (standaloneCandidate && await HasStandaloneInvoiceSourcesAsync(db, context, invNo, cancellationToken))
-            {
-                await tx.RollbackAsync(cancellationToken);
-                return SaInvoicePostingItemResult.Failed(invNo, "The invoice has unexpected allocation or shipment evidence. Review it before posting.");
-            }
-            if (linkedCandidate is not null && await HasUnexpectedLinkedInvoiceSourcesAsync(
-                    db, context, invNo, linkedCandidate, invoice.Details.Single(), posting: true, cancellationToken))
+            if (closePlan is not null && await HasUnexpectedClosePlanSourcesAsync(
+                    db, context, invNo, closePlan, posting: true, cancellationToken))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SaInvoicePostingItemResult.Failed(invNo, "The invoice has unexpected allocation or shipment evidence. Review it before posting.");
@@ -1774,7 +1766,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
             await tx.CommitAsync(cancellationToken);
             return SaInvoicePostingItemResult.Posted(invNo);
         }
-        catch (SqlException ex) when (ex.Number == 308 && linkedCandidate is not null)
+        catch (SqlException ex) when (ex.Number == 308 && closePlan is { HasAllocations: true })
         {
             await tx.RollbackAsync(cancellationToken);
             return SaInvoicePostingItemResult.Failed(invNo, "The required Sales allocation index is missing. Check the database setup before retrying.");
@@ -1802,22 +1794,19 @@ public sealed class SaInvoiceService : ISaInvoiceService
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var preflightLines = await LoadInvoiceLinesForPreflightAsync(db, context, invNo, cancellationToken);
-        var standaloneCandidate = IsStandaloneNonStock(preflightLines);
-        var linkedCandidate = await GetDeliveryInvoiceCandidateAsync(db, context, preflightLines, cancellationToken);
+        var closePlan = await GetNonStockOrLinkedInvoiceClosePlanAsync(db, context, preflightLines, cancellationToken);
         TestHookAfterStandalonePreflight?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || standaloneCandidate || linkedCandidate is not null;
+            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || closePlan is not null;
             if (branchLockHeld)
             {
                 await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
                     .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             }
-            if ((standaloneCandidate || linkedCandidate is not null) && db.Database.IsSqlServer())
-                await LockStandaloneInvoiceSourcesWithoutWaitingAsync(db, context, invNo, cancellationToken);
-            if (linkedCandidate is not null && db.Database.IsSqlServer())
-                await LockDeliveryInvoiceSourcesWithoutWaitingAsync(db, context, invNo, linkedCandidate, cancellationToken);
+            if (closePlan is not null && db.Database.IsSqlServer())
+                await LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, closePlan, cancellationToken);
 
             var invoice = await _invoices.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
             if (invoice is null)
@@ -1874,23 +1863,18 @@ public sealed class SaInvoiceService : ISaInvoiceService
             }
 
             await db.Entry(invoice).Collection(x => x.Details).LoadAsync(cancellationToken);
-            if (standaloneCandidate != IsStandaloneNonStock(invoice.Details))
+            var refreshedClosePlan = await GetNonStockOrLinkedInvoiceClosePlanAsync(db, context, invoice.Details, cancellationToken);
+            if (!NonStockOrLinkedInvoiceClosePlan.Same(closePlan, refreshedClosePlan))
             {
                 await tx.RollbackAsync(cancellationToken);
-                return SaInvoicePostingItemResult.Failed(invNo, "The invoice changed. Reload and retry.");
+                return SaInvoicePostingItemResult.Failed(
+                    invNo,
+                    (closePlan?.HasAllocations == true || refreshedClosePlan?.HasAllocations == true)
+                        ? "The invoice or source document changed. Reload and retry."
+                        : "The invoice changed. Reload and retry.");
             }
-            if (linkedCandidate != await GetDeliveryInvoiceCandidateAsync(db, context, invoice.Details, cancellationToken))
-            {
-                await tx.RollbackAsync(cancellationToken);
-                return SaInvoicePostingItemResult.Failed(invNo, "The invoice or delivery source changed. Reload and retry.");
-            }
-            if (standaloneCandidate && await HasStandaloneInvoiceSourcesAsync(db, context, invNo, cancellationToken))
-            {
-                await tx.RollbackAsync(cancellationToken);
-                return SaInvoicePostingItemResult.Failed(invNo, "The invoice has unexpected allocation or shipment evidence. Review it before rollback.");
-            }
-            if (linkedCandidate is not null && await HasUnexpectedLinkedInvoiceSourcesAsync(
-                    db, context, invNo, linkedCandidate, invoice.Details.Single(), posting: false, cancellationToken))
+            if (closePlan is not null && await HasUnexpectedClosePlanSourcesAsync(
+                    db, context, invNo, closePlan, posting: false, cancellationToken))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SaInvoicePostingItemResult.Failed(invNo, "The invoice has unexpected allocation or shipment evidence. Review it before rollback.");
@@ -2004,7 +1988,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
             await tx.CommitAsync(cancellationToken);
             return SaInvoicePostingItemResult.RolledBack(invNo);
         }
-        catch (SqlException ex) when (ex.Number == 308 && linkedCandidate is not null)
+        catch (SqlException ex) when (ex.Number == 308 && closePlan is { HasAllocations: true })
         {
             await tx.RollbackAsync(cancellationToken);
             return SaInvoicePostingItemResult.Failed(invNo, "The required Sales allocation index is missing. Check the database setup before retrying.");
@@ -3004,16 +2988,31 @@ public sealed class SaInvoiceService : ISaInvoiceService
         }
     }
 
-    private static bool IsStandaloneNonStock(IEnumerable<SaInvoiceDetail> details)
-    {
-        var lines = details.ToArray();
-        return lines.Length > 0 && lines.All(d => !d.StockControl && !d.LinkDo
-            && string.IsNullOrWhiteSpace(d.SoNo) && d.SoLine is not > 0
-            && string.IsNullOrWhiteSpace(d.DoNo) && d.DoLine is not > 0);
-    }
+    private sealed record ExpectedCloseAllocation(
+        string SourceDocType, string SourceDocId, short SourceCustRel, short SourceLineId,
+        int InvoiceLine, string RelatedSoNo, short RelatedCustRel, short RelatedSoLine, decimal AppliedQty);
 
-    private sealed record DeliveryInvoiceCandidate(
-        string DoNo, short DoLine, int InvoiceLine, string SoNo, short SoLine, short CustRel);
+    private sealed class NonStockOrLinkedInvoiceClosePlan(
+        ExpectedCloseAllocation[] allocations, string[] doNos, string[] soNos, int lineCount)
+    {
+        public ExpectedCloseAllocation[] Allocations { get; } = allocations;
+        public string[] DoNos { get; } = doNos;
+        public string[] SoNos { get; } = soNos;
+        public int LineCount { get; } = lineCount;
+        public bool HasAllocations => Allocations.Length > 0;
+        public bool HasStandaloneDeliveryAllocation => Allocations.Any(a =>
+            string.Equals(a.SourceDocType, SaDocTypes.Do, StringComparison.OrdinalIgnoreCase)
+            && a.RelatedSoNo.Length == 0);
+
+        public static bool Same(NonStockOrLinkedInvoiceClosePlan? left, NonStockOrLinkedInvoiceClosePlan? right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left is null || right is null) return false;
+            return left.LineCount == right.LineCount
+                && left.Allocations.Length == right.Allocations.Length
+                && left.Allocations.SequenceEqual(right.Allocations);
+        }
+    }
 
     private static Task<SaInvoiceDetail[]> LoadInvoiceLinesForPreflightAsync(
         AppDbContext db, UserContext context, string invNo, CancellationToken cancellationToken) =>
@@ -3021,131 +3020,214 @@ public sealed class SaInvoiceService : ISaInvoiceService
             .Where(d => d.CompanyCode == context.CompanyCode && d.BranchCode == context.BranchCode && d.InvNo == invNo)
             .ToArrayAsync(cancellationToken);
 
-    private static async Task<DeliveryInvoiceCandidate?> GetDeliveryInvoiceCandidateAsync(
+    private static async Task<NonStockOrLinkedInvoiceClosePlan?> GetNonStockOrLinkedInvoiceClosePlanAsync(
         AppDbContext db, UserContext context, IEnumerable<SaInvoiceDetail> details, CancellationToken cancellationToken)
     {
-        var lines = details.ToArray();
-        if (lines.Length != 1 || !lines[0].LinkDo || string.IsNullOrWhiteSpace(lines[0].DoNo)
-            || lines[0].DoLine is not > 0)
+        var lines = details.OrderBy(d => d.Line).ToArray();
+        if (lines.Length == 0)
+            return null;
+        if (lines.Any(d => !d.LinkDo && IvSpFifoEligibility.IsShipmentRequired(d.StockControl, d.StdQty)))
             return null;
 
-        var line = lines[0];
-        var doNo = line.DoNo.Trim();
-        var source = await db.SaDoDetails.AsNoTracking()
-            .Where(d => d.CompanyCode == context.CompanyCode && d.BranchCode == context.BranchCode
-                && d.DoNo == doNo && d.Line == line.DoLine)
-            .Select(d => new { d.SoNo, d.SoLine, d.CustRel })
-            .SingleOrDefaultAsync(cancellationToken);
-        if (source is null)
-            return null;
-        if (string.IsNullOrWhiteSpace(source.SoNo) && source.SoLine is not > 0
-            && string.IsNullOrWhiteSpace(line.SoNo) && line.SoLine is not > 0)
-            return new DeliveryInvoiceCandidate(doNo, line.DoLine!.Value, line.Line, string.Empty, 0, 0);
+        var hasDirectSo = false;
+        var hasLinkDo = false;
+        var allocations = new List<ExpectedCloseAllocation>();
+        var doNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var soNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var currentRevisions = new Dictionary<string, short?>(StringComparer.OrdinalIgnoreCase);
 
-        var soNo = (source.SoNo ?? string.Empty).Trim();
-        var custRel = source.CustRel is > 0 ? source.CustRel.Value : (short)1;
-        if (soNo.Length == 0 || source.SoLine is not > 0
-            || !string.Equals(soNo, (line.SoNo ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
-            || source.SoLine != line.SoLine || line.CustRel != custRel)
+        async Task<short?> GetCurrentSoRevisionAsync(string soNo)
+        {
+            if (currentRevisions.TryGetValue(soNo, out var cached))
+                return cached;
+            var rev = await db.SaSos.AsNoTracking()
+                .Where(s => s.CompanyCode == context.CompanyCode && s.BranchCode == context.BranchCode
+                    && s.SoNo == soNo && s.IsCurrent)
+                .Select(s => (short?)s.CustRel)
+                .SingleOrDefaultAsync(cancellationToken);
+            currentRevisions[soNo] = rev;
+            return rev;
+        }
+
+        foreach (var line in lines)
+        {
+            if (line.LinkDo)
+            {
+                hasLinkDo = true;
+                if (string.IsNullOrWhiteSpace(line.DoNo) || line.DoLine is not > 0)
+                    return null;
+
+                var doNo = line.DoNo.Trim();
+                var source = await db.SaDoDetails.AsNoTracking()
+                    .Where(d => d.CompanyCode == context.CompanyCode && d.BranchCode == context.BranchCode
+                        && d.DoNo == doNo && d.Line == line.DoLine)
+                    .Select(d => new { d.SoNo, d.SoLine, d.CustRel })
+                    .SingleOrDefaultAsync(cancellationToken);
+                if (source is null)
+                    return null;
+
+                if (string.IsNullOrWhiteSpace(source.SoNo) && source.SoLine is not > 0)
+                {
+                    if (!string.IsNullOrWhiteSpace(line.SoNo) || line.SoLine is > 0)
+                        return null;
+                    doNos.Add(doNo);
+                    allocations.Add(new ExpectedCloseAllocation(
+                        SaDocTypes.Do, doNo, 0, line.DoLine.Value, line.Line,
+                        string.Empty, 0, 0, SaSoQty.RoundQty(line.Qty)));
+                    continue;
+                }
+
+                var soNo = (source.SoNo ?? string.Empty).Trim();
+                var custRel = source.CustRel is > 0 ? source.CustRel.Value : (short)1;
+                if (soNo.Length == 0 || source.SoLine is not > 0
+                    || !string.Equals(soNo, (line.SoNo ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
+                    || source.SoLine != line.SoLine || line.CustRel != custRel)
+                    return null;
+                if (await GetCurrentSoRevisionAsync(soNo) != custRel)
+                    return null;
+
+                doNos.Add(doNo);
+                soNos.Add(soNo);
+                allocations.Add(new ExpectedCloseAllocation(
+                    SaDocTypes.Do, doNo, 0, line.DoLine.Value, line.Line,
+                    soNo, custRel, source.SoLine.Value, SaSoQty.RoundQty(line.Qty)));
+                continue;
+            }
+
+            if (line.StockControl)
+                return null;
+            if (!string.IsNullOrWhiteSpace(line.DoNo) || line.DoLine is > 0)
+                return null;
+
+            var directSoNo = (line.SoNo ?? string.Empty).Trim();
+            if (directSoNo.Length == 0 && line.SoLine is not > 0)
+                continue;
+
+            if (directSoNo.Length == 0 || line.SoLine is not > 0)
+                return null;
+
+            var currentRev = await GetCurrentSoRevisionAsync(directSoNo);
+            if (currentRev is not short rev || line.CustRel != rev)
+                return null;
+
+            hasDirectSo = true;
+            soNos.Add(directSoNo);
+            allocations.Add(new ExpectedCloseAllocation(
+                SaDocTypes.So, directSoNo, rev, line.SoLine.Value, line.Line,
+                directSoNo, rev, line.SoLine.Value, SaSoQty.RoundQty(line.Qty)));
+        }
+
+        if (hasDirectSo && hasLinkDo)
             return null;
-        var currentRevision = await db.SaSos.AsNoTracking()
-            .Where(s => s.CompanyCode == context.CompanyCode && s.BranchCode == context.BranchCode
-                && s.SoNo == soNo && s.IsCurrent)
-            .Select(s => (short?)s.CustRel).SingleOrDefaultAsync(cancellationToken);
-        return currentRevision == custRel
-            ? new DeliveryInvoiceCandidate(doNo, line.DoLine!.Value, line.Line, soNo, source.SoLine.Value, custRel)
-            : null;
+        if (soNos.Count > SaSoLimits.MaxDistinctSoHeaders)
+            return null;
+
+        return new NonStockOrLinkedInvoiceClosePlan(
+            allocations.ToArray(),
+            doNos.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray(),
+            soNos.OrderBy(n => n, SaSoLockOrder.Comparer).ToArray(),
+            lines.Length);
     }
 
-    private static async Task LockStandaloneInvoiceSourcesWithoutWaitingAsync(
-        AppDbContext db, UserContext context, string invNo, CancellationToken cancellationToken)
+    private static async Task LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(
+        AppDbContext db, UserContext context, string invNo, NonStockOrLinkedInvoiceClosePlan plan, CancellationToken cancellationToken)
     {
         // A document or source lock held by a transaction waiting for the branch lock must not block us.
         await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
             WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {invNo}")
             .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
-                AND TargetDocType = {SaDocTypes.Inv} AND TargetDocId = {invNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
         await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
             WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
                 AND TrxType = {IvTrxTypes.SalesOut} AND RefNo = {invNo}")
             .AsNoTracking().ToArrayAsync(cancellationToken);
-    }
 
-    private static async Task LockDeliveryInvoiceSourcesWithoutWaitingAsync(
-        AppDbContext db, UserContext context, string invNo, DeliveryInvoiceCandidate candidate, CancellationToken cancellationToken)
-    {
-        // Delivery workflows can already own their document rows while waiting for the branch lock.
-        // Refuse immediately instead of waiting in the opposite order.
-        await db.SaDos.FromSqlInterpolated($@"SELECT * FROM dbo.SaDO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {candidate.DoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaDoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaDODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {candidate.DoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        // The insert also writes the unique source/target index. Its key range can be busy even
-        // when another allocation lookup uses a different index and sees no conflicting row.
-        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_SourceTarget))
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
-                AND SourceDocType = {SaDocTypes.Do} AND SourceDocId = {candidate.DoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_Source))
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
-                AND SourceDocType = {SaDocTypes.Do} AND SourceDocId = {candidate.DoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_TargetLine))
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
-                AND TargetDocType = {SaDocTypes.Do} AND TargetDocId = {candidate.DoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
+        if (!plan.HasAllocations)
+        {
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND TargetDocType = {SaDocTypes.Inv} AND TargetDocId = {invNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            return;
+        }
+
         await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_TargetLine))
             WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
                 AND TargetDocType = {SaDocTypes.Inv} AND TargetDocId = {invNo}")
             .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_RelatedSO))
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
-                AND TargetDocType = {SaDocTypes.Inv} AND RelatedSONo = {candidate.SoNo}
-                AND RelatedCustRel = {candidate.CustRel} AND RelatedSOLine = {candidate.SoLine}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        if (candidate.SoNo.Length == 0)
-            return;
 
-        // The allocation recalculation reads other live documents and applications for this order.
-        // Protect those indexed ranges and their headers without waiting while the branch is held.
-        await db.SaSos.FromSqlInterpolated($@"SELECT * FROM dbo.SaSO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {candidate.SoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaSoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaSODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {candidate.SoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        var relatedDeliveryLines = await db.SaDoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaDODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {candidate.SoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        var relatedInvoiceLines = await db.SaInvoiceDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoiceDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {candidate.SoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        foreach (var doNo in relatedDeliveryLines.Select(d => d.DoNo).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        foreach (var doNo in plan.DoNos)
+        {
             await db.SaDos.FromSqlInterpolated($@"SELECT * FROM dbo.SaDO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {doNo}")
                 .AsNoTracking().ToArrayAsync(cancellationToken);
-        foreach (var invoiceNo in relatedInvoiceLines.Select(d => d.InvNo).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
-            await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {invoiceNo}")
+            await db.SaDoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaDODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {doNo}")
                 .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_Source))
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
-                AND SourceDocType = {SaDocTypes.So} AND SourceDocId = {candidate.SoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_RelatedSO))
-            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
-                AND TargetDocType = {SaDocTypes.Inv} AND RelatedSONo = {candidate.SoNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_SourceTarget))
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND SourceDocType = {SaDocTypes.Do} AND SourceDocId = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_Source))
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND SourceDocType = {SaDocTypes.Do} AND SourceDocId = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_TargetLine))
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND TargetDocType = {SaDocTypes.Do} AND TargetDocId = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        if (plan.HasStandaloneDeliveryAllocation)
+        {
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_RelatedSO))
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND TargetDocType = {SaDocTypes.Inv} AND RelatedSONo = {string.Empty}
+                    AND RelatedCustRel = {(short)0} AND RelatedSOLine = {(short)0}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        foreach (var soNo in plan.SoNos)
+        {
+            // Order allocation and recalculation read related live documents and all four allocation indexes.
+            // Protect those rows and indexed ranges without waiting while the branch lock is held.
+            await db.SaSos.FromSqlInterpolated($@"SELECT * FROM dbo.SaSO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaSoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaSODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            var relatedDeliveryLines = await db.SaDoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaDODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            var relatedInvoiceLines = await db.SaInvoiceDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoiceDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            foreach (var relatedDoNo in relatedDeliveryLines.Select(d => d.DoNo).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+                await db.SaDos.FromSqlInterpolated($@"SELECT * FROM dbo.SaDO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {relatedDoNo}")
+                    .AsNoTracking().ToArrayAsync(cancellationToken);
+            foreach (var relatedInvNo in relatedInvoiceLines.Select(d => d.InvNo).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+                await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {relatedInvNo}")
+                    .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_SourceTarget))
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND SourceDocType = {SaDocTypes.So} AND SourceDocId = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_Source))
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND SourceDocType = {SaDocTypes.So} AND SourceDocId = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_RelatedSO))
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                    AND TargetDocType = {SaDocTypes.Inv} AND RelatedSONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
     }
 
-    private static async Task<bool> HasUnexpectedLinkedInvoiceSourcesAsync(
-        AppDbContext db, UserContext context, string invNo, DeliveryInvoiceCandidate candidate,
-        SaInvoiceDetail line, bool posting, CancellationToken cancellationToken)
+    private static async Task<bool> HasUnexpectedClosePlanSourcesAsync(
+        AppDbContext db, UserContext context, string invNo, NonStockOrLinkedInvoiceClosePlan plan,
+        bool posting, CancellationToken cancellationToken)
     {
         if (await db.IvTrxBatches.AsNoTracking().AnyAsync(b => b.CompanyCode == context.CompanyCode
                 && b.BranchCode == context.BranchCode && b.TrxType == IvTrxTypes.SalesOut && b.RefNo == invNo, cancellationToken))
@@ -3155,24 +3237,34 @@ public sealed class SaInvoiceService : ISaInvoiceService
             .Where(a => a.CompanyCode == context.CompanyCode && a.BranchCode == context.BranchCode
                 && a.TargetDocType == SaDocTypes.Inv && a.TargetDocId == invNo)
             .ToArrayAsync(cancellationToken);
-        if (posting)
+        if (posting || !plan.HasAllocations)
             return allocations.Length != 0;
-        return allocations.Length != 1
-            || !string.Equals(allocations[0].SourceDocType, SaDocTypes.Do, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(allocations[0].SourceDocId, candidate.DoNo, StringComparison.OrdinalIgnoreCase)
-            || allocations[0].SourceCustRel != 0 || allocations[0].SourceLineId != candidate.DoLine
-            || allocations[0].TargetCustRel != 0 || allocations[0].TargetLineId != candidate.InvoiceLine
-            || !string.Equals((allocations[0].RelatedSoNo ?? string.Empty).Trim(), candidate.SoNo, StringComparison.OrdinalIgnoreCase)
-            || allocations[0].RelatedCustRel != candidate.CustRel || allocations[0].RelatedSoLine != candidate.SoLine
-            || allocations[0].AppliedQty != SaSoQty.RoundQty(line.Qty);
-    }
+        if (allocations.Length != plan.Allocations.Length)
+            return true;
 
-    private static async Task<bool> HasStandaloneInvoiceSourcesAsync(
-        AppDbContext db, UserContext context, string invNo, CancellationToken cancellationToken) =>
-        await db.SaDocApplications.AsNoTracking().AnyAsync(a => a.CompanyCode == context.CompanyCode
-            && a.BranchCode == context.BranchCode && a.TargetDocType == SaDocTypes.Inv && a.TargetDocId == invNo, cancellationToken)
-        || await db.IvTrxBatches.AsNoTracking().AnyAsync(b => b.CompanyCode == context.CompanyCode
-            && b.BranchCode == context.BranchCode && b.TrxType == IvTrxTypes.SalesOut && b.RefNo == invNo, cancellationToken);
+        var byLine = new Dictionary<short, SaDocApplication>();
+        foreach (var alloc in allocations)
+        {
+            if (alloc.TargetCustRel != 0 || !byLine.TryAdd(alloc.TargetLineId, alloc))
+                return true;
+        }
+
+        foreach (var expected in plan.Allocations)
+        {
+            if (!byLine.TryGetValue((short)expected.InvoiceLine, out var actual))
+                return true;
+            if (!string.Equals(actual.SourceDocType, expected.SourceDocType, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(actual.SourceDocId, expected.SourceDocId, StringComparison.OrdinalIgnoreCase)
+                || actual.SourceCustRel != expected.SourceCustRel
+                || actual.SourceLineId != expected.SourceLineId
+                || !string.Equals((actual.RelatedSoNo ?? string.Empty).Trim(), expected.RelatedSoNo, StringComparison.OrdinalIgnoreCase)
+                || actual.RelatedCustRel != expected.RelatedCustRel
+                || actual.RelatedSoLine != expected.RelatedSoLine
+                || actual.AppliedQty != expected.AppliedQty)
+                return true;
+        }
+        return false;
+    }
 
     private async Task<IvTrxBatch?> FindSpBatchAsync(
         AppDbContext db,
