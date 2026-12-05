@@ -306,6 +306,16 @@ $required = @(
     'Standard_and_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates',
     'Legacy_partial_reclose_snapshot_is_not_used_as_a_full_month',
     'Valuation_report_includes_later_dated_movements_below_snapshot_watermark',
+    'Cost_state_rebuild_refuses_incomplete_sealed_valuation',
+    'Cost_state_rebuild_refuses_stock_history_without_valuation',
+    'Cost_state_rebuild_refuses_non_exact_reversal',
+    'Cost_state_rebuild_refuses_mixed_base_units',
+    'Cost_state_rebuild_counts_an_exact_reversal_of_a_reversal',
+    'Cost_state_rebuild_uses_latest_month_before_snapshot_revision',
+    'Cost_state_rebuild_refuses_unverified_snapshot_even_when_totals_match',
+    'Cost_state_snapshot_uses_reversal_evidence_as_of_its_watermark',
+    'Cost_state_rebuild_respects_snapshot_date_and_watermark',
+    'Cost_state_rebuild_refuses_unvalued_fact_after_preview',
     'View_price_denied_masks_period_close_values_in_all_readers',
     'Purchase_cost_inquiry_provisional_estimate_respects_pack_and_currency',
     'Authoritative_value_refuses_missing_ledger_report_instead_of_showing_an_estimate',
@@ -658,6 +668,10 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -WacValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -StandardValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -FifoValuationSnapshotWatermark
+        & $sqlRunner -Server $SqlServer -NoBuild -WacCostStateSnapshotWatermark
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardCostStateSnapshotWatermark
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoCostStateSnapshotWatermark
+        & $sqlRunner -Server $SqlServer -NoBuild -CostStateUnvaluedRefusal
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay

@@ -1,3 +1,4 @@
+using ErpWeb.Core.Costing;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Services;
@@ -456,6 +457,192 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     {
         await PrepareSqlScratchAsync();
         await ExerciseValuationSnapshotWatermarkAsync(StockCostMethods.Fifo);
+    }
+
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public Task Cost_state_rebuild_respects_snapshot_date_and_watermark(string method) =>
+        ExerciseCostStateSnapshotWatermarkAsync(method);
+
+    private async Task ExerciseCostStateSnapshotWatermarkAsync(string method)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (method == StockCostMethods.Fifo)
+                await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+            else if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "WAC-PC", 10m);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "FIFO-PC", 10m);
+            }
+            else
+                await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 5, 9, 0, 0), 10m, 10m);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 10, 5, 9, 0, 0), 4m, 20m);
+        await PostMrAsync(mr, "FIFO-PC", new DateTime(2026, 9, 10, 9, 0, 0), 5m, 10m);
+        var close = await CreatePeriodCloseService(TodayOct).CloseAsync(
+            new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+        var expected = method == StockCostMethods.Standard ? 140m : 180m;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC" && x.CostMethod == method);
+            Assert.Equal((14m, expected), (state.OnHandBaseQty, state.InventoryValue));
+            state.InventoryValue += 1m; // Simulate a damaged derived state; do not modify ledger facts.
+            await db.SaveChangesAsync();
+        }
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var plan = await new CostingStateRepairPlanner(_factory, tenant, access.Object)
+            .PlanAsync("WAC-PC", method, null);
+        Assert.True(plan.CanRepair, plan.BlockingReason);
+        var repaired = await new CostingStateRepairService(_factory, tenant, access.Object, new BranchStockTransactionLock())
+            .ExecuteAsync("WAC-PC", method, plan.PreviewHash, "verify snapshot-bounded repair");
+        Assert.True(repaired.Succeeded, repaired.Message);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC" && x.CostMethod == method);
+            Assert.Equal((14m, expected), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(14m, await db.IvBalLocs.Where(x => x.ICode == "WAC-PC").SumAsync(x => x.StdQty));
+            var snapshot = await db.StockValuationPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-09");
+            var line = Assert.Single(snapshot.Lines, x => x.ItemCode == "WAC-PC");
+            Assert.Equal((10m, 100m), (line.ClosingQty, line.ClosingValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(x => x.ItemCode == "WAC-PC").ToArrayAsync();
+                Assert.Equal((14m, expected), (layers.Sum(x => x.RemainingQty), layers.Sum(x => x.RemainingValue)));
+            }
+            Assert.Single(await db.CostingRepairCases.ToArrayAsync());
+        }
+    }
+
+    [Fact]
+    public Task Cost_state_rebuild_refuses_unvalued_fact_after_preview() =>
+        ExerciseCostStateUnvaluedRefusalAsync();
+
+    private async Task ExerciseCostStateUnvaluedRefusalAsync()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 10, 5, 9, 0, 0), 10m, 10m);
+        await PostMrAsync(mr, "FIFO-PC", new DateTime(2026, 10, 5, 9, 0, 0), 10m, 10m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var states = await db.StockCostStates.Where(x => x.ItemCode == "WAC-PC" || x.ItemCode == "FIFO-PC").ToArrayAsync();
+            Assert.Equal(2, states.Length);
+            foreach (var state in states)
+                state.InventoryValue = 90m;
+            await db.SaveChangesAsync();
+        }
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var planner = new CostingStateRepairPlanner(_factory, tenant, access.Object);
+        var service = new CostingStateRepairService(_factory, tenant, access.Object, new BranchStockTransactionLock());
+        var before = await planner.PlanAsync("WAC-PC", StockCostMethods.MovingAverage, null);
+        Assert.True(before.CanRepair, before.BlockingReason);
+        var beforeMissing = await planner.PlanAsync("FIFO-PC", StockCostMethods.MovingAverage, null);
+        Assert.True(beforeMissing.CanRepair, beforeMissing.BlockingReason);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var source = await db.StockPostings.OrderByDescending(x => x.PostingSequence).FirstAsync();
+            var now = new DateTime(2026, 10, 6, 9, 0, 0);
+            var incomplete = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = source.LedgerEpochId,
+                PostingSequence = source.PostingSequence + 1, RequestId = Guid.NewGuid(),
+                CommandType = "MR", RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                SourceDocumentType = "MR", SourceDocumentId = "INCOMPLETE", SourceDocumentNo = "INCOMPLETE",
+                DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                SourceSnapshotHash = new string('D', 64), EffectiveAt = now, BusinessDate = now.Date,
+                PeriodKey = "2026-10", PostedAtUtc = DateTime.UtcNow, PostedBy = "tester", SealedAtUtc = DateTime.UtcNow
+            };
+            db.StockPostings.Add(incomplete);
+            await db.SaveChangesAsync();
+            db.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = source.LedgerEpochId,
+                StockPostingId = incomplete.Id, PostingLineNo = 1, SourceLineId = "1",
+                SourceDocumentType = "MR", SourceDocumentId = "INCOMPLETE", SourceDocumentNo = "INCOMPLETE",
+                EffectiveAt = now, BusinessDate = now.Date, PeriodKey = "2026-10", ItemCode = "WAC-PC",
+                BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 5m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 0m, CostAmount = 0m, BaseCostAmount = 0m,
+                ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Unvalued,
+                CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester"
+            });
+            db.IvTrxHistories.Add(new IvTrxHistory
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = 999999, TrxLineNo = 1,
+                TrxDtTime = now, TrxType = IvTrxTypes.MiscellaneousReceipt, BatchStatus = IvBatchStatuses.Posted,
+                ICode = "FIFO-PC", IStatus = "ACTIVE", ToStdQty = 5m, ValuationStatus = StockValuationStatuses.Valued,
+                LedgerVersion = 2, LedgerEpochId = source.LedgerEpochId, StockPostingId = incomplete.Id,
+                PostingLineNo = 1, DocumentRevision = 1, EntryRole = "ORIGINAL",
+                CreatedDate = DateTime.UtcNow, CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+        var blocked = await planner.PlanAsync("WAC-PC", StockCostMethods.MovingAverage, null);
+        Assert.False(blocked.CanRepair);
+        var stale = await service.ExecuteAsync("WAC-PC", StockCostMethods.MovingAverage, before.PreviewHash, "stale evidence");
+        Assert.Equal("REPLAN_REQUIRED", stale.Status);
+        var refused = await service.ExecuteAsync("WAC-PC", StockCostMethods.MovingAverage, blocked.PreviewHash, "incomplete evidence");
+        Assert.False(refused.Succeeded);
+        var missing = await planner.PlanAsync("FIFO-PC", StockCostMethods.MovingAverage, null);
+        Assert.False(missing.CanRepair);
+        var staleMissing = await service.ExecuteAsync("FIFO-PC", StockCostMethods.MovingAverage, beforeMissing.PreviewHash, "missing valuation");
+        Assert.Equal("REPLAN_REQUIRED", staleMissing.Status);
+        var refusedMissing = await service.ExecuteAsync("FIFO-PC", StockCostMethods.MovingAverage, missing.PreviewHash, "missing valuation");
+        Assert.False(refusedMissing.Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var states = await db.StockCostStates.Where(x => x.ItemCode == "WAC-PC" || x.ItemCode == "FIFO-PC").ToArrayAsync();
+            Assert.Equal(2, states.Length);
+            Assert.All(states, state => Assert.Equal((10m, 90m), (state.OnHandBaseQty, state.InventoryValue)));
+            Assert.Equal(10m, await db.IvBalLocs.Where(x => x.ICode == "WAC-PC").SumAsync(x => x.StdQty));
+            Assert.Equal(10m, await db.IvBalLocs.Where(x => x.ICode == "FIFO-PC").SumAsync(x => x.StdQty));
+            Assert.Empty(await db.CostingRepairCases.ToArrayAsync());
+        }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_cost_state_rebuild_refuses_unvalued_after_preview()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseCostStateUnvaluedRefusalAsync();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_wac_cost_state_snapshot_watermark_rebuild()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseCostStateSnapshotWatermarkAsync(StockCostMethods.MovingAverage);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_standard_cost_state_snapshot_watermark_rebuild()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseCostStateSnapshotWatermarkAsync(StockCostMethods.Standard);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_fifo_cost_state_snapshot_watermark_rebuild()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseCostStateSnapshotWatermarkAsync(StockCostMethods.Fifo);
     }
 
     [Fact]

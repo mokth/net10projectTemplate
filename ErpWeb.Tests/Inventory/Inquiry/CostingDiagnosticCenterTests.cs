@@ -664,7 +664,7 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         string? company = null, long? reverses = null, long? epochId = null,
         string? documentType = null, string? documentNo = null, string? line = null,
         string? warehouse = null, DateTime? effective = null, int split = 0, string? costMethod = null,
-        int postingLineNo = 1, string item = "ITEM-1")
+        int postingLineNo = 1, string item = "ITEM-1", string? valuationStatus = null, string baseUom = "EA")
     {
         await using var db = await _factory.CreateDbContextAsync();
         var posting = await db.StockPostings.SingleAsync(x => x.Id == postingId);
@@ -677,11 +677,12 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
             SourceDocumentId = documentNo ?? posting.SourceDocumentId,
             SourceDocumentNo = documentNo ?? posting.SourceDocumentNo, SourceDocumentLine = line,
             EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
-            ItemCode = item, WarehouseCode = warehouse, BaseUom = "EA",
+            ItemCode = item, WarehouseCode = warehouse, BaseUom = baseUom,
             MovementCode = posting.SourceDocumentType, Direction = direction, BaseQty = qty,
             CostMethod = costMethod ?? StockCostMethods.MovingAverage, UnitCost = qty == 0m ? 0m : value / qty,
             CostAmount = value, BaseCostAmount = value,
-            ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+            ValuationSource = StockValuationSources.MovingAverage,
+            ValuationStatus = valuationStatus ?? (reverses.HasValue ? StockValuationStatuses.Reversed : StockValuationStatuses.Valued),
             ReversesValuationFactId = reverses, CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester"
         };
         db.StockValuationFacts.Add(fact);

@@ -199,6 +199,10 @@ param(
     [switch]$WacValuationSnapshotWatermark,
     [switch]$StandardValuationSnapshotWatermark,
     [switch]$FifoValuationSnapshotWatermark,
+    [switch]$WacCostStateSnapshotWatermark,
+    [switch]$StandardCostStateSnapshotWatermark,
+    [switch]$FifoCostStateSnapshotWatermark,
+    [switch]$CostStateUnvaluedRefusal,
     [switch]$LegacyPartialReclose,
     [switch]$StockCardReplay,
     [switch]$StandardStockCardReplay,
@@ -206,7 +210,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark) {
+if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -317,7 +321,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark) {
+    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -334,6 +338,10 @@ try {
         elseif ($WacValuationSnapshotWatermark) { 'SqlServer_wac_valuation_snapshot_includes_earlier_sequence_later_movement' }
         elseif ($StandardValuationSnapshotWatermark) { 'SqlServer_standard_valuation_snapshot_includes_earlier_sequence_later_movement' }
         elseif ($FifoValuationSnapshotWatermark) { 'SqlServer_fifo_valuation_snapshot_includes_earlier_sequence_later_movement' }
+        elseif ($WacCostStateSnapshotWatermark) { 'SqlServer_wac_cost_state_snapshot_watermark_rebuild' }
+        elseif ($StandardCostStateSnapshotWatermark) { 'SqlServer_standard_cost_state_snapshot_watermark_rebuild' }
+        elseif ($FifoCostStateSnapshotWatermark) { 'SqlServer_fifo_cost_state_snapshot_watermark_rebuild' }
+        elseif ($CostStateUnvaluedRefusal) { 'SqlServer_cost_state_rebuild_refuses_unvalued_after_preview' }
         elseif ($PurchaseEstimate) { 'SqlServer_purchase_cost_estimate_respects_pack_and_currency' }
         elseif ($SalesEvidenceDirect) { 'SqlServer_direct_sales_cost_evidence_mismatch_is_unresolved' }
         elseif ($SalesEvidenceDelivery) { 'SqlServer_split_delivery_cost_evidence_mismatch_is_unresolved' }

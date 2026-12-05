@@ -429,6 +429,218 @@ public sealed partial class CostingDiagnosticCenterTests
         Assert.Equal("DP-9", command.SourceDocumentNo);
     }
 
+    [Theory]
+    [InlineData(StockValuationStatuses.Unvalued)]
+    [InlineData("UNKNOWN")]
+    public async Task Cost_state_rebuild_refuses_incomplete_sealed_valuation(string status)
+    {
+        var good = await AddPostingAsync("MR", "301", isSealed: true, sequence: 301);
+        await AddFactAsync(good, 1, 10m, 100m);
+        await AddStateAsync(10m, 90m, 9m);
+        var originalPlan = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.True(originalPlan.CanRepair);
+
+        var incomplete = await AddPostingAsync("MR", "302", isSealed: true, sequence: 302);
+        await AddFactAsync(incomplete, 1, 5m, 0m, valuationStatus: status);
+        var blocked = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.False(blocked.CanRepair);
+        Assert.Contains("valuation", blocked.BlockingReason, StringComparison.OrdinalIgnoreCase);
+        var stale = await StateService(new RecordingLock()).ExecuteAsync(
+            "ITEM-1", StockCostMethods.MovingAverage, originalPlan.PreviewHash, "incomplete evidence");
+        Assert.False(stale.Succeeded);
+        var refused = await StateService(new RecordingLock()).ExecuteAsync(
+            "ITEM-1", StockCostMethods.MovingAverage, blocked.PreviewHash, "incomplete evidence");
+        Assert.False(refused.Succeeded);
+        await using var check = await _factory.CreateDbContextAsync();
+        var state = await check.StockCostStates.SingleAsync(x => x.ItemCode == "ITEM-1");
+        Assert.Equal((10m, 90m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Empty(await check.CostingRepairCases.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(StockValuationStatuses.Unvalued)]
+    [InlineData(StockValuationStatuses.Valued)]
+    public async Task Cost_state_rebuild_refuses_stock_history_without_valuation(string status)
+    {
+        var good = await AddPostingAsync("MR", "303", isSealed: true, sequence: 303);
+        await AddFactAsync(good, 1, 10m, 100m);
+        var missing = await AddPostingAsync("MR", "304", isSealed: true, sequence: 304);
+        await AddStateAsync(15m, 140m, 9.333333m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var history = History(304, IvTrxTypes.MiscellaneousReceipt);
+            history.StockPostingId = missing;
+            history.LedgerVersion = 2;
+            history.LedgerEpochId = _epochId;
+            history.PostingLineNo = 1;
+            history.DocumentRevision = 1;
+            history.EntryRole = "ORIGINAL";
+            history.ToStdQty = 5m;
+            history.ValuationStatus = status;
+            db.IvTrxHistories.Add(history);
+            await db.SaveChangesAsync();
+        }
+        var blocked = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.False(blocked.CanRepair);
+        Assert.Contains("valuation", blocked.BlockingReason, StringComparison.OrdinalIgnoreCase);
+        var refused = await StateService(new RecordingLock()).ExecuteAsync(
+            "ITEM-1", StockCostMethods.MovingAverage, blocked.PreviewHash, "missing history valuation");
+        Assert.False(refused.Succeeded);
+        await using var check = await _factory.CreateDbContextAsync();
+        var state = await check.StockCostStates.SingleAsync(x => x.ItemCode == "ITEM-1");
+        Assert.Equal((15m, 140m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Empty(await check.CostingRepairCases.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData("quantity")]
+    [InlineData("value")]
+    [InlineData("direction")]
+    [InlineData("item")]
+    [InlineData("method")]
+    [InlineData("uom")]
+    public async Task Cost_state_rebuild_refuses_non_exact_reversal(string corruption)
+    {
+        var original = await AddPostingAsync("MR", "310", isSealed: true, sequence: 310);
+        var originalFact = await AddFactAsync(original, 1, 10m, 100m);
+        var other = await AddPostingAsync("MR", "311", isSealed: true, sequence: 311);
+        await AddFactAsync(other, 1, 5m, 50m);
+        var reversal = await AddPostingAsync("MR", "312", isSealed: true, sequence: 312, postingRole: "REVERSAL", reversesPostingId: original);
+        await AddFactAsync(reversal,
+            corruption == "direction" ? 1 : -1,
+            corruption == "quantity" ? 9m : 10m,
+            corruption == "value" ? 90m : 100m,
+            reverses: originalFact,
+            item: corruption == "item" ? "ITEM-OTHER" : "ITEM-1",
+            costMethod: corruption == "method" ? StockCostMethods.Fifo : StockCostMethods.MovingAverage,
+            baseUom: corruption == "uom" ? "KG" : "EA");
+        await AddStateAsync(15m, 170m, 11.333333m);
+
+        var blocked = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.False(blocked.CanRepair);
+        var refused = await StateService(new RecordingLock()).ExecuteAsync(
+            "ITEM-1", StockCostMethods.MovingAverage, blocked.PreviewHash, "invalid reversal");
+        Assert.False(refused.Succeeded);
+        await using var check = await _factory.CreateDbContextAsync();
+        var state = await check.StockCostStates.SingleAsync(x => x.ItemCode == "ITEM-1");
+        Assert.Equal((15m, 170m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Empty(await check.CostingRepairCases.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task Cost_state_rebuild_refuses_mixed_base_units()
+    {
+        var first = await AddPostingAsync("MR", "313", true, sequence: 313);
+        var second = await AddPostingAsync("MR", "314", true, sequence: 314);
+        await AddFactAsync(first, 1, 10m, 100m, baseUom: "EA");
+        await AddFactAsync(second, 1, 5m, 50m, baseUom: "KG");
+        await AddStateAsync(15m, 170m, 11.333333m);
+        var blocked = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.False(blocked.CanRepair);
+        Assert.Contains("base units", blocked.BlockingReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Cost_state_rebuild_counts_an_exact_reversal_of_a_reversal()
+    {
+        var receipt = await AddPostingAsync("MR", "315", true, sequence: 315);
+        var original = await AddFactAsync(receipt, 1, 10m, 100m);
+        var rollback = await AddPostingAsync("MR", "316", true, sequence: 316,
+            postingRole: "REVERSAL", reversesPostingId: receipt);
+        var reversed = await AddFactAsync(rollback, -1, 10m, 100m, reverses: original);
+        var undo = await AddPostingAsync("MR", "317", true, sequence: 317,
+            postingRole: "REVERSAL", reversesPostingId: rollback);
+        await AddFactAsync(undo, 1, 10m, 100m, reverses: reversed);
+        await AddStateAsync(10m, 90m, 9m);
+        var plan = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.True(plan.CanRepair, plan.BlockingReason);
+        var executed = await StateService(new RecordingLock()).ExecuteAsync(
+            "ITEM-1", StockCostMethods.MovingAverage, plan.PreviewHash, "restore signed ledger value");
+        Assert.True(executed.Succeeded, executed.Message);
+        await using var check = await _factory.CreateDbContextAsync();
+        var state = await check.StockCostStates.SingleAsync();
+        Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    [Fact]
+    public async Task Cost_state_rebuild_uses_latest_month_before_snapshot_revision()
+    {
+        var september = await AddPostingAsync("MR", "320", true, effective: new DateTime(2026, 9, 5), sequence: 320);
+        var october = await AddPostingAsync("MR", "321", true, effective: new DateTime(2026, 10, 5), sequence: 321);
+        await AddFactAsync(september, 1, 10m, 100m);
+        await AddFactAsync(october, 1, 10m, 100m);
+        await AddStateAsync(20m, 190m, 9.5m);
+        await AddBoundCostStateSnapshotAsync("2026-09", 2, 320, 10m, 100m);
+        await AddBoundCostStateSnapshotAsync("2026-10", 1, 321, 99m, 999m);
+
+        var blocked = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.False(blocked.CanRepair);
+        Assert.Contains("snapshot", blocked.BlockingReason, StringComparison.OrdinalIgnoreCase);
+        await AddBoundCostStateSnapshotAsync("2026-10", 2, 321, 20m, 200m);
+        var valid = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.True(valid.CanRepair, valid.BlockingReason);
+    }
+
+    [Fact]
+    public async Task Cost_state_rebuild_refuses_unverified_snapshot_even_when_totals_match()
+    {
+        var posting = await AddPostingAsync("MR", "330", true, sequence: 330);
+        await AddFactAsync(posting, 1, 10m, 100m);
+        await AddStateAsync(10m, 90m, 9m);
+        await AddBoundCostStateSnapshotAsync("2026-10", 1, 330, 10m, 100m, validHash: false);
+        var blocked = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.False(blocked.CanRepair);
+        Assert.Contains("snapshot", blocked.BlockingReason, StringComparison.OrdinalIgnoreCase);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(90m, (await check.StockCostStates.SingleAsync()).InventoryValue);
+        Assert.Empty(await check.CostingRepairCases.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task Cost_state_snapshot_uses_reversal_evidence_as_of_its_watermark()
+    {
+        var september = await AddPostingAsync("MR", "340", true, effective: new DateTime(2026, 9, 5), sequence: 340);
+        var septemberFact = await AddFactAsync(september, 1, 10m, 100m);
+        var reversal = await AddPostingAsync("MR", "341", true, effective: new DateTime(2026, 10, 5),
+            sequence: 341, postingRole: "REVERSAL", reversesPostingId: september);
+        await AddFactAsync(reversal, -1, 10m, 100m, reverses: septemberFact);
+        var october = await AddPostingAsync("MR", "342", true, effective: new DateTime(2026, 10, 6), sequence: 342);
+        await AddFactAsync(october, 1, 5m, 50m);
+        await AddStateAsync(5m, 45m, 9m);
+        await AddBoundCostStateSnapshotAsync("2026-09", 1, 340, 10m, 100m);
+        var valid = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
+        Assert.True(valid.CanRepair, valid.BlockingReason);
+        Assert.True((await StateService(new RecordingLock()).ExecuteAsync(
+            "ITEM-1", StockCostMethods.MovingAverage, valid.PreviewHash, "rebuild from sealed facts")).Succeeded);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal((5m, 50m), ((await check.StockCostStates.SingleAsync()).OnHandBaseQty,
+            (await check.StockCostStates.SingleAsync()).InventoryValue));
+    }
+
+    private async Task AddBoundCostStateSnapshotAsync(string period, int revision, long watermark,
+        decimal qty, decimal value, bool validHash = true)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var start = DateTime.ParseExact(period, "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+        var end = start.AddMonths(1).AddDays(-1);
+        var snapshot = new StockValuationPeriodSnapshotHdr
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId, PeriodKey = period,
+            Revision = revision, PostingSequenceWatermark = watermark, ValuationStatus = "SEALED",
+            CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester",
+            Lines = [new StockValuationPeriodSnapshotLine
+            {
+                ItemCode = "ITEM-1", BaseUom = "EA", CostMethod = StockCostMethods.MovingAverage,
+                ClosingQty = qty, ClosingValue = value
+            }]
+        };
+        snapshot.SourceDataHash = validHash
+            ? StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(snapshot, start, end)
+            : new string('F', 64);
+        db.StockValuationPeriodSnapshotHdrs.Add(snapshot);
+        await db.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task Reversal_pointer_and_snapshot_gate_follow_the_ledger()
     {
@@ -450,44 +662,14 @@ public sealed partial class CostingDiagnosticCenterTests
             Assert.Equal(reversalFact, state.LastValuationFactId);
             Assert.Equal(102L, state.LastPostingSequence);
             db.StockCostStates.Remove(state);
-            db.StockValuationPeriodSnapshotHdrs.Add(new StockValuationPeriodSnapshotHdr
-            {
-                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId, PeriodKey = "2026-10",
-                Revision = 1, PostingSequenceWatermark = 102, SourceDataHash = new string('F', 64),
-                ValuationStatus = "SEALED", CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester",
-                Lines =
-                [
-                    new StockValuationPeriodSnapshotLine
-                    {
-                        ItemCode = "ITEM-1", BaseUom = "EA", CostMethod = StockCostMethods.MovingAverage,
-                        ClosingQty = 1m, ClosingValue = 1m
-                    }
-                ]
-            });
             await db.SaveChangesAsync();
         }
+        await AddBoundCostStateSnapshotAsync("2026-10", 1, 102, 1m, 1m);
         var blocked = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
         Assert.False(blocked.CanRepair);
         Assert.Contains("snapshot", blocked.BlockingReason, StringComparison.OrdinalIgnoreCase);
 
-        await using (var db = await _factory.CreateDbContextAsync())
-        {
-            db.StockValuationPeriodSnapshotHdrs.Add(new StockValuationPeriodSnapshotHdr
-            {
-                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId, PeriodKey = "2026-10",
-                Revision = 2, PostingSequenceWatermark = 102, SourceDataHash = new string('A', 64),
-                ValuationStatus = "SEALED", CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester",
-                Lines =
-                [
-                    new StockValuationPeriodSnapshotLine
-                    {
-                        ItemCode = "ITEM-1", BaseUom = "EA", CostMethod = StockCostMethods.MovingAverage,
-                        ClosingQty = 100m, ClosingValue = 800m
-                    }
-                ]
-            });
-            await db.SaveChangesAsync();
-        }
+        await AddBoundCostStateSnapshotAsync("2026-10", 2, 102, 100m, 800m);
         await AddStateAsync(100m, 1m, 0.01m);
         var allowed = await StatePlanner().PlanAsync("ITEM-1", StockCostMethods.MovingAverage, null);
         Assert.True(allowed.CanRepair);
