@@ -155,6 +155,19 @@ param(
     [switch]$ConfiguredLegacyCreditPostCloseRace,
     [switch]$ConfiguredLegacyCreditRollbackCloseRace,
     [switch]$LegacyInvoiceCreditLockSafety,
+    [switch]$MultiLineLegacyCreditPostClose,
+    [switch]$MultiLineLegacyCreditRollbackClose,
+    [switch]$ConfiguredMultiLineCreditPostClose,
+    [switch]$ConfiguredMultiLineCreditRollbackClose,
+    [switch]$LegacyCreditMissingInvoiceLineRollbackClose,
+    [switch]$MultiLineLegacyCreditLockSafety,
+    [switch]$WacActiveMultiLineCreditPostClose,
+    [switch]$WacActiveMultiLineCreditRollbackClose,
+    [switch]$StandardActiveMultiLineCreditPostClose,
+    [switch]$StandardActiveMultiLineCreditRollbackClose,
+    [switch]$FifoActiveMultiLineCreditPostClose,
+    [switch]$FifoActiveMultiLineCreditRollbackClose,
+    [switch]$FifoPartialLegacyCreditConsumed,
     [switch]$WacActivePurchaseInvoiceClose,
     [switch]$StandardActivePurchaseInvoiceClose,
     [switch]$FifoActivePurchaseInvoiceClose,
@@ -175,6 +188,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($MultiLineLegacyCreditPostClose -or $MultiLineLegacyCreditRollbackClose -or $ConfiguredMultiLineCreditPostClose -or $ConfiguredMultiLineCreditRollbackClose -or $LegacyCreditMissingInvoiceLineRollbackClose -or $MultiLineLegacyCreditLockSafety -or $WacActiveMultiLineCreditPostClose -or $WacActiveMultiLineCreditRollbackClose -or $StandardActiveMultiLineCreditPostClose -or $StandardActiveMultiLineCreditRollbackClose -or $FifoActiveMultiLineCreditPostClose -or $FifoActiveMultiLineCreditRollbackClose -or $FifoPartialLegacyCreditConsumed) {
+    $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
+    if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
+}
 if ($ConfiguredLegacyCreditPostCloseRace -or $ConfiguredLegacyCreditRollbackCloseRace -or $LegacyInvoiceCreditLockSafety) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
@@ -256,7 +273,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($ConfiguredLegacyCreditPostCloseRace -or $ConfiguredLegacyCreditRollbackCloseRace -or $LegacyInvoiceCreditLockSafety) {
+    if ($ConfiguredLegacyCreditPostCloseRace -or $ConfiguredLegacyCreditRollbackCloseRace -or $LegacyInvoiceCreditLockSafety -or $MultiLineLegacyCreditPostClose -or $MultiLineLegacyCreditRollbackClose -or $ConfiguredMultiLineCreditPostClose -or $ConfiguredMultiLineCreditRollbackClose -or $LegacyCreditMissingInvoiceLineRollbackClose -or $MultiLineLegacyCreditLockSafety -or $WacActiveMultiLineCreditPostClose -or $WacActiveMultiLineCreditRollbackClose -or $StandardActiveMultiLineCreditPostClose -or $StandardActiveMultiLineCreditRollbackClose -or $FifoActiveMultiLineCreditPostClose -or $FifoActiveMultiLineCreditRollbackClose -or $FifoPartialLegacyCreditConsumed) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -291,6 +308,19 @@ try {
         elseif ($ConfiguredLegacyCreditPostCloseRace) { 'SqlServer_configured_legacy_credit_post_waits_for_close' }
         elseif ($ConfiguredLegacyCreditRollbackCloseRace) { 'SqlServer_configured_legacy_credit_rollback_waits_for_close' }
         elseif ($LegacyInvoiceCreditLockSafety) { 'SqlServer_legacy_invoice_credit_lock_safety_and_atomicity' }
+        elseif ($MultiLineLegacyCreditPostClose) { 'SqlServer_multi_line_legacy_credit_post_waits_for_close' }
+        elseif ($MultiLineLegacyCreditRollbackClose) { 'SqlServer_multi_line_legacy_credit_rollback_waits_for_close' }
+        elseif ($ConfiguredMultiLineCreditPostClose) { 'SqlServer_configured_multi_line_credit_post_waits_for_close' }
+        elseif ($ConfiguredMultiLineCreditRollbackClose) { 'SqlServer_configured_multi_line_credit_rollback_waits_for_close' }
+        elseif ($LegacyCreditMissingInvoiceLineRollbackClose) { 'SqlServer_legacy_credit_without_invoice_line_rollback_waits_for_close' }
+        elseif ($MultiLineLegacyCreditLockSafety) { 'SqlServer_multi_line_legacy_credit_lock_safety_and_atomicity' }
+        elseif ($WacActiveMultiLineCreditPostClose) { 'SqlServer_active_wac_multi_line_legacy_credit_post_waits_for_close' }
+        elseif ($WacActiveMultiLineCreditRollbackClose) { 'SqlServer_active_wac_multi_line_legacy_credit_rollback_waits_for_close' }
+        elseif ($StandardActiveMultiLineCreditPostClose) { 'SqlServer_active_standard_multi_line_legacy_credit_post_waits_for_close' }
+        elseif ($StandardActiveMultiLineCreditRollbackClose) { 'SqlServer_active_standard_multi_line_legacy_credit_rollback_waits_for_close' }
+        elseif ($FifoActiveMultiLineCreditPostClose) { 'SqlServer_active_fifo_multi_line_legacy_credit_post_waits_for_close' }
+        elseif ($FifoActiveMultiLineCreditRollbackClose) { 'SqlServer_active_fifo_multi_line_legacy_credit_rollback_waits_for_close' }
+        elseif ($FifoPartialLegacyCreditConsumed) { 'SqlServer_fifo_partial_legacy_credit_reconciles_partly_consumed_receipt' }
         elseif ($WacActivePurchaseInvoiceClose) { 'SqlServer_wac_purchase_invoice_close_reopen_repost_reconciles' }
         elseif ($StandardActivePurchaseInvoiceClose) { 'SqlServer_standard_purchase_invoice_close_reopen_repost_reconciles' }
         elseif ($FifoActivePurchaseInvoiceClose) { 'SqlServer_fifo_purchase_invoice_close_reopen_repost_reconciles' }

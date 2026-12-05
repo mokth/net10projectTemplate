@@ -994,7 +994,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
     {
         var docNo = (item.DocNo ?? string.Empty).Trim();
         SingleLineInvoicePostPlan? invoicePostPlan;
-        SingleLineInvoiceCreditPlan? creditPostPlan;
+        InvoiceCreditPlan? creditPostPlan;
         try
         {
             await using var preview = await _dbFactory.CreateDbContextAsync(cancellationToken);
@@ -1002,7 +1002,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 .SingleOrDefaultAsync(x => x.CompanyCode == write.CompanyCode
                     && x.BranchCode == write.BranchCode && x.DocNo == docNo, cancellationToken);
             invoicePostPlan = await PlanSingleLineInvoicePostAsync(preview, write, snapshot, cancellationToken);
-            creditPostPlan = await PlanSingleLineInvoiceCreditAsync(preview, write, snapshot, posting: true, cancellationToken);
+            creditPostPlan = await PlanInvoiceCreditAsync(preview, write, snapshot, posting: true, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1047,7 +1047,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 if (invoicePostPlan is not null && db.Database.IsSqlServer())
                     await LockSingleLineInvoicePostSourcesWithoutWaitingAsync(db, write, docNo, invoicePostPlan, cancellationToken);
                 if (creditPostPlan is not null && db.Database.IsSqlServer())
-                    await LockSingleLineInvoiceCreditSourcesWithoutWaitingAsync(db, write, docNo, creditPostPlan, posting: true, cancellationToken);
+                    await LockInvoiceCreditSourcesWithoutWaitingAsync(db, write, docNo, creditPostPlan, posting: true, cancellationToken);
                 if ((consumedPlan is not null || canceledSaleRepost is not null) && db.Database.IsSqlServer())
                 {
                     var poNo = consumedPlan?.PoNo ?? canceledSaleRepost!.PoNo;
@@ -1152,7 +1152,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 await tx.RollbackAsync(cancellationToken);
                 return PoInvoicePostingItemResult.Failed(docNo, "The purchase invoice or costing state changed. Reload and retry.");
             }
-            if (creditPostPlan != await PlanSingleLineInvoiceCreditAsync(db, write, invoice, posting: true, cancellationToken))
+            if (!InvoiceCreditPlansMatch(creditPostPlan, await PlanInvoiceCreditAsync(db, write, invoice, posting: true, cancellationToken)))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return PoInvoicePostingItemResult.Failed(docNo, "The purchase credit or costing state changed. Reload and retry.");
@@ -1239,13 +1239,22 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         }
     }
 
-    private sealed record SingleLineInvoiceCreditPlan(
-        string InvoiceNo, string PoNo, short PoRelNo, short PoLineNo, short CreditLine,
-        short ReferencedInvoiceLine, string ItemCode, decimal Qty, decimal StdQty,
-        decimal UnitPrice, decimal NetAmount, string? SellingUom, string? StdUom,
-        DateTime DocDate, int CostingRevision, string RowVersion, long? ActiveEpochId);
+    private sealed record InvoiceCreditLinePlan(
+        string PoNo, short? PoRelNo, short? PoLineNo, short CreditLine,
+        short? ReferencedInvoiceLine, string ItemCode, decimal Qty, decimal StdQty,
+        decimal UnitPrice, decimal NetAmount, string? SellingUom, string? StdUom);
 
-    private static async Task<SingleLineInvoiceCreditPlan?> PlanSingleLineInvoiceCreditAsync(
+    private sealed record InvoiceCreditPlan(
+        string InvoiceNo, DateTime DocDate, int CostingRevision, string RowVersion,
+        long? ActiveEpochId, InvoiceCreditLinePlan[] Lines);
+
+    private static bool InvoiceCreditPlansMatch(InvoiceCreditPlan? planned, InvoiceCreditPlan? current) =>
+        ReferenceEquals(planned, current) || (planned is not null && current is not null
+            && planned.InvoiceNo == current.InvoiceNo && planned.DocDate == current.DocDate
+            && planned.CostingRevision == current.CostingRevision && planned.RowVersion == current.RowVersion
+            && planned.ActiveEpochId == current.ActiveEpochId && planned.Lines.SequenceEqual(current.Lines));
+
+    private static async Task<InvoiceCreditPlan?> PlanInvoiceCreditAsync(
         AppDbContext db, InventoryTenantScope write, PoInvoice? invoice, bool posting,
         CancellationToken cancellationToken)
     {
@@ -1255,24 +1264,22 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 StringComparison.OrdinalIgnoreCase)
             || string.IsNullOrWhiteSpace(invoice.InvNo))
             return null;
-        var lines = invoice.Details.ToArray();
-        if (lines.Length != 1 || string.IsNullOrWhiteSpace(lines[0].PoNo)
-            || lines[0].PoRelNo is null || lines[0].PoLineNo is not > 0
-            || lines[0].ReferencedInvoiceLineNo is not > 0)
+        var lines = invoice.Details.OrderBy(x => x.Line).Select(line => new InvoiceCreditLinePlan(
+            (line.PoNo ?? string.Empty).Trim(), line.PoRelNo, line.PoLineNo, line.Line,
+            line.ReferencedInvoiceLineNo, line.ICode, line.Qty, line.StdQty, line.UnitPrice,
+            line.NetAmount, line.SellingUom, line.StdUom)).ToArray();
+        if (lines.Length == 0)
             return null;
         var epochId = await db.StockLedgerEpochs.AsNoTracking()
             .Where(x => x.CompanyCode == write.CompanyCode && x.BranchCode == write.BranchCode
                 && x.Status == StockLedgerEpochStatuses.Active)
             .Select(x => (long?)x.Id).SingleOrDefaultAsync(cancellationToken);
-        var line = lines[0];
-        return new SingleLineInvoiceCreditPlan(invoice.InvNo.Trim(), line.PoNo.Trim(), line.PoRelNo.Value,
-            line.PoLineNo!.Value, line.Line, line.ReferencedInvoiceLineNo!.Value, line.ICode,
-            line.Qty, line.StdQty, line.UnitPrice, line.NetAmount, line.SellingUom, line.StdUom,
-            invoice.DocDate, invoice.CostingRevision, Convert.ToBase64String(invoice.RowVersion ?? []), epochId);
+        return new InvoiceCreditPlan(invoice.InvNo.Trim(), invoice.DocDate, invoice.CostingRevision,
+            Convert.ToBase64String(invoice.RowVersion ?? []), epochId, lines);
     }
 
-    private static async Task LockSingleLineInvoiceCreditSourcesWithoutWaitingAsync(
-        AppDbContext db, InventoryTenantScope write, string docNo, SingleLineInvoiceCreditPlan plan,
+    private static async Task LockInvoiceCreditSourcesWithoutWaitingAsync(
+        AppDbContext db, InventoryTenantScope write, string docNo, InvoiceCreditPlan plan,
         bool posting, CancellationToken cancellationToken)
     {
         // A different purchase operation can hold a source row while waiting for the branch.
@@ -1288,14 +1295,31 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         await db.PoInvoiceDetails.FromSqlInterpolated($@"SELECT * FROM dbo.POInvoiceDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
             WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND DocNo = {plan.InvoiceNo}")
             .AsNoTracking().ToArrayAsync(cancellationToken);
-        var orders = await db.PoOrders.FromSqlInterpolated($@"SELECT * FROM dbo.POOrder WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
-                AND PONo = {plan.PoNo} AND PORelNo = {plan.PoRelNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
-        var lines = await db.PoOrderDetails.FromSqlInterpolated($@"SELECT * FROM dbo.PODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
-            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
-                AND PONo = {plan.PoNo} AND PORelNo = {plan.PoRelNo}")
-            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var tolerances = new List<(string Vendor, string ItemCode)>();
+        var poKeys = plan.Lines.Where(x => x.PoNo.Length > 0 && x.PoRelNo is not null)
+            .Select(x => (x.PoNo, PoRelNo: x.PoRelNo!.Value)).Distinct()
+            .OrderBy(x => x.PoNo, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.PoRelNo);
+        foreach (var poKey in poKeys)
+        {
+            var orders = await db.PoOrders.FromSqlInterpolated($@"SELECT * FROM dbo.POOrder WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
+                    AND PONo = {poKey.PoNo} AND PORelNo = {poKey.PoRelNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            var lines = await db.PoOrderDetails.FromSqlInterpolated($@"SELECT * FROM dbo.PODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
+                    AND PONo = {poKey.PoNo} AND PORelNo = {poKey.PoRelNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            var vendor = (orders.SingleOrDefault()?.VendCode ?? string.Empty).Trim();
+            if (posting && vendor.Length > 0)
+            {
+                foreach (var creditLine in plan.Lines.Where(x =>
+                    string.Equals(x.PoNo, poKey.PoNo, StringComparison.OrdinalIgnoreCase) && x.PoRelNo == poKey.PoRelNo))
+                {
+                    var itemCode = (lines.SingleOrDefault(x => x.Line == creditLine.PoLineNo)?.ICode ?? string.Empty).Trim();
+                    if (itemCode.Length > 0) tolerances.Add((vendor, itemCode));
+                }
+            }
+        }
         var credits = await db.PoInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_POInvoice_Company_Branch_InvNo))
             WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND InvNo = {plan.InvoiceNo}")
             .AsNoTracking().ToArrayAsync(cancellationToken);
@@ -1308,9 +1332,9 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         await db.StockLedgerEpochs.FromSqlInterpolated($@"SELECT * FROM dbo.StockLedgerEpoch WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_StockLedgerEpoch_ActiveBranch))
             WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND Status = N'ACTIVE'")
             .AsNoTracking().ToArrayAsync(cancellationToken);
-        var vendor = (orders.SingleOrDefault()?.VendCode ?? string.Empty).Trim();
-        var itemCode = (lines.SingleOrDefault(x => x.Line == plan.PoLineNo)?.ICode ?? string.Empty).Trim();
-        if (posting && vendor.Length > 0 && itemCode.Length > 0)
+        foreach (var (vendor, itemCode) in tolerances.Distinct()
+            .OrderBy(x => x.Vendor, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.ItemCode, StringComparer.OrdinalIgnoreCase))
         {
             await db.PoVendorByItems.FromSqlInterpolated($@"SELECT * FROM dbo.POVendorByItem WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_POVendorByItem_Company_ICode_Vendor))
                 WHERE CompanyCode = {write.CompanyCode} AND ICode = {itemCode} AND Vendor = {vendor}
@@ -1645,14 +1669,14 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
     {
         var docNo = (item.DocNo ?? string.Empty).Trim();
         SingleLineInvoiceRollbackPlan? invoiceClosePlan;
-        SingleLineInvoiceCreditPlan? creditClosePlan;
+        InvoiceCreditPlan? creditClosePlan;
         await using (var preview = await _dbFactory.CreateDbContextAsync(cancellationToken))
         {
             var snapshot = await preview.PoInvoices.AsNoTracking().Include(x => x.Details)
                 .SingleOrDefaultAsync(x => x.CompanyCode == write.CompanyCode
                     && x.BranchCode == write.BranchCode && x.DocNo == docNo, cancellationToken);
             invoiceClosePlan = PlanSingleLineInvoiceRollback(snapshot);
-            creditClosePlan = await PlanSingleLineInvoiceCreditAsync(preview, write, snapshot, posting: false, cancellationToken);
+            creditClosePlan = await PlanInvoiceCreditAsync(preview, write, snapshot, posting: false, cancellationToken);
         }
         TestHookAfterSingleLineRollbackPreflight?.Invoke();
         InvoiceIssueRemovalPlan? issueRemoval = null;
@@ -1692,7 +1716,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 if (invoiceClosePlan is not null && db.Database.IsSqlServer())
                     await LockSingleLineInvoiceRollbackSourcesWithoutWaitingAsync(db, write, docNo, invoiceClosePlan, cancellationToken);
                 if (creditClosePlan is not null && db.Database.IsSqlServer())
-                    await LockSingleLineInvoiceCreditSourcesWithoutWaitingAsync(db, write, docNo, creditClosePlan, posting: false, cancellationToken);
+                    await LockInvoiceCreditSourcesWithoutWaitingAsync(db, write, docNo, creditClosePlan, posting: false, cancellationToken);
                 if ((issueRemoval is not null || canceledSaleRemoval is not null) && db.Database.IsSqlServer())
                 {
                     var poNo = issueRemoval?.PoNo ?? canceledSaleRemoval!.PoNo;
@@ -1778,7 +1802,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 await tx.RollbackAsync(cancellationToken);
                 return PoInvoicePostingItemResult.Failed(docNo, "The purchase invoice changed. Reload and retry.");
             }
-            if (creditClosePlan != await PlanSingleLineInvoiceCreditAsync(db, write, invoice, posting: false, cancellationToken))
+            if (!InvoiceCreditPlansMatch(creditClosePlan, await PlanInvoiceCreditAsync(db, write, invoice, posting: false, cancellationToken)))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return PoInvoicePostingItemResult.Failed(docNo, "The purchase credit or costing state changed. Reload and retry.");
@@ -2424,7 +2448,10 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 cancellationToken: cancellationToken,
                 referencedInvoiceLineNo: detail.ReferencedInvoiceLineNo);
             var remainingOnInv = PoInvoiceCalc.RemainingOnInvLine(invLine.Qty, cnPosted);
-            if (qty > remainingOnInv)
+            var documentCreditQty = invoice.Details
+                .Where(x => x.ReferencedInvoiceLineNo == detail.ReferencedInvoiceLineNo)
+                .Sum(x => PoOrderCalc.RoundQty(x.Qty));
+            if (documentCreditQty > remainingOnInv)
             {
                 return $"Line {detail.Line}: credit quantity exceeds remaining on invoice {referencedInv.DocNo} ({remainingOnInv:n4}).";
             }

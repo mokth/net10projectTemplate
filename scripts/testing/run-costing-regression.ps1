@@ -26,6 +26,9 @@ $patterns = @(
     'Multi_line_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
     'Closed_period_purchase_invoice_post_refuses_then_reopens_and_reposts',
     'Closed_period_legacy_purchase_credit_post_refuses_then_reopens_and_reposts',
+    'Legacy_credit_cannot_overcredit_one_invoice_line_across_multiple_credit_lines',
+    'Active_multi_line_legacy_credit_reconciles_close_and_rollback',
+    'Fifo_partial_legacy_credit_reconciles_partly_consumed_receipt',
     'Closed_financial_sales_note_cannot_roll_back_until_its_period_reopens',
     'Closed_non_stock_sales_invoice_cannot_roll_back_until_its_period_reopens',
     'Corrected_sale_with_unrestated_return_blocks_another_return_and_gp',
@@ -267,6 +270,9 @@ $required = @(
     'Active_ledger_refuses_stock_return_rollback_when_vendor_return_evidence_is_missing',
     'Closed_period_purchase_invoice_post_refuses_then_reopens_and_reposts',
     'Closed_period_legacy_purchase_credit_post_refuses_then_reopens_and_reposts',
+    'Legacy_credit_cannot_overcredit_one_invoice_line_across_multiple_credit_lines',
+    'Active_multi_line_legacy_credit_reconciles_close_and_rollback',
+    'Fifo_partial_legacy_credit_reconciles_partly_consumed_receipt',
     'StockReplayStandardSimulatorTests', 'InventoryValuationServiceTests',
     'IvStockSummaryServiceTests', 'IvStockValueServiceTests',
     'ViewPrice_denied_nulls_the_value_on_grid_summary_and_export',
@@ -658,6 +664,19 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -ConfiguredLegacyCreditPostCloseRace
         & $sqlRunner -Server $SqlServer -NoBuild -ConfiguredLegacyCreditRollbackCloseRace
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyInvoiceCreditLockSafety
+        & $sqlRunner -Server $SqlServer -NoBuild -MultiLineLegacyCreditPostClose
+        & $sqlRunner -Server $SqlServer -NoBuild -MultiLineLegacyCreditRollbackClose
+        & $sqlRunner -Server $SqlServer -NoBuild -ConfiguredMultiLineCreditPostClose
+        & $sqlRunner -Server $SqlServer -NoBuild -ConfiguredMultiLineCreditRollbackClose
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyCreditMissingInvoiceLineRollbackClose
+        & $sqlRunner -Server $SqlServer -NoBuild -MultiLineLegacyCreditLockSafety
+        & $sqlRunner -Server $SqlServer -NoBuild -WacActiveMultiLineCreditPostClose
+        & $sqlRunner -Server $SqlServer -NoBuild -WacActiveMultiLineCreditRollbackClose
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardActiveMultiLineCreditPostClose
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardActiveMultiLineCreditRollbackClose
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoActiveMultiLineCreditPostClose
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoActiveMultiLineCreditRollbackClose
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoPartialLegacyCreditConsumed
         & $sqlRunner -Server $SqlServer -NoBuild -ActiveLedgerMissingPurchaseCosting
         & $sqlRunner -Server $SqlServer -NoBuild -ActiveLedgerMissingFinancialCdnCosting
         & $sqlRunner -Server $SqlServer -NoBuild -ActivePurchaseInvoiceLockOrder

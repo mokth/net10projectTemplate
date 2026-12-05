@@ -275,10 +275,35 @@ public sealed class PurchaseCostAdjustmentPostingService : IPurchaseCostAdjustme
             throw Error(StockLedgerErrorCodes.ReversalDependency,
                 "FIFO reversal is missing the original purchase adjustment identity.");
         var original = await context.Db.PurchaseCostAdjustments.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == adjustmentId, cancellationToken);
+            .SingleOrDefaultAsync(x => x.Id == adjustmentId
+                && x.CompanyCode == context.CompanyCode && x.BranchCode == context.BranchCode, cancellationToken);
         if (original is null)
             throw Error(StockLedgerErrorCodes.ReversalDependency,
                 $"Purchase adjustment {adjustmentId} was not found for exact FIFO reversal.");
+
+        // A legacy invoice credit may reverse only part of an invoice settlement. Its
+        // audit link identifies the original adjustment, but does not make the slice a
+        // full reversal of that adjustment's FIFO inventory value.
+        if (string.Equals(request.SourceDocumentType, "PO_INVOICE_CN", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(request.AdjustmentType, "PURCHASE_CN_PRICE_ADJUSTMENT", StringComparison.OrdinalIgnoreCase))
+        {
+            if (original.BaseQty <= 0m || request.BaseQty <= 0m || request.BaseQty > original.BaseQty
+                || !string.Equals(original.ItemCode, request.ItemCode, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(original.CostMethod, StockCostMethods.Fifo, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(original.PoNo, request.PoNo, StringComparison.OrdinalIgnoreCase)
+                || original.PoRelNo != request.PoRelNo || original.PoLineNo != request.PoLineNo
+                || original.InventoryAdjustmentFactId != request.ValueAdjustment?.ReversesValuationFactId)
+                throw Error(StockLedgerErrorCodes.ReversalDependency,
+                    "The FIFO purchase credit does not match its original adjustment evidence.");
+
+            var fraction = request.BaseQty / original.BaseQty;
+            if (request.TotalAdjustmentAmount != Money(-original.TotalAdjustmentAmount * fraction)
+                || request.ActualBaseAmount != Money(original.ActualBaseAmount * fraction)
+                || request.ReferenceBaseAmount != Money(original.ReferenceBaseAmount * fraction))
+                throw Error(StockLedgerErrorCodes.ReversalDependency,
+                    "The FIFO purchase credit amount does not match its original adjustment evidence.");
+            return Money(-original.InventoryAdjustmentAmount * fraction);
+        }
         return Money(-original.InventoryAdjustmentAmount);
     }
 
