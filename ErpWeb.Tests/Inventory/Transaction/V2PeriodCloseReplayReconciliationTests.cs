@@ -323,6 +323,141 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             document.Header.TotalInValue, document.Header.TotalOutValue, document.Header.TotalClosingValue));
     }
 
+
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public Task Valuation_report_includes_later_dated_movements_below_snapshot_watermark(string method) =>
+        ExerciseValuationSnapshotWatermarkAsync(method);
+
+    private async Task ExerciseValuationSnapshotWatermarkAsync(string method)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (method == StockCostMethods.Fifo)
+                await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+            else if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "WAC-PC", 10m);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "FIFO-PC", 10m);
+            }
+            else
+                await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
+
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 9, 5, 9, 0, 0), 10m, 10m);
+        var octoberReceipt = await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 10, 5, 9, 0, 0), 4m, 20m);
+        // A different item is posted in September after the October receipt. Its higher
+        // sequence belongs in September's snapshot; the October receipt does not.
+        var laterSeptemberReceipt = await PostMrAsync(mr, "FIFO-PC", new DateTime(2026, 9, 10, 9, 0, 0), 5m, 10m);
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var service = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
+            InventoryTenantTestHelper.CreateTenantContext(), access.Object,
+            new StockValuationReportService(_factory, new InventoryAsOfStockService()));
+
+        async Task AssertReportAsync(DateTime date, decimal qty, decimal value, string item = "WAC-PC")
+        {
+            var query = new IvStockSummaryQuery { ICode = item, AsOfDate = date, IncludeZeroQty = qty == 0m };
+            var result = await service.SearchAsync(MenuCodes.InventoryStockValue, query);
+            Assert.True(result.Succeeded, result.Message);
+            var row = Assert.Single(result.Data!.Rows);
+            Assert.Equal((qty, value, "RESOLVED"), (row.TotalQty, row.InventoryValue, row.ValuationStatus));
+            var summary = await service.GetSummaryAsync(MenuCodes.InventoryStockValue, query);
+            Assert.True(summary.Succeeded, summary.Message);
+            Assert.Equal((value, 0), (summary.Data!.TotalValue, summary.Data.UnresolvedCount));
+            var export = await service.ExportRowsAsync(MenuCodes.InventoryStockValue, query);
+            Assert.True(export.Succeeded, export.Message);
+            Assert.Equal((qty, value), (Assert.Single(export.Data!.Rows).TotalQty, export.Data.Rows[0].InventoryValue));
+        }
+
+        var octoberValue = method == StockCostMethods.Standard ? 140m : 180m;
+        await AssertReportAsync(new DateTime(2026, 10, 6), 14m, octoberValue);
+        var close = CreatePeriodCloseService(TodayOct);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var postingId = await db.IvTrxHistories.Where(h => h.BatchNo == octoberReceipt && h.EntryRole == "ORIGINAL")
+                .Select(h => h.StockPostingId).SingleAsync();
+            var octoberSequence = await db.StockPostings.Where(p => p.Id == postingId).Select(p => p.PostingSequence).SingleAsync();
+            var snapshot = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == 1);
+            Assert.True(octoberSequence < snapshot.PostingSequenceWatermark);
+            var septemberLine = Assert.Single(snapshot.Lines, l => l.ItemCode == "WAC-PC");
+            Assert.Equal((10m, 100m), (septemberLine.ClosingQty, septemberLine.ClosingValue));
+        }
+        await AssertReportAsync(SepTo, 10m, 100m);
+        await AssertReportAsync(new DateTime(2026, 10, 6), 14m, octoberValue);
+
+        var header = Assert.Single((await close.ListAsync()).ListPage!.Headers, h => h.PeriodFrom == SepFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify valuation snapshot"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var rolledBack = await mr.RollbackAsync([laterSeptemberReceipt]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await AssertReportAsync(new DateTime(2026, 10, 6), 14m, octoberValue);
+        await AssertReportAsync(new DateTime(2026, 10, 6), 0m, 0m, "FIFO-PC");
+        var reposted = await mr.PostAsync([laterSeptemberReceipt]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await AssertReportAsync(new DateTime(2026, 10, 6), 5m, 50m, "FIFO-PC");
+        var reclosed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await AssertReportAsync(new DateTime(2026, 10, 6), 14m, octoberValue);
+
+        // A movement posted after the snapshot must be added exactly once as well.
+        var nextReceipt = await PostMrAsync(mr, "WAC-PC", new DateTime(2026, 10, 8, 9, 0, 0), 3m, 10m);
+        await AssertReportAsync(new DateTime(2026, 10, 6), 14m, octoberValue);
+        await AssertReportAsync(new DateTime(2026, 10, 10), 17m, octoberValue + 30m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "WAC-PC" && s.CostMethod == method);
+            Assert.Equal((17m, octoberValue + 30m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(17m, await db.IvBalLocs.Where(b => b.ICode == "WAC-PC").SumAsync(b => b.StdQty));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(l => l.ItemCode == "WAC-PC").ToArrayAsync();
+                Assert.Equal((17m, octoberValue + 30m), (layers.Sum(l => l.RemainingQty), layers.Sum(l => l.RemainingValue)));
+            }
+        }
+        var undoOctober = await mr.RollbackAsync([nextReceipt]);
+        Assert.True(undoOctober.Succeeded, undoOctober.ErrorMessage);
+        await AssertReportAsync(new DateTime(2026, 10, 10), 14m, octoberValue);
+        var redoOctober = await mr.PostAsync([nextReceipt]);
+        Assert.True(redoOctober.Succeeded, redoOctober.ErrorMessage);
+        await AssertReportAsync(new DateTime(2026, 10, 10), 17m, octoberValue + 30m);
+        await AssertReportAsync(SepTo, 10m, 100m);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_wac_valuation_snapshot_includes_earlier_sequence_later_movement()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseValuationSnapshotWatermarkAsync(StockCostMethods.MovingAverage);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_standard_valuation_snapshot_includes_earlier_sequence_later_movement()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseValuationSnapshotWatermarkAsync(StockCostMethods.Standard);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_fifo_valuation_snapshot_includes_earlier_sequence_later_movement()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseValuationSnapshotWatermarkAsync(StockCostMethods.Fifo);
+    }
+
     [Fact]
     public Task Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates() =>
         ExerciseStockCardReplayAsync(StockCostMethods.MovingAverage, 210m, 90m);

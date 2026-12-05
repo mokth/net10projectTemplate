@@ -305,6 +305,7 @@ $required = @(
     'Wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates',
     'Standard_and_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates',
     'Legacy_partial_reclose_snapshot_is_not_used_as_a_full_month',
+    'Valuation_report_includes_later_dated_movements_below_snapshot_watermark',
     'View_price_denied_masks_period_close_values_in_all_readers',
     'Purchase_cost_inquiry_provisional_estimate_respects_pack_and_currency',
     'Authoritative_value_refuses_missing_ledger_report_instead_of_showing_an_estimate',
@@ -654,6 +655,9 @@ try {
     if ($IncludeSqlServer) {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
         & $sqlRunner -Server $SqlServer -NoBuild -PeriodCloseReport
+        & $sqlRunner -Server $SqlServer -NoBuild -WacValuationSnapshotWatermark
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardValuationSnapshotWatermark
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay

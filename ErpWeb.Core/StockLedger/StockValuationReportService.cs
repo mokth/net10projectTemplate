@@ -11,8 +11,9 @@ namespace ErpWeb.Core.StockLedger;
 /// Builds the authoritative Inventory Valuation read model.
 ///
 /// <para>
-/// Closed periods start from the latest sealed valuation snapshot and only facts after its posting
-/// watermark are replayed. Open/current periods replay sealed valuation facts directly. Warehouse rows
+/// Reports start from the latest sealed valuation snapshot and include later-dated facts plus
+/// earlier facts posted after its watermark. Without a snapshot, they read sealed facts directly.
+/// Warehouse rows
 /// are deterministic allocations of the branch/item financial pool; they are never treated as separate
 /// FIFO accounting pools.
 /// </para>
@@ -123,12 +124,24 @@ public sealed class StockValuationReportService : IStockValuationReportService
 
         var watermark = snapshot?.PostingSequenceWatermark ?? 0L;
         var exclusiveEnd = asOf.AddDays(1);
-        var facts = await db.StockValuationFacts.AsNoTracking()
+        var factQuery = db.StockValuationFacts.AsNoTracking()
             .Where(x => x.CompanyCode == company
                         && x.BranchCode == branch
                         && x.EffectiveAt < exclusiveEnd
-                        && x.StockPosting!.SealedAtUtc != null
-                        && x.StockPosting.PostingSequence > watermark)
+                        && x.StockPosting!.SealedAtUtc != null);
+        if (snapshot is null)
+        {
+            factQuery = factQuery.Where(x => x.StockPosting!.PostingSequence > watermark);
+        }
+        else
+        {
+            // A snapshot includes only facts effective through its period end, even
+            // when its watermark is higher than a later-dated posting's sequence.
+            var snapshotEndExclusive = TryPeriodEnd(snapshot.PeriodKey)!.Value.AddDays(1);
+            factQuery = factQuery.Where(x => x.EffectiveAt >= snapshotEndExclusive
+                || x.StockPosting!.PostingSequence > watermark);
+        }
+        var facts = await factQuery
             .Select(x => new FactValue(
                 x.ItemCode,
                 x.BaseUom,

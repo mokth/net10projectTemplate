@@ -196,6 +196,9 @@ param(
     [switch]$SalesEvidenceDelivery,
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
+    [switch]$WacValuationSnapshotWatermark,
+    [switch]$StandardValuationSnapshotWatermark,
+    [switch]$FifoValuationSnapshotWatermark,
     [switch]$LegacyPartialReclose,
     [switch]$StockCardReplay,
     [switch]$StandardStockCardReplay,
@@ -203,6 +206,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark) {
+    $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
+    if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
+}
 if ($LegacyFinancialNotePostClose -or $LegacyFinancialNoteRollbackClose -or $LegacyFinancialNoteLockSafety) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
@@ -310,6 +317,13 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
+    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark) {
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
+            'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
+            "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
+        [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
+    }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($StandardStockCardReplay) { 'SqlServer_standard_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
@@ -317,6 +331,9 @@ try {
         elseif ($StockCardReplay) { 'SqlServer_wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
         elseif ($LegacyPartialReclose) { 'SqlServer_legacy_partial_reclose_snapshot_is_not_used_as_a_full_month' }
         elseif ($PeriodCloseReport) { 'SqlServer_month_end_report_totals_match_snapshot_and_serialize_reclose' }
+        elseif ($WacValuationSnapshotWatermark) { 'SqlServer_wac_valuation_snapshot_includes_earlier_sequence_later_movement' }
+        elseif ($StandardValuationSnapshotWatermark) { 'SqlServer_standard_valuation_snapshot_includes_earlier_sequence_later_movement' }
+        elseif ($FifoValuationSnapshotWatermark) { 'SqlServer_fifo_valuation_snapshot_includes_earlier_sequence_later_movement' }
         elseif ($PurchaseEstimate) { 'SqlServer_purchase_cost_estimate_respects_pack_and_currency' }
         elseif ($SalesEvidenceDirect) { 'SqlServer_direct_sales_cost_evidence_mismatch_is_unresolved' }
         elseif ($SalesEvidenceDelivery) { 'SqlServer_split_delivery_cost_evidence_mismatch_is_unresolved' }
