@@ -25,6 +25,9 @@ $patterns = @(
     'Direct_order_non_stock_invoice_close_reopen_reconciles_order_and_snapshots',
     'Multi_line_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
     'Closed_period_purchase_invoice_post_refuses_then_reopens_and_reposts',
+    'Closed_period_financial_purchase_note_refuses_rollback',
+    'Inactive_purchase_note_with_primary_ledger_evidence_refuses_rollback',
+    'Active_purchase_note_without_primary_ledger_evidence_refuses_rollback',
     'Multi_line_purchase_invoice_cannot_exceed_received_quantity_across_lines',
     'Active_multi_line_purchase_invoice_reconciles_close_and_rollback',
     'Backdated_multi_line_purchase_invoice_with_later_issue_remains_blocked',
@@ -272,6 +275,9 @@ $required = @(
     'Active_ledger_refuses_financial_purchase_note_without_costing_services',
     'Active_ledger_refuses_stock_return_rollback_when_vendor_return_evidence_is_missing',
     'Closed_period_purchase_invoice_post_refuses_then_reopens_and_reposts',
+    'Closed_period_financial_purchase_note_refuses_rollback',
+    'Inactive_purchase_note_with_primary_ledger_evidence_refuses_rollback',
+    'Active_purchase_note_without_primary_ledger_evidence_refuses_rollback',
     'Multi_line_purchase_invoice_cannot_exceed_received_quantity_across_lines',
     'Active_multi_line_purchase_invoice_reconciles_close_and_rollback',
     'Backdated_multi_line_purchase_invoice_with_later_issue_remains_blocked',
@@ -660,6 +666,9 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -StandardClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -FifoClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -WacFinancialCreditLockOrder
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyFinancialNotePostClose
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyFinancialNoteLockSafety
+        & $sqlRunner -Server $SqlServer -NoBuild -LegacyFinancialNoteRollbackClose
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyClosedPeriodPurchaseInvoice
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoiceCloseRace
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPurchaseInvoiceCloseRaceNoCoordinator

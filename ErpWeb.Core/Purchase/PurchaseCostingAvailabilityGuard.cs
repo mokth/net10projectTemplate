@@ -9,6 +9,13 @@ internal static class PurchaseCostingAvailabilityGuard
     internal static async Task<string?> EnsureLegacyAllowedAsync(
         AppDbContext db, string company, string branch, CancellationToken cancellationToken)
     {
+        var active = await LockActiveEpochWithoutWaitingAsync(db, company, branch, cancellationToken);
+        return active ? "Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying." : null;
+    }
+
+    internal static async Task<bool> LockActiveEpochWithoutWaitingAsync(
+        AppDbContext db, string company, string branch, CancellationToken cancellationToken)
+    {
         bool active;
         if (db.Database.IsSqlServer())
         {
@@ -24,6 +31,6 @@ internal static class PurchaseCostingAvailabilityGuard
             active = await db.StockLedgerEpochs.AsNoTracking().AnyAsync(x => x.CompanyCode == company
                 && x.BranchCode == branch && x.Status == StockLedgerEpochStatuses.Active, cancellationToken);
         }
-        return active ? "Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying." : null;
+        return active;
     }
 }

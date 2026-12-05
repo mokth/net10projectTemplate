@@ -1936,22 +1936,6 @@ public sealed partial class PoCdnService : IPoCdnService
         return PoCdnOperationResult.OkPosting(results);
     }
 
-    private async Task<bool> IsStockReturnCdnAsync(
-        UserContext write,
-        string docNo,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(docNo))
-            return false;
-        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        return await db.PoCdns.AsNoTracking()
-            .Where(x => x.CompanyCode == write.CompanyCode
-                        && x.BranchCode == write.BranchCode
-                        && x.DocNo == docNo)
-            .Select(x => x.ReturnStock)
-            .FirstOrDefaultAsync(cancellationToken);
-    }
-
     private bool HasFinancialCosting => _stockCoordinator is not null
         && _costPostingCommands is not null && _costAdjustments is not null && _cdnCostAdjustments is not null;
 
@@ -1971,6 +1955,16 @@ public sealed partial class PoCdnService : IPoCdnService
             .AsNoTracking().ToArrayAsync(cancellationToken);
     }
 
+    private static async Task LockVendorReturnWithoutWaitingAsync(
+        AppDbContext db, UserContext write, string docNo, CancellationToken cancellationToken)
+    {
+        var reference = PoCdnSpRefs.ToVrRefNo(docNo);
+        await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_IvTrxBatch_Company_Branch_TrxType_RefNo))
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
+                AND TrxType = {IvTrxTypes.VendorReturn} AND RefNo = {reference}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
     private async Task<PoCdnPostingItemResult> PostOneAsync(
         UserContext write,
         PoCdnKeyedRequest item,
@@ -1978,8 +1972,6 @@ public sealed partial class PoCdnService : IPoCdnService
     {
         var no = (item.DocNo ?? string.Empty).Trim();
         var replay = await PreviewCdnIssueReplayAsync(write, no, posting: true, cancellationToken);
-        var isStockReturnCandidate = replay is null
-            && await IsStockReturnCdnAsync(write, no, cancellationToken);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         StockPostingContext? activePosting = null;
@@ -1997,9 +1989,10 @@ public sealed partial class PoCdnService : IPoCdnService
                     return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
                 }
             }
-            else if (_branchStockLock is not null && (isStockReturnCandidate || HasFinancialCosting))
+            else
             {
-                await _branchStockLock.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                await (_branchStockLock ?? new BranchStockTransactionLock())
+                    .AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
                 branchLockHeld = true;
             }
             // Other purchase operations can hold document rows before seeking the stock lock.
@@ -2119,6 +2112,13 @@ public sealed partial class PoCdnService : IPoCdnService
             var now = DateTime.UtcNow;
             var uid = Truncate(write.UserId, 20);
 
+            if (branchLockHeld && db.Database.IsSqlServer())
+            {
+                await LockVendorReturnWithoutWaitingAsync(db, write, no, cancellationToken);
+                await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            }
+
             // C35: the posting service re-validates stock identity and availability under lock.
             // C36/C45: an owned batch is reused only when the fingerprint still matches.
             if (cdn.ReturnStock)
@@ -2217,7 +2217,7 @@ public sealed partial class PoCdnService : IPoCdnService
                 {
                     // Without a known branch lock, a later financial coordinator could
                     // invert lock ordering against the active-epoch range held here.
-                    if (HasFinancialCosting && !branchLockHeld)
+                    if (HasFinancialCosting && _branchStockLock is null)
                     {
                         await tx.RollbackAsync(cancellationToken);
                         return PoCdnPostingItemResult.Failed(no, "The purchase stock ledger is unavailable. Check the service configuration and retry.");
@@ -2456,7 +2456,16 @@ public sealed partial class PoCdnService : IPoCdnService
         var begin = await _stockCoordinator.BeginInTransactionAsync(db, command, cancellationToken);
         if (begin.Error is not null)
             return (begin.Error.Message, null);
-        if (!begin.LedgerEnabled || begin.WasReplay || begin.Context is null)
+        if (!begin.LedgerEnabled)
+        {
+            // Recheck under the epoch range lock before committing a legacy note.
+            var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            if (unavailable is null)
+                TestHookAfterLegacyCostingCheck?.Invoke();
+            return (unavailable, null);
+        }
+        if (begin.WasReplay || begin.Context is null)
             return (null, null);
 
         var completed = false;
@@ -2517,14 +2526,30 @@ public sealed partial class PoCdnService : IPoCdnService
         CancellationToken cancellationToken,
         CdnIssueReplayPlan? replay = null)
     {
+        // A configured coordinator can still be operating before ledger activation.
+        // Never treat a note with any primary ledger evidence as a legacy note.
+        var activeLedgerRefusal = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+            db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+        if (activeLedgerRefusal is null)
+        {
+            var hasPrimaryEvidence = await db.StockPostings.AsNoTracking().AnyAsync(
+                x => x.CompanyCode == write.CompanyCode
+                     && x.BranchCode == write.BranchCode
+                     && x.SourceModule == "PROCUREMENT"
+                     && x.SourceDocumentType == "PO_CDN"
+                     && x.SourceDocumentId == cdn.DocNo
+                     && x.DocumentRevision == cdn.CostingRevision
+                     && x.PostingRole == "PRIMARY", cancellationToken);
+            return hasPrimaryEvidence
+                ? ("The purchase note has stock ledger evidence but no active stock ledger. Contact your administrator before retrying.", null)
+                : (null, null);
+        }
+
         if (_stockCoordinator is null
             || _costPostingCommands is null
             || _costAdjustments is null
             || _cdnCostAdjustments is null)
-        {
-            return (await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
-                db, write.CompanyCode!, write.BranchCode!, cancellationToken), null);
-        }
+            return (activeLedgerRefusal, null);
 
         var original = await db.StockPostings.AsNoTracking()
             .Where(x => x.CompanyCode == write.CompanyCode
@@ -2707,8 +2732,6 @@ public sealed partial class PoCdnService : IPoCdnService
     {
         var no = (item.DocNo ?? string.Empty).Trim();
         var replay = await PreviewCdnIssueReplayAsync(write, no, posting: false, cancellationToken);
-        var isStockReturnCandidate = replay is null
-            && await IsStockReturnCdnAsync(write, no, cancellationToken);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         StockPostingContext? activePosting = null;
@@ -2726,9 +2749,10 @@ public sealed partial class PoCdnService : IPoCdnService
                     return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
                 }
             }
-            else if (_branchStockLock is not null && (isStockReturnCandidate || HasFinancialCosting))
+            else
             {
-                await _branchStockLock.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                await (_branchStockLock ?? new BranchStockTransactionLock())
+                    .AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
                 branchLockHeld = true;
             }
             if (branchLockHeld && replay is null && db.Database.IsSqlServer())
@@ -2767,6 +2791,14 @@ public sealed partial class PoCdnService : IPoCdnService
                 return PoCdnPostingItemResult.Failed(no, PoCdnReasonCodes.Concurrency, "Document was changed by another user.");
             }
 
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cdn.DocDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, rollbackPeriodError);
+            }
+
             if (replay is not null)
             {
                 await db.Entry(cdn).Collection(x => x.Details).LoadAsync(cancellationToken);
@@ -2788,6 +2820,12 @@ public sealed partial class PoCdnService : IPoCdnService
             var costingHandled = false;
 
             // C7/C31: roll back only the VR batch owned by this CN, exactly once.
+            if (branchLockHeld && db.Database.IsSqlServer())
+            {
+                await LockVendorReturnWithoutWaitingAsync(db, write, no, cancellationToken);
+                await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            }
             var vrBatch = await PoCdnVrLock.LockByVrRefAsync(
                 db, _postingRepo, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
             if (cdn.ReturnStock && (vrBatch is null

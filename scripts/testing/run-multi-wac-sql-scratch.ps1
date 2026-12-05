@@ -142,6 +142,9 @@ param(
     [switch]$StandardClosedPeriodPurchaseCredit,
     [switch]$FifoClosedPeriodPurchaseCredit,
     [switch]$WacFinancialCreditLockOrder,
+    [switch]$LegacyFinancialNotePostClose,
+    [switch]$LegacyFinancialNoteLockSafety,
+    [switch]$LegacyFinancialNoteRollbackClose,
     [switch]$LegacyClosedPeriodPurchaseInvoice,
     [switch]$LegacyPurchaseInvoiceCloseRace,
     [switch]$LegacyPurchaseInvoiceCloseRaceNoCoordinator,
@@ -200,6 +203,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($LegacyFinancialNotePostClose -or $LegacyFinancialNoteRollbackClose -or $LegacyFinancialNoteLockSafety) {
+    $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
+    if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
+}
 if ($MultiLinePurchaseInvoicePostClose -or $MultiLinePurchaseInvoiceRollbackClose -or $ConfiguredMultiInvoicePostClose -or $ConfiguredMultiInvoiceRollbackClose -or $MultiLinePurchaseInvoiceLockSafety -or $WacActiveMultiInvoicePostClose -or $WacActiveMultiInvoiceRollbackClose -or $StandardActiveMultiInvoicePostClose -or $StandardActiveMultiInvoiceRollbackClose -or $FifoActiveMultiInvoicePostClose -or $FifoActiveMultiInvoiceRollbackClose -or $FifoMultiInvoiceReplayRefusal) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
@@ -296,6 +303,13 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
+    if ($LegacyFinancialNotePostClose -or $LegacyFinancialNoteRollbackClose -or $LegacyFinancialNoteLockSafety) {
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
+            'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
+            "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
+        [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
+    }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($StandardStockCardReplay) { 'SqlServer_standard_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
@@ -311,6 +325,9 @@ try {
         elseif ($StandardClosedPeriodPurchaseCredit) { 'SqlServer_standard_closed_month_purchase_credit_preserves_original_snapshot_through_rollback' }
         elseif ($FifoClosedPeriodPurchaseCredit) { 'SqlServer_fifo_closed_month_purchase_credit_preserves_original_snapshot_through_rollback' }
         elseif ($WacFinancialCreditLockOrder) { 'SqlServer_financial_purchase_credit_does_not_hold_documents_while_waiting_for_branch' }
+        elseif ($LegacyFinancialNotePostClose) { 'SqlServer_financial_purchase_note_post_waits_for_period_close' }
+        elseif ($LegacyFinancialNoteLockSafety) { 'SqlServer_financial_purchase_note_busy_sources_and_failure_are_atomic' }
+        elseif ($LegacyFinancialNoteRollbackClose) { 'SqlServer_financial_purchase_note_rollback_waits_for_period_close' }
         elseif ($LegacyClosedPeriodPurchaseInvoice) { 'SqlServer_closed_period_legacy_purchase_invoice_and_credit_refuse_rollback' }
         elseif ($LegacyPurchaseInvoiceCloseRace) { 'SqlServer_legacy_purchase_invoice_rollback_waits_for_period_close' }
         elseif ($LegacyPurchaseInvoiceCloseRaceNoCoordinator) { 'SqlServer_legacy_purchase_invoice_without_coordinator_waits_for_period_close' }
