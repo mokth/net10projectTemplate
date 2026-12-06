@@ -1,4 +1,5 @@
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Production;
 using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -341,8 +342,10 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         header.TotalOutValue = totalOut;
         header.TotalClosingValue = totalClosing;
 
-        await AppendQuantityPeriodSnapshotAsync(
-            db, company, branch, periodFrom, snapshot, uid, cancellationToken);
+        var quantityCloseError = await AppendQuantityPeriodSnapshotAsync(
+            db, company, branch, periodFrom, periodTo, snapshot, uid, cancellationToken);
+        if (quantityCloseError is not null)
+            return IvPeriodCloseResult.Fail(quantityCloseError);
 
         var valuationCloseError = await StockValuationSnapshotBuilder.AppendAsync(
             db, company, branch, periodFrom, periodTo, uid, cancellationToken);
@@ -801,11 +804,12 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         : value.Length <= maxLength ? value
         : value[..maxLength];
 
-    private static async Task AppendQuantityPeriodSnapshotAsync(
+    private static async Task<string?> AppendQuantityPeriodSnapshotAsync(
         AppDbContext db,
         string company,
         string branch,
         DateTime periodFrom,
+        DateTime periodTo,
         IvPeriodCloseSnapshotResult snapshot,
         string userId,
         CancellationToken cancellationToken)
@@ -817,7 +821,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                 && x.Status == StockLedgerEpochStatuses.Active,
                 cancellationToken);
         if (epoch is null)
-            return;
+            return null;
 
         var periodKey = periodFrom.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
         var revision = 1 + (await db.StockPeriodSnapshotHdrs
@@ -833,10 +837,74 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .MaxAsync(cancellationToken) ?? 0L;
 
         var productionBalances = await db.ProductionBalLots.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.BaseQty > 0m)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
             .OrderBy(x => x.Uid)
-            .Select(x => new { x.Uid, x.ItemCode, x.BaseUom, x.BaseQty })
+            .Select(x => new { x.Uid, x.ItemCode, x.BaseUom, x.BaseQty,
+                x.FirstReceiptEffectiveAt, x.LastStockEventEffectiveAt, x.LastMovementDate })
             .ToListAsync(cancellationToken);
+
+        // Current pools can already include movements from a later open month. Reconstruct
+        // those pools from their sealed movements at this period's actual end, including
+        // pools that have since been fully depleted. An output reversal may retain the
+        // original MovementDate, so V2 StockPosting.EffectiveAt is the date authority.
+        var endExclusive = periodTo.Date.AddDays(1);
+        var laterMovementPools = await (
+            from movement in db.ProductionBalLotMovements.AsNoTracking()
+            join pool in db.ProductionBalLots.AsNoTracking() on movement.ProductionBalLotId equals pool.Uid
+            join posting in db.StockPostings.AsNoTracking() on movement.StockPostingId equals (long?)posting.Id into postings
+            from posting in postings.DefaultIfEmpty()
+            where pool.CompanyCode == company && pool.BranchCode == branch
+                && (movement.MovementDate >= endExclusive || (posting != null && posting.EffectiveAt >= endExclusive))
+            select movement.ProductionBalLotId).Distinct().ToArrayAsync(cancellationToken);
+        var affectedPoolIds = laterMovementPools.Concat(productionBalances
+                .Where(x => x.FirstReceiptEffectiveAt >= endExclusive
+                    || x.LastStockEventEffectiveAt >= endExclusive || x.LastMovementDate >= endExclusive)
+                .Select(x => x.Uid))
+            .Distinct().ToArray();
+        var affectedMovements = affectedPoolIds.Length == 0
+            ? []
+            : await (from movement in db.ProductionBalLotMovements.AsNoTracking()
+                     join posting in db.StockPostings.AsNoTracking() on movement.StockPostingId equals (long?)posting.Id into postings
+                     from posting in postings.DefaultIfEmpty()
+                     where affectedPoolIds.Contains(movement.ProductionBalLotId)
+                     select new { Movement = movement, Posting = posting }).ToListAsync(cancellationToken);
+        var movementsByPool = affectedMovements.ToLookup(x => x.Movement.ProductionBalLotId);
+        var affected = affectedPoolIds.ToHashSet();
+        var productionAtClose = new Dictionary<long, decimal>();
+        foreach (var balance in productionBalances)
+        {
+            var quantity = IvQty.Round(balance.BaseQty);
+            if (affected.Contains(balance.Uid))
+            {
+                var movements = movementsByPool[balance.Uid].ToArray();
+                if (movements.Length == 0 || movements.Any(x =>
+                        x.Movement.LedgerVersion != 2 || x.Movement.LedgerEpochId != epoch.Id
+                        || x.Posting is null || x.Posting.SealedAtUtc is null
+                        || x.Posting.LedgerEpochId != epoch.Id || x.Posting.PostingSequence > watermark
+                        || x.Posting.CompanyCode != company || x.Posting.BranchCode != branch
+                        || x.Movement.CompanyCode != company || x.Movement.BranchCode != branch
+                        || !string.Equals(x.Movement.ItemCode, balance.ItemCode, StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(x.Movement.BaseUom, balance.BaseUom, StringComparison.OrdinalIgnoreCase)
+                        || x.Movement.BaseQty < 0m))
+                    return $"Cannot close: Production pool {balance.Uid} has incomplete movement evidence.";
+
+                decimal signedCurrent;
+                try
+                {
+                    signedCurrent = IvQty.Round(movements.Sum(x => ProductionBalLotSignedQty.SignedBaseQty(
+                        x.Movement.MovementType, x.Movement.BaseQty)));
+                    quantity = IvQty.Round(movements.Where(x => x.Posting!.EffectiveAt < endExclusive)
+                        .Sum(x => ProductionBalLotSignedQty.SignedBaseQty(x.Movement.MovementType, x.Movement.BaseQty)));
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    return $"Cannot close: Production pool {balance.Uid} has an unknown movement type.";
+                }
+                if (signedCurrent != IvQty.Round(balance.BaseQty) || quantity < 0m)
+                    return $"Cannot close: Production pool {balance.Uid} does not reconcile to its movement history.";
+            }
+            productionAtClose.Add(balance.Uid, quantity);
+        }
 
         var header = new StockPeriodSnapshotHdr
         {
@@ -862,7 +930,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             });
         }
 
-        foreach (var balance in productionBalances)
+        foreach (var balance in productionBalances.Where(x => productionAtClose[x.Uid] > 0m))
         {
             header.Lines.Add(new StockPeriodSnapshotLine
             {
@@ -870,7 +938,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                 StockIdentity = balance.Uid.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ItemCode = balance.ItemCode,
                 BaseUom = balance.BaseUom,
-                BaseQty = balance.BaseQty
+                BaseQty = productionAtClose[balance.Uid]
             });
         }
 
@@ -885,5 +953,6 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             })));
 
         db.StockPeriodSnapshotHdrs.Add(header);
+        return null;
     }
 }

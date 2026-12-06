@@ -206,6 +206,7 @@ param(
     [switch]$InventoryMissingLedgerServices,
     [switch]$InventoryMissingHistoryLockOrder,
     [switch]$InventoryOrphanedPosting,
+    [switch]$ProductionMonthCutoff,
     [switch]$LegacyPartialReclose,
     [switch]$StockCardReplay,
     [switch]$StandardStockCardReplay,
@@ -213,7 +214,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting) {
+if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -324,7 +325,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting) {
+    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -348,6 +349,7 @@ try {
         elseif ($InventoryMissingLedgerServices) { 'SqlServer_inventory_missing_ledger_services_refuse_post_and_rollback_atomically' }
         elseif ($InventoryMissingHistoryLockOrder) { 'SqlServer_missing_inventory_history_waits_for_branch_before_epoch_lock' }
         elseif ($InventoryOrphanedPosting) { 'SqlServer_inventory_receipt_refuses_concurrent_unreversed_reposts' }
+        elseif ($ProductionMonthCutoff) { 'SqlServer_production_month_close_uses_period_end_wip_after_later_return' }
         elseif ($PurchaseEstimate) { 'SqlServer_purchase_cost_estimate_respects_pack_and_currency' }
         elseif ($SalesEvidenceDirect) { 'SqlServer_direct_sales_cost_evidence_mismatch_is_unresolved' }
         elseif ($SalesEvidenceDelivery) { 'SqlServer_split_delivery_cost_evidence_mismatch_is_unresolved' }

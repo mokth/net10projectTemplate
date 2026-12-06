@@ -17,6 +17,8 @@ $patterns = @(
     'IvTrxHistoryServiceTests', 'IvStockCardServiceTests', 'IvBalanceLotServiceTests',
     'Period_close_reopen_direct_ip_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
+    'Production_month_close_uses_period_end_wip_after_later_issue_or_return',
+    'Production_month_close_refuses_inconsistent_later_pool_history_atomically',
     'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
     'Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback',
     'Closed_month_sales_invoice_financial_credit_reconciles_through_rollback',
@@ -319,6 +321,8 @@ $required = @(
     'Inventory_post_and_rollback_refuse_missing_active_ledger_services',
     'Inventory_receipt_refuses_new_batch_with_unreversed_posting',
     'Inventory_receipt_refuses_orphaned_sealed_posting_without_history',
+    'Production_month_close_uses_period_end_wip_after_later_issue_or_return',
+    'Production_month_close_refuses_inconsistent_later_pool_history_atomically',
     'Inventory_v2_rollback_refuses_inactive_epoch',
     'Legacy_inventory_post_and_rollback_remain_available_without_an_active_epoch',
     'View_price_denied_masks_period_close_values_in_all_readers',
@@ -680,6 +684,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryMissingLedgerServices
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryMissingHistoryLockOrder
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryOrphanedPosting
+        & $sqlRunner -Server $SqlServer -NoBuild -ProductionMonthCutoff
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay

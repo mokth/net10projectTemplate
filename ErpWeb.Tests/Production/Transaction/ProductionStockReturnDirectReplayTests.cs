@@ -58,6 +58,164 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(StockCostMethods.MovingAverage, false)]
+    [InlineData(StockCostMethods.MovingAverage, true)]
+    [InlineData(StockCostMethods.Standard, false)]
+    [InlineData(StockCostMethods.Standard, true)]
+    [InlineData(StockCostMethods.Fifo, false)]
+    [InlineData(StockCostMethods.Fifo, true)]
+    public Task Production_month_close_uses_period_end_wip_after_later_issue_or_return(string method, bool issueAfterClose)
+        => ExerciseProductionMonthEndAsync(method, issueAfterClose);
+
+    [Fact]
+    public async Task Production_month_close_refuses_inconsistent_later_pool_history_atomically()
+    {
+        var today = new DateTime(2026, 12, 15);
+        var wo = await SeedMasterAndWorkOrderAsync(StockCostMethods.MovingAverage, "WO-WIP-BAD-EVIDENCE");
+        await PostMiscReceiptAsync(new DateTime(2026, 10, 1, 9, 0, 0), 10m, 10m, today);
+        var binId = await GetBinAIdAsync();
+        var poolId = await PostMaterialIssueAsync(wo, binId, 6m, new DateTime(2026, 11, 2, 9, 0, 0), today);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var pool = await db.ProductionBalLots.SingleAsync(x => x.Uid == poolId);
+            pool.BaseQty = 5m; // Simulate damaged live balance; the sealed movement still records six.
+            await db.SaveChangesAsync();
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = AllowAll();
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(today), new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        var result = await close.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 10, 1), PeriodTo = new DateTime(2026, 10, 31)
+        });
+        Assert.False(result.Succeeded);
+        Assert.Contains("Production pool", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(5m, (await check.ProductionBalLots.SingleAsync(x => x.Uid == poolId)).BaseQty);
+        Assert.Empty(await check.IvPeriodCloseHdrs.ToArrayAsync());
+        Assert.Empty(await check.StockPeriodSnapshotHdrs.ToArrayAsync());
+        Assert.Empty(await check.StockValuationPeriodSnapshotHdrs.ToArrayAsync());
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_production_month_close_uses_period_end_wip_after_later_return()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var info = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
+        if (!string.Equals(info.DataSource, @".\SQLEXPRESS", StringComparison.OrdinalIgnoreCase)
+            || !System.Text.RegularExpressions.Regex.IsMatch(info.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("The SQL test requires a dedicated SQLEXPRESS scratch database.");
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CASE WHEN DB_NAME() = @name THEN COUNT(*) ELSE -1 END FROM sys.tables";
+            command.Parameters.AddWithValue("@name", info.InitialCatalog);
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The identity-checked scratch database must be empty.");
+        }
+        IDbContextFactory<AppDbContext> factory = new TestDbContextFactory(
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options);
+        await using (var db = await factory.CreateDbContextAsync())
+            await db.Database.EnsureCreatedAsync();
+        await using var fixture = new ProductionStockReturnDirectReplayTests(factory);
+        await fixture.ExerciseProductionMonthEndAsync(StockCostMethods.MovingAverage, issueAfterClose: false);
+    }
+
+    private async Task ExerciseProductionMonthEndAsync(string method, bool issueAfterClose)
+    {
+        var today = new DateTime(2026, 12, 15);
+        var octoberFrom = new DateTime(2026, 10, 1);
+        var octoberTo = new DateTime(2026, 10, 31);
+        var wo = await SeedMasterAndWorkOrderAsync(method, $"WO-WIP-CLOSE-{method}");
+        await PostMiscReceiptAsync(new DateTime(2026, 10, 1, 9, 0, 0), 10m, 10m, today);
+        var binId = await GetBinAIdAsync();
+        var poolId = await PostMaterialIssueAsync(wo, binId, 6m,
+            issueAfterClose ? new DateTime(2026, 11, 2, 9, 0, 0) : new DateTime(2026, 10, 2, 9, 0, 0), today);
+        var returnService = CreateReturnService(today, enableReplay: false);
+        ProductionStockReturnDocument? returned = null;
+        if (!issueAfterClose)
+        {
+            var draft = await SaveReturnDraftAsync(returnService, wo, poolId, 6m, new DateTime(2026, 11, 3, 9, 0, 0));
+            var posted = await returnService.PostAsync(new ProductionStockReturnCommand(draft.Id, draft.RowVersion, Guid.NewGuid()));
+            Assert.True(posted.Succeeded, posted.Message);
+            returned = posted.Data!;
+        }
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = AllowAll();
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(today), new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        async Task CloseOctoberAsync()
+        {
+            var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = octoberFrom, PeriodTo = octoberTo });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+        async Task AssertOctoberAsync(int revision)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var physical = await db.StockPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-10" && x.Revision == revision);
+            var stock = physical.Lines.Where(x => x.LedgerArea == "INVENTORY" && x.ItemCode == "RM001").Sum(x => x.BaseQty);
+            var production = physical.Lines.Where(x => x.LedgerArea == "PRODUCTION" && x.StockIdentity == poolId.ToString()).ToArray();
+            Assert.Equal(issueAfterClose ? 10m : 4m, stock);
+            if (issueAfterClose)
+                Assert.Empty(production);
+            else
+                Assert.Equal(6m, Assert.Single(production).BaseQty);
+            var valuation = await db.StockValuationPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-10" && x.Revision == revision);
+            var cost = Assert.Single(valuation.Lines, x => x.ItemCode == "RM001");
+            var expectedQty = issueAfterClose ? 10m : 4m;
+            Assert.Equal(expectedQty, cost.ClosingQty);
+            Assert.Equal(expectedQty * (method == StockCostMethods.Standard ? 12m : 10m), cost.ClosingValue);
+        }
+
+        await CloseOctoberAsync();
+        await AssertOctoberAsync(1);
+        var list = await close.ListAsync();
+        var header = Assert.Single(list.ListPage!.Headers, x => x.PeriodFrom == octoberFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify WIP month-end cutoff"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        if (issueAfterClose)
+        {
+            int batchNo;
+            await using (var db = await _factory.CreateDbContextAsync())
+                batchNo = (await db.ProductionMaterialMovements.SingleAsync(x => x.ProductionBalLotId == poolId
+                    && x.MovementType == ProductionMaterialMovementTypes.Issue)).InventoryBatchNo!.Value;
+            var issue = CreateIssueService(today, enableReplay: false);
+            var rollback = await issue.RollbackAsync(new ProductionMaterialIssueRollbackRequest
+            {
+                InventoryBatchNo = batchNo, PostingRequestId = Guid.NewGuid().ToString("N"), Reason = "Verify month-end cutoff"
+            });
+            Assert.True(rollback.Succeeded, rollback.Message);
+            var deleted = await issue.DeleteAsync([batchNo]);
+            Assert.True(deleted.Succeeded && deleted.Data!.SucceededCount == 1, deleted.Message);
+        }
+        else
+        {
+            var rollback = await returnService.RollbackAsync(new ProductionStockReturnCommand(
+                returned!.Id, returned.RowVersion, Guid.NewGuid(), "Verify month-end cutoff"));
+            Assert.True(rollback.Succeeded, rollback.Message);
+            var deleted = await returnService.DeleteAsync(rollback.Data!.Id, rollback.Data.RowVersion);
+            Assert.True(deleted.Succeeded, deleted.Message);
+        }
+        await CloseOctoberAsync();
+        await AssertOctoberAsync(1);
+        await AssertOctoberAsync(2);
+    }
+
+    [Theory]
     [InlineData(StockCostMethods.MovingAverage)]
     [InlineData(StockCostMethods.Standard)]
     [InlineData(StockCostMethods.Fifo)]
