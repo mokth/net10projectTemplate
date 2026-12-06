@@ -148,6 +148,14 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         {
             return IvPeriodCloseResult.Fail("A reopened period must be reclosed with its original end date.");
         }
+        // New periods represent one month and must reach its last day. Keep the
+        // original dates when reclosing a legacy partial period; its historical
+        // snapshot remains subject to the existing full-month evidence checks.
+        if (existing is null && periodTo != EndOfMonth(periodFrom))
+        {
+            return IvPeriodCloseResult.Fail(
+                $"A new period must end on the last day of its starting month ({EndOfMonth(periodFrom):yyyy-MM-dd}).");
+        }
 
         var closedHeaders = await db.IvPeriodCloseHdrs.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch

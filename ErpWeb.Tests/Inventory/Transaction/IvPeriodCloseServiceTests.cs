@@ -170,6 +170,82 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         Assert.Contains("future", result.ErrorMessage);
     }
 
+    [Fact]
+    public async Task New_partial_month_close_does_not_close_an_open_month()
+    {
+        await SeedPileAsync("A100", 0m);
+        var result = await CreateService().CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 9, 1),
+            PeriodTo = new DateTime(2026, 9, 15)
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("last day", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Empty(await db.IvPeriodCloseHdrs.ToArrayAsync());
+        Assert.Empty(await db.IvPeriodCloseBals.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(7, 15)]
+    [InlineData(8, 31)]
+    public async Task New_period_cannot_end_early_or_span_months(int endMonth, int endDay)
+    {
+        await SeedPileAsync("A100", 0m);
+        var result = await CreateService().CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = JulyFrom,
+            PeriodTo = new DateTime(2026, endMonth, endDay)
+        });
+        Assert.False(result.Succeeded);
+        Assert.Contains("2026-07-31", result.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Empty(await db.IvPeriodCloseHdrs.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task First_period_can_start_midmonth_and_close_at_month_end()
+    {
+        await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 7, 15), PeriodTo = JulyTo
+        });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(100m, (await db.IvPeriodCloseBals.SingleAsync(x => x.Header.PeriodFrom == AugustFrom)).OpeningQty);
+    }
+
+    [Fact]
+    public async Task Existing_reopened_partial_period_keeps_original_dates()
+    {
+        await SeedPileAsync("A100", 0m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PeriodFrom = JulyFrom,
+                PeriodTo = new DateTime(2026, 7, 15), Status = IvPeriodCloseStatuses.Reopened
+            });
+            await db.SaveChangesAsync();
+        }
+        var svc = CreateService();
+        var original = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = JulyFrom, PeriodTo = new DateTime(2026, 7, 15)
+        });
+        Assert.True(original.Succeeded, original.ErrorMessage);
+        var remainder = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 7, 16), PeriodTo = JulyTo
+        });
+        Assert.True(remainder.Succeeded, remainder.ErrorMessage);
+    }
+
     // ── Carry-forward and D11 ─────────────────────────────────────────────────────────────────────
 
     [Fact]

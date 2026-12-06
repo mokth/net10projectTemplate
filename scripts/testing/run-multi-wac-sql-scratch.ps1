@@ -209,6 +209,7 @@ param(
     [switch]$ProductionMonthCutoff,
     [switch]$OpeningBalanceClose,
     [switch]$RecloseOrder,
+    [switch]$MonthEndBoundary,
     [switch]$LegacyPartialReclose,
     [switch]$StockCardReplay,
     [switch]$StandardStockCardReplay,
@@ -216,7 +217,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $OpeningBalanceClose -or $RecloseOrder) {
+if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $OpeningBalanceClose -or $RecloseOrder -or $MonthEndBoundary) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -327,7 +328,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $OpeningBalanceClose -or $RecloseOrder) {
+    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $OpeningBalanceClose -or $RecloseOrder -or $MonthEndBoundary) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -354,6 +355,7 @@ try {
         elseif ($ProductionMonthCutoff) { 'SqlServer_production_month_close_uses_period_end_wip_after_later_return' }
         elseif ($OpeningBalanceClose) { 'SqlServer_opening_balance_close_is_serialized_and_save_failure_is_atomic' }
         elseif ($RecloseOrder) { 'SqlServer_reclose_order_serializes_and_save_failure_is_atomic' }
+        elseif ($MonthEndBoundary) { 'SqlServer_partial_close_keeps_receipt_open_and_full_close_is_atomic' }
         elseif ($PurchaseEstimate) { 'SqlServer_purchase_cost_estimate_respects_pack_and_currency' }
         elseif ($SalesEvidenceDirect) { 'SqlServer_direct_sales_cost_evidence_mismatch_is_unresolved' }
         elseif ($SalesEvidenceDelivery) { 'SqlServer_split_delivery_cost_evidence_mismatch_is_unresolved' }

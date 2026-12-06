@@ -80,6 +80,91 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
+    public Task Partial_close_refusal_keeps_backdated_receipt_and_rollback_open() =>
+        ExercisePartialCloseAndReceiptAsync(null);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_partial_close_keeps_receipt_open_and_full_close_is_atomic()
+    {
+        var failure = new FailAfterCloseSaveInterceptor();
+        await PrepareSqlScratchAsync(failure);
+        await ExercisePartialCloseAndReceiptAsync(failure);
+    }
+
+    private async Task ExercisePartialCloseAndReceiptAsync(FailAfterCloseSaveInterceptor? failure)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var today = new DateTime(2026, 9, 24);
+        var premature = CreatePeriodCloseService(today);
+        IvPeriodCloseRequest PartialClose() => new() { PeriodFrom = SepFrom, PeriodTo = new DateTime(2026, 9, 15) };
+        var attempts = failure is null
+            ? new[] { await premature.CloseAsync(PartialClose()) }
+            : await Task.WhenAll(premature.CloseAsync(PartialClose()), premature.CloseAsync(PartialClose()));
+        Assert.All(attempts, result => Assert.False(result.Succeeded));
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Empty(await db.IvPeriodCloseHdrs.ToArrayAsync());
+            Assert.Empty(await db.StockPeriodSnapshotHdrs.ToArrayAsync());
+            Assert.Empty(await db.StockValuationPeriodSnapshotHdrs.ToArrayAsync());
+        }
+
+        // The earlier date is still open: post, roll back and repost a real WAC receipt.
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, today);
+        var batch = await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 10), 10m, 10m);
+        var rolledBack = await receipt.RollbackAsync([batch]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        var reposted = await receipt.PostAsync([batch]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+
+        var close = CreatePeriodCloseService(TodayOct);
+        IvPeriodCloseRequest FullClose() => new() { PeriodFrom = SepFrom, PeriodTo = SepTo };
+        if (failure is not null)
+        {
+            failure.Arm();
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => close.CloseAsync(FullClose()));
+            Assert.Contains("Injected close-save failure", error.ToString());
+            await using var unchanged = await _factory.CreateDbContextAsync();
+            Assert.Empty(await unchanged.IvPeriodCloseHdrs.ToArrayAsync());
+            Assert.Empty(await unchanged.StockPeriodSnapshotHdrs.ToArrayAsync());
+            Assert.Empty(await unchanged.StockValuationPeriodSnapshotHdrs.ToArrayAsync());
+        }
+
+        var closes = failure is null
+            ? new[] { await close.CloseAsync(FullClose()) }
+            : await Task.WhenAll(close.CloseAsync(FullClose()), close.CloseAsync(FullClose()));
+        var closed = Assert.Single(closes, x => x.Succeeded);
+        if (failure is not null)
+            Assert.Single(closes, x => !x.Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var snapshot = await db.StockValuationPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-09");
+            var line = Assert.Single(snapshot.Lines, x => x.ItemCode == "WAC-PC");
+            Assert.Equal(10m, line.ClosingQty);
+            Assert.Equal(100m, line.ClosingValue);
+        }
+        var blocked = await receipt.RollbackAsync([batch]);
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("closed", blocked.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        var header = (await close.GetAsync(closed.Id)).Document!.Header;
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = closed.Id, RowVersion = header.RowVersion, ReopenReason = "Correct receipt"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var reversed = await receipt.RollbackAsync([batch]);
+        Assert.True(reversed.Succeeded, reversed.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+            Assert.Equal(0m, state.OnHandBaseQty);
+            Assert.Equal(0m, state.InventoryValue);
+        }
+    }
+
+    [Fact]
     public async Task Reclose_order_protects_wac_valuation_and_snapshot_revisions()
     {
         await using (var db = await _factory.CreateDbContextAsync())

@@ -283,6 +283,11 @@ $required = @(
     'New_period_refuses_when_all_earlier_periods_are_reopened',
     'Reclose_refuses_if_a_later_period_was_left_closed',
     'Reclose_order_protects_wac_valuation_and_snapshot_revisions',
+    'New_partial_month_close_does_not_close_an_open_month',
+    'New_period_cannot_end_early_or_span_months',
+    'First_period_can_start_midmonth_and_close_at_month_end',
+    'Existing_reopened_partial_period_keeps_original_dates',
+    'Partial_close_refusal_keeps_backdated_receipt_and_rollback_open',
     'Active_ledger_refuses_purchase_post_or_rollback_without_costing_services',
     'Active_ledger_refuses_financial_purchase_note_without_costing_services',
     'Active_ledger_refuses_stock_return_rollback_when_vendor_return_evidence_is_missing',
@@ -697,6 +702,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -ProductionMonthCutoff
         & $sqlRunner -Server $SqlServer -NoBuild -OpeningBalanceClose
         & $sqlRunner -Server $SqlServer -NoBuild -RecloseOrder
+        & $sqlRunner -Server $SqlServer -NoBuild -MonthEndBoundary
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay
