@@ -14,7 +14,7 @@ $patterns = @(
     'StockReplayStandardSimulatorTests', 'StockReplayValuationGenerationResolverTests',
     'InventoryValuationServiceTests', 'IvGoodsReceiptServiceTests', 'IvMiscReceiptServiceTests',
     'IvStockTransferPostingServiceTests', 'IvPeriodCloseServiceTests', 'IvPeriodCloseGuardTests', 'V2PeriodCloseReplayReconciliationTests', 'IvStockValueServiceTests', 'IvStockSummaryServiceTests',
-    'IvTrxHistoryServiceTests', 'IvStockCardServiceTests', 'IvBalanceLotServiceTests',
+    'IvTrxHistoryServiceTests', 'IvStockCardServiceTests', 'IvBalanceLotServiceTests', 'IvReconciliationServiceTests',
     'Period_close_reopen_direct_ip_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
     'Production_month_close_uses_period_end_wip_after_later_issue_or_return',
@@ -272,6 +272,7 @@ $patterns = @(
     'Posted_return_rejects_legacy_rollback_after_either_ledger_is_restated'
 )
 $required = @(
+    'Reconciliation_uses_recorded_first_close_opening_balance', 'IvReconciliationServiceTests',
     'Stock_valuation_includes_selected_day_stock_count',
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
     'Recorded_first_close_opening_balance_carries_forward_to_next_close',

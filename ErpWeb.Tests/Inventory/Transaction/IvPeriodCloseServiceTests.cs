@@ -249,6 +249,83 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
     // ── Carry-forward and D11 ─────────────────────────────────────────────────────────────────────
 
     [Fact]
+    public async Task Reconciliation_uses_recorded_first_close_opening_balance()
+    {
+        var pileId = await SeedPileAsync("A100", 100m);
+        var reconciliation = CreateReconciliation();
+        var beforeClose = await reconciliation.ReconcileAsync();
+        Assert.Contains(beforeClose.Findings, f => f.Code == "UNEXPECTED_BALANCE");
+        var service = CreateService();
+        var close = await service.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = JulyFrom, PeriodTo = JulyTo
+        });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+        var result = await reconciliation.ReconcileAsync(iCode: "A100", whCode: "MAIN");
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.DoesNotContain(result.Findings, f => f.Code is "MISMATCH" or "UNEXPECTED_BALANCE");
+
+        await SeedIssueAsync(pileId, new DateTime(2026, 8, 10), 20m);
+        await SetPileQuantityAsync(pileId, 80m);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+
+        await SetPileQuantityAsync(pileId, 79m);
+        var mismatch = Assert.Single((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+        Assert.Equal((79m, -20m), (mismatch.BalLocQty, mismatch.HistoryNetQty));
+        Assert.Contains("opening 100", mismatch.Message);
+        await SetPileQuantityAsync(pileId, 80m);
+
+        var august = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        var reopened = await service.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = august.Id, RowVersion = string.Empty, ReopenReason = "Verify reconciliation"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+        var reclosed = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Reconciliation_reports_unavailable_reopened_first_close_baseline()
+    {
+        await SeedPileAsync("A100", 100m);
+        var service = CreateService();
+        var close = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+        var reopened = await service.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = close.Id, RowVersion = string.Empty, ReopenReason = "Verify baseline"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var reconciliation = CreateReconciliation();
+        var result = await reconciliation.ReconcileAsync();
+        Assert.Contains(result.Findings, f => f.Code == "OPENING_BASELINE_UNAVAILABLE");
+        Assert.Contains(result.Findings, f => f.Code == "MISMATCH");
+        var reclosed = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings,
+            f => f.Code is "OPENING_BASELINE_UNAVAILABLE" or "MISMATCH");
+    }
+
+    [Fact]
+    public async Task Reconciliation_reports_incomplete_first_close_baseline()
+    {
+        await SeedPileAsync("A100", 100m);
+        var close = await CreateService().CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.IvPeriodCloseHdrs.SingleAsync()).OpeningAdjustSlices++;
+            await db.SaveChangesAsync();
+        }
+        var result = await CreateReconciliation().ReconcileAsync();
+        Assert.Contains(result.Findings, f => f.Code == "OPENING_BASELINE_UNAVAILABLE");
+        Assert.Contains(result.Findings, f => f.Code == "MISMATCH");
+    }
+
+    [Fact]
     public async Task Recorded_first_close_opening_balance_carries_forward_to_next_close()
     {
         await SeedPileAsync("A100", 100m);
@@ -274,8 +351,12 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         var svc = CreateService();
         var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
         Assert.True(july.Succeeded, july.ErrorMessage);
+        var reconciliation = CreateReconciliation();
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings,
+            f => f.Code is "MISMATCH" or "UNEXPECTED_BALANCE" or "OPENING_BASELINE_UNAVAILABLE");
         await SeedIssueAsync(balId, new DateTime(2026, 8, 10), 20m);
         await SetPileQuantityAsync(balId, 80m);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
 
         var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
         Assert.True(august.Succeeded, august.ErrorMessage);
@@ -415,7 +496,14 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         var svc = CreateService();
         var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
         Assert.True(july.Succeeded, july.ErrorMessage);
+        var reconciliation = CreateReconciliation();
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings,
+            f => f.Code is "MISMATCH" or "UNEXPECTED_BALANCE" or "OPENING_BASELINE_UNAVAILABLE");
         await SeedIssueAsync(balId, new DateTime(2026, 8, 10), 20m);
+        await SetPileQuantityAsync(balId, 80m);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+        await SetPileQuantityAsync(balId, 79m);
+        Assert.Contains((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
         await SetPileQuantityAsync(balId, 80m);
 
         IvPeriodCloseRequest AugustClose() => new() { PeriodFrom = AugustFrom, PeriodTo = AugustTo };
@@ -824,6 +912,14 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
     }
 
     // ── Fixture ──────────────────────────────────────────────────────────────────────────────────
+
+    private IvInventoryReconciliationService CreateReconciliation()
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        return new IvInventoryReconciliationService(_factory, InventoryTenantTestHelper.CreateTenantContext(), access.Object);
+    }
 
     private IvPeriodCloseService CreateService(bool denyInquiry = false, bool denyPrice = false)
     {
