@@ -26,6 +26,91 @@ public sealed class ProductionStockCardTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Location_filter_includes_movements_recorded_with_a_location_id()
+    {
+        await SeedLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var location = new ProductionLocation
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", Code = "LINE-1", Description = "Line 1", IsActive = true
+            };
+            db.ProductionLocations.Add(location);
+            await db.SaveChangesAsync();
+            foreach (var movement in await db.ProductionBalLotMovements.ToListAsync())
+            {
+                movement.ProductionLocationId = location.Id;
+                movement.ProductionLocationCode = null;
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var service = CreateService();
+        var query = new ProductionStockHistoryQuery
+        {
+            ItemCode = "RM-1", BaseUom = "EA", ProductionLocationCode = "LINE-1",
+            From = new DateTime(2026, 10, 5), To = new DateTime(2026, 10, 16)
+        };
+        var card = await service.GetCardAsync(query);
+        Assert.True(card.Succeeded, card.Message);
+        Assert.Equal((50m, 20m, 30m, 40m),
+            (card.Data!.OpeningQty, card.Data.PeriodInQty, card.Data.PeriodOutQty, card.Data.ClosingQty));
+        Assert.All(card.Data.Rows, row => Assert.Equal("LINE-1", row.ProductionLocationCode));
+        Assert.Contains("current production location", card.Data.CoverageWarning);
+        var movementResult = await service.GetMovementsAsync(query);
+        Assert.True(movementResult.Succeeded, movementResult.Message);
+        Assert.Equal(2, movementResult.Data!.Rows.Count);
+        Assert.Contains("current production location", movementResult.Data.CoverageWarning);
+        query.AsOf = new DateTime(2026, 11, 1);
+        var asOf = await service.GetAsOfAsync(query);
+        Assert.True(asOf.Succeeded, asOf.Message);
+        var row = Assert.Single(asOf.Data!.Rows);
+        Assert.Equal(("LINE-1", 50m), (row.ProductionLocationCode, row.BaseQty));
+        Assert.Contains("current production location", asOf.Data.CoverageWarning);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var first = await db.ProductionBalLotMovements.OrderBy(x => x.Uid).FirstAsync();
+            first.ProductionLocationCode = "OLD-LINE";
+            var second = await db.ProductionBalLotMovements.OrderBy(x => x.Uid).Skip(1).FirstAsync();
+            second.ProductionLocationId = null;
+            await db.SaveChangesAsync();
+        }
+        query.ProductionLocationCode = "OLD-LINE";
+        query.From = new DateTime(2026, 10, 1);
+        var historical = await service.GetMovementsAsync(query);
+        Assert.True(historical.Succeeded, historical.Message);
+        Assert.Equal("OLD-LINE", Assert.Single(historical.Data!.Rows).ProductionLocationCode);
+        Assert.Contains("without a resolvable production location", historical.Data.CoverageWarning);
+    }
+
+    [Fact]
+    public async Task Location_filter_does_not_resolve_another_branch_location()
+    {
+        await SeedLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var foreign = new ProductionLocation
+            {
+                CompanyCode = "DEMO", BranchCode = "BR2", Code = "OTHER-LINE", Description = "Other branch"
+            };
+            db.ProductionLocations.Add(foreign);
+            await db.SaveChangesAsync();
+            var movement = await db.ProductionBalLotMovements.OrderBy(x => x.Uid).FirstAsync();
+            movement.ProductionLocationCode = null;
+            movement.ProductionLocationId = foreign.Id;
+            await db.SaveChangesAsync();
+        }
+        var result = await CreateService().GetMovementsAsync(new ProductionStockHistoryQuery
+        {
+            ItemCode = "RM-1", BaseUom = "EA", ProductionLocationCode = "OTHER-LINE"
+        });
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Empty(result.Data!.Rows);
+        Assert.Contains("without a resolvable production location", result.Data.CoverageWarning);
+    }
+
+    [Fact]
     public async Task Card_computes_opening_period_in_out_and_closing()
     {
         await SeedLedgerAsync();

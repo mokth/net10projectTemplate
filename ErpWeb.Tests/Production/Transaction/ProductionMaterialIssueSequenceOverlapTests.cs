@@ -59,6 +59,99 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
         _wacPostingBarrier = wacPostingBarrier;
     }
 
+    [Fact]
+    public Task Production_location_inquiry_tracks_output_post_rollback_and_repost() =>
+        ExerciseProductionLocationInquiryAsync();
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_production_location_inquiry_tracks_output_post_rollback_and_repost()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var info = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
+        if (!string.Equals(info.DataSource, @".\SQLEXPRESS", StringComparison.OrdinalIgnoreCase)
+            || !System.Text.RegularExpressions.Regex.IsMatch(info.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("The SQL test requires a dedicated SQLEXPRESS scratch database.");
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CASE WHEN DB_NAME() = @name THEN COUNT(*) ELSE -1 END FROM sys.tables";
+            command.Parameters.AddWithValue("@name", info.InitialCatalog);
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The identity-checked scratch database must be empty.");
+        }
+        IDbContextFactory<AppDbContext> factory = new TestDbContextFactory(
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options);
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            await db.Database.EnsureCreatedAsync();
+            await ProductionLedgerTestFixture.SeedActiveEpochAsync(db);
+        }
+        await using var fixture = new ProductionMaterialIssueSequenceOverlapTests(factory);
+        await fixture.ExerciseProductionLocationInquiryAsync();
+    }
+
+    private async Task ExerciseProductionLocationInquiryAsync()
+    {
+        var graph = await SeedTwoProcessWithMaterialAsync("WO-LOCATION-INQUIRY");
+        // Make the seeded route a single final operation so its output creates a located WIP pool.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.ProductionWorkOrderMaterials.Remove(await db.ProductionWorkOrderMaterials.SingleAsync(x => x.Uid == graph.MaterialId));
+            db.ProductionWorkOrderOperations.Remove(await db.ProductionWorkOrderOperations.SingleAsync(x => x.Uid == graph.Process2Id));
+            (await db.ProductionWorkOrderOperations.SingleAsync(x => x.Uid == graph.Process1Id)).IsFinalOperation = true;
+            await db.SaveChangesAsync();
+        }
+        var output = CreateOutputService();
+        var draft = await output.CreateAsync(OutputRequest(graph.Process1Id, 40m, new DateTime(2026, 10, 1, 8, 0, 0)));
+        Assert.True(draft.Succeeded, draft.Message);
+        var posted = await output.PostAsync(draft.Data!.Uid);
+        Assert.True(posted.Succeeded, posted.Message);
+
+        string item;
+        string uom;
+        string locationCode;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var movement = await db.ProductionBalLotMovements.SingleAsync(m =>
+                m.ProductionOutputId == draft.Data.Uid && m.MovementType == ProductionBalLotMovementTypes.Produce);
+            var location = await db.ProductionLocations.SingleAsync(x => x.Id == movement.ProductionLocationId);
+            item = movement.ItemCode!;
+            uom = movement.BaseUom;
+            locationCode = location.Code;
+        }
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var history = new ProductionStockHistoryService(_factory, InventoryTenantTestHelper.CreateTenantContext(), access.Object);
+        var query = new ProductionStockHistoryQuery
+        {
+            ItemCode = item, BaseUom = uom, WorkOrderNo = graph.WorkOrderNo,
+            ProductionLocationCode = locationCode, From = new DateTime(2026, 10, 1), To = new DateTime(2026, 10, 2)
+        };
+        async Task AssertQuantityAsync(decimal expected)
+        {
+            var card = await history.GetCardAsync(query);
+            Assert.True(card.Succeeded, card.Message);
+            Assert.Equal(expected, card.Data!.ClosingQty);
+            Assert.NotEmpty(card.Data.Rows);
+            Assert.All(card.Data.Rows, row => Assert.Equal(locationCode, row.ProductionLocationCode));
+        }
+        await AssertQuantityAsync(40m);
+        var rollback = await output.RollbackAsync(new ProductionOutputRollbackRequest
+        {
+            OutputId = draft.Data.Uid, PostingRequestId = Guid.NewGuid().ToString("N"), Reason = "Verify inquiry"
+        });
+        Assert.True(rollback.Succeeded, rollback.Message);
+        await AssertQuantityAsync(0m);
+        var reposted = await output.PostAsync(draft.Data.Uid);
+        Assert.True(reposted.Succeeded, reposted.Message);
+        await AssertQuantityAsync(40m);
+    }
+
     internal static async Task VerifySqlServerWacReceiptEditRaceAsync(
         IDbContextFactory<AppDbContext> factory, WacReceiptPostingBarrier barrier, bool goodsReceipt)
     {
