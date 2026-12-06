@@ -272,6 +272,7 @@ $patterns = @(
     'Posted_return_rejects_legacy_rollback_after_either_ledger_is_restated'
 )
 $required = @(
+    'Stock_valuation_includes_selected_day_stock_count',
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
     'Recorded_first_close_opening_balance_carries_forward_to_next_close',
     'Recorded_opening_balance_survives_movements_reopen_and_reclose',
@@ -703,6 +704,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -OpeningBalanceClose
         & $sqlRunner -Server $SqlServer -NoBuild -RecloseOrder
         & $sqlRunner -Server $SqlServer -NoBuild -MonthEndBoundary
+        & $sqlRunner -Server $SqlServer -NoBuild -ValuationCountBoundary
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay

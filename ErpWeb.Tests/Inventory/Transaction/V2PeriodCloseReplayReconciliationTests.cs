@@ -79,6 +79,101 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public Task Stock_valuation_includes_selected_day_stock_count(string method) =>
+        ExerciseValuationCountBoundaryAsync(method);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_stock_valuation_includes_selected_day_stock_count()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseValuationCountBoundaryAsync(StockCostMethods.MovingAverage);
+    }
+
+    private async Task ExerciseValuationCountBoundaryAsync(string method)
+    {
+        var countDate = new DateTime(2026, 9, 10);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // SQLite stores decimals as text; these SQL Server numeric checks are exercised by the SQL case.
+            if (db.Database.IsSqlite())
+                await db.Database.ExecuteSqlRawAsync("PRAGMA ignore_check_constraints=ON;");
+            if (method == StockCostMethods.Fifo)
+                await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+            else if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "WAC-PC", 10m);
+            }
+            else
+                await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", countDate, 10m, 10m);
+        var count = InventoryLedgerTestFixture.CreateStockCount(_factory, countDate, enableBackdatedReplay: true);
+        var saved = await count.SaveAsync(new IvStockCountSaveRequest
+        {
+            CountDate = countDate, WHCode = "MAIN", IncludeZeroQty = true
+        });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var generated = await count.GenerateAsync(saved.Id, discardCounts: false);
+        Assert.True(generated.Succeeded, generated.ErrorMessage);
+        var document = await count.GetAsync(saved.CountNo!);
+        Assert.True(document.Succeeded, document.ErrorMessage);
+        var line = Assert.Single(document.Document!.Lines);
+        var counted = await count.SaveCountsAsync(saved.Id,
+            [new IvStockCountLineCountRequest { BalLocId = line.BalLocId, PhysicalQty = 6m }], null);
+        Assert.True(counted.Succeeded, counted.ErrorMessage);
+        var posted = await count.PostAsync(saved.Id);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var service = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
+            InventoryTenantTestHelper.CreateTenantContext(), access.Object,
+            new StockValuationReportService(_factory, new InventoryAsOfStockService()));
+
+        async Task AssertReportAsync(DateTime date, decimal qty, decimal value)
+        {
+            var query = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = date };
+            var report = await service.SearchAsync(MenuCodes.InventoryStockValue, query);
+            Assert.True(report.Succeeded, report.Message);
+            var row = Assert.Single(report.Data!.Rows);
+            Assert.Equal((qty, value, "RESOLVED"), (row.TotalQty, row.InventoryValue, row.ValuationStatus));
+            var summary = await service.GetSummaryAsync(MenuCodes.InventoryStockValue, query);
+            Assert.True(summary.Succeeded, summary.Message);
+            Assert.Equal((value, 0), (summary.Data!.TotalValue, summary.Data.UnresolvedCount));
+            var export = await service.ExportRowsAsync(MenuCodes.InventoryStockValue, query);
+            Assert.True(export.Succeeded, export.Message);
+            var exported = Assert.Single(export.Data!.Rows);
+            Assert.Equal((qty, value), (exported.TotalQty, exported.InventoryValue));
+        }
+
+        await AssertReportAsync(countDate, 6m, 60m);
+        var rolledBack = await count.RollbackAsync(saved.Id, "Verify count valuation");
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await AssertReportAsync(countDate, 10m, 100m);
+        var reposted = await count.PostAsync(saved.Id);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await AssertReportAsync(countDate, 6m, 60m);
+        var nextDate = countDate.AddDays(1);
+        await PostMrAsync(receipt, "WAC-PC", nextDate, 2m, 20m);
+        var nextValue = method == StockCostMethods.Standard ? 80m : 100m;
+        await AssertReportAsync(countDate, 6m, 60m);
+        await AssertReportAsync(nextDate, 8m, nextValue);
+
+        var close = CreatePeriodCloseService(TodayOct);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        await AssertReportAsync(countDate, 6m, 60m);
+        await AssertReportAsync(nextDate, 8m, nextValue);
+        await AssertReportAsync(SepTo, 8m, nextValue);
+    }
+
     [Fact]
     public Task Partial_close_refusal_keeps_backdated_receipt_and_rollback_open() =>
         ExercisePartialCloseAndReceiptAsync(null);

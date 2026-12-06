@@ -199,7 +199,8 @@ public sealed class StockValuationReportService : IStockValuationReportService
             company,
             branch,
             physical.Select(x => x.BalanceId).ToArray(),
-            asOf,
+            // The report includes valuation facts for the entire selected date.
+            exclusiveEnd.AddTicks(-1),
             cancellationToken);
 
         // Keep the whole branch population when allocating its financial pool. A warehouse or
