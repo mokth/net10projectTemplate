@@ -187,6 +187,34 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                 + $"({FormatBatchList(blockingBatchNos)}). Delete or post them first.");
         }
 
+        // A first-close opening adjustment is permanent baseline evidence, not a new adjustment
+        // in each subsequent period. D13 omits zero-closing rows, so refuse if that omission (or
+        // missing snapshot rows) means the original per-slice baseline cannot be proven.
+        var openingBaselineBySlice = new Dictionary<IvStockSliceKey, decimal>();
+        if (!firstClose)
+        {
+            var firstHeader = priorClosed[^1];
+            var firstRows = await db.IvPeriodCloseBals.AsNoTracking()
+                .Where(x => x.PeriodCloseId == firstHeader.Id)
+                .ToListAsync(cancellationToken);
+            var baselineRows = firstRows.Where(x => IvQty.Round(x.OpeningAdjustQty) != 0m).ToList();
+            if (firstRows.Count != firstHeader.LineCount
+                || baselineRows.Count != firstHeader.OpeningAdjustSlices)
+            {
+                return IvPeriodCloseResult.Fail(
+                    "Cannot close: first-period opening balance evidence is incomplete. "
+                    + "Reconcile the original close before continuing.");
+            }
+
+            foreach (var row in baselineRows)
+            {
+                var slice = IvStockSliceKey.Create(
+                    row.CompanyCode, row.BranchCode, row.ICode, row.WhCode, row.LocCode, row.LotNo, row.IStatus);
+                if (!openingBaselineBySlice.TryAdd(slice, IvQty.Round(row.OpeningAdjustQty)))
+                    return IvPeriodCloseResult.Fail("Cannot close: first-period opening balance evidence has duplicate slices.");
+            }
+        }
+
         // D9: reconciliation precondition (blocking findings refuse; UNEXPECTED_BALANCE is advisory).
         var recon = await _reconciliation.ReconcileAsync(
             MenuCodes.InventoryPeriodClose, null, null, cancellationToken);
@@ -217,6 +245,32 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                             || !baselineSlices.Contains(f.Slice))
                 .ToList();
         }
+        else if (openingBaselineBySlice.Count > 0)
+        {
+            // Match by the actual balance identity rather than a display-formatted slice string.
+            // Only the exact, previously recorded baseline may explain a reconciliation difference.
+            var mismatchIds = blockingFindings
+                .Where(f => string.Equals(f.Code, "MISMATCH", StringComparison.OrdinalIgnoreCase)
+                            && f.BalLocId.HasValue)
+                .Select(f => f.BalLocId!.Value)
+                .Distinct()
+                .ToArray();
+            var mismatchBalances = await db.IvBalLocs.AsNoTracking()
+                .Where(x => x.CompanyCode == company && x.BranchCode == branch && mismatchIds.Contains(x.Id))
+                .ToListAsync(cancellationToken);
+            var baselineByBalanceId = mismatchBalances.ToDictionary(
+                x => x.Id,
+                x => openingBaselineBySlice.GetValueOrDefault(IvStockSliceKey.Create(
+                    x.CompanyCode, x.BranchCode, x.ICode, x.WhCode, x.LocCode, x.LotNo, x.IStatus)));
+            blockingFindings = blockingFindings.Where(f =>
+                !string.Equals(f.Code, "MISMATCH", StringComparison.OrdinalIgnoreCase)
+                || f.BalLocId is not int id
+                || !baselineByBalanceId.TryGetValue(id, out var baseline)
+                || baseline == 0m
+                || f.BalLocQty is not decimal balance
+                || f.HistoryNetQty is not decimal history
+                || IvQty.Round(balance - history) != baseline).ToList();
+        }
 
         if (blockingFindings.Count > 0)
         {
@@ -242,7 +296,8 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         }
 
         var snapshot = await BuildSnapshotAsync(
-            db, company, branch, periodFrom, periodTo, priorClosingBySlice, firstClose, cancellationToken);
+            db, company, branch, periodFrom, periodTo, priorClosingBySlice, openingBaselineBySlice,
+            firstClose, cancellationToken);
 
         if (snapshot.CarryForwardMismatchSlices > 0)
         {
