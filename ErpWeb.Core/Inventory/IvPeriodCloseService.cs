@@ -990,6 +990,26 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             productionAtClose.Add(balance.Uid, quantity);
         }
 
+        // A pool that claims verified costing must still agree with its live value and quantity.
+        // Reconstructed later-only pools are excluded; missing/unvalued projections remain unchanged.
+        var verifiedPools = await (
+            from valuation in db.ProductionPoolValuationRows.AsNoTracking()
+            join lot in db.ProductionBalLots.AsNoTracking() on valuation.ProductionBalLotId equals lot.Uid
+            where lot.CompanyCode == company && lot.BranchCode == branch
+                && valuation.Status == ProductionPoolValuationService.Verified
+            select new { Lot = lot, Valuation = valuation }).ToListAsync(cancellationToken);
+        foreach (var pool in verifiedPools)
+        {
+            var closingQty = productionAtClose.GetValueOrDefault(pool.Lot.Uid);
+            if (closingQty <= 0m && affected.Contains(pool.Lot.Uid))
+                continue; // Complete later-movement evidence proves the pool was absent at close.
+            if (closingQty <= 0m && pool.Lot.BaseQty == 0m && pool.Lot.TotalCost == 0m
+                && pool.Valuation.TrackedBaseQty == 0m && pool.Valuation.TrackedValue == 0m)
+                continue;
+            if (ProductionCostReadiness.PoolValuationError(pool.Lot, pool.Valuation) is { } costError)
+                return $"Cannot close: {costError}";
+        }
+
         var header = new StockPeriodSnapshotHdr
         {
             CompanyCode = company,

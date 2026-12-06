@@ -67,6 +67,141 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
     public Task Production_month_close_uses_period_end_wip_after_later_issue_or_return(string method, bool issueAfterClose)
         => ExerciseProductionMonthEndAsync(method, issueAfterClose);
 
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public Task Production_month_close_refuses_mismatched_verified_wip_value_atomically(string method) =>
+        ExerciseVerifiedWipValueCloseAsync(method);
+
+    private async Task ExerciseVerifiedWipValueCloseAsync(
+        string method, bool concurrent = false, FailAfterCloseSaveInterceptor? failure = null)
+    {
+        var today = new DateTime(2026, 12, 15);
+        var wo = await SeedMasterAndWorkOrderAsync(method, "WO-WIP-BAD-VALUE");
+        await PostMiscReceiptAsync(new DateTime(2026, 10, 1, 9, 0, 0), 10m, 10m, today);
+        var poolId = await PostMaterialIssueAsync(wo, await GetBinAIdAsync(), 6m, new DateTime(2026, 10, 2, 9, 0, 0), today);
+        var expectedValue = method == StockCostMethods.Standard ? 72m : 60m;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var valuation = await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId);
+            Assert.Equal(ProductionPoolValuationService.Verified, valuation.Status);
+            Assert.Equal((6m, expectedValue), (valuation.TrackedBaseQty, valuation.TrackedValue));
+            valuation.TrackedValue += 1m;
+            await db.SaveChangesAsync();
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = AllowAll();
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(today), new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        IvPeriodCloseRequest Request() => new()
+        {
+            PeriodFrom = new DateTime(2026, 10, 1), PeriodTo = new DateTime(2026, 10, 31)
+        };
+        var attempts = concurrent
+            ? await Task.WhenAll(close.CloseAsync(Request()), close.CloseAsync(Request()))
+            : new[] { await close.CloseAsync(Request()) };
+        Assert.All(attempts, result =>
+        {
+            Assert.False(result.Succeeded);
+            Assert.Contains("quantity/value reconciliation failed", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        });
+
+        async Task AssertNoCloseAsync(bool expectOriginalLot = true)
+        {
+            await using var check = await _factory.CreateDbContextAsync();
+            Assert.Empty(await check.IvPeriodCloseHdrs.ToArrayAsync());
+            Assert.Empty(await check.StockPeriodSnapshotHdrs.ToArrayAsync());
+            Assert.Empty(await check.StockValuationPeriodSnapshotHdrs.ToArrayAsync());
+            if (expectOriginalLot)
+            {
+                var lot = await check.ProductionBalLots.SingleAsync(x => x.Uid == poolId);
+                Assert.Equal((6m, expectedValue), (lot.BaseQty, lot.TotalCost));
+            }
+        }
+        await AssertNoCloseAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId)).TrackedValue = expectedValue;
+            await db.SaveChangesAsync();
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var lot = await db.ProductionBalLots.SingleAsync(x => x.Uid == poolId);
+            lot.Qty = 0m;
+            lot.BaseQty = 0m;
+            lot.TotalCost = 0m;
+            lot.AverageUnitCost = 0m;
+            await db.SaveChangesAsync();
+        }
+        var missingLivePool = await close.CloseAsync(Request());
+        Assert.False(missingLivePool.Succeeded);
+        Assert.Contains("quantity/value reconciliation failed", missingLivePool.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertNoCloseAsync(expectOriginalLot: false);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var lot = await db.ProductionBalLots.SingleAsync(x => x.Uid == poolId);
+            lot.Qty = 6m;
+            lot.BaseQty = 6m;
+            lot.TotalCost = expectedValue;
+            lot.AverageUnitCost = expectedValue / 6m;
+            await db.SaveChangesAsync();
+        }
+        if (failure is not null)
+        {
+            failure.Arm();
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => close.CloseAsync(Request()));
+            Assert.Contains("Injected close-save failure", error.ToString());
+            await AssertNoCloseAsync();
+        }
+        var closed = await close.CloseAsync(Request());
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        var header = Assert.Single((await close.ListAsync()).ListPage!.Headers);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify WIP value guard"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var reclosed = await close.CloseAsync(Request());
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await using var final = await _factory.CreateDbContextAsync();
+        var snapshots = await final.StockPeriodSnapshotHdrs.Include(x => x.Lines)
+            .Where(x => x.PeriodKey == "2026-10").OrderBy(x => x.Revision).ToArrayAsync();
+        Assert.Equal(2, snapshots.Length);
+        Assert.All(snapshots, s => Assert.Equal(6m, Assert.Single(s.Lines,
+            l => l.LedgerArea == "PRODUCTION" && l.StockIdentity == poolId.ToString()).BaseQty));
+        var pool = await final.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId);
+        Assert.Equal((6m, expectedValue), (pool.TrackedBaseQty, pool.TrackedValue));
+    }
+
+    [Fact]
+    public async Task Production_month_close_does_not_block_for_pool_created_after_the_period()
+    {
+        var today = new DateTime(2026, 12, 15);
+        var wo = await SeedMasterAndWorkOrderAsync(StockCostMethods.MovingAverage, "WO-WIP-LATER-VALUE");
+        await PostMiscReceiptAsync(new DateTime(2026, 10, 1, 9, 0, 0), 10m, 10m, today);
+        var poolId = await PostMaterialIssueAsync(wo, await GetBinAIdAsync(), 6m, new DateTime(2026, 11, 2, 9, 0, 0), today);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId)).TrackedValue += 1m;
+            await db.SaveChangesAsync();
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = AllowAll();
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(today), new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        var result = await close.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 10, 1), PeriodTo = new DateTime(2026, 10, 31)
+        });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        await using var check = await _factory.CreateDbContextAsync();
+        var snapshot = await check.StockPeriodSnapshotHdrs.Include(x => x.Lines).SingleAsync();
+        Assert.DoesNotContain(snapshot.Lines, l => l.LedgerArea == "PRODUCTION" && l.StockIdentity == poolId.ToString());
+    }
+
     [Fact]
     public async Task Production_month_close_refuses_inconsistent_later_pool_history_atomically()
     {
@@ -103,6 +238,24 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_production_month_close_uses_period_end_wip_after_later_return()
     {
+        var factory = await CreateSqlScratchFactoryAsync();
+        await using var fixture = new ProductionStockReturnDirectReplayTests(factory);
+        await fixture.ExerciseProductionMonthEndAsync(StockCostMethods.MovingAverage, issueAfterClose: false);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_production_month_close_refuses_mismatched_verified_wip_value_atomically()
+    {
+        var failure = new FailAfterCloseSaveInterceptor();
+        var factory = await CreateSqlScratchFactoryAsync(failure);
+        await using var fixture = new ProductionStockReturnDirectReplayTests(factory);
+        await fixture.ExerciseVerifiedWipValueCloseAsync(StockCostMethods.MovingAverage, concurrent: true, failure: failure);
+    }
+
+    private static async Task<IDbContextFactory<AppDbContext>> CreateSqlScratchFactoryAsync(
+        SaveChangesInterceptor? interceptor = null)
+    {
         var connectionString = Environment.GetEnvironmentVariable("ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION")
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
         var info = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
@@ -119,12 +272,25 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
             if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
                 throw new InvalidOperationException("The identity-checked scratch database must be empty.");
         }
-        IDbContextFactory<AppDbContext> factory = new TestDbContextFactory(
-            new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options);
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString);
+        if (interceptor is not null) options.AddInterceptors(interceptor);
+        IDbContextFactory<AppDbContext> factory = new TestDbContextFactory(options.Options);
         await using (var db = await factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
-        await using var fixture = new ProductionStockReturnDirectReplayTests(factory);
-        await fixture.ExerciseProductionMonthEndAsync(StockCostMethods.MovingAverage, issueAfterClose: false);
+        return factory;
+    }
+
+    private sealed class FailAfterCloseSaveInterceptor : SaveChangesInterceptor
+    {
+        private int _armed;
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 1)
+                throw new InvalidOperationException("Injected close-save failure");
+            return ValueTask.FromResult(result);
+        }
     }
 
     private async Task ExerciseProductionMonthEndAsync(string method, bool issueAfterClose)

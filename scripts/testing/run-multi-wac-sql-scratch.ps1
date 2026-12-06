@@ -207,6 +207,7 @@ param(
     [switch]$InventoryMissingHistoryLockOrder,
     [switch]$InventoryOrphanedPosting,
     [switch]$ProductionMonthCutoff,
+    [switch]$ProductionWipValueClose,
     [switch]$ProductionLocationInquiry,
     [switch]$OpeningBalanceClose,
     [switch]$RecloseOrder,
@@ -219,7 +220,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $ProductionLocationInquiry -or $OpeningBalanceClose -or $RecloseOrder -or $MonthEndBoundary -or $ValuationCountBoundary) {
+if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $ProductionWipValueClose -or $ProductionLocationInquiry -or $OpeningBalanceClose -or $RecloseOrder -or $MonthEndBoundary -or $ValuationCountBoundary) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -330,7 +331,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $ProductionLocationInquiry -or $OpeningBalanceClose -or $RecloseOrder -or $MonthEndBoundary -or $ValuationCountBoundary) {
+    if ($WacValuationSnapshotWatermark -or $StandardValuationSnapshotWatermark -or $FifoValuationSnapshotWatermark -or $WacCostStateSnapshotWatermark -or $StandardCostStateSnapshotWatermark -or $FifoCostStateSnapshotWatermark -or $CostStateUnvaluedRefusal -or $InventoryMissingLedgerServices -or $InventoryMissingHistoryLockOrder -or $InventoryOrphanedPosting -or $ProductionMonthCutoff -or $ProductionWipValueClose -or $ProductionLocationInquiry -or $OpeningBalanceClose -or $RecloseOrder -or $MonthEndBoundary -or $ValuationCountBoundary) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -355,6 +356,7 @@ try {
         elseif ($InventoryMissingHistoryLockOrder) { 'SqlServer_missing_inventory_history_waits_for_branch_before_epoch_lock' }
         elseif ($InventoryOrphanedPosting) { 'SqlServer_inventory_receipt_refuses_concurrent_unreversed_reposts' }
         elseif ($ProductionMonthCutoff) { 'SqlServer_production_month_close_uses_period_end_wip_after_later_return' }
+        elseif ($ProductionWipValueClose) { 'SqlServer_production_month_close_refuses_mismatched_verified_wip_value_atomically' }
         elseif ($ProductionLocationInquiry) { 'SqlServer_production_location_inquiry_tracks_output_post_rollback_and_repost' }
         elseif ($OpeningBalanceClose) { 'SqlServer_opening_balance_close_is_serialized_and_save_failure_is_atomic' }
         elseif ($RecloseOrder) { 'SqlServer_reclose_order_serializes_and_save_failure_is_atomic' }

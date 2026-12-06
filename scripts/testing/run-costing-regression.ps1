@@ -18,6 +18,8 @@ $patterns = @(
     'Period_close_reopen_direct_ip_replay_and_rollback_reconcile_wip_and_inventory',
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
     'Production_month_close_uses_period_end_wip_after_later_issue_or_return',
+    'Production_month_close_refuses_mismatched_verified_wip_value_atomically',
+    'Production_month_close_does_not_block_for_pool_created_after_the_period',
     'ProductionStockCardTests', 'Production_location_inquiry_tracks_output_post_rollback_and_repost',
     'Production_month_close_refuses_inconsistent_later_pool_history_atomically',
     'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
@@ -273,6 +275,8 @@ $patterns = @(
     'Posted_return_rejects_legacy_rollback_after_either_ledger_is_restated'
 )
 $required = @(
+    'Production_month_close_refuses_mismatched_verified_wip_value_atomically',
+    'Production_month_close_does_not_block_for_pool_created_after_the_period',
     'ProductionStockCardTests', 'Production_location_inquiry_tracks_output_post_rollback_and_repost',
     'Reconciliation_uses_recorded_first_close_opening_balance', 'IvReconciliationServiceTests',
     'Stock_valuation_includes_selected_day_stock_count',
@@ -704,6 +708,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryMissingHistoryLockOrder
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryOrphanedPosting
         & $sqlRunner -Server $SqlServer -NoBuild -ProductionMonthCutoff
+        & $sqlRunner -Server $SqlServer -NoBuild -ProductionWipValueClose
         & $sqlRunner -Server $SqlServer -NoBuild -ProductionLocationInquiry
         & $sqlRunner -Server $SqlServer -NoBuild -OpeningBalanceClose
         & $sqlRunner -Server $SqlServer -NoBuild -RecloseOrder
