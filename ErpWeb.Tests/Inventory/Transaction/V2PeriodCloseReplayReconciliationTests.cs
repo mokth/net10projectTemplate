@@ -462,6 +462,143 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public async Task Inventory_receipt_refuses_new_batch_with_unreversed_posting(string method)
+    {
+        await ExerciseUnreversedInventoryPostingAsync(method, concurrent: false);
+    }
+
+    private async Task ExerciseUnreversedInventoryPostingAsync(string method, bool concurrent)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (method == StockCostMethods.Fifo)
+                await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+            else if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "WAC-PC", 10m);
+            }
+            else
+                await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var batch = await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 10, 5, 9, 0, 0), 4m, 10m);
+        var posted = await CaptureInventoryLedgerStateAsync(batch);
+        var retry = await receipt.PostAsync([batch]);
+        Assert.True(retry.Succeeded, retry.ErrorMessage);
+        Assert.Equal(posted, await CaptureInventoryLedgerStateAsync(batch));
+
+        // Simulate inconsistent document status without changing the sealed original posting.
+        int revision;
+        (decimal Qty, decimal Value) layers;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.IvTrxBatches.SingleAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.BatchNo == batch);
+            revision = await db.IvTrxBatchDetails.Where(x => x.BatchId == header.Id).Select(x => x.DocumentRevision).SingleAsync();
+            var fifo = await db.StockFifoLayers.ToArrayAsync();
+            layers = (fifo.Sum(x => x.RemainingQty), fifo.Sum(x => x.RemainingValue));
+            header.BatchStatus = IvBatchStatuses.New;
+            await db.SaveChangesAsync();
+        }
+        var before = await CaptureInventoryLedgerStateAsync(batch);
+        var attempts = concurrent
+            ? await Task.WhenAll(receipt.PostAsync([batch]), receipt.PostAsync([batch]))
+            : [await receipt.PostAsync([batch])];
+        Assert.All(attempts, result =>
+        {
+            Assert.False(result.Succeeded, result.ErrorMessage);
+            Assert.Contains("reconciliation", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Equal(before, await CaptureInventoryLedgerStateAsync(batch));
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.IvTrxBatches.SingleAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.BatchNo == batch);
+            Assert.Equal(revision, await db.IvTrxBatchDetails.Where(x => x.BatchId == header.Id).Select(x => x.DocumentRevision).SingleAsync());
+            var fifo = await db.StockFifoLayers.ToArrayAsync();
+            Assert.Equal(layers, (fifo.Sum(x => x.RemainingQty), fifo.Sum(x => x.RemainingValue)));
+            header.BatchStatus = IvBatchStatuses.Posted;
+            await db.SaveChangesAsync();
+        }
+
+        // Once the test restores the matching status, a real rollback and repost remain valid.
+        var rollback = await receipt.RollbackAsync([batch]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        var afterRollback = await CaptureInventoryLedgerStateAsync(batch);
+        Assert.Equal((0m, 0m, 0m), (afterRollback.Qty, afterRollback.CostQty, afterRollback.Value));
+        var repost = await receipt.PostAsync([batch]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        var afterRepost = await CaptureInventoryLedgerStateAsync(batch);
+        Assert.Equal((posted.Qty, posted.CostQty, posted.Value), (afterRepost.Qty, afterRepost.CostQty, afterRepost.Value));
+    }
+
+    [Fact]
+    public async Task Inventory_receipt_refuses_orphaned_sealed_posting_without_history()
+    {
+        await ExerciseOrphanedInventoryPostingAsync(concurrent: false);
+    }
+
+    private async Task ExerciseOrphanedInventoryPostingAsync(bool concurrent)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var date = new DateTime(2026, 10, 5, 9, 0, 0);
+        var draft = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = date,
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "WAC-PC", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 4m,
+                Uom = "EA", UnitPrice = 10m, PriceConfirmed = true, IClassCode = "RAW",
+                IStatus = "ACTIVE", Reason = "ORPHAN_TEST"
+            }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+
+        // Construct an inconsistent sealed root with no inventory history. Production must not
+        // invent a new revision and assume that an unknown prior effect is safe to repeat.
+        await using (var db = await _factory.CreateDbContextAsync())
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            var coordinator = InventoryLedgerTestFixture.CreateCoordinator(_factory);
+            var command = await InventoryStockPostingCommandFactory.CreateAsync(
+                db, "DEMO", "HQ", draft.BatchNo, reversal: false, date, CancellationToken.None);
+            var begin = await coordinator.BeginInTransactionAsync(db, command);
+            Assert.Null(begin.Error);
+            Assert.NotNull(begin.Context);
+            await coordinator.CompleteInTransactionAsync(begin.Context!);
+            await tx.CommitAsync();
+        }
+        var before = await CaptureInventoryLedgerStateAsync(draft.BatchNo);
+        Assert.Equal((0m, 0m, 0m, 0, 1, 0),
+            (before.Qty, before.CostQty, before.Value, before.Histories, before.Postings, before.Facts));
+        var attempts = concurrent
+            ? await Task.WhenAll(receipt.PostAsync([draft.BatchNo]), receipt.PostAsync([draft.BatchNo]))
+            : [await receipt.PostAsync([draft.BatchNo])];
+        Assert.All(attempts, result =>
+        {
+            Assert.False(result.Succeeded, result.ErrorMessage);
+            Assert.Contains("reconciliation", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Equal(before, await CaptureInventoryLedgerStateAsync(draft.BatchNo));
+        await using var check = await _factory.CreateDbContextAsync();
+        var batchId = await check.IvTrxBatches.Where(x => x.BatchNo == draft.BatchNo).Select(x => x.Id).SingleAsync();
+        Assert.Equal(0, await check.IvTrxBatchDetails.Where(x => x.BatchId == batchId).Select(x => x.DocumentRevision).SingleAsync());
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_inventory_receipt_refuses_concurrent_unreversed_reposts()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseOrphanedInventoryPostingAsync(concurrent: true);
+    }
+
+    [Theory]
     [InlineData("coordinator", false)]
     [InlineData("coordinator", true)]
     [InlineData("history", false)]

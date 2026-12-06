@@ -314,27 +314,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (string.Equals(batchStatus, expectedStatus, StringComparison.OrdinalIgnoreCase))
             return (null, IvInventoryPostingBatchResult.Ok(batchNo, Guid.Empty));
 
-        // Post-after-rollback (or orphaned sealed PRIMARY while batch is still NEW):
-        // advance DocumentRevision so a new PRIMARY RequestId can be issued, then retry once.
-        if (!reversal
-            && string.Equals(batchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
-        {
-            var batch = await _posting.LockBatchForUpdateAsync(
-                db, companyCode, branchCode, batchNo, cancellationToken);
-            if (batch is not null)
-            {
-                var details = await _posting.LoadDetailsForBatchAsync(db, batch.Id, cancellationToken);
-                AdvanceBatchDocumentRevision(details);
-                await db.SaveChangesAsync(cancellationToken);
-                begin = await BeginPostingInTransactionAsync(
-                    db, companyCode, branchCode, batchNo, reversal, effectiveAt, cancellationToken);
-                if (begin.Error is not null)
-                    return (null, IvInventoryPostingBatchResult.Fail(batchNo, begin.Error.Message));
-                if (!begin.WasReplay && begin.Context is not null)
-                    return (begin.Context, null);
-            }
-        }
-
+        // A normal rollback advances the revision in its own transaction. A sealed
+        // request with a conflicting document status is therefore inconsistent:
+        // never invent another revision and repeat an effect that may still exist.
         return (null, IvInventoryPostingBatchResult.Fail(
             batchNo,
             reversal

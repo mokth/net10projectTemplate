@@ -317,6 +317,8 @@ $required = @(
     'Cost_state_rebuild_respects_snapshot_date_and_watermark',
     'Cost_state_rebuild_refuses_unvalued_fact_after_preview',
     'Inventory_post_and_rollback_refuse_missing_active_ledger_services',
+    'Inventory_receipt_refuses_new_batch_with_unreversed_posting',
+    'Inventory_receipt_refuses_orphaned_sealed_posting_without_history',
     'Inventory_v2_rollback_refuses_inactive_epoch',
     'Legacy_inventory_post_and_rollback_remain_available_without_an_active_epoch',
     'View_price_denied_masks_period_close_values_in_all_readers',
@@ -677,6 +679,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -CostStateUnvaluedRefusal
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryMissingLedgerServices
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryMissingHistoryLockOrder
+        & $sqlRunner -Server $SqlServer -NoBuild -InventoryOrphanedPosting
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay
