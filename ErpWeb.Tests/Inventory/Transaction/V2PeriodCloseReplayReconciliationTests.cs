@@ -8,10 +8,12 @@ using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
+using ErpWeb.Model.Repositories.Purchase;
 using ErpWeb.Tests.Procurement.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -457,6 +459,240 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     {
         await PrepareSqlScratchAsync();
         await ExerciseValuationSnapshotWatermarkAsync(StockCostMethods.Fifo);
+    }
+
+    [Theory]
+    [InlineData("coordinator", false)]
+    [InlineData("coordinator", true)]
+    [InlineData("history", false)]
+    [InlineData("history", true)]
+    [InlineData("valuation", false)]
+    [InlineData("valuation", true)]
+    public async Task Inventory_post_and_rollback_refuse_missing_active_ledger_services(string missing, bool rollback)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        await ExerciseMissingInventoryLedgerServiceAsync(missing, rollback, concurrent: false);
+    }
+
+    private IvInventoryPostingService CreatePostingWithMissingService(string missing)
+    {
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        IStockPostingCoordinator? coordinator = missing == "coordinator" ? null
+            : missing == "valuation"
+                ? new StockPostingCoordinator(_factory, tenant, new BranchStockTransactionLock(),
+                    new StockPeriodGuard(), new NoActiveStockFreezeGuard(), valuation: null)
+                : InventoryLedgerTestFixture.CreateCoordinator(_factory);
+        return new IvInventoryPostingService(_factory, tenant, access.Object,
+            new IvStockPostingRepository(), new IvStockCommonRepository(_factory), new PoOrderRepository(),
+            NullLogger<IvInventoryPostingService>.Instance, new FixedCurrentDateService(TodayOct),
+            historyWriter: missing == "history" ? null : new IvInventoryHistoryWriter(),
+            coordinator: coordinator, approval: TestDisabledProcurementApprovalGuard.Instance);
+    }
+
+    private async Task ExerciseMissingInventoryLedgerServiceAsync(string missing, bool rollback, bool concurrent)
+    {
+        var good = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var draft = await good.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = new DateTime(2026, 10, 5, 9, 0, 0),
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "WAC-PC", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 4m,
+                Uom = "EA", UnitPrice = 10m, PriceConfirmed = true, IClassCode = "RAW",
+                IStatus = "ACTIVE", Reason = "MISSING_LEDGER_TEST"
+            }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        if (rollback)
+        {
+            var posted = await good.PostAsync([draft.BatchNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        var before = await CaptureInventoryLedgerStateAsync(draft.BatchNo);
+        var broken = CreatePostingWithMissingService(missing);
+        async Task<IvInventoryPostingResult> Attempt() => rollback
+            ? await broken.RollbackAsync(IvTrxTypes.MiscellaneousReceipt, [draft.BatchNo])
+            : await broken.PostAsync(IvTrxTypes.MiscellaneousReceipt, [draft.BatchNo]);
+        var attempts = concurrent ? await Task.WhenAll(Attempt(), Attempt()) : [await Attempt()];
+        Assert.All(attempts, result => Assert.False(result.Succeeded, result.ErrorMessage));
+        Assert.Equal(before, await CaptureInventoryLedgerStateAsync(draft.BatchNo));
+
+        if (!rollback)
+        {
+            var posted = await good.PostAsync([draft.BatchNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        var reversed = await good.RollbackAsync([draft.BatchNo]);
+        Assert.True(reversed.Succeeded, reversed.ErrorMessage);
+        var reposted = await good.PostAsync([draft.BatchNo]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+    }
+
+    private async Task<(string? Status, decimal Qty, decimal CostQty, decimal Value, int Histories, int Postings, int Facts, int Layers)>
+        CaptureInventoryLedgerStateAsync(int batchNo)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var status = await db.IvTrxBatches.Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.BatchNo == batchNo)
+            .Select(x => x.BatchStatus).SingleAsync();
+        var balances = await db.IvBalLocs.Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.ICode == "WAC-PC").ToArrayAsync();
+        var states = await db.StockCostStates.Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.ItemCode == "WAC-PC").ToArrayAsync();
+        return (status, balances.Sum(x => x.StdQty), states.Sum(x => x.OnHandBaseQty), states.Sum(x => x.InventoryValue),
+            await db.IvTrxHistories.CountAsync(), await db.StockPostings.CountAsync(),
+            await db.StockValuationFacts.CountAsync(), await db.StockFifoLayers.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Inventory_v2_rollback_refuses_inactive_epoch(bool coordinatorMissing)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var good = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var batch = await PostMrAsync(good, "WAC-PC", new DateTime(2026, 10, 5, 9, 0, 0), 4m, 10m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.SingleAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ");
+            epoch.Status = StockLedgerEpochStatuses.Retired;
+            await db.SaveChangesAsync();
+        }
+        var before = await CaptureInventoryLedgerStateAsync(batch);
+        var posting = coordinatorMissing ? CreatePostingWithMissingService("coordinator")
+            : InventoryLedgerTestFixture.CreateInventoryPosting(_factory);
+        var result = await posting.RollbackAsync(IvTrxTypes.MiscellaneousReceipt, [batch]);
+        Assert.False(result.Succeeded, result.ErrorMessage);
+        Assert.Equal(before, await CaptureInventoryLedgerStateAsync(batch));
+    }
+
+    [Fact]
+    public async Task Legacy_inventory_post_and_rollback_remain_available_without_an_active_epoch()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.SingleAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ");
+            epoch.Status = StockLedgerEpochStatuses.Retired;
+            await db.SaveChangesAsync();
+        }
+        var good = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var draft = await good.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = new DateTime(2026, 10, 5, 9, 0, 0),
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "WAC-PC", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 4m,
+                Uom = "EA", UnitPrice = 10m, PriceConfirmed = true, IClassCode = "RAW",
+                IStatus = "ACTIVE", Reason = "LEGACY_LEDGER_TEST"
+            }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        var legacy = CreatePostingWithMissingService("coordinator");
+        var post = await legacy.PostAsync(IvTrxTypes.MiscellaneousReceipt, [draft.BatchNo]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+        var rollback = await legacy.RollbackAsync(IvTrxTypes.MiscellaneousReceipt, [draft.BatchNo]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Empty(await check.StockPostings.ToArrayAsync());
+        Assert.Equal(0m, (await check.IvBalLocs.Where(x => x.ICode == "WAC-PC").ToArrayAsync()).Sum(x => x.StdQty));
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_missing_inventory_history_waits_for_branch_before_epoch_lock()
+    {
+        await PrepareSqlScratchAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var good = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var draft = await good.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = new DateTime(2026, 10, 5, 9, 0, 0),
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "WAC-PC", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 4m,
+                Uom = "EA", UnitPrice = 10m, PriceConfirmed = true, IClassCode = "RAW",
+                IStatus = "ACTIVE", Reason = "LOCK_ORDER_TEST"
+            }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.SingleAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ");
+            epoch.Status = StockLedgerEpochStatuses.Retired;
+            await db.SaveChangesAsync();
+        }
+        var before = await CaptureInventoryLedgerStateAsync(draft.BatchNo);
+        await using var held = await _factory.CreateDbContextAsync();
+        await using var heldTx = await held.Database.BeginTransactionAsync();
+        await new BranchStockTransactionLock().AcquireAsync(held, "DEMO", "HQ");
+        await using var waiting = await _factory.CreateDbContextAsync();
+        await using var waitingTx = await waiting.Database.BeginTransactionAsync();
+        await using var sessionCommand = waiting.Database.GetDbConnection().CreateCommand();
+        sessionCommand.Transaction = waitingTx.GetDbTransaction();
+        sessionCommand.CommandText = "SELECT @@SPID";
+        var sessionId = Convert.ToInt32(await sessionCommand.ExecuteScalarAsync());
+        var broken = CreatePostingWithMissingService("history");
+        var pending = broken.BeginPostingInTransactionAsync(waiting, "DEMO", "HQ", draft.BatchNo,
+            reversal: false, effectiveAt: new DateTime(2026, 10, 5, 9, 0, 0));
+        var waitingForBranch = false;
+        Exception? epochLockError = null;
+        try
+        {
+            await using var probe = held.Database.GetDbConnection().CreateCommand();
+            probe.Transaction = heldTx.GetDbTransaction();
+            probe.CommandText = "SELECT COUNT(*) FROM sys.dm_tran_locks WHERE request_session_id = @session AND resource_type = 'APPLICATION' AND request_status = 'WAIT'";
+            var parameter = probe.CreateParameter();
+            parameter.ParameterName = "@session";
+            parameter.Value = sessionId;
+            probe.Parameters.Add(parameter);
+            for (var attempt = 0; attempt < 100; attempt++)
+            {
+                if (Convert.ToInt32(await probe.ExecuteScalarAsync()) > 0)
+                {
+                    waitingForBranch = true;
+                    break;
+                }
+                if (pending.IsCompleted)
+                    break;
+                await Task.Delay(50);
+            }
+            if (waitingForBranch)
+            {
+                try
+                {
+                    await held.Database.ExecuteSqlRawAsync("SELECT [Id] FROM dbo.StockLedgerEpoch WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_StockLedgerEpoch_ActiveBranch)) WHERE CompanyCode = N'DEMO' AND BranchCode = N'HQ' AND Status = N'ACTIVE'");
+                }
+                catch (Exception ex)
+                {
+                    epochLockError = ex;
+                }
+            }
+        }
+        finally
+        {
+            await heldTx.RollbackAsync();
+        }
+        var rejected = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        await waitingTx.RollbackAsync();
+        Assert.True(waitingForBranch, "The missing-history request never waited for the held branch lock.");
+        Assert.Null(epochLockError);
+        Assert.Null(rejected.Error);
+        Assert.False(rejected.LedgerEnabled);
+        Assert.Equal(before, await CaptureInventoryLedgerStateAsync(draft.BatchNo));
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_inventory_missing_ledger_services_refuse_post_and_rollback_atomically()
+    {
+        await PrepareSqlScratchAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        foreach (var missing in new[] { "coordinator", "history", "valuation" })
+            foreach (var rollback in new[] { false, true })
+                await ExerciseMissingInventoryLedgerServiceAsync(missing, rollback, concurrent: true);
     }
 
     [Theory]

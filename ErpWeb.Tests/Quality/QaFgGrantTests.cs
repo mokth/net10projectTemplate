@@ -124,7 +124,7 @@ public class QaFgGrantTests : IAsyncLifetime
         await connection.OpenAsync();
         var factory = SqliteFactory(connection);
         var fixture = await FinishedGoodReceiptSqlServerTests.CreateFixtureAsync(
-            factory, qaFg: new QaFgAuthorizationService());
+            factory, valueInventory: true, qaFg: new QaFgAuthorizationService());
         var saved = await fixture.Service.SaveAsync(fixture.Draft(6m));
         Assert.True(saved.Succeeded, saved.Message);
         await StampRowVersionAsync(factory, saved.Data!.Id);
@@ -133,6 +133,43 @@ public class QaFgGrantTests : IAsyncLifetime
         Assert.True(posted.Succeeded, posted.Message);
         await using var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync();
         Assert.Equal(0, await db.QaFgAllocations.CountAsync());
+        var fact = Assert.Single(await db.StockValuationFacts.Where(x => x.CompanyCode == fixture.Company).ToArrayAsync());
+        var state = Assert.Single(await db.StockCostStates.Where(x => x.CompanyCode == fixture.Company).ToArrayAsync());
+        Assert.Equal(6m, fact.BaseQty);
+        Assert.Equal((6m, fact.CostAmount), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    [Fact]
+    public async Task Fg_post_refuses_missing_valuation_without_changing_wip_or_qa()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var factory = SqliteFactory(connection);
+        var fixture = await FinishedGoodReceiptSqlServerTests.CreateFixtureAsync(
+            factory, valueInventory: false, qaFg: new QaFgAuthorizationService());
+        var saved = await fixture.Service.SaveAsync(fixture.Draft(6m));
+        Assert.True(saved.Succeeded, saved.Message);
+        await StampRowVersionAsync(factory, saved.Data!.Id);
+        var draft = await fixture.Service.GetAsync(saved.Data.Id);
+        (decimal Qty, decimal Value, int Postings, int Histories, int Facts, int Allocations) before;
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            var pool = await db.ProductionBalLots.SingleAsync(x => x.Uid == fixture.PoolId);
+            before = (pool.BaseQty, pool.TotalCost, await db.StockPostings.CountAsync(),
+                await db.IvTrxHistories.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.QaFgAllocations.CountAsync());
+        }
+        var posted = await fixture.Service.PostAsync(new(saved.Data.Id, draft.Data!.RowVersion, Guid.NewGuid()));
+        Assert.False(posted.Succeeded);
+        Assert.Contains("valuation", posted.Message, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            var pool = await db.ProductionBalLots.SingleAsync(x => x.Uid == fixture.PoolId);
+            Assert.Equal(before, (pool.BaseQty, pool.TotalCost, await db.StockPostings.CountAsync(),
+                await db.IvTrxHistories.CountAsync(), await db.StockValuationFacts.CountAsync(),
+                await db.QaFgAllocations.CountAsync()));
+            Assert.Equal("NEW", (await fixture.Service.GetAsync(saved.Data.Id)).Data!.Status);
+        }
     }
 
     [Fact]
@@ -142,7 +179,7 @@ public class QaFgGrantTests : IAsyncLifetime
         await connection.OpenAsync();
         var factory = SqliteFactory(connection);
         var fixture = await FinishedGoodReceiptSqlServerTests.CreateFixtureAsync(
-            factory, qaFg: new QaFgAuthorizationService());
+            factory, valueInventory: true, qaFg: new QaFgAuthorizationService());
         await EnableFgAsync(factory, fixture.Company);
         var saved = await fixture.Service.SaveAsync(fixture.Draft(6m));
         Assert.True(saved.Succeeded, saved.Message);

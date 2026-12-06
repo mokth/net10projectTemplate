@@ -1828,6 +1828,27 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         Assert.False(blockedRollback.Succeeded);
         Assert.Equal(SubconBlockedReasons.V2LedgerRequired, blockedRollback.ErrorMessage);
 
+        // The same refusal applies when the coordinator exists but the V2 history writer is missing.
+        var coordinator = new StockPostingCoordinator(_factory, _tenant.Object, new BranchStockTransactionLock(),
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var noHistoryPosting = new IvInventoryPostingService(
+            _factory, _tenant.Object, _access.Object,
+            new IvStockPostingRepository(), new IvStockCommonRepository(_factory),
+            new ErpWeb.Model.Repositories.Purchase.PoOrderRepository(), NullLogger<IvInventoryPostingService>.Instance,
+            new FixedCurrentDateService(Today), historyWriter: null, coordinator: coordinator,
+            approval: ErpWeb.Tests.Procurement.Transaction.TestDisabledProcurementApprovalGuard.Instance);
+        var noHistoryAdapter = new SubconInventoryTransferAdapter(
+            _factory, noHistoryPosting, new RunningNumberService(), new IvUomConversionService(_factory), new InventorySoftReservationReader());
+        var noHistorySvc = new SubconApplicationService(
+            _factory, _tenant.Object, _access.Object, new RunningNumberService(), noHistoryAdapter, new SubconBlockedProductionSourceAdapter());
+        var noHistoryRollback = await noHistorySvc.RollbackDispatchAsync(new SubconKeyCommand
+        {
+            DocNo = posted.Dispatch.DocNo,
+            RowVersion = posted.Dispatch.RowVersion
+        });
+        Assert.False(noHistoryRollback.Succeeded);
+        Assert.Equal(SubconBlockedReasons.V2LedgerRequired, noHistoryRollback.ErrorMessage);
+
         await using (var db = await _factory.CreateDbContextAsync())
         {
             Assert.Equal(SubconStatuses.Posted, await db.SubconDispatches.Where(d => d.DocNo == posted.Dispatch.DocNo).Select(d => d.Status).SingleAsync());

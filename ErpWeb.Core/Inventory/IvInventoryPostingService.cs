@@ -106,11 +106,68 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         AppDbContext db, string companyCode, string branchCode, int batchNo,
         bool reversal, DateTime effectiveAt, CancellationToken cancellationToken = default)
     {
-        if (_coordinator is null)
-            return new(false, false, null, null);
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("An existing transaction is required.");
+
+        if (_coordinator is null || _historyWriter is null)
+        {
+            // A configured coordinator takes the branch lock next. Take it before
+            // the epoch range so a legacy fallback cannot invert that lock order.
+            if (_coordinator is not null)
+                await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+            // Hold the active-epoch key range through commit so activation cannot race
+            // a legacy operation. NOWAIT avoids waiting while a caller holds document rows.
+            var active = await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                db, companyCode, branchCode, cancellationToken);
+            var nonStock = await db.IvTrxBatches.AsNoTracking().AnyAsync(x =>
+                x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo
+                && x.TrxType == IvTrxTypes.NonStockGoodsReceive, cancellationToken);
+            if (active && !nonStock)
+                return InventoryLedgerUnavailable("Inventory ledger services are unavailable for the active stock ledger. Contact your administrator before retrying.");
+            if (_coordinator is null)
+            {
+                if (await HasV2InventoryEvidenceAsync(db, companyCode, branchCode, batchNo, cancellationToken))
+                    return InventoryLedgerUnavailable("This inventory batch has V2 ledger evidence and cannot use the legacy path. Contact your administrator before retrying.");
+                return new(false, false, null, null);
+            }
+        }
+
         var command = await InventoryStockPostingCommandFactory.CreateAsync(
             db, companyCode, branchCode, batchNo, reversal, effectiveAt, cancellationToken);
-        return await _coordinator.BeginInTransactionAsync(db, command, cancellationToken);
+        var begin = await _coordinator.BeginInTransactionAsync(db, command, cancellationToken);
+        if (begin.Error is null && !begin.LedgerEnabled)
+        {
+            var active = await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                db, companyCode, branchCode, cancellationToken);
+            if (active)
+                return InventoryLedgerUnavailable("The stock ledger changed while posting was being prepared. Retry the operation.");
+            if (await HasV2InventoryEvidenceAsync(db, companyCode, branchCode, batchNo, cancellationToken))
+                return InventoryLedgerUnavailable("This inventory batch has V2 ledger evidence and cannot use the legacy path. Contact your administrator before retrying.");
+        }
+        return begin;
+    }
+
+    private static StockPostingBeginResult InventoryLedgerUnavailable(string message) =>
+        new(true, false, null, new StockLedgerError(StockLedgerErrorCodes.ValuationRequired, message));
+
+    private static async Task<bool> HasV2InventoryEvidenceAsync(
+        AppDbContext db, string companyCode, string branchCode, int batchNo, CancellationToken cancellationToken)
+    {
+        if (await db.IvTrxHistories.AsNoTracking().AnyAsync(x =>
+                x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo
+                && (x.LedgerVersion == 2 || x.StockPostingId != null), cancellationToken))
+            return true;
+        var batch = await db.IvTrxBatches.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo)
+            .Select(x => new { x.Id, x.TrxType }).FirstOrDefaultAsync(cancellationToken);
+        if (batch is null)
+            return false;
+        var sourceId = batch.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return await db.StockPostings.AsNoTracking().AnyAsync(x =>
+            x.CompanyCode == companyCode && x.BranchCode == branchCode && x.SourceModule == "INVENTORY"
+            && x.SourceDocumentType == batch.TrxType && x.SourceDocumentId == sourceId
+            && x.PostingRole == "PRIMARY", cancellationToken);
     }
 
     public Task CompletePostingInTransactionAsync(
@@ -199,7 +256,13 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         CancellationToken cancellationToken)
     {
         if (_coordinator is null)
-            return (null, null);
+        {
+            var unavailable = await BeginPostingInTransactionAsync(
+                db, companyCode, branchCode, batchNo, reversal, default, cancellationToken);
+            return unavailable.Error is null
+                ? (null, null)
+                : (null, IvInventoryPostingBatchResult.Fail(batchNo, unavailable.Error.Message));
+        }
 
         var batchInfo = await db.IvTrxBatches.AsNoTracking()
             .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo)
@@ -2529,6 +2592,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         var added = db.ChangeTracker.Entries<IvTrxHistory>()
             .Where(x => x.State == EntityState.Added && x.Entity.LedgerVersion is null)
             .Select(x => x.Entity).ToArray();
+        if (added.Length > 0 && _historyWriter is null)
+            throw new StockLedgerException(new(StockLedgerErrorCodes.ValuationRequired,
+                "The V2 inventory history writer is unavailable. Contact your administrator before retrying."));
         _historyWriter?.StampGeneration(context, added, context.Posting.DocumentRevision);
     }
 

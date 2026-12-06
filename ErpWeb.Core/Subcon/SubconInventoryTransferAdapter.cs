@@ -1250,6 +1250,8 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
 
     private static string? ValidateBeginPosting(StockPostingBeginResult begin)
     {
+        if (begin.Error is { Code: StockLedgerErrorCodes.ValuationRequired })
+            return SubconBlockedReasons.V2LedgerRequired;
         if (begin.Error is not null)
             return begin.Error.Message;
         if (!begin.LedgerEnabled || begin.Context is null)

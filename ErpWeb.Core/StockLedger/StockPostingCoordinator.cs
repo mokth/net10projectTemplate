@@ -1,6 +1,7 @@
 using System.Globalization;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Model.Data;
+using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.StockLedger;
 using Microsoft.EntityFrameworkCore;
 
@@ -191,8 +192,7 @@ public sealed class StockPostingCoordinator : IStockPostingCoordinator
             var context = new StockPostingContext(db, epoch, posting, scope.UserId);
             var value = await handler(context, cancellationToken);
             context.EnsureUnsealed();
-            if (_valuation is not null)
-                await _valuation.ValuePendingAsync(context, cancellationToken);
+            await ValuePendingOrRefuseAsync(context, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
 
             posting.SealedAtUtc = DateTime.UtcNow;
@@ -338,12 +338,33 @@ public sealed class StockPostingCoordinator : IStockPostingCoordinator
     {
         ArgumentNullException.ThrowIfNull(context);
         context.EnsureUnsealed();
-        if (_valuation is not null)
-            await _valuation.ValuePendingAsync(context, cancellationToken);
+        await ValuePendingOrRefuseAsync(context, cancellationToken);
         await context.Db.SaveChangesAsync(cancellationToken);
         context.Posting.SealedAtUtc = DateTime.UtcNow;
         await context.Db.SaveChangesAsync(cancellationToken);
         await ClearDatabaseWriteContextAsync(context.Db, cancellationToken);
+    }
+
+    private async Task ValuePendingOrRefuseAsync(StockPostingContext context, CancellationToken cancellationToken)
+    {
+        if (_valuation is not null)
+        {
+            await _valuation.ValuePendingAsync(context, cancellationToken);
+            return;
+        }
+
+        var tracked = context.Db.ChangeTracker.Entries<IvTrxHistory>().Any(entry =>
+            entry.State != EntityState.Deleted && entry.Entity.LedgerVersion == 2
+            && entry.Entity.StockPostingId == context.Posting.Id
+            && ((entry.Entity.FromBalLocId != null && (entry.Entity.FrStdQty ?? 0m) > 0m)
+                || (entry.Entity.ToBalLocId != null && (entry.Entity.ToStdQty ?? 0m) > 0m)));
+        var persisted = tracked || await context.Db.IvTrxHistories.AsNoTracking().AnyAsync(history =>
+            history.StockPostingId == context.Posting.Id && history.LedgerVersion == 2
+            && ((history.FromBalLocId != null && (history.FrStdQty ?? 0m) > 0m)
+                || (history.ToBalLocId != null && (history.ToStdQty ?? 0m) > 0m)), cancellationToken);
+        if (persisted)
+            throw new StockLedgerException(new(StockLedgerErrorCodes.ValuationRequired,
+                "V2 inventory valuation is unavailable. Contact your administrator before retrying."));
     }
 
     /// <summary>
