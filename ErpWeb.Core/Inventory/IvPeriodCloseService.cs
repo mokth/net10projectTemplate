@@ -160,8 +160,29 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .ToList();
         var firstClose = priorClosed.Count == 0;
 
-        // D6: contiguous. A re-close (existing REOPENED header) already satisfied this on its first close.
-        if (existing is null && closedHeaders.Count > 0)
+        // Reopening several periods makes the earlier ones open again. A re-close must
+        // satisfy the same chronological rule as a first close; its old close does not
+        // prove that the preceding period is still closed.
+        var earlierReopened = await db.IvPeriodCloseHdrs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                        && x.Status == IvPeriodCloseStatuses.Reopened && x.PeriodFrom < periodFrom)
+            .OrderBy(x => x.PeriodFrom)
+            .Select(x => new { x.PeriodFrom, x.PeriodTo })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (earlierReopened is not null)
+        {
+            return IvPeriodCloseResult.Fail(
+                $"Cannot close: the earlier reopened period {earlierReopened.PeriodFrom:yyyy-MM-dd} "
+                + $"to {earlierReopened.PeriodTo:yyyy-MM-dd} must be closed first.");
+        }
+
+        // Refuse old or damaged states in which a later/overlapping period is still closed.
+        // Reopening it first preserves the order of the existing snapshots.
+        if (closedHeaders.Any(x => x.PeriodTo >= periodFrom))
+            return IvPeriodCloseResult.Fail("Cannot close: a later or overlapping period is still closed. Reopen it first.");
+
+        // D6: every subsequent close, including a re-close, is contiguous.
+        if (closedHeaders.Count > 0)
         {
             var maxClosedTo = closedHeaders.Max(x => x.PeriodTo);
             if (periodFrom != maxClosedTo.AddDays(1))

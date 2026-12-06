@@ -279,6 +279,10 @@ $required = @(
     'Recorded_opening_balance_does_not_hide_changed_closed_history',
     'Recorded_opening_balance_does_not_hide_changed_current_balance',
     'Missing_first_close_opening_evidence_refuses_later_close_atomically',
+    'Reclose_refuses_later_period_until_earlier_reopened_period_is_closed',
+    'New_period_refuses_when_all_earlier_periods_are_reopened',
+    'Reclose_refuses_if_a_later_period_was_left_closed',
+    'Reclose_order_protects_wac_valuation_and_snapshot_revisions',
     'Active_ledger_refuses_purchase_post_or_rollback_without_costing_services',
     'Active_ledger_refuses_financial_purchase_note_without_costing_services',
     'Active_ledger_refuses_stock_return_rollback_when_vendor_return_evidence_is_missing',
@@ -692,6 +696,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -InventoryOrphanedPosting
         & $sqlRunner -Server $SqlServer -NoBuild -ProductionMonthCutoff
         & $sqlRunner -Server $SqlServer -NoBuild -OpeningBalanceClose
+        & $sqlRunner -Server $SqlServer -NoBuild -RecloseOrder
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay

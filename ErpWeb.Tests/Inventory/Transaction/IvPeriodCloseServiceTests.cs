@@ -511,6 +511,93 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
     // ── Reopen ─────────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
+    public async Task Reclose_refuses_later_period_until_earlier_reopened_period_is_closed()
+    {
+        await SeedPileAsync("A100", 0m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = august.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = july.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+
+        var outOfOrder = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.False(outOfOrder.Succeeded);
+        Assert.Contains("earlier", outOfOrder.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.All(await db.IvPeriodCloseHdrs.ToArrayAsync(), h => Assert.Equal(IvPeriodCloseStatuses.Reopened, h.Status));
+            Assert.Empty(await db.IvPeriodCloseBals.ToArrayAsync());
+        }
+
+        var julyReclose = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(julyReclose.Succeeded, julyReclose.ErrorMessage);
+        var augustReclose = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(augustReclose.Succeeded, augustReclose.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task New_period_refuses_when_all_earlier_periods_are_reopened()
+    {
+        await SeedPileAsync("A100", 0m);
+        var svc = CreateService();
+        var june = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 6, 1), PeriodTo = new DateTime(2026, 6, 30)
+        });
+        Assert.True(june.Succeeded, june.ErrorMessage);
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = july.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = june.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.False(august.Succeeded);
+        Assert.Contains("earlier", august.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(2, await db.IvPeriodCloseHdrs.CountAsync());
+        Assert.All(await db.IvPeriodCloseHdrs.ToArrayAsync(), h => Assert.Equal(IvPeriodCloseStatuses.Reopened, h.Status));
+    }
+
+    [Fact]
+    public async Task Reclose_refuses_if_a_later_period_was_left_closed()
+    {
+        await SeedPileAsync("A100", 0m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        // Model an invalid state left by a previous version: July is reopened while August is closed.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.IvPeriodCloseHdrs.SingleAsync(h => h.Id == july.Id);
+            header.Status = IvPeriodCloseStatuses.Reopened;
+            await db.SaveChangesAsync();
+        }
+
+        var result = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.False(result.Succeeded);
+        Assert.Contains("later", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(IvPeriodCloseStatuses.Reopened, (await verify.IvPeriodCloseHdrs.SingleAsync(h => h.Id == july.Id)).Status);
+        Assert.Equal(IvPeriodCloseStatuses.Closed, (await verify.IvPeriodCloseHdrs.SingleAsync(h => h.Id == august.Id)).Status);
+    }
+
+    [Fact]
     public async Task Reopen_clears_lines_and_reclose_regenerates()
     {
         await SeedPileAsync("A100", 100m);
