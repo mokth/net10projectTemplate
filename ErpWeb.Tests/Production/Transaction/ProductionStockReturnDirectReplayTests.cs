@@ -126,6 +126,41 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
             (await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId)).TrackedValue = expectedValue;
             await db.SaveChangesAsync();
         }
+        if (method == StockCostMethods.MovingAverage)
+        {
+            // An earlier receipt reprices the already posted Production issue.
+            // Closing must compare with its active replay cost, not its original cost.
+            await PostMiscReceiptAsync(new DateTime(2026, 10, 1, 12, 0, 0), 10m, 20m, today);
+            expectedValue = 90m;
+            await using var db = await _factory.CreateDbContextAsync();
+            var movement = await db.ProductionBalLotMovements.SingleAsync(x => x.ProductionBalLotId == poolId);
+            var correction = Assert.Single(await db.ProductionCostRestatementFacts
+                .Where(x => x.ProductionBalLotMovementId == movement.Uid).ToArrayAsync());
+            Assert.Equal((60m, expectedValue), (movement.TotalCost, correction.CorrectedEffectiveTotalCost));
+            Assert.Equal(expectedValue, (await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId)).TrackedValue);
+        }
+        // Matching live and projected values are still wrong if they disagree with
+        // the sealed movements that created this verified Production pool.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var lot = await db.ProductionBalLots.SingleAsync(x => x.Uid == poolId);
+            lot.TotalCost = expectedValue + 1m;
+            lot.AverageUnitCost = StockLedgerPrecision.Money(lot.TotalCost / lot.BaseQty);
+            (await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId)).TrackedValue = lot.TotalCost;
+            await db.SaveChangesAsync();
+        }
+        var mismatchedLedger = await close.CloseAsync(Request());
+        Assert.False(mismatchedLedger.Succeeded);
+        Assert.Contains("sealed movement costs", mismatchedLedger.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertNoCloseAsync(expectOriginalLot: false);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var lot = await db.ProductionBalLots.SingleAsync(x => x.Uid == poolId);
+            lot.TotalCost = expectedValue;
+            lot.AverageUnitCost = expectedValue / 6m;
+            (await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId)).TrackedValue = expectedValue;
+            await db.SaveChangesAsync();
+        }
         await using (var db = await _factory.CreateDbContextAsync())
         {
             var lot = await db.ProductionBalLots.SingleAsync(x => x.Uid == poolId);

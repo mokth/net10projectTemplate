@@ -1,8 +1,11 @@
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Production;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
+using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
+using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using Microsoft.EntityFrameworkCore;
@@ -998,6 +1001,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             where lot.CompanyCode == company && lot.BranchCode == branch
                 && valuation.Status == ProductionPoolValuationService.Verified
             select new { Lot = lot, Valuation = valuation }).ToListAsync(cancellationToken);
+        var poolsToCheck = new List<(ProductionBalLot Lot, ProductionPoolValuation Valuation)>();
         foreach (var pool in verifiedPools)
         {
             var closingQty = productionAtClose.GetValueOrDefault(pool.Lot.Uid);
@@ -1008,7 +1012,12 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                 continue;
             if (ProductionCostReadiness.PoolValuationError(pool.Lot, pool.Valuation) is { } costError)
                 return $"Cannot close: {costError}";
+            poolsToCheck.Add((pool.Lot, pool.Valuation));
         }
+        var movementValueError = await ProductionPoolMovementValueErrorAsync(
+            db, company, branch, epoch.Id, watermark, poolsToCheck, cancellationToken);
+        if (movementValueError is not null)
+            return movementValueError;
 
         var header = new StockPeriodSnapshotHdr
         {
@@ -1057,6 +1066,89 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             })));
 
         db.StockPeriodSnapshotHdrs.Add(header);
+        return null;
+    }
+
+    private static async Task<string?> ProductionPoolMovementValueErrorAsync(
+        AppDbContext db, string company, string branch, long epochId, long watermark,
+        IReadOnlyCollection<(ProductionBalLot Lot, ProductionPoolValuation Valuation)> pools,
+        CancellationToken cancellationToken)
+    {
+        if (pools.Count == 0)
+            return null;
+
+        var poolIds = pools.Select(x => x.Lot.Uid).ToArray();
+        var rows = await (
+            from movement in db.ProductionBalLotMovements.AsNoTracking()
+            join evidence in db.ProductionValuationEvidenceRows.AsNoTracking()
+                on movement.Uid equals evidence.MovementId into evidenceRows
+            from evidence in evidenceRows.DefaultIfEmpty()
+            join posting in db.StockPostings.AsNoTracking()
+                on movement.StockPostingId equals (long?)posting.Id into postingRows
+            from posting in postingRows.DefaultIfEmpty()
+            where poolIds.Contains(movement.ProductionBalLotId)
+            select new { Movement = movement, Evidence = evidence, Posting = posting })
+            .ToListAsync(cancellationToken);
+        var byPool = rows.ToLookup(x => x.Movement.ProductionBalLotId);
+        var candidates = new List<(long PoolId, decimal Value, ProductionBalLotMovement[] Movements)>();
+
+        foreach (var (lot, valuation) in pools)
+        {
+            var history = byPool[lot.Uid].ToArray();
+            // Older pools can lack movement evidence. Do not treat their current
+            // quantity as proof that the available value history is complete.
+            if (history.Length == 0 || history.Any(x => x.Evidence is null
+                    || x.Evidence.ProductionBalLotId != lot.Uid || x.Evidence.Generation <= 0))
+                continue;
+            var generation = history.Where(x => x.Evidence!.Generation == valuation.Generation).ToArray();
+            if (generation.Length == 0 || generation.Any(x =>
+                    x.Evidence!.Status != ProductionPoolValuationService.Verified
+                    || x.Movement.ValuationStatus != ProductionPoolValuationService.Verified
+                    || x.Movement.LedgerVersion != 2 || x.Movement.LedgerEpochId != epochId
+                    || x.Movement.CompanyCode != company || x.Movement.BranchCode != branch
+                    || !string.Equals(x.Movement.ItemCode, lot.ItemCode, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(x.Movement.BaseUom, lot.BaseUom, StringComparison.OrdinalIgnoreCase)
+                    || x.Movement.BaseQty <= 0m || x.Movement.TotalCost < 0m
+                    || x.Posting is null || x.Posting.SealedAtUtc is null
+                    || x.Posting.CompanyCode != company || x.Posting.BranchCode != branch
+                    || x.Posting.LedgerEpochId != epochId || x.Posting.PostingSequence <= 0
+                    || x.Posting.PostingSequence > watermark))
+                continue;
+
+            decimal quantity;
+            try
+            {
+                quantity = IvQty.Round(generation.Sum(x => ProductionBalLotSignedQty.SignedBaseQty(
+                    x.Movement.MovementType, x.Movement.BaseQty)));
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                continue; // Unrecognized or incomplete evidence is outside this comparison.
+            }
+            if (quantity != IvQty.Round(valuation.TrackedBaseQty))
+                continue;
+            candidates.Add((lot.Uid, valuation.TrackedValue, generation.Select(x => x.Movement).ToArray()));
+        }
+
+        if (candidates.Count == 0)
+            return null;
+        IReadOnlyDictionary<long, ProductionEffectiveCost> costs;
+        try
+        {
+            costs = await ProductionReplayEffectiveCostReader.ReadAsync(db, company, branch,
+                candidates.SelectMany(x => x.Movements).Select(x => x.Uid).ToArray(), cancellationToken);
+        }
+        catch (StockLedgerException error)
+        {
+            return $"Cannot close: Production movement cost evidence is invalid. {error.Message}";
+        }
+        foreach (var candidate in candidates)
+        {
+            var movementValue = StockLedgerPrecision.Money(candidate.Movements.Sum(m =>
+                ProductionBalLotSignedQty.SignedBaseQty(m.MovementType, costs[m.Uid].TotalCost)));
+            if (movementValue != candidate.Value)
+                return $"Cannot close: Production pool {candidate.PoolId} value does not reconcile to sealed movement costs.";
+        }
         return null;
     }
 }
