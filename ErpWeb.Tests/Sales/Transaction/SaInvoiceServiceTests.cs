@@ -4905,6 +4905,68 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await AssertIncompleteSalesCostEvidenceIsUnresolvedAsync(
             "SA_DO", doDraft.DoNo!, [inv1, inv2], 3m, 7m);
         await AssertCogsAsync(60m, 40m, 20m);
+
+        // Each invoice can be smaller than the delivery while their combined
+        // posted quantity exceeds it. A full-sized invoice can be overbilled too.
+        try
+        {
+            async Task AssertUnresolvedAsync(string invoiceNo)
+            {
+                var page = await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invoiceNo });
+                var row = Assert.Single(page.Rows);
+                Assert.False(row.CogsResolved);
+                Assert.Null(row.Cogs);
+                Assert.Equal(1, page.Totals.UnresolvedLineCount);
+                var cost = await valQuery.GetInvoiceCogsAsync(invoiceNo);
+                Assert.False(cost.IsFullyResolved);
+                Assert.False(Assert.Single(cost.Lines).IsResolved);
+                var proof = await new CostingDiagnosticService(_factory, tenant, access.Object)
+                    .ProveInvoiceCogsAsync(invoiceNo);
+                Assert.False(proof.IsFullyProven);
+            }
+            foreach (var (firstQty, secondQty) in new[] { (2m, 5m), (6m, 2m) })
+            {
+                await using (var db = await _factory.CreateDbContextAsync())
+                {
+                    await db.SaInvoiceDetails.Where(x => x.InvNo == inv1)
+                        .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, firstQty));
+                    await db.SaInvoiceDetails.Where(x => x.InvNo == inv2)
+                        .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, secondQty));
+                }
+                foreach (var invoiceNo in new[] { inv1, inv2 })
+                    await AssertUnresolvedAsync(invoiceNo);
+            }
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                await db.SaInvoiceDetails.Where(x => x.InvNo == inv1)
+                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, 2m));
+                await db.SaInvoiceDetails.Where(x => x.InvNo == inv2)
+                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.DoLine, (short?)null));
+            }
+            await AssertUnresolvedAsync(inv1);
+
+            // A draft must not be counted as a posted billing.
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                await db.SaInvoiceDetails.Where(x => x.InvNo == inv2)
+                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.DoLine, (short?)1)
+                        .SetProperty(x => x.StdQty, 5m));
+                await db.SaInvoices.Where(x => x.InvNo == inv2)
+                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, SaInvoiceStatuses.New));
+            }
+            Assert.True(Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv1 })).Rows).CogsResolved);
+            Assert.True((await valQuery.GetInvoiceCogsAsync(inv1)).IsFullyResolved);
+            Assert.True((await new CostingDiagnosticService(_factory, tenant, access.Object).ProveInvoiceCogsAsync(inv1)).IsFullyProven);
+        }
+        finally
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            await db.SaInvoiceDetails.Where(x => x.InvNo == inv1 || x.InvNo == inv2)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, 2m).SetProperty(x => x.DoLine, (short?)1));
+            await db.SaInvoices.Where(x => x.InvNo == inv2)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, SaInvoiceStatuses.Posted));
+        }
+        await AssertCogsAsync(60m, 40m, 20m);
         for (var cycle = 0; cycle < 2; cycle++)
         {
             var post = await cdn.PostAsync([await CdnKeyAsync()]);

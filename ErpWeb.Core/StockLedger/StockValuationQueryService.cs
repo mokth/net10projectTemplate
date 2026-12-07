@@ -136,10 +136,12 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
                     x.ItemCode, x.BaseQty, x.CostAmount
                 })
                 .ToListAsync(cancellationToken);
+        var linkedDoNos = lines.Where(x => x.LinkDo).Select(x => x.DoNo)
+            .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var deliveryOwners = await SalesCostEvidence.ReadDeliveryOwnersAsync(
-            db, scope.CompanyCode, scope.BranchCode,
-            lines.Where(x => x.LinkDo).Select(x => x.DoNo).Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), cancellationToken);
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
+        var deliveryBillings = await SalesCostEvidence.ReadPostedDeliveryBillingsAsync(
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
 
         var result = new List<SalesInvoiceCogsLine>();
         foreach (var line in lines)
@@ -163,7 +165,7 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
             var shippedQty = matches.Sum(x => x.BaseQty);
             var resolved = SalesCostEvidence.IsComplete(
                 line.LinkDo, line.ICode, line.StdQty, ownerNo, line.DoLine,
-                shippedQty, matches.Length, deliveryOwners);
+                shippedQty, matches.Length, deliveryOwners, deliveryBillings);
             var lineCogs = !resolved ? 0m
                 : line.LinkDo && shippedQty > 0.0000005m && line.StdQty < shippedQty - 0.0000005m
                 ? decimal.Round(totalCost * (line.StdQty / shippedQty), 6, MidpointRounding.AwayFromZero)
@@ -195,6 +197,10 @@ internal static class SalesCostEvidence
     private const decimal QuantityTolerance = 0.0000005m;
 
     internal sealed record DeliveryOwner(string DeliveryNo, int Line, string? ItemCode, decimal BaseQty, bool StockControl);
+    internal sealed record DeliveryBilling(decimal BaseQty, string? ItemCode, bool IsValid);
+    internal sealed record DeliveryBillings(
+        IReadOnlyDictionary<(string DeliveryNo, int Line), DeliveryBilling> Lines,
+        IReadOnlySet<string> DeliveriesWithUnknownLines);
 
     internal static async Task<IReadOnlyDictionary<(string DeliveryNo, int Line), DeliveryOwner>> ReadDeliveryOwnersAsync(
         AppDbContext db, string company, string branch, string[] deliveryNos, CancellationToken cancellationToken)
@@ -211,9 +217,61 @@ internal static class SalesCostEvidence
             .ToDictionary(x => x.Key, x => x.Single());
     }
 
+    internal static async Task<DeliveryBillings> ReadPostedDeliveryBillingsAsync(
+        AppDbContext db, string company, string branch, string[] deliveryNos, CancellationToken cancellationToken)
+    {
+        var names = deliveryNos.Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim().ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToArray();
+        if (names.Length == 0)
+            return new DeliveryBillings(new Dictionary<(string, int), DeliveryBilling>(), new HashSet<string>());
+
+        // Invoice-date and item filters on the inquiry must not hide another
+        // posted invoice billed against the same delivery line.
+        var rows = await (
+            from detail in db.SaInvoiceDetails.AsNoTracking()
+            join invoice in db.SaInvoices.AsNoTracking()
+                on new { detail.CompanyCode, detail.BranchCode, detail.InvNo }
+                equals new { invoice.CompanyCode, invoice.BranchCode, invoice.InvNo }
+            where detail.CompanyCode == company && detail.BranchCode == branch
+                && detail.LinkDo && names.Contains(detail.DoNo.Trim().ToUpper())
+                && invoice.Status == "POSTED"
+            select new { detail.DoNo, detail.DoLine, detail.ICode, detail.StdQty, detail.StockControl })
+            .ToListAsync(cancellationToken);
+        var unknownLines = rows.Where(x => x.DoLine is not > 0)
+            .Select(x => x.DoNo.Trim().ToUpperInvariant()).ToHashSet(StringComparer.Ordinal);
+        var lines = rows.Where(x => x.DoLine is > 0)
+            .GroupBy(x => (x.DoNo.Trim().ToUpperInvariant(), (int)x.DoLine!.Value))
+            .ToDictionary(g => g.Key, g =>
+            {
+                var items = g.Where(x => !string.IsNullOrWhiteSpace(x.ICode))
+                    .Select(x => x.ICode!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var valid = items.Length == 1 && g.All(x => x.StockControl
+                    && !string.IsNullOrWhiteSpace(x.ICode) && x.StdQty > QuantityTolerance);
+                return new DeliveryBilling(g.Sum(x => x.StdQty), items.Length == 1 ? items[0] : null, valid);
+            });
+        return new DeliveryBillings(lines, unknownLines);
+    }
+
+    internal static bool IsWithinPostedBilling(
+        bool linkedDelivery, string? itemCode, string? ownerNo, int? ownerLine, decimal availableQty,
+        DeliveryBillings billings)
+    {
+        if (!linkedDelivery)
+            return true;
+        if (string.IsNullOrWhiteSpace(ownerNo) || ownerLine is not > 0 || availableQty <= QuantityTolerance)
+            return false;
+        var delivery = ownerNo.Trim().ToUpperInvariant();
+        if (billings.DeliveriesWithUnknownLines.Contains(delivery))
+            return false;
+        return !billings.Lines.TryGetValue((delivery, ownerLine.Value), out var billing)
+            || billing.IsValid && string.Equals(itemCode, billing.ItemCode, StringComparison.OrdinalIgnoreCase)
+                && billing.BaseQty - availableQty <= QuantityTolerance;
+    }
+
     internal static bool IsComplete(
         bool linkedDelivery, string? itemCode, decimal invoiceQty, string? ownerNo, int? ownerLine,
-        decimal valuedQty, int factCount, IReadOnlyDictionary<(string DeliveryNo, int Line), DeliveryOwner> owners)
+        decimal valuedQty, int factCount, IReadOnlyDictionary<(string DeliveryNo, int Line), DeliveryOwner> owners,
+        DeliveryBillings billings)
     {
         if (factCount == 0 || invoiceQty <= QuantityTolerance || valuedQty <= QuantityTolerance)
             return false;
@@ -224,7 +282,8 @@ internal static class SalesCostEvidence
                 || !owners.TryGetValue((ownerNo.Trim().ToUpperInvariant(), ownerLine.Value), out var owner)
                 || !owner.StockControl || owner.BaseQty <= QuantityTolerance
                 || !string.Equals(itemCode, owner.ItemCode, StringComparison.OrdinalIgnoreCase)
-                || invoiceQty - owner.BaseQty > QuantityTolerance)
+                || invoiceQty - owner.BaseQty > QuantityTolerance
+                || !IsWithinPostedBilling(true, itemCode, ownerNo, ownerLine, owner.BaseQty, billings))
                 return false;
             expectedQty = owner.BaseQty;
         }

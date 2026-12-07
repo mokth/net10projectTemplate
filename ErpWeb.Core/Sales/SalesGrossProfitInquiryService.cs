@@ -126,11 +126,12 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                     x.BaseQty,
                     x.CostAmount))
                 .ToListAsync(cancellationToken);
+        var linkedDoNos = lines.Where(x => x.StockControl && x.LinkDo).Select(x => x.DoNo)
+            .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var deliveryOwners = await SalesCostEvidence.ReadDeliveryOwnersAsync(
-            db, scope.CompanyCode, scope.BranchCode,
-            lines.Where(x => x.StockControl && x.LinkDo).Select(x => x.DoNo)
-                .Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), cancellationToken);
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
+        var deliveryBillings = await SalesCostEvidence.ReadPostedDeliveryBillingsAsync(
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
 
         var allocations = ownerNos.Length == 0
             ? []
@@ -192,7 +193,7 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
             var shippedQty = matches.Sum(x => x.BaseQty);
             var resolved = !line.StockControl || !staleReturnCost && !returnSourceMissing
                 && SalesCostEvidence.IsComplete(line.LinkDo, line.ItemCode, line.StdQty,
-                    ownerNo, line.DoLine, shippedQty, matches.Length, deliveryOwners);
+                    ownerNo, line.DoLine, shippedQty, matches.Length, deliveryOwners, deliveryBillings);
             var revenueResolved = !noteRevenue.UnresolvedInvoices.Contains(line.InvoiceNo);
             var netSales = Money(ResolveNetSales(line, invoice.CurrRate)
                 + noteRevenue.Adjustments.GetValueOrDefault((line.InvoiceNo.ToUpperInvariant(), line.Line)));

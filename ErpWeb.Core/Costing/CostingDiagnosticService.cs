@@ -1,6 +1,7 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.StockLedger;
@@ -127,20 +128,8 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
             .Select(x => x.DoNo!.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var postedBilledDoRows = linkedDoNos.Length == 0
-            ? []
-            : await db.SaInvoiceDetails.AsNoTracking()
-                .Where(d => d.CompanyCode == scope.CompanyCode
-                    && d.BranchCode == scope.BranchCode
-                    && d.LinkDo
-                    && d.StockControl
-                    && d.DoNo != null && linkedDoNos.Contains(d.DoNo)
-                    && db.SaInvoices.Any(i => i.CompanyCode == d.CompanyCode
-                        && i.BranchCode == d.BranchCode
-                        && i.InvNo == d.InvNo
-                        && i.Status == "POSTED"))
-                .Select(d => new { d.DoNo, d.DoLine, d.ICode, d.StdQty })
-                .ToListAsync(cancellationToken);
+        var deliveryBillings = await SalesCostEvidence.ReadPostedDeliveryBillingsAsync(
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
 
         var proof = new List<CostingCogsProofLine>();
         var findings = new List<CostingFinding>();
@@ -163,15 +152,10 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
                 && actualQty > 0.0000005m
                 && line.StdQty > 0m
                 && line.StdQty < actualQty - 0.0000005m;
-            var totalBilledOnDoLine = isPartialLinkedDo
-                ? postedBilledDoRows
-                    .Where(d => string.Equals(d.DoNo?.Trim(), ownerNo, StringComparison.OrdinalIgnoreCase)
-                        && d.DoLine == line.DoLine
-                        && string.Equals(d.ICode, line.ICode, StringComparison.OrdinalIgnoreCase))
-                    .Sum(d => d.StdQty)
-                : 0m;
-            var partialProven = isPartialLinkedDo && totalBilledOnDoLine <= actualQty + 0.0000005m;
-            var proven = partialProven || (matches.Length > 0 && actualQty == line.StdQty);
+            var billingProven = SalesCostEvidence.IsWithinPostedBilling(
+                line.LinkDo, line.ICode, ownerNo, line.DoLine, actualQty, deliveryBillings);
+            var partialProven = isPartialLinkedDo && billingProven;
+            var proven = billingProven && (partialProven || (matches.Length > 0 && actualQty == line.StdQty));
             var cogs = partialProven
                 ? decimal.Round(totalCost * (line.StdQty / actualQty), 6, MidpointRounding.AwayFromZero)
                 : totalCost;
