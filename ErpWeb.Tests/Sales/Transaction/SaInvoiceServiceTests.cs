@@ -4915,6 +4915,54 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.True(rollback.Succeeded, rollback.ErrorMessage);
             await AssertCogsAsync(60m, 40m, 20m);
         }
+
+        // The Inventory return identifies INV1 and its line even though both
+        // invoices share the delivery's outbound valuation fact.
+        var stockReturn = InventoryLedgerTestFixture.CreateStockReturn(_factory, day5);
+        var savedReturn = await stockReturn.SaveNewAsync(new IvStockReturnSaveRequest
+        {
+            TrxDate = day5,
+            Lines = [new IvStockReturnLineRequest
+            {
+                SourceInvNo = inv1, SourceInvoiceLine = 1, ICode = "A100",
+                ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 1m,
+                Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = IvReturnReasons.Return
+            }]
+        });
+        Assert.True(savedReturn.Succeeded, savedReturn.ErrorMessage);
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            var posted = await stockReturn.PostAsync([savedReturn.BatchNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+            var first = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv1 })).Rows);
+            var second = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv2 })).Rows);
+            Assert.True(first.CogsResolved);
+            Assert.True(second.CogsResolved);
+            Assert.Equal(10m, first.Cogs);
+            Assert.Equal(20m, second.Cogs);
+            if (cycle == 0)
+            {
+                await using (var db = await _factory.CreateDbContextAsync())
+                {
+                    var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == savedReturn.BatchNo && h.EntryRole == "ORIGINAL");
+                    Assert.Equal(inv1, history.InvNo);
+                    await db.IvTrxHistories.Where(h => h.Id == history.Id)
+                        .ExecuteUpdateAsync(set => set.SetProperty(h => h.InvNo, (string?)null));
+                }
+                var unknownFirst = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv1 })).Rows);
+                var unknownSecond = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv2 })).Rows);
+                Assert.False(unknownFirst.CogsResolved);
+                Assert.False(unknownSecond.CogsResolved);
+                Assert.Null(unknownFirst.Cogs);
+                Assert.Null(unknownSecond.Cogs);
+                await using var restore = await _factory.CreateDbContextAsync();
+                await restore.IvTrxHistories.Where(h => h.BatchNo == savedReturn.BatchNo && h.EntryRole == "ORIGINAL")
+                    .ExecuteUpdateAsync(set => set.SetProperty(h => h.InvNo, inv1));
+            }
+            var rollback = await stockReturn.RollbackAsync([savedReturn.BatchNo]);
+            Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+            await AssertCogsAsync(60m, 40m, 20m);
+        }
     }
 
     [MultiWacReceiptSqlFact]
