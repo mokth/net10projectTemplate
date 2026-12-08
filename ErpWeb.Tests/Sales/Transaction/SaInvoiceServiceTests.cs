@@ -5037,6 +5037,17 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             }]
         });
         Assert.True(savedReturn.Succeeded, savedReturn.ErrorMessage);
+        var salesNote = new SaCdnService(_factory, tenant, access.Object,
+            new FakeCdnDocumentNumberingService(), new RunningNumberService(),
+            new FixedCurrentDateService(day5), new SaCdnRepository(), new SaInvoiceRepository(),
+            postingRepo, new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
+            posting, NullLogger<SaCdnService>.Instance);
+        string? salesNoteNo = null;
+        async Task<SaCdnKeyedRequest> SalesNoteKeyAsync()
+        {
+            var document = (await salesNote.GetAsync(salesNoteNo!)).Document!;
+            return new SaCdnKeyedRequest { DocNo = salesNoteNo!, RowVersion = document.RowVersion };
+        }
         for (var cycle = 0; cycle < 2; cycle++)
         {
             var posted = await stockReturn.PostAsync([savedReturn.BatchNo]);
@@ -5049,6 +5060,32 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.Equal(20m, second.Cogs);
             if (cycle == 0)
             {
+                // The delivery supplied six units, but INV1 billed only two.
+                // A separate Inventory return has already returned one of them.
+                var draftNote = await salesNote.SaveNewAsync(new SaCdnSaveRequest
+                {
+                    Type = "CN", DocDate = day5, CustCode = "CUST01", Currency = "MYR",
+                    InvNo = inv1, SalesmanCode = "SM1", ReturnStock = true,
+                    Lines = [new SaCdnLineRequest
+                    {
+                        ICode = "A100", Qty = 2m, UnitPrice = 25m, SourceInvLine = 1,
+                        FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+                    }]
+                });
+                Assert.True(draftNote.Succeeded, draftNote.ErrorMessage);
+                salesNoteNo = draftNote.DocNo!;
+                var overReturned = await salesNote.PostAsync([await SalesNoteKeyAsync()]);
+                Assert.False(overReturned.Succeeded,
+                    "The return must not exceed the quantity billed on this invoice line.");
+                Assert.Contains("remaining", overReturned.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                await using (var db = await _factory.CreateDbContextAsync())
+                {
+                    Assert.Equal((5m, 50m), ((await db.StockCostStates.SingleAsync()).OnHandBaseQty,
+                        (await db.StockCostStates.SingleAsync()).InventoryValue));
+                    Assert.Equal(5m, (await db.IvBalLocs.SingleAsync()).StdQty);
+                    Assert.Single(await db.SalesReturnCostAllocations.Where(a => a.ReversesAllocationId == null).ToListAsync());
+                    Assert.Equal(SaCdnStatuses.New, (await db.SaCdns.SingleAsync(x => x.DocNo == salesNoteNo)).Status);
+                }
                 await using (var db = await _factory.CreateDbContextAsync())
                 {
                     var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == savedReturn.BatchNo && h.EntryRole == "ORIGINAL");
@@ -5069,6 +5106,15 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             var rollback = await stockReturn.RollbackAsync([savedReturn.BatchNo]);
             Assert.True(rollback.Succeeded, rollback.ErrorMessage);
             await AssertCogsAsync(60m, 40m, 20m);
+            if (cycle == 0)
+            {
+                // Reversing the first return restores this invoice's full two-unit allowance.
+                var valid = await salesNote.PostAsync([await SalesNoteKeyAsync()]);
+                Assert.True(valid.Succeeded, valid.ErrorMessage);
+                var noteRollback = await salesNote.RollbackAsync([await SalesNoteKeyAsync()]);
+                Assert.True(noteRollback.Succeeded, noteRollback.ErrorMessage);
+                await AssertCogsAsync(60m, 40m, 20m);
+            }
         }
 
         // Force-close retains the posted shipment, so its cost remains valid.
