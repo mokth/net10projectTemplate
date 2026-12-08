@@ -338,6 +338,9 @@ public class SaCdnServiceTests : IAsyncLifetime
             PayCode = "NET30",
             SalesmanCode = "SM1",
             GlCode = "GLARDEC",
+            TinNo = "TINDEC",
+            CustBrn = "BRNDEC",
+            Email = "dec@example.com",
             Country = "MY",
             InvName = "Dec Point",
             InvAddress1 = "DEC ADDR",
@@ -461,6 +464,80 @@ public class SaCdnServiceTests : IAsyncLifetime
     }
 
     // ─────────────────────────── 7. DN with InvNo does not apply remaining check ───────────────────────────
+
+    [Theory]
+    [InlineData("customer")]
+    [InlineData("currency")]
+    [InlineData("archived")]
+    public async Task Linked_credit_note_creation_requires_active_matching_invoice(string problem)
+    {
+        var invNo = await SeedPostedInvoiceAsync(100m);
+        if (problem == "archived")
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            (await db.SaInvoices.SingleAsync(x => x.InvNo == invNo)).DeletedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
+        var request = CdnRequest("CN", invNo: invNo, qty: 1m, price: 10m,
+            cust: problem == "customer" ? "CUSTDEC" : "CUST01");
+        if (problem == "currency") request.Currency = "USD";
+
+        var result = await CreateSut().SaveNewAsync(request);
+        Assert.False(result.Succeeded, $"A linked credit note must refuse an invoice with {problem} mismatch.");
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Empty(await check.SaCdns.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData("customer")]
+    [InlineData("currency")]
+    public async Task Linked_credit_note_update_requires_matching_invoice(string problem)
+    {
+        var invNo = await SeedPostedInvoiceAsync(100m);
+        var sut = CreateSut();
+        var saved = await sut.SaveNewAsync(CdnRequest("CN", invNo: invNo, qty: 1m, price: 10m));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var request = CdnRequest("CN", invNo: invNo, qty: 1m, price: 10m,
+            cust: problem == "customer" ? "CUSTDEC" : "CUST01");
+        if (problem == "currency") request.Currency = "USD";
+        request.RowVersion = saved.Document!.RowVersion;
+
+        var result = await sut.UpdateAsync(saved.DocNo!, request);
+        Assert.False(result.Succeeded, $"Updating a credit note must refuse an invoice with {problem} mismatch.");
+        await using var check = await _factory.CreateDbContextAsync();
+        var note = await check.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo);
+        Assert.Equal(("CUST01", "MYR", CdnStatuses.New), (note.CustCode, note.Currency, note.Status));
+    }
+
+    [Theory]
+    [InlineData("customer")]
+    [InlineData("currency")]
+    [InlineData("archived")]
+    [InlineData("unposted")]
+    public async Task Linked_credit_note_post_rechecks_invoice_identity_and_status(string problem)
+    {
+        var invNo = await SeedPostedInvoiceAsync(100m);
+        var sut = CreateSut();
+        var saved = await sut.SaveNewAsync(CdnRequest("CN", invNo: invNo, qty: 1m, price: 10m));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var invoice = await db.SaInvoices.SingleAsync(x => x.InvNo == invNo);
+            if (problem == "customer") invoice.CustCode = "CUSTDEC";
+            if (problem == "currency") invoice.Currency = "USD";
+            if (problem == "archived") invoice.DeletedAtUtc = DateTime.UtcNow;
+            if (problem == "unposted") invoice.Status = SaInvoiceStatuses.New;
+            await db.SaveChangesAsync();
+        }
+        var result = await sut.PostAsync([new SaCdnKeyedRequest
+        {
+            DocNo = saved.DocNo!, RowVersion = saved.Document!.RowVersion
+        }]);
+        Assert.False(result.Succeeded, $"Posting a credit note must refuse an invoice with {problem} mismatch.");
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(CdnStatuses.New, (await check.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo)).Status);
+        Assert.Empty(await check.IvTrxBatches.Where(b => b.TrxType == IvTrxTypes.CustomerReturn).ToListAsync());
+    }
 
     [Fact]
     public async Task DN_with_InvNo_not_subject_to_remaining_check()
@@ -1158,7 +1235,7 @@ public class SaCdnServiceTests : IAsyncLifetime
     public async Task Cdn_post_and_save_agree_on_decpoint_rounding()
     {
         var sut = CreateSut();
-        var invNo = await SeedPostedInvoiceAsync(100m);
+        var invNo = await SeedPostedInvoiceAsync(100m, customerCode: "CUSTDEC");
 
         // A 0.40 draft CN is invisible at 0 dp (DecPoint customer) but consumes 0.40 remaining at
         // 2 dp. Before R6 the post path hard-coded decPoint=false, so save accepted this CN and
@@ -1967,14 +2044,15 @@ public class SaCdnServiceTests : IAsyncLifetime
         string? overrideReason = null,
         decimal itemDiscount = 0m,
         decimal itemDiscAmount = 0m,
-        decimal itemDiscAmount1 = 0m)
+        decimal itemDiscAmount1 = 0m,
+        string customerCode = "CUST01")
     {
         var invService = CreateInvoiceService();
         var qty = unitPrice == 0m ? 1m : totalAmount / unitPrice;
         var invReq = new SaInvoiceSaveRequest
         {
             InvDate = FixedToday,
-            CustCode = "CUST01",
+            CustCode = customerCode,
             Currency = "MYR",
             PayCode = "NET30",
             SalesmanCode = "SM1",
@@ -2032,6 +2110,7 @@ public class SaCdnServiceTests : IAsyncLifetime
             BranchCode = "HQ",
             InvNo = invNo,
             CustCode = "CUST01",
+            Currency = "MYR",
             InvDate = FixedToday,
             Status = SaInvoiceStatuses.Posted,
             TotAmnt = 1_000_000m,

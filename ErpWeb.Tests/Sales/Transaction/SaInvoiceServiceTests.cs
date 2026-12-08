@@ -6560,6 +6560,67 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.Equal("NEW", (await note.GetAsync(saved.DocNo!)).Document!.Status);
             await AssertCurrentAsync(120m);
         }
+        async Task AssertWrongCreditSourcesRejectedAsync()
+        {
+            foreach (var problem in new[] { "customer", "currency" })
+            {
+                var request = new SaCdnSaveRequest
+                {
+                    Type = "CN", DocDate = september.AddDays(1),
+                    CustCode = problem == "customer" ? "CUST02" : "CUST01",
+                    Currency = problem == "currency" ? "USD" : "MYR",
+                    InvNo = savedInvoice.InvNo, SalesmanCode = "SM1", ReturnStock = false,
+                    Lines = [new SaCdnLineRequest { ICode = "A100", Qty = 1m, UnitPrice = 10m, SourceInvLine = 1 }]
+                };
+                var rejectedCreate = await note.SaveNewAsync(request);
+                Assert.False(rejectedCreate.Succeeded);
+                Assert.Contains(problem, rejectedCreate.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+                request.RowVersion = (await KeyAsync()).RowVersion;
+                var rejectedUpdate = await note.UpdateAsync(saved.DocNo!, request);
+                Assert.False(rejectedUpdate.Succeeded);
+                Assert.Contains(problem, rejectedUpdate.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal("NEW", (await note.GetAsync(saved.DocNo!)).Document!.Status);
+                await AssertCurrentAsync(120m);
+            }
+        }
+        async Task AssertInvoiceCurrencyChangedAfterPeekRefusedAsync()
+        {
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            note.TestHookAfterInvoicePeek = () =>
+            {
+                reached.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException("The Sales note invoice-change test was not released.");
+            };
+            var operation = Task.Run(() => note.PostAsync([new SaCdnKeyedRequest { DocNo = saved.DocNo! }]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.SaInvoices.Where(x => x.InvNo == savedInvoice.InvNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(x => x.Currency, "USD")));
+            }
+            finally
+            {
+                release.Set();
+            }
+            try
+            {
+                var result = await operation.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.False(result.Succeeded);
+                Assert.Contains("currency", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                note.TestHookAfterInvoicePeek = null;
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.SaInvoices.Where(x => x.InvNo == savedInvoice.InvNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(x => x.Currency, "MYR")));
+            }
+            Assert.Equal("NEW", (await note.GetAsync(saved.DocNo!)).Document!.Status);
+            await AssertCurrentAsync(120m);
+        }
         async Task ReopenSeptemberAsync()
         {
             var list = await close.ListAsync();
@@ -6617,6 +6678,8 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             await AssertCurrentAsync(120m);
             await ReopenSeptemberAsync();
             await AssertChangedInvoiceReferenceRefusedAsync();
+            await AssertWrongCreditSourcesRejectedAsync();
+            await AssertInvoiceCurrencyChangedAfterPeekRefusedAsync();
             await AssertBusyInvoiceRefusedAsync();
             await AssertFailureAtomicAsync(postingNote: true);
             var key = await KeyAsync();

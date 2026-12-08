@@ -463,6 +463,7 @@ public class SaCdnSqlServerConcurrencyTests
             BranchCode = "HQ",
             InvNo = invNo,
             CustCode = fixture.CustCode,
+            Currency = "MYR",
             InvDate = FixedToday,
             Status = SaInvoiceStatuses.Posted,
             TotAmnt = 1_000_000m,

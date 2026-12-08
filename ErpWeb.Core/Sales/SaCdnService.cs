@@ -418,11 +418,10 @@ public sealed class SaCdnService : ISaCdnService
                         $"Invoice {invNo} was not found.", SaCdnErrorKind.NotFound);
                 }
 
-                if (!string.Equals(locked.Invoice.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+                if (CreditInvoiceSourceError(locked.Invoice, prepared.Customer!.CustCode, prepared.Currency) is string invoiceError)
                 {
                     await tx.RollbackAsync(cancellationToken);
-                    return SaCdnOperationResult.Fail(
-                        $"Invoice {invNo} must be POSTED before a Credit Note can be created.");
+                    return SaCdnOperationResult.Fail(invoiceError);
                 }
 
                 if (!string.Equals(locked.Invoice.CompanyCode, context.CompanyCode, StringComparison.OrdinalIgnoreCase)
@@ -732,6 +731,12 @@ public sealed class SaCdnService : ISaCdnService
             // Remaining check for CN with InvNo
             if (docType == SaCdnTypes.CreditNote && !string.IsNullOrWhiteSpace(request.InvNo) && locked.Invoice is not null)
             {
+                if (CreditInvoiceSourceError(locked.Invoice, prepared.Customer!.CustCode, prepared.Currency) is string invoiceError)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaCdnOperationResult.Fail(invoiceError);
+                }
+
                 var otherRows = await _cdns.ListOtherCreditNotesAsync(
                     db, context.CompanyCode!, context.BranchCode!, locked.Invoice.InvNo ?? string.Empty, no, cancellationToken);
                 var decPoint = prepared.Customer!.DecPoint == true;
@@ -1516,6 +1521,12 @@ public sealed class SaCdnService : ISaCdnService
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return SaCdnPostingItemResult.Failed(docNo, $"Invoice {cdn.InvNo} was not found.");
+                }
+
+                if (CreditInvoiceSourceError(locked.Invoice, cdn.CustCode, cdn.Currency) is string invoiceError)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaCdnPostingItemResult.Failed(docNo, invoiceError);
                 }
 
                 var decPoint = await db.SaCusts.AsNoTracking()
@@ -2671,6 +2682,21 @@ public sealed class SaCdnService : ISaCdnService
 
     private static bool SameInvoiceReference(string? left, string? right) =>
         string.Equals(left, right, StringComparison.Ordinal);
+
+    private static string? CreditInvoiceSourceError(SaInvoice invoice, string? customerCode, string? currency)
+    {
+        if (invoice.DeletedAtUtc is not null)
+            return $"Invoice {invoice.InvNo} is archived and cannot be used for a credit note.";
+        if (!string.Equals(invoice.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+            return $"Invoice {invoice.InvNo} must be POSTED before it can be used for a credit note.";
+        if (string.IsNullOrWhiteSpace(invoice.CustCode) || string.IsNullOrWhiteSpace(customerCode)
+            || !string.Equals(invoice.CustCode.Trim(), customerCode.Trim(), StringComparison.OrdinalIgnoreCase))
+            return $"Invoice {invoice.InvNo} must belong to the same customer as the credit note.";
+        if (string.IsNullOrWhiteSpace(invoice.Currency) || string.IsNullOrWhiteSpace(currency)
+            || !string.Equals(invoice.Currency.Trim(), currency.Trim(), StringComparison.OrdinalIgnoreCase))
+            return $"The credit note currency must match invoice {invoice.InvNo} currency.";
+        return null;
+    }
 
     private static async Task LockCdnSourcesWithoutWaitingAsync(
         AppDbContext db, UserContext context, string? invoiceNo, string docNo, CancellationToken cancellationToken)
