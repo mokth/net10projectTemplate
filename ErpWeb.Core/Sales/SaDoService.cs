@@ -2249,6 +2249,44 @@ public sealed class SaDoService : ISaDoService
         return null;
     }
 
+    private static async Task LockForceCloseSourcesWithoutWaitingAsync(
+        AppDbContext db, string companyCode, string branchCode, string doNo,
+        CancellationToken cancellationToken)
+    {
+        await LockDeliveryOrderSourcesWithoutWaitingAsync(
+            db, companyCode, branchCode, doNo, includeApplications: true, cancellationToken);
+
+        // Recalculation also reads allocations belonging to each related SO. Other Sales paths may
+        // hold those rows or the shipment batch before requesting the branch lock; never wait for
+        // them while holding it. Match the indexes used by the linked-invoice source probes.
+        var soNos = await db.SaDoDetails.AsNoTracking()
+            .Where(d => d.CompanyCode == companyCode && d.BranchCode == branchCode
+                && d.DoNo == doNo && d.SoNo != null && d.SoNo != "")
+            .Select(d => d.SoNo!).Distinct().ToArrayAsync(cancellationToken);
+        foreach (var soNo in soNos.Select(n => n.Trim()).Distinct(StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(n => n, SaSoLockOrder.Comparer))
+        {
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_SourceTarget))
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND SourceDocType = {SaDocTypes.So} AND SourceDocId = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_Source))
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND SourceDocType = {SaDocTypes.So} AND SourceDocId = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_RelatedSO))
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND TargetDocType = {SaDocTypes.Inv} AND RelatedSONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        var doRef = SaDoSpRefs.ToRefNo(doNo);
+        await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                AND TrxType = {IvTrxTypes.SalesOut} AND RefNo = {doRef}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
     // ─────────────────────────── Private: ForceCloseOneAsync ───────────────────────────
 
     /// <summary>
@@ -2268,6 +2306,12 @@ public sealed class SaDoService : ISaDoService
 
         try
         {
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockForceCloseSourcesWithoutWaitingAsync(
+                    db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
+
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
             {
@@ -2290,6 +2334,14 @@ public sealed class SaDoService : ISaDoService
                     doNo,
                     SaDoPostReasonCodes.Concurrency,
                     "Delivery order was changed by another user.");
+            }
+
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, deliveryOrder.DoDate, cancellationToken)
+                is string periodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, periodError);
             }
 
             var now = DateTime.UtcNow;
@@ -2404,6 +2456,12 @@ public sealed class SaDoService : ISaDoService
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return SaDoPostingItemResult.ForceClosed(doNo);
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaDoPostingItemResult.Failed(
+                doNo, "The delivery order or its related documents are busy. Try again.");
         }
         catch (DbUpdateConcurrencyException)
         {

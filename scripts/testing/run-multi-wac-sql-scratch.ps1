@@ -197,6 +197,7 @@ param(
     [switch]$FifoMultilineCustomerReturn,
     [switch]$MultiLineGrAggregatePoQty,
     [switch]$DeliveryOrderRollbackClose,
+    [switch]$DeliveryOrderForceClose,
     [switch]$ZeroVarianceStockCountClose,
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
@@ -225,7 +226,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $ZeroVarianceStockCountClose) {
+if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $ZeroVarianceStockCountClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -347,7 +348,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $ZeroVarianceStockCountClose) {
+    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $ZeroVarianceStockCountClose) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -357,6 +358,7 @@ try {
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($ZeroVarianceStockCountClose) { 'SqlServer_zero_variance_stock_count_serializes_with_period_close' }
+        elseif ($DeliveryOrderForceClose) { 'SqlServer_delivery_force_close_serializes_with_close_and_invoice' }
         elseif ($DeliveryOrderRollbackClose) { 'SqlServer_delivery_order_rollback_blocks_linked_invoice_and_serializes_with_close' }
         elseif ($MultiLineGrAggregatePoQty) { 'SqlServer_multiline_gr_same_po_line_enforces_aggregate_po_limits' }
         elseif ($FifoMultilineCustomerReturn) { 'SqlServer_fifo_multiline_customer_return_allocates_each_sale_split_once' }

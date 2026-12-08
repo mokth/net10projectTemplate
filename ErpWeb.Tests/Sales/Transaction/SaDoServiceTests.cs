@@ -2240,6 +2240,56 @@ public class SaDoServiceTests : IAsyncLifetime
     // ───────────────────────────────────────────────────────
 
     [Fact]
+    public async Task ForceClose_refuses_closed_period_and_preserves_posted_shipment_until_reopened()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 20m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.True((await ShipAsync(sut, save.DoNo!)).Succeeded);
+        Assert.True((await sut.PostAsync([Keyed(save.DoNo!, GetRowVersion(save.DoNo!))])).Succeeded);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ",
+                PeriodFrom = new DateTime(2026, 9, 1),
+                PeriodTo = new DateTime(2026, 9, 30),
+                Status = IvPeriodCloseStatuses.Closed
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var blocked = await sut.ForceCloseAsync([Keyed(save.DoNo!, GetRowVersion(save.DoNo!))]);
+        Assert.False(blocked.Succeeded, "A delivery order in a closed period must not be force-closed.");
+        Assert.Contains("closed", blocked.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(SaDoStatuses.Posted, (await db.SaDos.SingleAsync()).Status);
+            var batch = await db.IvTrxBatches.SingleAsync(x =>
+                x.TrxType == IvTrxTypes.SalesOut && x.RefNo == SaDoSpRefs.ToRefNo(save.DoNo!));
+            Assert.Equal(IvBatchStatuses.Posted, batch.BatchStatus);
+            Assert.Null(batch.ForceCloseDate);
+            Assert.Equal(80m, (await db.IvBalLocs.SingleAsync(x => x.Id == balId)).StdQty);
+            (await db.IvPeriodCloseHdrs.SingleAsync()).Status = IvPeriodCloseStatuses.Reopened;
+            await db.SaveChangesAsync();
+        }
+
+        var closed = await sut.ForceCloseAsync([Keyed(save.DoNo!, GetRowVersion(save.DoNo!))]);
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        var repeat = await sut.ForceCloseAsync([Keyed(save.DoNo!, GetRowVersion(save.DoNo!))]);
+        Assert.False(repeat.Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(SaDoStatuses.Closed, (await db.SaDos.SingleAsync()).Status);
+            Assert.NotNull((await db.IvTrxBatches.SingleAsync(x =>
+                x.TrxType == IvTrxTypes.SalesOut && x.RefNo == SaDoSpRefs.ToRefNo(save.DoNo!))).ForceCloseDate);
+            Assert.Equal(80m, (await db.IvBalLocs.SingleAsync(x => x.Id == balId)).StdQty);
+        }
+    }
+
+    [Fact]
     public async Task ForceClose_POSTED_to_CLOSED_SP_retained_and_stamped()
     {
         var balId = await SeedBalLocAsync(100m);
