@@ -12484,6 +12484,398 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.True(await db.IvTrxBatchDetails.AnyAsync(x => x.BatchId == batch.Id && x.DocumentRevision > 0));
     }
 
+    [Theory]
+    [InlineData(StockCostMethods.MovingAverage)]
+    [InlineData(StockCostMethods.Standard)]
+    [InlineData(StockCostMethods.Fifo)]
+    public Task Multiline_gr_same_po_line_enforces_aggregate_po_tolerance_and_rollback_floors(string method) =>
+        ExerciseMultilineGrAggregatePoLimitsAsync(method, runConcurrentRace: false);
+
+    [Fact]
+    public async Task Multiline_non_stock_gr_same_po_line_enforces_aggregate_po_tolerance_and_rollback_floors()
+    {
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 25m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.PoOrders.SingleAsync(x => x.PoNo == po.PoNo);
+            var line = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            order.OneTime = true;
+            line.OneTime = true;
+            await db.SaveChangesAsync();
+        }
+
+        var gr = CreateGrSut(withLedger: false, postingToday: FixedToday);
+        var overDraft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.NonStockGoodsReceive,
+            TrxDate = FixedToday,
+            Lines =
+            [
+                new IvGoodsReceiptLineRequest { PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo, ToRecvQty = 6m },
+                new IvGoodsReceiptLineRequest { PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo, ToRecvQty = 6m }
+            ]
+        });
+        Assert.True(overDraft.Succeeded, overDraft.ErrorMessage);
+        var overPost = await gr.PostAsync([overDraft.BatchNo]);
+        Assert.False(overPost.Succeeded, "Two NG lines referencing one PO line must not exceed PO receive tolerance in aggregate.");
+        Assert.Contains("exceeds allowed receive quantity", overPost.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(0m, poLine.RecvQty);
+            Assert.Equal(10m, poLine.BalanceQty);
+            Assert.Equal(IvBatchStatuses.New, (await db.IvTrxBatches.SingleAsync(x => x.BatchNo == overDraft.BatchNo)).BatchStatus);
+        }
+
+        var validDraft = await gr.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.NonStockGoodsReceive,
+            TrxDate = FixedToday,
+            Lines =
+            [
+                new IvGoodsReceiptLineRequest { PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo, ToRecvQty = 5m },
+                new IvGoodsReceiptLineRequest { PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo, ToRecvQty = 5m }
+            ]
+        });
+        Assert.True(validDraft.Succeeded, validDraft.ErrorMessage);
+        Assert.True((await gr.PostAsync([validDraft.BatchNo])).Succeeded);
+
+        var pi = CreatePiSut(postingToday: FixedToday);
+        var savedPi = await pi.SaveNewAsync(new PoInvoiceSaveRequest
+        {
+            Type = PoInvoiceTypes.Invoice,
+            DocDate = FixedToday,
+            VendorCode = "SUP01",
+            InvNo = "SUP-NG-INV-1",
+            Currency = "MYR",
+            CurrRate = 1m,
+            Lines =
+            [
+                new PoInvoiceLineRequest
+                {
+                    ICode = "A100", IDesc = "Stock A", Qty = 4m, UnitPrice = 25m, SellingUom = "EA",
+                    PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo, TaxGroup = "SR", ItemGlCode = "GLPUR"
+                }
+            ]
+        });
+        Assert.True(savedPi.Succeeded, savedPi.ErrorMessage);
+        Assert.True((await pi.PostAsync([new PoInvoiceKeyedRequest { DocNo = savedPi.DocNo!, RowVersion = savedPi.Document!.RowVersion }])).Succeeded);
+
+        var blockedRollback = await gr.RollbackAsync([validDraft.BatchNo]);
+        Assert.False(blockedRollback.Succeeded, "Two NG lines on one PO line must not roll back below invoiced quantity in aggregate.");
+        Assert.Contains("below invoiced quantity", blockedRollback.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(10m, poLine.RecvQty);
+            Assert.Equal(4m, poLine.InvoicedQty);
+            Assert.Equal(IvBatchStatuses.Posted, (await db.IvTrxBatches.SingleAsync(x => x.BatchNo == validDraft.BatchNo)).BatchStatus);
+        }
+
+        var postedPi = (await pi.GetAsync(savedPi.DocNo!)).Document!;
+        Assert.True((await pi.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = postedPi.DocNo, RowVersion = postedPi.RowVersion }])).Succeeded);
+        Assert.True((await gr.RollbackAsync([validDraft.BatchNo])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(0m, poLine.RecvQty);
+            Assert.Equal(10m, poLine.BalanceQty);
+        }
+
+        var repost = await gr.PostAsync([validDraft.BatchNo]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(10m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo)).RecvQty);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_multiline_gr_same_po_line_enforces_aggregate_po_limits()
+    {
+        await PreparePurchaseReplaySqlFixtureAsync();
+        await ExerciseMultilineGrAggregatePoLimitsAsync(StockCostMethods.MovingAverage, runConcurrentRace: true);
+    }
+
+    private async Task ExerciseMultilineGrAggregatePoLimitsAsync(string method, bool runConcurrentRace)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (!await db.IvLocations.AnyAsync(x =>
+                    x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.WarehouseCode == "MAIN" && x.LocCode == "BIN2"))
+            {
+                db.IvLocations.Add(new IvLocation
+                {
+                    CompanyCode = "DEMO",
+                    BranchCode = "HQ",
+                    WarehouseCode = "MAIN",
+                    LocCode = "BIN2",
+                    IsActive = true
+                });
+                await db.SaveChangesAsync();
+            }
+
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            if (method == StockCostMethods.Fifo)
+                await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+            else if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 25m);
+            }
+            else
+            {
+                await EnsureActiveStockLedgerAsync();
+            }
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m, method);
+        }
+
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 25m);
+        var gr = CreateGrSut(withLedger: true, postingToday: FixedToday);
+        IvGoodsReceiptSaveRequest TwoLineGr(decimal qty1, decimal qty2) => new()
+        {
+            TrxType = IvTrxTypes.GoodsReceive,
+            TrxDate = FixedToday,
+            Lines =
+            [
+                new IvGoodsReceiptLineRequest
+                {
+                    PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo,
+                    ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = qty1
+                },
+                new IvGoodsReceiptLineRequest
+                {
+                    PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo,
+                    ToWarehouse = "MAIN", ToLocation = "BIN2", ToRecvQty = qty2
+                }
+            ]
+        };
+
+        // 1. Two GR lines targeting the same PO line (6 + 6 = 12 > 10) must fail closed with zero mutation.
+        var overDraft = await gr.SaveNewAsync(TwoLineGr(6m, 6m));
+        Assert.True(overDraft.Succeeded, overDraft.ErrorMessage);
+        var overPost = await gr.PostAsync([overDraft.BatchNo]);
+        Assert.False(overPost.Succeeded, "Two GR lines on the same PO line must not exceed PO tolerance in aggregate.");
+        Assert.Contains("exceeds allowed receive quantity", overPost.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(0m, poLine.RecvQty);
+            Assert.Equal(10m, poLine.BalanceQty);
+            Assert.Equal(0m, poLine.OverRecvQty);
+            Assert.Equal(IvBatchStatuses.New, (await db.IvTrxBatches.SingleAsync(x => x.BatchNo == overDraft.BatchNo)).BatchStatus);
+            Assert.Empty(await db.IvBalLocs.ToListAsync());
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+            Assert.Empty(await db.StockFifoLayers.ToListAsync());
+        }
+
+        // 2. Valid 2-line GR (5 + 5 = 10) posts cleanly across BIN1 and BIN2.
+        var validDraft = await gr.SaveNewAsync(TwoLineGr(5m, 5m));
+        Assert.True(validDraft.Succeeded, validDraft.ErrorMessage);
+        var validPost = await gr.PostAsync([validDraft.BatchNo]);
+        Assert.True(validPost.Succeeded, validPost.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(10m, poLine.RecvQty);
+            Assert.Equal(0m, poLine.BalanceQty);
+            var bins = await db.IvBalLocs.Where(x => x.ICode == "A100").OrderBy(x => x.LocCode).ToListAsync();
+            Assert.Equal(new[] { ("BIN1", 5m), ("BIN2", 5m) }, bins.Select(x => (x.LocCode, x.StdQty)).ToArray());
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 250m), (state.OnHandBaseQty, state.InventoryValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(x => x.ItemCode == "A100").ToListAsync();
+                Assert.Equal((10m, 250m), (layers.Sum(x => x.RemainingQty), layers.Sum(x => x.RemainingValue)));
+            }
+        }
+
+        // 3. Posted Purchase Invoice for 4 units must block rolling back the 5+5 GR batch.
+        var pi = CreatePiSut(postingToday: FixedToday);
+        var savedPi = await pi.SaveNewAsync(new PoInvoiceSaveRequest
+        {
+            Type = PoInvoiceTypes.Invoice,
+            DocDate = FixedToday,
+            VendorCode = "SUP01",
+            InvNo = $"SUP-GR-INV-{method}",
+            Currency = "MYR",
+            CurrRate = 1m,
+            Lines =
+            [
+                new PoInvoiceLineRequest
+                {
+                    ICode = "A100", IDesc = "Stock A", Qty = 4m, UnitPrice = 25m, SellingUom = "EA",
+                    PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo, TaxGroup = "SR", ItemGlCode = "GLPUR"
+                }
+            ]
+        });
+        Assert.True(savedPi.Succeeded, savedPi.ErrorMessage);
+        var postedPi = await pi.PostAsync([new PoInvoiceKeyedRequest { DocNo = savedPi.DocNo!, RowVersion = savedPi.Document!.RowVersion }]);
+        Assert.True(postedPi.Succeeded, postedPi.ErrorMessage);
+
+        var blockedByPi = await gr.RollbackAsync([validDraft.BatchNo]);
+        Assert.False(blockedByPi.Succeeded, "Two GR lines on the same PO line must not roll back below invoiced quantity in aggregate.");
+        Assert.Contains("below invoiced quantity", blockedByPi.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(10m, poLine.RecvQty);
+            Assert.Equal(4m, poLine.InvoicedQty);
+            Assert.Equal(IvBatchStatuses.Posted, (await db.IvTrxBatches.SingleAsync(x => x.BatchNo == validDraft.BatchNo)).BatchStatus);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 250m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+
+        var currentPi = (await pi.GetAsync(savedPi.DocNo!)).Document!;
+        var piRollback = await pi.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = currentPi.DocNo, RowVersion = currentPi.RowVersion }]);
+        Assert.True(piRollback.Succeeded, piRollback.ErrorMessage);
+
+        // 4. Posted Vendor Return for 4 units (with a 4-unit MR stock cushion in BIN1 so physical
+        //    stock alone would not block rollback) must block rolling back the 5+5 GR batch.
+        var mr = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday);
+        var cushionDraft = await mr.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = FixedToday,
+            Lines =
+            [
+                new IvMiscReceiptLineRequest
+                {
+                    ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 4m,
+                    UnitPrice = 25m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", Reason = "ADJ"
+                }
+            ]
+        });
+        Assert.True(cushionDraft.Succeeded, cushionDraft.ErrorMessage);
+        Assert.True((await mr.PostAsync([cushionDraft.BatchNo])).Succeeded);
+
+        int bin1Id;
+        await using (var db = await _factory.CreateDbContextAsync())
+            bin1Id = (await db.IvBalLocs.SingleAsync(x => x.ICode == "A100" && x.LocCode == "BIN1")).Id;
+
+        var vrTenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
+        var vrAccess = GrAccess();
+        vrAccess.Setup(x => x.CanAsync(MenuCodes.InventoryVendorReturn, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var vrPostingRepo = new IvStockPostingRepository();
+        var vrCoordinator = new StockPostingCoordinator(
+            _factory, vrTenant, new BranchStockTransactionLock(),
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var vrPosting = new IvInventoryPostingService(
+            _factory, vrTenant, vrAccess.Object, vrPostingRepo,
+            new IvStockCommonRepository(_factory), new PoOrderRepository(),
+            NullLogger<IvInventoryPostingService>.Instance,
+            currentDate: new FixedCurrentDateService(FixedToday),
+            historyWriter: new IvInventoryHistoryWriter(),
+            coordinator: vrCoordinator,
+            approval: TestDisabledProcurementApprovalGuard.Instance);
+        var vr = new IvVendorReturnService(
+            _factory, vrTenant, vrAccess.Object, new RunningNumberService(),
+            new FixedCurrentDateService(FixedToday), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), new IvStockTransactionRepository(),
+            vrPostingRepo, vrPosting, NullLogger<IvVendorReturnService>.Instance);
+
+        var vrDraft = await vr.SaveNewAsync(new IvVendorReturnSaveRequest
+        {
+            TrxDate = FixedToday,
+            Lines =
+            [
+                new IvVendorReturnLineRequest
+                {
+                    FromBalLocId = bin1Id, ICode = "A100", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                    FrLotNo = string.Empty, Quantity = 4m, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", UnitPrice = 25m, PoNo = po.PoNo, PoRelNo = po.PoRelNo, PoLineNo = po.PoLineNo
+                }
+            ]
+        });
+        Assert.True(vrDraft.Succeeded, vrDraft.ErrorMessage);
+        var vrPost = await vr.PostAsync([vrDraft.BatchNo]);
+        Assert.True(vrPost.Succeeded, vrPost.ErrorMessage);
+
+        var blockedByVr = await gr.RollbackAsync([validDraft.BatchNo]);
+        Assert.False(blockedByVr.Succeeded, "Two GR lines on the same PO line must not roll back below returned quantity in aggregate.");
+        Assert.Contains("below returned quantity", blockedByVr.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(10m, poLine.RecvQty);
+            Assert.Equal(4m, poLine.ReturnQty);
+            Assert.Equal(IvBatchStatuses.Posted, (await db.IvTrxBatches.SingleAsync(x => x.BatchNo == validDraft.BatchNo)).BatchStatus);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 250m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+
+        // Undo VR and cushion MR, then verify clean 2-line GR rollback and repost.
+        Assert.True((await vr.RollbackAsync([vrDraft.BatchNo])).Succeeded);
+        Assert.True((await mr.RollbackAsync([cushionDraft.BatchNo])).Succeeded);
+        var cleanRollback = await gr.RollbackAsync([validDraft.BatchNo]);
+        Assert.True(cleanRollback.Succeeded, cleanRollback.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(0m, poLine.RecvQty);
+            Assert.Equal(10m, poLine.BalanceQty);
+            Assert.Equal(0m, (await db.IvBalLocs.Where(x => x.ICode == "A100").ToListAsync()).Sum(x => x.StdQty));
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(x => x.ItemCode == "A100").ToListAsync();
+                Assert.Equal((0m, 0m), (layers.Sum(x => x.RemainingQty), layers.Sum(x => x.RemainingValue)));
+            }
+        }
+
+        if (runConcurrentRace)
+        {
+            // Two competing 2-line GR drafts (3 + 3 = 6 each on a 10-unit PO): only one may post.
+            var raceDraft1 = await gr.SaveNewAsync(TwoLineGr(3m, 3m));
+            var raceDraft2 = await gr.SaveNewAsync(TwoLineGr(3m, 3m));
+            Assert.True(raceDraft1.Succeeded, raceDraft1.ErrorMessage);
+            Assert.True(raceDraft2.Succeeded, raceDraft2.ErrorMessage);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var task1 = Task.Run(async () =>
+            {
+                await start.Task;
+                return await CreateGrSut(withLedger: true, postingToday: FixedToday).PostAsync([raceDraft1.BatchNo]);
+            });
+            var task2 = Task.Run(async () =>
+            {
+                await start.Task;
+                return await CreateGrSut(withLedger: true, postingToday: FixedToday).PostAsync([raceDraft2.BatchNo]);
+            });
+            start.SetResult();
+            await Task.WhenAll(task1, task2);
+            var r1 = await task1;
+            var r2 = await task2;
+            Assert.NotEqual(r1.Succeeded, r2.Succeeded);
+            var winner = r1.Succeeded ? raceDraft1.BatchNo : raceDraft2.BatchNo;
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+                Assert.Equal(6m, poLine.RecvQty);
+                Assert.Equal(4m, poLine.BalanceQty);
+                Assert.Equal(6m, (await db.IvBalLocs.Where(x => x.ICode == "A100").ToListAsync()).Sum(x => x.StdQty));
+                var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+                Assert.Equal((6m, 150m), (state.OnHandBaseQty, state.InventoryValue));
+            }
+            Assert.True((await gr.RollbackAsync([winner])).Succeeded);
+        }
+
+        var repost = await gr.PostAsync([validDraft.BatchNo]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var poLine = await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo);
+            Assert.Equal(10m, poLine.RecvQty);
+            Assert.Equal(0m, poLine.BalanceQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 250m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+    }
+
     [Fact]
     public async Task Double_rollback_forbidden()
     {

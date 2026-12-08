@@ -4903,6 +4903,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
     {
         var indirect = string.Equals(expectedTrxType, IvTrxTypes.NonStockGoodsReceive, StringComparison.OrdinalIgnoreCase);
         var itemTypes = await LoadPoItemTypesAsync(db, orders.Values, cancellationToken);
+        var aggregateByPoLine = new Dictionary<(string PoNo, short PoRelNo, short Line), (PoOrder Po, PoOrderDetail PoLine, decimal TotalQty)>();
         foreach (var detail in details.OrderBy(x => x.PoNo).ThenBy(x => x.PoRelNo).ThenBy(x => x.PoLineNo))
         {
             var poNo = (detail.PoNo ?? string.Empty).Trim();
@@ -4945,6 +4946,19 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 return $"Line {detail.TrxLineNo}: receive quantity must be greater than zero.";
             }
 
+            // Multiple receipt lines in one batch (e.g., split across bins or lots) can target
+            // the same PO line. Sum them per PO line before checking tolerance or rollback floors.
+            var key = (po.PoNo, po.PoRelNo, poLine.Line);
+            aggregateByPoLine[key] = aggregateByPoLine.TryGetValue(key, out var current)
+                ? (po, poLine, PoOrderCalc.RoundQty(current.TotalQty + qty))
+                : (po, poLine, qty);
+        }
+
+        foreach (var (_, (po, poLine, totalQty)) in aggregateByPoLine
+            .OrderBy(x => x.Key.PoNo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.Key.PoRelNo)
+            .ThenBy(x => x.Key.Line))
+        {
             if (sign > 0)
             {
                 var tolerance = await PoToleranceLookup.GetQtyToleranceAsync(db, po, poLine, cancellationToken);
@@ -4952,30 +4966,30 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                         poLine.PoPurQty,
                         poLine.RecvQty,
                         poLine.ReturnQty,
-                        qty,
+                        totalQty,
                         tolerance,
                         out var recvError))
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line}: {recvError}";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line}: {recvError}";
                 }
             }
             else
             {
-                if (qty > poLine.RecvQty)
+                if (totalQty > poLine.RecvQty)
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line} cannot roll back more than received.";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line} cannot roll back more than received.";
                 }
 
-                var newRecv = PoOrderCalc.RoundQty(poLine.RecvQty - qty);
+                var newRecv = PoOrderCalc.RoundQty(poLine.RecvQty - totalQty);
                 if (newRecv < poLine.ReturnQty)
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line} cannot roll back below returned quantity.";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line} cannot roll back below returned quantity.";
                 }
 
                 var newNet = PoOrderCalc.ComputeNetReceived(newRecv, poLine.ReturnQty);
                 if (poLine.InvoicedQty > newNet)
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line} cannot roll back receipt below invoiced quantity. Reverse the invoice or credit note first.";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line} cannot roll back receipt below invoiced quantity. Reverse the invoice or credit note first.";
                 }
             }
         }
