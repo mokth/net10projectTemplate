@@ -1804,6 +1804,12 @@ public sealed class InventoryValuationService : IInventoryValuationService
             : finalDepletion
                 ? state.InventoryValue
                 : RoundMoney(quantity * state.AverageUnitCost);
+        // Per-movement rounding can leave one unit of monetary precision in the
+        // pool. Put that rounding remainder in the final Standard issue fact so
+        // the immutable facts and the zero balance still reconcile.
+        if (finalDepletion && fixedUnitCost is not null
+            && Math.Abs(amount - state.InventoryValue) <= 0.000001m)
+            amount = state.InventoryValue;
         var unitCost = quantity == 0m ? 0m : RoundMoney(amount / quantity);
 
         var fact = NewFact(
@@ -1976,6 +1982,9 @@ public sealed class InventoryValuationService : IInventoryValuationService
         if (quantity > state.OnHandBaseQty)
             throw LedgerError(StockLedgerErrorCodes.InsufficientBaseQty,
                 $"Valuation quantity for item '{state.ItemCode}' is {state.OnHandBaseQty}, but {quantity} is required.");
+        if (quantity == state.OnHandBaseQty && RoundMoney(amount) != RoundMoney(state.InventoryValue))
+            throw LedgerError(StockLedgerErrorCodes.LedgerMismatch,
+                $"Cannot remove the final stock for item '{state.ItemCode}' because its movement value does not match the inventory balance. Resolve the cost difference; for Standard Cost, revalue the stock or reverse dependent movements before retrying.");
         if (amount > state.InventoryValue && quantity != state.OnHandBaseQty)
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 $"Exact reversal value for item '{state.ItemCode}' exceeds its current inventory value; rollback later dependent movements first.");

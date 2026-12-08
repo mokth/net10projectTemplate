@@ -1529,6 +1529,103 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal(120m, line2.ClosingValue);
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public Task Standard_revision_requires_revaluation_before_final_issue(decimal revisedCost) =>
+        ExerciseStandardRevisionFinalIssueAsync(revisedCost);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_standard_revision_requires_revaluation_before_final_issue()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseStandardRevisionFinalIssueAsync(12m);
+    }
+
+    private async Task ExerciseStandardRevisionFinalIssueAsync(decimal revisedCost)
+    {
+        await using (var seed = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedStandardPolicyAsync(seed);
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(seed, "STD-PC", 10m);
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct);
+        await PostMrAsync(receipt, "STD-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        var close = CreatePeriodCloseService(TodayOct);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+
+        int balanceId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.ItemStandardCostRevisions.SingleAsync()).EffectiveTo = new DateTime(2026, 10, 1);
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "STD-PC", revisedCost,
+                effectiveFrom: new DateTime(2026, 10, 1));
+            balanceId = await db.IvBalLocs.Where(x => x.ICode == "STD-PC").Select(x => x.Id).SingleAsync();
+        }
+        var saved = await issue.SaveNewAsync(new IvMiscIssueSaveRequest
+        {
+            TrxDate = new DateTime(2026, 10, 5),
+            Lines = [new IvMiscIssueLineRequest
+            {
+                FromBalLocId = balanceId, ICode = "STD-PC", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                Quantity = 10m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PC_TEST"
+            }]
+        });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var refused = await issue.PostAsync([saved.BatchNo]);
+        Assert.False(refused.Succeeded, "A final issue at the revised Standard Cost must not silently discard the old inventory value.");
+        Assert.Contains("revalu", refused.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "STD-PC");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(10m, (await db.IvBalLocs.SingleAsync(x => x.Id == balanceId)).StdQty);
+            Assert.Equal(IvBatchStatuses.New, (await db.IvTrxBatches.SingleAsync(x => x.BatchNo == saved.BatchNo)).BatchStatus);
+            Assert.Single(await db.StockValuationFacts.ToListAsync());
+        }
+
+        var revaluation = new StandardCostRevaluationService(
+            InventoryLedgerTestFixture.CreateCoordinator(_factory),
+            new StockCostMethodResolver(), new ItemStandardCostResolver(), new StockValueAdjustmentWriter());
+        var revalued = await revaluation.RevalueAsync(new StandardCostRevaluationRequest
+        {
+            EffectiveAt = new DateTime(2026, 10, 1), ItemCodes = ["STD-PC"],
+            Reason = "Approved current-period standard cost correction"
+        });
+        Assert.True(revalued.Succeeded, revalued.Error?.Message);
+        Assert.Equal(10m * (revisedCost - 10m), Assert.Single(revalued.Value!).RevaluationAmount);
+
+        async Task AssertCurrentAsync(decimal quantity, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(s => s.ItemCode == "STD-PC");
+            Assert.Equal((quantity, value), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(quantity, (await db.IvBalLocs.SingleAsync(x => x.Id == balanceId)).StdQty);
+            var facts = await db.StockValuationFacts.Where(x => x.ItemCode == "STD-PC").ToListAsync();
+            Assert.Equal(quantity, facts.Sum(x => x.Direction * x.BaseQty));
+            Assert.Equal(value, facts.Sum(x => x.Direction * x.CostAmount));
+            var september = await db.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .SingleAsync(h => h.PeriodKey == "2026-09" && h.Revision == 1);
+            var line = Assert.Single(september.Lines, x => x.ItemCode == "STD-PC");
+            Assert.Equal((10m, 100m), (line.ClosingQty, line.ClosingValue));
+        }
+
+        var posted = await issue.PostAsync([saved.BatchNo]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await AssertCurrentAsync(0m, 0m);
+        var rolledBack = await issue.RollbackAsync([saved.BatchNo]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await AssertCurrentAsync(10m, 10m * revisedCost);
+        var reposted = await issue.PostAsync([saved.BatchNo]);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await AssertCurrentAsync(0m, 0m);
+    }
+
     [Fact]
     public async Task Standard_close_reopen_replay_rollback_and_reclose_preserve_snapshot_revisions()
     {

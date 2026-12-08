@@ -92,6 +92,27 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Standard_final_issue_records_the_rounding_remainder_in_its_valuation_fact()
+    {
+        await SetCostMethodAsync(StockCostMethods.Standard);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "ITEM-1", 0.333333m);
+
+        await PostReceiptAsync(0.3m, 0.333333m, new DateTime(2026, 10, 1, 8, 0, 0));
+        await PostIssueAsync(0.1m, new DateTime(2026, 10, 2, 8, 0, 0));
+        await PostIssueAsync(0.1m, new DateTime(2026, 10, 3, 8, 0, 0));
+        await PostIssueAsync(0.1m, new DateTime(2026, 10, 4, 8, 0, 0));
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var state = await verify.StockCostStates.SingleAsync();
+        var facts = await verify.StockValuationFacts.OrderBy(x => x.Id).ToListAsync();
+        Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal(0m, facts.Sum(x => x.Direction * x.BaseQty));
+        Assert.Equal(0m, facts.Sum(x => x.Direction * x.CostAmount));
+        Assert.Equal(0.033334m, facts[^1].CostAmount);
+    }
+
+    [Fact]
     public async Task Moving_average_preserves_six_decimal_cost_after_reload()
     {
         await using (var db = await _factory.CreateDbContextAsync())

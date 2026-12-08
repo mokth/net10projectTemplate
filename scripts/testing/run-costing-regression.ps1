@@ -714,6 +714,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -RecloseOrder
         & $sqlRunner -Server $SqlServer -NoBuild -MonthEndBoundary
         & $sqlRunner -Server $SqlServer -NoBuild -ValuationCountBoundary
+        & $sqlRunner -Server $SqlServer -NoBuild -StandardFinalDepletion
         & $sqlRunner -Server $SqlServer -NoBuild -LegacyPartialReclose
         & $sqlRunner -Server $SqlServer -NoBuild -StockCardReplay
         & $sqlRunner -Server $SqlServer -NoBuild -StandardStockCardReplay
