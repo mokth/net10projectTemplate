@@ -196,6 +196,7 @@ param(
     [switch]$SalesEvidenceDelivery,
     [switch]$FifoMultilineCustomerReturn,
     [switch]$MultiLineGrAggregatePoQty,
+    [switch]$DeliveryOrderRollbackClose,
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
     [switch]$WacValuationSnapshotWatermark,
@@ -223,7 +224,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty) {
+if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -345,7 +346,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty) {
+    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -354,7 +355,8 @@ try {
     }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
-    $testName = if ($MultiLineGrAggregatePoQty) { 'SqlServer_multiline_gr_same_po_line_enforces_aggregate_po_limits' }
+    $testName = if ($DeliveryOrderRollbackClose) { 'SqlServer_delivery_order_rollback_blocks_linked_invoice_and_serializes_with_close' }
+        elseif ($MultiLineGrAggregatePoQty) { 'SqlServer_multiline_gr_same_po_line_enforces_aggregate_po_limits' }
         elseif ($FifoMultilineCustomerReturn) { 'SqlServer_fifo_multiline_customer_return_allocates_each_sale_split_once' }
         elseif ($StandardFinalDepletion) { 'SqlServer_standard_revision_requires_revaluation_before_final_issue' }
         elseif ($StandardStockCardReplay) { 'SqlServer_standard_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }

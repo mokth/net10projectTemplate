@@ -824,6 +824,13 @@ public sealed class SaDoService : ISaDoService
                     SaDoErrorKind.Concurrency);
             }
 
+            var invoiceBlocker = await FindDependentInvoiceBlockerAsync(
+                db, context.CompanyCode!, context.BranchCode!, item.DoNo, blockDrafts: true, cancellationToken);
+            if (invoiceBlocker is not null)
+            {
+                return SaDoOperationResult.Fail(invoiceBlocker, SaDoErrorKind.BusinessRule);
+            }
+
             var decision = await TransactionDeleteApplicator.DecideAsync(
                 db,
                 new TransactionDeleteSubject(
@@ -1671,11 +1678,11 @@ public sealed class SaDoService : ISaDoService
 
         try
         {
-            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
-            {
-                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
-                    .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
-            }
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockDeliveryOrderSourcesWithoutWaitingAsync(
+                    db, context.CompanyCode!, context.BranchCode!, doNo, includeApplications: false, cancellationToken);
 
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
@@ -1927,6 +1934,13 @@ public sealed class SaDoService : ISaDoService
             await tx.CommitAsync(cancellationToken);
             return SaDoPostingItemResult.Posted(doNo);
         }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaDoPostingItemResult.Failed(
+                doNo,
+                "The delivery order or its related documents are busy. Try again.");
+        }
         catch (DbUpdateConcurrencyException)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1949,11 +1963,11 @@ public sealed class SaDoService : ISaDoService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            if (_posting.IsOpenPeriodBackdatedReplayEnabled)
-            {
-                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
-                    .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
-            }
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockDeliveryOrderSourcesWithoutWaitingAsync(
+                    db, context.CompanyCode!, context.BranchCode!, doNo, includeApplications: true, cancellationToken);
 
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
@@ -1987,6 +2001,22 @@ public sealed class SaDoService : ISaDoService
                 }
 
                 db.Entry(deliveryOrder).Property(x => x.RowVersion).OriginalValue = expectedRowVersion;
+            }
+
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, deliveryOrder.DoDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, rollbackPeriodError);
+            }
+
+            var invoiceBlocker = await FindDependentInvoiceBlockerAsync(
+                db, context.CompanyCode!, context.BranchCode!, doNo, blockDrafts: false, cancellationToken);
+            if (invoiceBlocker is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, invoiceBlocker);
             }
 
             await db.Entry(deliveryOrder).Collection(x => x.Details).LoadAsync(cancellationToken);
@@ -2089,6 +2119,13 @@ public sealed class SaDoService : ISaDoService
             await tx.CommitAsync(cancellationToken);
             return SaDoPostingItemResult.RolledBack(doNo);
         }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaDoPostingItemResult.Failed(
+                doNo,
+                "The delivery order or its related documents are busy. Try again.");
+        }
         catch (DbUpdateConcurrencyException)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -2097,6 +2134,119 @@ public sealed class SaDoService : ISaDoService
                 SaDoPostReasonCodes.Concurrency,
                 "Delivery order changed during rollback.");
         }
+    }
+
+    private static async Task LockDeliveryOrderSourcesWithoutWaitingAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string doNo,
+        bool includeApplications,
+        CancellationToken cancellationToken)
+    {
+        // Other Sales paths (e.g., direct stock invoices or DO edits) may lock SaDO/SaSO before
+        // taking the branch lock. Probe with NOWAIT while holding the branch lock so we never deadlock.
+        await db.SaDos.FromSqlInterpolated($@"SELECT * FROM dbo.SaDO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND DONo = {doNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var details = await db.SaDoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaDODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND DONo = {doNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+
+        var soNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in details)
+        {
+            if (!string.IsNullOrWhiteSpace(d.SoNo))
+                soNos.Add(d.SoNo.Trim());
+        }
+
+        if (includeApplications)
+        {
+            var targetApps = await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND TargetDocType = {SaDocTypes.Do} AND TargetDocId = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND SourceDocType = {SaDocTypes.Do} AND SourceDocId = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            foreach (var app in targetApps)
+            {
+                if (string.Equals(app.SourceDocType, SaDocTypes.So, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(app.SourceDocId))
+                    soNos.Add(app.SourceDocId.Trim());
+                if (!string.IsNullOrWhiteSpace(app.RelatedSoNo))
+                    soNos.Add(app.RelatedSoNo.Trim());
+            }
+        }
+
+        foreach (var soNo in soNos.OrderBy(x => x, SaSoLockOrder.Comparer))
+        {
+            await db.SaSos.FromSqlInterpolated($@"SELECT * FROM dbo.SaSO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaSoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaSODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+    }
+
+    private static async Task<string?> FindDependentInvoiceBlockerAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string doNo,
+        bool blockDrafts,
+        CancellationToken cancellationToken)
+    {
+        var linkedInvoices = await (
+            from detail in db.SaInvoiceDetails.AsNoTracking()
+            join invoice in db.SaInvoices.AsNoTracking()
+                on new { detail.CompanyCode, detail.BranchCode, detail.InvNo }
+                equals new { invoice.CompanyCode, invoice.BranchCode, invoice.InvNo }
+            where detail.CompanyCode == companyCode
+                && detail.BranchCode == branchCode
+                && detail.LinkDo
+                && detail.DoNo == doNo
+            select new { invoice.InvNo, invoice.Status, invoice.DeletedAtUtc })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var posted = linkedInvoices
+            .Where(x => string.Equals(x.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.InvNo)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (posted.Length > 0)
+            return $"Delivery order {doNo} cannot be changed because posted invoice(s) {string.Join(", ", posted)} depend on it. Roll back the invoices first.";
+
+        if (blockDrafts)
+        {
+            var drafts = linkedInvoices
+                .Where(x => x.DeletedAtUtc is null
+                    && string.Equals(x.Status, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.InvNo)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (drafts.Length > 0)
+                return $"Delivery order {doNo} cannot be changed because draft invoice(s) {string.Join(", ", drafts)} reference it. Delete or post the draft first.";
+        }
+
+        var allocations = await db.SaDocApplications.AsNoTracking()
+            .Where(a => a.CompanyCode == companyCode
+                && a.BranchCode == branchCode
+                && a.SourceDocType == SaDocTypes.Do
+                && a.SourceDocId == doNo)
+            .Select(a => a.TargetDocId)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToArrayAsync(cancellationToken);
+        if (allocations.Length > 0)
+            return $"Delivery order {doNo} cannot be changed because invoice allocation(s) {string.Join(", ", allocations)} still depend on it.";
+
+        return null;
     }
 
     // ─────────────────────────── Private: ForceCloseOneAsync ───────────────────────────
