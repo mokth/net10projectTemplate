@@ -1054,6 +1054,33 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
         Assert.Equal(25m, cogs.TotalCogs);
         Assert.Equal(10m, Assert.Single(cogs.Lines, x => x.LinkDo).Cogs);
         Assert.Equal(15m, Assert.Single(cogs.Lines, x => !x.LinkDo).Cogs);
+
+        // Reverting or archiving the invoice must immediately mark its COGS unresolved (0)
+        // even though the linked delivery order still carries active outbound valuation facts.
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaInvoices.Where(x => x.InvNo == "INV-1")
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "NEW"));
+        var draftCogs = await query.GetInvoiceCogsAsync("INV-1");
+        Assert.False(draftCogs.IsFullyResolved, "A NEW/rolled-back invoice must not report resolved COGS.");
+        Assert.Equal(0m, draftCogs.TotalCogs);
+        Assert.All(draftCogs.Lines, l =>
+        {
+            Assert.False(l.IsResolved);
+            Assert.Equal(0m, l.Cogs);
+        });
+
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaInvoices.Where(x => x.InvNo == "INV-1")
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "POSTED")
+                    .SetProperty(x => x.DeletedAtUtc, new DateTime(2026, 10, 4, 0, 0, 0, DateTimeKind.Utc)));
+        var archivedCogs = await query.GetInvoiceCogsAsync("INV-1");
+        Assert.False(archivedCogs.IsFullyResolved, "An archived invoice must not report resolved COGS.");
+        Assert.Equal(0m, archivedCogs.TotalCogs);
+        Assert.All(archivedCogs.Lines, l =>
+        {
+            Assert.False(l.IsResolved);
+            Assert.Equal(0m, l.Cogs);
+        });
     }
 
     [Fact]

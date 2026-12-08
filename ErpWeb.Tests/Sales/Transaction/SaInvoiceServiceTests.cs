@@ -4990,7 +4990,8 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             }
             await AssertUnresolvedAsync(inv1);
 
-            // A draft must not be counted as a posted billing.
+            // A draft must not be counted as a posted billing, and querying the draft itself
+            // must not report resolved or proven COGS.
             await using (var db = await _factory.CreateDbContextAsync())
             {
                 await db.SaInvoiceDetails.Where(x => x.InvNo == inv2)
@@ -5002,6 +5003,31 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.True(Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv1 })).Rows).CogsResolved);
             Assert.True((await valQuery.GetInvoiceCogsAsync(inv1)).IsFullyResolved);
             Assert.True((await new CostingDiagnosticService(_factory, tenant, access.Object).ProveInvoiceCogsAsync(inv1)).IsFullyProven);
+            Assert.Empty((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv2 })).Rows);
+            var draftInv2Cogs = await valQuery.GetInvoiceCogsAsync(inv2);
+            Assert.False(draftInv2Cogs.IsFullyResolved, "A NEW linked-DO invoice must not report resolved COGS.");
+            Assert.Equal(0m, draftInv2Cogs.TotalCogs);
+            var draftInv2Proof = await new CostingDiagnosticService(_factory, tenant, access.Object).ProveInvoiceCogsAsync(inv2);
+            Assert.False(draftInv2Proof.IsFullyProven, "A NEW linked-DO invoice must not pass COGS proof.");
+            Assert.Equal(0m, Assert.Single(draftInv2Proof.Lines).Cogs);
+
+            // An archived invoice must likewise be excluded from posted delivery billing and COGS proof.
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                await db.SaInvoices.Where(x => x.InvNo == inv2)
+                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, SaInvoiceStatuses.Posted)
+                        .SetProperty(x => x.DeletedAtUtc, new DateTime(2026, 9, 8, 0, 0, 0, DateTimeKind.Utc)));
+            }
+            Assert.True(Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv1 })).Rows).CogsResolved);
+            Assert.True((await valQuery.GetInvoiceCogsAsync(inv1)).IsFullyResolved);
+            Assert.True((await new CostingDiagnosticService(_factory, tenant, access.Object).ProveInvoiceCogsAsync(inv1)).IsFullyProven);
+            Assert.Empty((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv2 })).Rows);
+            var archivedInv2Cogs = await valQuery.GetInvoiceCogsAsync(inv2);
+            Assert.False(archivedInv2Cogs.IsFullyResolved, "An archived invoice must not report resolved COGS.");
+            Assert.Equal(0m, archivedInv2Cogs.TotalCogs);
+            var archivedInv2Proof = await new CostingDiagnosticService(_factory, tenant, access.Object).ProveInvoiceCogsAsync(inv2);
+            Assert.False(archivedInv2Proof.IsFullyProven, "An archived invoice must not pass COGS proof.");
+            Assert.Equal(0m, Assert.Single(archivedInv2Proof.Lines).Cogs);
         }
         finally
         {
@@ -5009,7 +5035,8 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             await db.SaInvoiceDetails.Where(x => x.InvNo == inv1 || x.InvNo == inv2)
                 .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, 2m).SetProperty(x => x.DoLine, (short?)1));
             await db.SaInvoices.Where(x => x.InvNo == inv2)
-                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, SaInvoiceStatuses.Posted));
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, SaInvoiceStatuses.Posted)
+                    .SetProperty(x => x.DeletedAtUtc, (DateTime?)null));
         }
         await AssertCogsAsync(60m, 40m, 20m);
         for (var cycle = 0; cycle < 2; cycle++)
@@ -5100,6 +5127,15 @@ public class SaInvoiceServiceTests : IAsyncLifetime
                     var invoiceRollback = await invService.RollbackAsync([inv1]);
                     Assert.True(invoiceRollback.Succeeded, invoiceRollback.ErrorMessage);
                 }
+                // While INV1 is genuinely rolled back to NEW (delivery still POSTED), COGS readers
+                // must report INV1 unresolved/unproven with 0 COGS while INV2 stays unaffected.
+                Assert.Empty((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = inv1 })).Rows);
+                var rolledBackInv1Cogs = await valQuery.GetInvoiceCogsAsync(inv1);
+                Assert.False(rolledBackInv1Cogs.IsFullyResolved);
+                Assert.Equal(0m, rolledBackInv1Cogs.TotalCogs);
+                var rolledBackInv1Proof = await new CostingDiagnosticService(_factory, tenant, access.Object).ProveInvoiceCogsAsync(inv1);
+                Assert.False(rolledBackInv1Proof.IsFullyProven);
+                Assert.Equal(0m, Assert.Single(rolledBackInv1Proof.Lines).Cogs);
                 var invoiceRepost = await invService.PostAsync([inv1]);
                 Assert.True(invoiceRepost.Succeeded, invoiceRepost.ErrorMessage);
                 var restoreReturn = await stockReturn.PostAsync([savedReturn.BatchNo]);

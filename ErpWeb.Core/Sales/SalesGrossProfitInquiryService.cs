@@ -47,6 +47,7 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
         var invoiceQuery = db.SaInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode
                         && x.BranchCode == scope.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Status == SaInvoiceStatuses.Posted);
         if (from is DateTime fromDate)
             invoiceQuery = invoiceQuery.Where(x => x.InvDate >= fromDate);

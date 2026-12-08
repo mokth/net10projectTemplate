@@ -421,6 +421,76 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Invoice_cogs_proof_rejects_draft_and_archived_invoices()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var delivery = new SaDo
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-ST1",
+                DoDate = new DateTime(2026, 10, 3), Status = "POSTED", CustCode = "CUST-1"
+            };
+            delivery.Details.Add(new SaDoDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-ST1", Line = 1,
+                ICode = "ITEM-1", Qty = 6m, StdQty = 6m, StockControl = true
+            });
+            var draft = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-DRAFT", DoNo = "DO-ST1",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "NEW"
+            };
+            draft.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-DRAFT", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = true, DoNo = "DO-ST1", DoLine = 1, SoNo = string.Empty
+            });
+            var archived = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-ARCH", DoNo = "DO-ST1",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "POSTED",
+                DeletedAtUtc = new DateTime(2026, 10, 4, 0, 0, 0, DateTimeKind.Utc)
+            };
+            archived.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-ARCH", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = true, DoNo = "DO-ST1", DoLine = 1, SoNo = string.Empty
+            });
+            var nonStockDraft = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-NS-DRAFT", DoNo = string.Empty,
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "NEW"
+            };
+            db.SaDos.Add(delivery);
+            db.SaInvoices.AddRange(draft, archived, nonStockDraft);
+            await db.SaveChangesAsync();
+        }
+
+        var posting = await AddPostingAsync("SP", "105", isSealed: true);
+        await AddFactAsync(posting, direction: -1, qty: 6m, value: 60m, documentType: "SA_DO", documentNo: "DO-ST1", line: "1", split: 0);
+
+        var service = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        foreach (var invNo in new[] { "INV-DRAFT", "INV-ARCH" })
+        {
+            var proof = await service.ProveInvoiceCogsAsync(invNo);
+            Assert.Null(proof.Error);
+            Assert.False(proof.IsFullyProven, $"Unposted or archived invoice {invNo} must not pass COGS proof.");
+            var line = Assert.Single(proof.Lines);
+            Assert.False(line.QuantityProven);
+            Assert.Equal(0m, line.Cogs);
+            Assert.Equal("INVOICE_NOT_POSTED", line.Lineage);
+            Assert.Contains(proof.Findings, x => x.Code == CostingFindingCodes.SalesCogsLineageIncomplete);
+        }
+
+        var nonStockProof = await service.ProveInvoiceCogsAsync("INV-NS-DRAFT");
+        Assert.Null(nonStockProof.Error);
+        Assert.False(nonStockProof.IsFullyProven, "A NEW invoice without stock lines must still fail active-invoice proof.");
+        Assert.Contains(nonStockProof.Findings, x => x.Code == CostingFindingCodes.SalesCogsLineageIncomplete);
+    }
+
+    [Fact]
     public async Task Trace_keeps_the_branch_item_pool_and_uses_an_opening_anchor()
     {
         var first = await AddPostingAsync("MR", "11", isSealed: true, effective: new DateTime(2026, 10, 1));

@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Sales;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.StockLedger;
@@ -87,10 +88,17 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
         var showMoney = await _access.CanAsync(MenuCodes.InventoryCostingCenter, PermissionCodes.ViewCost, cancellationToken);
         var no = invoiceNo.Trim();
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        var exists = await db.SaInvoices.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.InvNo == no, cancellationToken);
-        if (!exists)
+        var invoice = await db.SaInvoices.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.InvNo == no)
+            .Select(x => new { x.Status, x.DeletedAtUtc })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (invoice is null)
             return new CostingCogsProof { Error = $"Invoice '{no}' was not found in the current branch.", InvoiceNo = no };
+        var invoiceActivePosted = invoice.DeletedAtUtc is null
+            && string.Equals(invoice.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase);
+        var inactiveReason = invoice.DeletedAtUtc is not null
+            ? $"Invoice {no} is archived and cannot have active COGS."
+            : $"Invoice {no} is in status '{invoice.Status}' rather than POSTED and cannot have active COGS.";
 
         var lines = await db.SaInvoiceDetails.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode
@@ -154,13 +162,16 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
                 && actualQty > 0.0000005m
                 && line.StdQty > 0m
                 && line.StdQty < actualQty - 0.0000005m;
-            var proven = SalesCostEvidence.IsComplete(line.LinkDo, line.ICode, line.StdQty,
+            var proven = invoiceActivePosted && SalesCostEvidence.IsComplete(line.LinkDo, line.ICode, line.StdQty,
                 ownerNo, line.DoLine, actualQty, matches.Length, deliveryOwners, deliveryBillings);
             var partialProven = isPartialLinkedDo && proven;
-            var cogs = partialProven
+            var cogs = !invoiceActivePosted ? 0m
+                : partialProven
                 ? decimal.Round(totalCost * (line.StdQty / actualQty), 6, MidpointRounding.AwayFromZero)
                 : totalCost;
-            var lineage = partialProven
+            var lineage = !invoiceActivePosted
+                ? "INVOICE_NOT_POSTED"
+                : partialProven
                 ? "PROVEN_PARTIAL_DO"
                 : proven ? "PROVEN" : "LEGACY_OR_AMBIGUOUS_COGS_LINEAGE";
             proof.Add(new CostingCogsProofLine(
@@ -185,24 +196,50 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
                     ownerType,
                     ownerNo,
                     null, null,
-                    "Sales COGS ownership or quantity cannot be proven.",
-                    $"Invoice {no} line {line.Line} expected base quantity {line.StdQty} and found {actualQty} on exact owner {ownerType} {ownerNo} line {ownerLine}.",
+                    invoiceActivePosted
+                        ? "Sales COGS ownership or quantity cannot be proven."
+                        : "Sales invoice is not an active posted document.",
+                    invoiceActivePosted
+                        ? $"Invoice {no} line {line.Line} expected base quantity {line.StdQty} and found {actualQty} on exact owner {ownerType} {ownerNo} line {ownerLine}."
+                        : inactiveReason,
                     line.StdQty,
                     actualQty,
                     null,
                     showMoney ? cogs : null,
-                    "Trace the delivery order or direct invoice stock issue. Do not treat an item-only match as proven COGS.",
+                    invoiceActivePosted
+                        ? "Trace the delivery order or direct invoice stock issue. Do not treat an item-only match as proven COGS."
+                        : "Post an active sales invoice before expecting active COGS proof.",
                     null,
                     CostingRepairTargetKind.DiagnosticOnly,
                     CostingRepairActions.TraceSourceDocument));
             }
         }
 
+        if (!invoiceActivePosted && findings.Count == 0)
+        {
+            findings.Add(new CostingFinding(
+                CostingFindingCodes.SalesCogsLineageIncomplete,
+                CostingFindingSeverity.Critical,
+                true,
+                null,
+                null, null, null, null,
+                "SA_INVOICE",
+                no,
+                null, null,
+                "Sales invoice is not an active posted document.",
+                inactiveReason,
+                null, null, null, null,
+                "Post an active sales invoice before expecting active COGS proof.",
+                null,
+                CostingRepairTargetKind.DiagnosticOnly,
+                CostingRepairActions.TraceSourceDocument));
+        }
+
         return new CostingCogsProof
         {
             MonetaryValuesVisible = showMoney,
             InvoiceNo = no,
-            IsFullyProven = proof.All(x => x.QuantityProven),
+            IsFullyProven = invoiceActivePosted && proof.All(x => x.QuantityProven),
             Lines = proof,
             Findings = findings
         };

@@ -97,11 +97,14 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
                     ?? throw new InvalidOperationException("A trusted company/branch scope is required.");
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var no = invoiceNo.Trim();
-        var invoiceExists = await db.SaInvoices.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.InvNo == no,
-            cancellationToken);
-        if (!invoiceExists)
+        var invoice = await db.SaInvoices.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.InvNo == no)
+            .Select(x => new { x.Status, x.DeletedAtUtc })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (invoice is null)
             throw new InvalidOperationException($"Invoice '{no}' was not found in the current branch.");
+        var invoiceActivePosted = invoice.DeletedAtUtc is null
+            && string.Equals(invoice.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase);
 
         var lines = await db.SaInvoiceDetails.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode
@@ -164,7 +167,7 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
 
             var totalCost = matches.Sum(x => x.CostAmount);
             var shippedQty = matches.Sum(x => x.BaseQty);
-            var resolved = SalesCostEvidence.IsComplete(
+            var resolved = invoiceActivePosted && SalesCostEvidence.IsComplete(
                 line.LinkDo, line.ICode, line.StdQty, ownerNo, line.DoLine,
                 shippedQty, matches.Length, deliveryOwners, deliveryBillings);
             var lineCogs = !resolved ? 0m
@@ -185,7 +188,7 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
         return new SalesInvoiceCogsResult(
             no,
             result.Sum(x => x.Cogs),
-            result.All(x => x.IsResolved),
+            invoiceActivePosted && result.All(x => x.IsResolved),
             result);
     }
 }
@@ -244,6 +247,7 @@ internal static class SalesCostEvidence
                 equals new { invoice.CompanyCode, invoice.BranchCode, invoice.InvNo }
             where detail.CompanyCode == company && detail.BranchCode == branch
                 && detail.LinkDo && names.Contains(detail.DoNo.Trim().ToUpper())
+                && invoice.DeletedAtUtc == null
                 && invoice.Status == "POSTED"
             select new { detail.DoNo, detail.DoLine, detail.ICode, detail.StdQty, detail.StockControl })
             .ToListAsync(cancellationToken);
