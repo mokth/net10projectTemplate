@@ -108,6 +108,7 @@ $patterns = @(
     'Backdated_purchase_invoice_reprices_partially_billed_delivery_and_rolls_back',
     'Backdated_purchase_invoice_reprices_two_partial_invoices_on_one_delivery_and_rolls_back',
     'Backdated_purchase_credit_note_reprices_partially_billed_delivery_and_rolls_back',
+    'Fifo_multiline_customer_return_allocates_each_sale_split_once',
     'Backdated_purchase_invoice_rejects_damaged_delivery_billing',
     'Backdated_purchase_invoice_rejects_delivery_billing_changed_after_planning',
     'Backdated_purchase_invoice_rejects_damaged_delivery_line',
@@ -527,6 +528,7 @@ $required = @(
     'Backdated_purchase_invoice_reprices_partially_billed_delivery_and_rolls_back',
     'Backdated_purchase_invoice_reprices_two_partial_invoices_on_one_delivery_and_rolls_back',
     'Backdated_purchase_credit_note_reprices_partially_billed_delivery_and_rolls_back',
+    'Fifo_multiline_customer_return_allocates_each_sale_split_once',
     'Backdated_purchase_invoice_rejects_damaged_delivery_billing',
     'Backdated_purchase_invoice_rejects_delivery_billing_changed_after_planning',
     'Backdated_purchase_invoice_rejects_damaged_delivery_line',
@@ -722,6 +724,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -PurchaseEstimate
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDirect
         & $sqlRunner -Server $SqlServer -NoBuild -SalesEvidenceDelivery
+        & $sqlRunner -Server $SqlServer -NoBuild -FifoMultilineCustomerReturn
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -StandardClosedPeriodPurchaseCredit

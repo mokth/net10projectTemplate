@@ -2208,6 +2208,15 @@ public sealed class InventoryValuationService : IInventoryValuationService
                         && lineageIds.Contains(x.OriginalValuationFactId))
             .OrderBy(x => x.Id)
             .ToListAsync(cancellationToken);
+        // Other return lines in this same posting may already have allocated a
+        // sale split but are not in the database until the posting is saved.
+        var pendingAllocations = db.ChangeTracker.Entries<SalesReturnCostAllocation>()
+            .Where(e => e.State == EntityState.Added
+                        && e.Entity.CompanyCode == companyCode
+                        && e.Entity.BranchCode == branchCode
+                        && e.Entity.ReversesAllocationId is null
+                        && originalIds.Contains(e.Entity.OriginalValuationFactId))
+            .Select(e => e.Entity).ToArray();
         var duplicateParents = priorAllocations
             .Where(x => x.ReversesAllocationId is not null)
             .GroupBy(x => x.ReversesAllocationId!.Value)
@@ -2237,8 +2246,9 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 .OrderBy(x => x.Id)
                 .Select(x => BuildAllocationChain(x, children))
                 .ToArray();
-            var returnedQty = chains.Sum(SignedAllocationQuantity);
-            var returnedValue = chains.Sum(SignedAllocationValue);
+            var pendingForFact = pendingAllocations.Where(a => a.OriginalValuationFactId == row.Id).ToArray();
+            var returnedQty = chains.Sum(SignedAllocationQuantity) + pendingForFact.Sum(a => a.ReturnedBaseQty);
+            var returnedValue = chains.Sum(SignedAllocationValue) + pendingForFact.Sum(a => a.ReturnedCostAmount);
             var remainingQty = RoundQuantity(row.BaseQty - returnedQty);
             var remainingValue = RoundMoney(row.CostAmount - returnedValue);
             if (remainingQty < -0.0000005m || remainingValue < -0.0000005m)

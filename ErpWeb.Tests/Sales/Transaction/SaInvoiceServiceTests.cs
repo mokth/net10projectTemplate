@@ -5048,6 +5048,9 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             var document = (await salesNote.GetAsync(salesNoteNo!)).Document!;
             return new SaCdnKeyedRequest { DocNo = salesNoteNo!, RowVersion = document.RowVersion };
         }
+        bool sqlServer;
+        await using (var db = await _factory.CreateDbContextAsync())
+            sqlServer = db.Database.IsSqlServer();
         for (var cycle = 0; cycle < 2; cycle++)
         {
             var posted = await stockReturn.PostAsync([savedReturn.BatchNo]);
@@ -5060,6 +5063,48 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.Equal(20m, second.Cogs);
             if (cycle == 0)
             {
+                var blockedInvoiceRollback = await invService.RollbackAsync([inv1]);
+                Assert.False(blockedInvoiceRollback.Succeeded,
+                    "An invoice with a posted standalone stock return must not be rolled back.");
+                Assert.Contains("stock return", blockedInvoiceRollback.ErrorMessage ?? string.Empty,
+                    StringComparison.OrdinalIgnoreCase);
+                var removeReturn = await stockReturn.RollbackAsync([savedReturn.BatchNo]);
+                Assert.True(removeReturn.Succeeded, removeReturn.ErrorMessage);
+                if (sqlServer)
+                {
+                    var startRace = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var invoiceRace = Task.Run(async () =>
+                    {
+                        await startRace.Task;
+                        return await invService.RollbackAsync([inv1]);
+                    });
+                    var returnRace = Task.Run(async () =>
+                    {
+                        await startRace.Task;
+                        return await stockReturn.PostAsync([savedReturn.BatchNo]);
+                    });
+                    startRace.SetResult();
+                    await Task.WhenAll(invoiceRace, returnRace);
+                    var invoiceResult = await invoiceRace;
+                    var returnResult = await returnRace;
+                    Assert.NotEqual(invoiceResult.Succeeded, returnResult.Succeeded);
+                    if (returnResult.Succeeded)
+                    {
+                        Assert.True((await stockReturn.RollbackAsync([savedReturn.BatchNo])).Succeeded);
+                        var invoiceRollback = await invService.RollbackAsync([inv1]);
+                        Assert.True(invoiceRollback.Succeeded, invoiceRollback.ErrorMessage);
+                    }
+                }
+                else
+                {
+                    var invoiceRollback = await invService.RollbackAsync([inv1]);
+                    Assert.True(invoiceRollback.Succeeded, invoiceRollback.ErrorMessage);
+                }
+                var invoiceRepost = await invService.PostAsync([inv1]);
+                Assert.True(invoiceRepost.Succeeded, invoiceRepost.ErrorMessage);
+                var restoreReturn = await stockReturn.PostAsync([savedReturn.BatchNo]);
+                Assert.True(restoreReturn.Succeeded, restoreReturn.ErrorMessage);
+
                 // The delivery supplied six units, but INV1 billed only two.
                 // A separate Inventory return has already returned one of them.
                 var draftNote = await salesNote.SaveNewAsync(new SaCdnSaveRequest
@@ -5083,13 +5128,19 @@ public class SaInvoiceServiceTests : IAsyncLifetime
                     Assert.Equal((5m, 50m), ((await db.StockCostStates.SingleAsync()).OnHandBaseQty,
                         (await db.StockCostStates.SingleAsync()).InventoryValue));
                     Assert.Equal(5m, (await db.IvBalLocs.SingleAsync()).StdQty);
-                    Assert.Single(await db.SalesReturnCostAllocations.Where(a => a.ReversesAllocationId == null).ToListAsync());
-                    Assert.Equal(SaCdnStatuses.New, (await db.SaCdns.SingleAsync(x => x.DocNo == salesNoteNo)).Status);
+                    Assert.Single(await db.SalesReturnCostAllocations.Where(a => a.ReversesAllocationId == null
+                        && !db.SalesReturnCostAllocations.Any(r => r.ReversesAllocationId == a.Id)).ToListAsync());
+                    Assert.Equal(ErpWeb.Core.Sales.SaCdnStatuses.New,
+                        (await db.SaCdns.SingleAsync(x => x.DocNo == salesNoteNo)).Status);
                 }
+                int activeReturnHistoryId;
                 await using (var db = await _factory.CreateDbContextAsync())
                 {
-                    var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == savedReturn.BatchNo && h.EntryRole == "ORIGINAL");
+                    var history = await db.IvTrxHistories.SingleAsync(h => h.BatchNo == savedReturn.BatchNo
+                        && h.EntryRole == "ORIGINAL"
+                        && !db.IvTrxHistories.Any(r => r.ReversesHistoryId == h.Id));
                     Assert.Equal(inv1, history.InvNo);
+                    activeReturnHistoryId = history.Id;
                     await db.IvTrxHistories.Where(h => h.Id == history.Id)
                         .ExecuteUpdateAsync(set => set.SetProperty(h => h.InvNo, (string?)null));
                 }
@@ -5100,22 +5151,91 @@ public class SaInvoiceServiceTests : IAsyncLifetime
                 Assert.Null(unknownFirst.Cogs);
                 Assert.Null(unknownSecond.Cogs);
                 await using var restore = await _factory.CreateDbContextAsync();
-                await restore.IvTrxHistories.Where(h => h.BatchNo == savedReturn.BatchNo && h.EntryRole == "ORIGINAL")
+                await restore.IvTrxHistories.Where(h => h.Id == activeReturnHistoryId)
                     .ExecuteUpdateAsync(set => set.SetProperty(h => h.InvNo, inv1));
             }
             var rollback = await stockReturn.RollbackAsync([savedReturn.BatchNo]);
             Assert.True(rollback.Succeeded, rollback.ErrorMessage);
             await AssertCogsAsync(60m, 40m, 20m);
-            if (cycle == 0)
+        }
+
+        if (sqlServer)
+        {
+            // A writer holding the source invoice must not deadlock a return
+            // which already holds the branch stock lock.
+            await using (var lockedDb = await _factory.CreateDbContextAsync())
+            await using (var lockedTx = await lockedDb.Database.BeginTransactionAsync())
             {
-                // Reversing the first return restores this invoice's full two-unit allowance.
+                const string salesCompany = "DEMO";
+                const string salesBranch = "HQ";
+                await lockedDb.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK)
+                    WHERE CompanyCode = {salesCompany} AND BranchCode = {salesBranch} AND InvNo = {inv1}")
+                    .AsNoTracking().ToArrayAsync();
+                var busy = await stockReturn.PostAsync([savedReturn.BatchNo]);
+                Assert.False(busy.Succeeded);
+                Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                await lockedTx.RollbackAsync();
+            }
+            await AssertCogsAsync(60m, 40m, 20m);
+
+            salesNote.TestHookAfterStockIn = () => throw new InvalidOperationException("Injected return failure");
+            try
+            {
+                var failed = await salesNote.PostAsync([await SalesNoteKeyAsync()]);
+                Assert.False(failed.Succeeded);
+            }
+            finally { salesNote.TestHookAfterStockIn = null; }
+            await AssertCogsAsync(60m, 40m, 20m);
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                Assert.Empty(await db.SalesReturnCostAllocations.Where(a => a.ReversesAllocationId == null
+                    && !db.SalesReturnCostAllocations.Any(r => r.ReversesAllocationId == a.Id)).ToListAsync());
+                var noteRef = SaCdnSpRefs.ToRefNo(salesNoteNo!);
+                Assert.False(await db.IvTrxBatches.AnyAsync(b => b.RefNo == noteRef));
+            }
+
+            // Both documents are individually eligible, but together exceed
+            // INV1's two units. Only one may commit.
+            var noteKey = await SalesNoteKeyAsync();
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stockTask = Task.Run(async () =>
+            {
+                await start.Task;
+                return await stockReturn.PostAsync([savedReturn.BatchNo]);
+            });
+            var noteTask = Task.Run(async () =>
+            {
+                await start.Task;
+                return await salesNote.PostAsync([noteKey]);
+            });
+            start.SetResult();
+            await Task.WhenAll(stockTask, noteTask);
+            var stockResult = await stockTask;
+            var noteResult = await noteTask;
+            Assert.NotEqual(stockResult.Succeeded, noteResult.Succeeded);
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                var expectedQty = stockResult.Succeeded ? 5m : 6m;
+                var state = await db.StockCostStates.SingleAsync();
+                Assert.Equal((expectedQty, expectedQty * 10m), (state.OnHandBaseQty, state.InventoryValue));
+                Assert.Equal(expectedQty, (await db.IvBalLocs.SingleAsync()).StdQty);
+            }
+            if (stockResult.Succeeded)
+            {
+                Assert.True((await stockReturn.RollbackAsync([savedReturn.BatchNo])).Succeeded);
                 var valid = await salesNote.PostAsync([await SalesNoteKeyAsync()]);
                 Assert.True(valid.Succeeded, valid.ErrorMessage);
-                var noteRollback = await salesNote.RollbackAsync([await SalesNoteKeyAsync()]);
-                Assert.True(noteRollback.Succeeded, noteRollback.ErrorMessage);
-                await AssertCogsAsync(60m, 40m, 20m);
             }
         }
+        else
+        {
+            // Reversing the first return restores the full two-unit allowance.
+            var valid = await salesNote.PostAsync([await SalesNoteKeyAsync()]);
+            Assert.True(valid.Succeeded, valid.ErrorMessage);
+        }
+        var noteRollback = await salesNote.RollbackAsync([await SalesNoteKeyAsync()]);
+        Assert.True(noteRollback.Succeeded, noteRollback.ErrorMessage);
+        await AssertCogsAsync(60m, 40m, 20m);
 
         // Force-close retains the posted shipment, so its cost remains valid.
         var doForClose = (await doService.GetAsync(doDraft.DoNo!)).Document!;
@@ -5127,6 +5247,101 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await AssertCogsAsync(60m, 40m, 20m);
         Assert.True((await new CostingDiagnosticService(_factory, tenant, access.Object)
             .ProveInvoiceCogsAsync(inv1)).IsFullyProven);
+    }
+
+    [Fact]
+    public Task Fifo_multiline_customer_return_allocates_each_sale_split_once() =>
+        ExerciseFifoMultilineCustomerReturnAsync();
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_fifo_multiline_customer_return_allocates_each_sale_split_once()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        await ExerciseFifoMultilineCustomerReturnAsync();
+    }
+
+    private async Task ExerciseFifoMultilineCustomerReturnAsync()
+    {
+        var balId = await SeedBalLocAsync(0m, FixedToday.AddDays(-5));
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m, StockCostMethods.Fifo);
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday, enableBackdatedReplay: true);
+        foreach (var price in new[] { 3m, 4m })
+        {
+            var saved = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+            {
+                TrxDate = FixedToday,
+                Lines = [new IvMiscReceiptLineRequest
+                {
+                    ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 2m,
+                    UnitPrice = price, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
+                    IStatus = "ACTIVE", Reason = "ADJ"
+                }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            var posted = await receipt.PostAsync([saved.BatchNo]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: true);
+        var invoice = CreateSut(posting: posting);
+        var savedInvoice = await invoice.SaveNewAsync(Request(qty: 4m, price: 10m));
+        Assert.True(savedInvoice.Succeeded, savedInvoice.ErrorMessage);
+        Assert.True((await ShipAsync(invoice, savedInvoice.InvNo!)).Succeeded);
+        Assert.True((await invoice.PostAsync([savedInvoice.InvNo!])).Succeeded);
+
+        var note = new SaCdnService(_factory, tenant, Access().Object,
+            new FakeCdnDocumentNumberingService(), new RunningNumberService(),
+            new FixedCurrentDateService(FixedToday), new SaCdnRepository(), new SaInvoiceRepository(),
+            new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), posting, NullLogger<SaCdnService>.Instance);
+        SaCdnLineRequest Line() => new()
+        {
+            ICode = "A100", Qty = 2m, UnitPrice = 10m, SourceInvLine = 1,
+            FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+        };
+        var draft = await note.SaveNewAsync(new SaCdnSaveRequest
+        {
+            Type = "CN", DocDate = FixedToday, CustCode = "CUST01", Currency = "MYR",
+            InvNo = savedInvoice.InvNo, SalesmanCode = "SM1", ReturnStock = true,
+            Lines = [Line(), Line()]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        async Task<SaCdnKeyedRequest> KeyAsync()
+        {
+            var document = (await note.GetAsync(draft.DocNo!)).Document!;
+            return new SaCdnKeyedRequest { DocNo = draft.DocNo!, RowVersion = document.RowVersion };
+        }
+        var postedNote = await note.PostAsync([await KeyAsync()]);
+        Assert.True(postedNote.Succeeded, postedNote.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var allocations = await db.SalesReturnCostAllocations
+                .Where(a => a.ReturnDocumentNo == draft.DocNo && a.ReversesAllocationId == null)
+                .OrderBy(a => a.ReturnDocumentLine).ToListAsync();
+            Assert.Equal(2, allocations.Count);
+            Assert.Equal(2, allocations.Select(a => a.OriginalValuationFactId).Distinct().Count());
+            Assert.Equal(new[] { 6m, 8m }, allocations.Select(a => a.ReturnedCostAmount).ToArray());
+            var state = await db.StockCostStates.SingleAsync();
+            Assert.Equal((4m, 14m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(4m, (await db.IvBalLocs.SingleAsync(b => b.Id == balId)).StdQty);
+            var layers = await db.StockFifoLayers.ToListAsync();
+            Assert.Equal((4m, 14m), (layers.Sum(l => l.RemainingQty), layers.Sum(l => l.RemainingValue)));
+        }
+        var rollback = await note.RollbackAsync([await KeyAsync()]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await using var restored = await _factory.CreateDbContextAsync();
+        var restoredState = await restored.StockCostStates.SingleAsync();
+        Assert.Equal((0m, 0m), (restoredState.OnHandBaseQty, restoredState.InventoryValue));
+        Assert.Equal(0m, (await restored.IvBalLocs.SingleAsync(b => b.Id == balId)).StdQty);
+        var restoredLayers = await restored.StockFifoLayers.ToListAsync();
+        Assert.Equal((0m, 0m), (restoredLayers.Sum(l => l.RemainingQty), restoredLayers.Sum(l => l.RemainingValue)));
     }
 
     [MultiWacReceiptSqlFact]

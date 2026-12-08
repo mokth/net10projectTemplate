@@ -744,6 +744,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, StockInNoLinesMessage(expectedTrxType));
         }
 
+        if (IsCustomerReturnTrxType(expectedTrxType)
+            && await ValidateCustomerReturnInvoiceQuantitiesAsync(
+                db, companyCode, branchCode, batch, details, cancellationToken) is string returnQuantityError)
+            return IvInventoryPostingBatchResult.Fail(batchNo, returnQuantityError);
+
         if (string.Equals(expectedTrxType, IvTrxTypes.MiscellaneousReceipt, StringComparison.OrdinalIgnoreCase))
         {
             // Vendor is optional (unknown-origin stock). Reason remains required on every line.

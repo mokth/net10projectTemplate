@@ -247,6 +247,9 @@ public sealed partial class IvInventoryPostingService
         var details = await db.IvTrxBatchDetails.AsNoTracking()
             .Where(d => d.BatchId == batch.Id).ToArrayAsync(cancellationToken);
         if (details.Length != 1) return (null, null, unsupported);
+        if (await ValidateCustomerReturnInvoiceQuantitiesAsync(
+                db, companyCode, branchCode, batch, details, cancellationToken) is string quantityError)
+            return (null, null, quantityError);
         var detail = details[0];
         if (detail.ToStdQty is not decimal qty || qty <= 0m || IvQty.Round(qty) != qty
             || string.IsNullOrWhiteSpace(detail.ICode)
@@ -561,6 +564,10 @@ public sealed partial class IvInventoryPostingService
                 || !string.Equals(detail.InvNo, plan.InvoiceNo, StringComparison.OrdinalIgnoreCase)
                 || detail.SoLineNo != plan.InvoiceLine)
                 return IvInventoryPostingBatchResult.Fail(batchNo, "The sales stock-return CN line changed before posting.");
+
+            if (await ValidateCustomerReturnInvoiceQuantitiesAsync(
+                    db, companyCode, branchCode, currentBatch, [detail], cancellationToken) is string quantityError)
+                return IvInventoryPostingBatchResult.Fail(batchNo, quantityError);
 
             var currentSaleCost = await InventoryValuationService.ResolveOriginalSaleCostForReplayAsync(
                 db, companyCode, branchCode, plan.ItemCode, plan.InvoiceNo, plan.InvoiceLine,
@@ -1030,6 +1037,91 @@ public sealed partial class IvInventoryPostingService
                 await StockReplayFifoReconciliationGate.VerifySealedWithinRootAsync(
                     context, fifo.Removal, fifo.Permit, cancellationToken);
         }
+    }
+
+    // The delivery's outbound fact may cover several invoices. Its remaining
+    // quantity is not the return allowance of any one invoice line.
+    private static async Task<string?> ValidateCustomerReturnInvoiceQuantitiesAsync(
+        AppDbContext db, string companyCode, string branchCode, IvTrxBatch batch,
+        IReadOnlyCollection<IvTrxBatchDetail> details, CancellationToken cancellationToken)
+    {
+        if (db.Database.CurrentTransaction is null)
+            return "The stock return requires an active transaction.";
+        if (details.Count == 0 || details.Any(d => d.BatchId != batch.Id
+                || d.CompanyCode != companyCode || d.BranchCode != branchCode
+                || string.IsNullOrWhiteSpace(d.InvNo) || d.SoLineNo is not > 0
+                || string.IsNullOrWhiteSpace(d.ICode) || d.ToStdQty is not > 0m))
+            return "Each stock return line needs a valid original invoice line and quantity.";
+
+        var invoiceNos = details.Select(d => d.InvNo!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+        foreach (var invoiceNo in invoiceNos)
+        {
+            SaInvoice? invoice;
+            SaInvoiceDetail[] invoiceLines;
+            try
+            {
+                if (db.Database.IsSqlServer())
+                {
+                    // Some Sales paths lock the invoice before the branch. Never
+                    // wait on them while this posting holds the branch lock.
+                    invoice = await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                        WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND InvNo = {invoiceNo}")
+                        .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+                    invoiceLines = await db.SaInvoiceDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoiceDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                        WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND InvNo = {invoiceNo}")
+                        .AsNoTracking().ToArrayAsync(cancellationToken);
+                }
+                else
+                {
+                    invoice = await db.SaInvoices.AsNoTracking().SingleOrDefaultAsync(x =>
+                        x.CompanyCode == companyCode && x.BranchCode == branchCode && x.InvNo == invoiceNo,
+                        cancellationToken);
+                    invoiceLines = await db.SaInvoiceDetails.AsNoTracking().Where(x =>
+                        x.CompanyCode == companyCode && x.BranchCode == branchCode && x.InvNo == invoiceNo)
+                        .ToArrayAsync(cancellationToken);
+                }
+            }
+            catch (Microsoft.Data.SqlClient.SqlException error) when (error.Number == 1222)
+            {
+                return $"Invoice {invoiceNo} is busy. Retry the stock return.";
+            }
+
+            if (invoice is null || invoice.DeletedAtUtc is not null
+                || !string.Equals(invoice.Status, ErpWeb.Core.Sales.SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+                return $"Invoice {invoiceNo} must be active and posted before its stock can be returned.";
+
+            var previous = await (
+                from priorDetail in db.IvTrxBatchDetails.AsNoTracking()
+                join priorBatch in db.IvTrxBatches.AsNoTracking() on priorDetail.BatchId equals priorBatch.Id
+                where priorBatch.CompanyCode == companyCode && priorBatch.BranchCode == branchCode
+                    && priorBatch.TrxType == IvTrxTypes.CustomerReturn
+                    && priorBatch.BatchStatus == IvBatchStatuses.Posted && priorBatch.Id != batch.Id
+                    && priorDetail.CompanyCode == companyCode && priorDetail.BranchCode == branchCode
+                    && priorDetail.InvNo == invoice.InvNo
+                select new { priorBatch.DeletedAtUtc, priorDetail.SoLineNo, priorDetail.ICode, priorDetail.ToStdQty })
+                .ToArrayAsync(cancellationToken);
+            if (previous.Any(x => x.DeletedAtUtc is not null || x.SoLineNo is not > 0
+                                  || x.ToStdQty is not > 0m || string.IsNullOrWhiteSpace(x.ICode)))
+                return $"An earlier stock return for invoice {invoiceNo} has incomplete source or quantity evidence.";
+
+            foreach (var group in details.Where(d => string.Equals(d.InvNo!.Trim(), invoiceNo, StringComparison.OrdinalIgnoreCase))
+                         .GroupBy(d => d.SoLineNo!.Value))
+            {
+                var source = invoiceLines.SingleOrDefault(x => x.Line == group.Key);
+                if (source is null || !source.StockControl || source.StdQty <= 0m
+                    || string.IsNullOrWhiteSpace(source.ICode)
+                    || group.Any(d => !string.Equals(d.ICode!.Trim(), source.ICode.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    return $"Invoice {invoiceNo} line {group.Key} does not match the stock return.";
+                var prior = previous.Where(x => x.SoLineNo == group.Key).ToArray();
+                if (prior.Any(x => !string.Equals(x.ICode!.Trim(), source.ICode.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    return $"An earlier stock return does not match invoice {invoiceNo} line {group.Key}.";
+                if (prior.Sum(x => x.ToStdQty!.Value) + group.Sum(d => d.ToStdQty!.Value) > source.StdQty)
+                    return $"Return quantity exceeds the remaining quantity on invoice {invoiceNo} line {group.Key}.";
+            }
+        }
+        return null;
     }
 
     private static Task<SalesReturnCostAllocation[]> LoadActiveReturnAllocationsAsync(

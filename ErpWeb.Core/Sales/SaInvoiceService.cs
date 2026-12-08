@@ -835,7 +835,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                     SaInvoiceErrorKind.Concurrency);
             }
 
-            var cnBlocker = await FindCreditNoteBlockerAsync(
+            var cnBlocker = await FindDependentDocumentBlockerAsync(
                 db, context.CompanyCode!, context.BranchCode!, item.InvNo, cancellationToken);
             if (cnBlocker is not null)
             {
@@ -891,11 +891,11 @@ public sealed class SaInvoiceService : ISaInvoiceService
     }
 
     /// <summary>
-    /// R5: an invoice cannot be rolled back or deleted while a credit note depends on it.
-    /// A POSTED CN is a hard block; a NEW draft is named so the user can clean it up.
+    /// An invoice cannot be rolled back or deleted while a credit note or a
+    /// posted standalone stock return depends on it.
     /// Returns the blocking message, or <c>null</c> when the invoice is clear.
     /// </summary>
-    private async Task<string?> FindCreditNoteBlockerAsync(
+    private async Task<string?> FindDependentDocumentBlockerAsync(
         AppDbContext db,
         string companyCode,
         string branchCode,
@@ -930,6 +930,17 @@ public sealed class SaInvoiceService : ISaInvoiceService
         {
             return $"Invoice {invNo} cannot be changed because draft credit note(s) {string.Join(", ", drafts)} reference it. Delete or post the draft first.";
         }
+
+        var postedReturns = await (
+            from detail in db.IvTrxBatchDetails.AsNoTracking()
+            join batch in db.IvTrxBatches.AsNoTracking() on detail.BatchId equals batch.Id
+            where batch.CompanyCode == companyCode && batch.BranchCode == branchCode
+                && batch.TrxType == IvTrxTypes.CustomerReturn && batch.BatchStatus == IvBatchStatuses.Posted
+                && detail.CompanyCode == companyCode && detail.BranchCode == branchCode
+                && detail.InvNo == invNo
+            select batch.BatchNo).Distinct().OrderBy(x => x).ToArrayAsync(cancellationToken);
+        if (postedReturns.Length > 0)
+            return $"Invoice {invNo} cannot be changed because posted stock return batch(es) {string.Join(", ", postedReturns)} depend on it. Roll back the stock returns first.";
 
         return null;
     }
@@ -1880,7 +1891,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 return SaInvoicePostingItemResult.Failed(invNo, "The invoice has unexpected allocation or shipment evidence. Review it before rollback.");
             }
 
-            var cnBlocker = await FindCreditNoteBlockerAsync(
+            var cnBlocker = await FindDependentDocumentBlockerAsync(
                 db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
             if (cnBlocker is not null)
             {
