@@ -113,6 +113,7 @@ $patterns = @(
     'Multiline_non_stock_gr_same_po_line_enforces_aggregate_po_tolerance_and_rollback_floors',
     'Delivery_order_rollback_is_blocked_by_posted_linked_invoice_and_allowed_after_invoice_rollback',
     'Non_stock_delivery_order_rollback_is_blocked_in_closed_period',
+    'Zero_variance_stock_count_rollback_is_blocked_in_closed_period',
     'Backdated_purchase_invoice_rejects_damaged_delivery_billing',
     'Backdated_purchase_invoice_rejects_delivery_billing_changed_after_planning',
     'Backdated_purchase_invoice_rejects_damaged_delivery_line',
@@ -537,6 +538,7 @@ $required = @(
     'Multiline_non_stock_gr_same_po_line_enforces_aggregate_po_tolerance_and_rollback_floors',
     'Delivery_order_rollback_is_blocked_by_posted_linked_invoice_and_allowed_after_invoice_rollback',
     'Non_stock_delivery_order_rollback_is_blocked_in_closed_period',
+    'Zero_variance_stock_count_rollback_is_blocked_in_closed_period',
     'Backdated_purchase_invoice_rejects_damaged_delivery_billing',
     'Backdated_purchase_invoice_rejects_delivery_billing_changed_after_planning',
     'Backdated_purchase_invoice_rejects_damaged_delivery_line',
@@ -735,6 +737,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -FifoMultilineCustomerReturn
         & $sqlRunner -Server $SqlServer -NoBuild -MultiLineGrAggregatePoQty
         & $sqlRunner -Server $SqlServer -NoBuild -DeliveryOrderRollbackClose
+        & $sqlRunner -Server $SqlServer -NoBuild -ZeroVarianceStockCountClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit
         & $sqlRunner -Server $SqlServer -NoBuild -StandardClosedPeriodPurchaseCredit

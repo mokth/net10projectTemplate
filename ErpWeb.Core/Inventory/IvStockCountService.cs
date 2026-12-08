@@ -1171,6 +1171,18 @@ public sealed partial class IvStockCountService : IIvStockCountService
         {
             return await PostWithinTransactionAsync(db, tx, context, id, cancellationToken);
         }
+        catch (StockLedgerException ex)
+        {
+            await RollbackQuietlyAsync(tx, cancellationToken);
+            var reference = IvInventoryOperatorErrors.NewReferenceId();
+            _logger.LogWarning(ex,
+                "Stock count {CountId} post rejected: {Code} (ref {Reference})",
+                id, ex.Error.Code, reference);
+            return IvStockCountOperationResult.Fail(ex.Error.Message,
+                IvInventoryOperatorErrors.FromLedgerError(
+                    ex.Error, ErpDocumentKind.StockCount, null,
+                    ErpErrorAction.Post, reference));
+        }
         catch (DbUpdateConcurrencyException)
         {
             await RollbackQuietlyAsync(tx, cancellationToken);
@@ -1194,6 +1206,9 @@ public sealed partial class IvStockCountService : IIvStockCountService
         int id,
         CancellationToken cancellationToken)
     {
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+
         var header = await LoadHeaderAsync(db, context.CompanyCode!, context.BranchCode!, id, cancellationToken);
         if (header is null)
         {
@@ -1527,26 +1542,109 @@ public sealed partial class IvStockCountService : IIvStockCountService
             return IvStockCountOperationResult.Fail(
                 $"Stock count {header.CountNo} has V2 count generations. Replay-aware rollback is required.");
 
+        if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!,
+                header.CountDate, cancellationToken) is string periodError)
+            return IvStockCountOperationResult.Fail(periodError);
+
+        if (header.PostedBatchNo is null)
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await new BranchStockTransactionLock().AcquireAsync(
+                    db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+
+                db.ChangeTracker.Clear();
+                header = await LoadHeaderAsync(db, context.CompanyCode!, context.BranchCode!, id, cancellationToken);
+                if (header is null)
+                {
+                    await RollbackQuietlyAsync(tx, cancellationToken);
+                    return IvStockCountOperationResult.Fail("Stock count was not found.");
+                }
+
+                if (header.Status != IvStockCountStatuses.Posted)
+                {
+                    await RollbackQuietlyAsync(tx, cancellationToken);
+                    return IvStockCountOperationResult.Fail(
+                        $"Only a POSTED stock count can be rolled back (status: {header.Status}).");
+                }
+                if (header.PostedBatchNo is not null)
+                {
+                    await RollbackQuietlyAsync(tx, cancellationToken);
+                    return IvStockCountOperationResult.Fail(ConcurrencyMessage);
+                }
+                if (await HasV2CountGenerationsAsync(db, header, cancellationToken))
+                {
+                    await RollbackQuietlyAsync(tx, cancellationToken);
+                    return IvStockCountOperationResult.Fail(
+                        $"Stock count {header.CountNo} has V2 count generations. Replay-aware rollback is required.");
+                }
+                if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!,
+                        header.CountDate, cancellationToken) is string lockedPeriodError)
+                {
+                    await RollbackQuietlyAsync(tx, cancellationToken);
+                    return IvStockCountOperationResult.Fail(lockedPeriodError);
+                }
+
+                var zeroNow = _currentDate.Now;
+                var zeroUid = Truncate(context.UserId!, 10);
+
+                header.Status = IvStockCountStatuses.Counted;
+                header.RolledBackBy = zeroUid;
+                header.RolledBackOn = zeroNow;
+                header.RollbackReason = TruncateOptional(reason, 250);
+                header.ModifiedDate = zeroNow;
+                header.ModifiedBy = zeroUid;
+
+                await db.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken);
+
+                _logger.LogInformation(
+                    "Stock count rolled back. Company={Company} Branch={Branch} CountNo={CountNo} BatchNo={BatchNo} User={User}",
+                    context.CompanyCode, context.BranchCode, header.CountNo, header.PostedBatchNo, zeroUid);
+
+                return IvStockCountOperationResult.OkSaved(header.Id, header.CountNo);
+            }
+            catch (StockLedgerException ex)
+            {
+                await RollbackQuietlyAsync(tx, cancellationToken);
+                var reference = IvInventoryOperatorErrors.NewReferenceId();
+                _logger.LogWarning(ex,
+                    "Stock count {CountId} rollback rejected: {Code} (ref {Reference})",
+                    id, ex.Error.Code, reference);
+                return IvStockCountOperationResult.Fail(ex.Error.Message,
+                    IvInventoryOperatorErrors.FromLedgerError(
+                        ex.Error, ErpDocumentKind.StockCount, null,
+                        ErpErrorAction.Rollback, reference));
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                await RollbackQuietlyAsync(tx, cancellationToken);
+                return IvStockCountOperationResult.Fail(ConcurrencyMessage);
+            }
+            catch (DbUpdateException ex) when (SqlErrorClassifier.IsSerializationConflict(ex))
+            {
+                await RollbackQuietlyAsync(tx, cancellationToken);
+                return IvStockCountOperationResult.Fail(ConcurrencyMessage);
+            }
+        }
+
         // Deliberately NOT wrapped in a local transaction: the posting service owns its own, and a
         // nested transaction is unsupported (and pointless) here. If the header stamp below somehow
         // failed after the batch was restored, the divergence is exactly what Recover + the
         // reconciliation finding exist to detect and repair (D8).
-        if (header.PostedBatchNo is int batchNo)
+        var batchNo = header.PostedBatchNo.Value;
+        var posting = await _posting.RollbackAsync(IvTrxTypes.StockAdjustment, [batchNo], cancellationToken);
+        if (!posting.Succeeded)
         {
-            var posting = await _posting.RollbackAsync(IvTrxTypes.StockAdjustment, [batchNo], cancellationToken);
-            if (!posting.Succeeded)
-            {
-                return IvStockCountOperationResult.Fail(posting.ErrorMessage ?? "Rollback failed.");
-            }
+            return IvStockCountOperationResult.Fail(posting.ErrorMessage ?? "Rollback failed.");
         }
 
         var now = _currentDate.Now;
         var uid = Truncate(context.UserId!, 10);
 
         // PostedBatchNo is deliberately KEPT: it is the audit trail of what was rolled back (I1).
-        header.Status = header.PostedBatchNo is null
-            ? IvStockCountStatuses.Counted
-            : IvStockCountStatuses.RolledBack;
+        header.Status = IvStockCountStatuses.RolledBack;
         header.RolledBackBy = uid;
         header.RolledBackOn = now;
         header.RollbackReason = TruncateOptional(reason, 250);
@@ -1587,61 +1685,93 @@ public sealed partial class IvStockCountService : IIvStockCountService
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var header = await LoadHeaderAsync(db, context.CompanyCode!, context.BranchCode!, id, cancellationToken);
-        if (header is null)
+        try
         {
-            return IvStockCountOperationResult.Fail("Stock count was not found.");
-        }
+            await new BranchStockTransactionLock().AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
-        if (header.Status != IvStockCountStatuses.Posted)
+            var header = await LoadHeaderAsync(db, context.CompanyCode!, context.BranchCode!, id, cancellationToken);
+            if (header is null)
+            {
+                return IvStockCountOperationResult.Fail("Stock count was not found.");
+            }
+
+            if (header.Status != IvStockCountStatuses.Posted)
+            {
+                return IvStockCountOperationResult.Fail(
+                    $"Recover only applies to a POSTED stock count (status: {header.Status}).");
+            }
+            if (await HasV2CountGenerationsAsync(db, header, cancellationToken))
+                return IvStockCountOperationResult.Fail(
+                    $"Stock count {header.CountNo} has V2 count generations. Reconcile active lineage through the count workflow.");
+
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!,
+                    header.CountDate, cancellationToken) is string periodError)
+                return IvStockCountOperationResult.Fail(periodError);
+
+            if (header.PostedBatchNo is not int batchNo)
+            {
+                return IvStockCountOperationResult.Fail(
+                    $"Stock count {header.CountNo} was posted with no variance, so there is nothing to recover.");
+            }
+
+            var batch = await _postingRepo.LockBatchForUpdateAsync(
+                db, context.CompanyCode!, context.BranchCode!, batchNo, cancellationToken);
+            if (batch is null)
+            {
+                return IvStockCountOperationResult.Fail($"Batch {batchNo} was not found.");
+            }
+
+            if (string.Equals(batch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+            {
+                return IvStockCountOperationResult.Fail(
+                    $"Batch {batchNo} is still POSTED — there is nothing to recover.");
+            }
+
+            var now = _currentDate.Now;
+            var uid = Truncate(context.UserId!, 10);
+            header.Status = IvStockCountStatuses.Counted;
+            // I1: COUNTED means "no batch is live for this sheet", so the pointer is cleared. The batch
+            // number survives in the rollback reason (and in the batch row itself), which is the audit trail.
+            header.PostedBatchNo = null;
+            header.RolledBackBy = uid;
+            header.RolledBackOn = now;
+            header.RollbackReason = TruncateOptional(
+                $"Recovered: batch {batchNo} was rolled back outside the count screen.", 250);
+            header.ModifiedDate = now;
+            header.ModifiedBy = uid;
+
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+
+            _logger.LogWarning(
+                "Stock count recovered. Company={Company} Branch={Branch} CountNo={CountNo} BatchNo={BatchNo} User={User}",
+                context.CompanyCode, context.BranchCode, header.CountNo, batchNo, uid);
+
+            return IvStockCountOperationResult.OkSaved(header.Id, header.CountNo);
+        }
+        catch (StockLedgerException ex)
         {
-            return IvStockCountOperationResult.Fail(
-                $"Recover only applies to a POSTED stock count (status: {header.Status}).");
+            await RollbackQuietlyAsync(tx, cancellationToken);
+            var reference = IvInventoryOperatorErrors.NewReferenceId();
+            _logger.LogWarning(ex,
+                "Stock count {CountId} recover rejected: {Code} (ref {Reference})",
+                id, ex.Error.Code, reference);
+            return IvStockCountOperationResult.Fail(ex.Error.Message,
+                IvInventoryOperatorErrors.FromLedgerError(
+                    ex.Error, ErpDocumentKind.StockCount, null,
+                    ErpErrorAction.Save, reference));
         }
-        if (await HasV2CountGenerationsAsync(db, header, cancellationToken))
-            return IvStockCountOperationResult.Fail(
-                $"Stock count {header.CountNo} has V2 count generations. Reconcile active lineage through the count workflow.");
-
-        if (header.PostedBatchNo is not int batchNo)
+        catch (DbUpdateConcurrencyException)
         {
-            return IvStockCountOperationResult.Fail(
-                $"Stock count {header.CountNo} was posted with no variance, so there is nothing to recover.");
+            await RollbackQuietlyAsync(tx, cancellationToken);
+            return IvStockCountOperationResult.Fail(ConcurrencyMessage);
         }
-
-        var batch = await _postingRepo.LockBatchForUpdateAsync(
-            db, context.CompanyCode!, context.BranchCode!, batchNo, cancellationToken);
-        if (batch is null)
+        catch (DbUpdateException ex) when (SqlErrorClassifier.IsSerializationConflict(ex))
         {
-            return IvStockCountOperationResult.Fail($"Batch {batchNo} was not found.");
+            await RollbackQuietlyAsync(tx, cancellationToken);
+            return IvStockCountOperationResult.Fail(ConcurrencyMessage);
         }
-
-        if (string.Equals(batch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
-        {
-            return IvStockCountOperationResult.Fail(
-                $"Batch {batchNo} is still POSTED — there is nothing to recover.");
-        }
-
-        var now = _currentDate.Now;
-        var uid = Truncate(context.UserId!, 10);
-        header.Status = IvStockCountStatuses.Counted;
-        // I1: COUNTED means "no batch is live for this sheet", so the pointer is cleared. The batch
-        // number survives in the rollback reason (and in the batch row itself), which is the audit trail.
-        header.PostedBatchNo = null;
-        header.RolledBackBy = uid;
-        header.RolledBackOn = now;
-        header.RollbackReason = TruncateOptional(
-            $"Recovered: batch {batchNo} was rolled back outside the count screen.", 250);
-        header.ModifiedDate = now;
-        header.ModifiedBy = uid;
-
-        await db.SaveChangesAsync(cancellationToken);
-        await tx.CommitAsync(cancellationToken);
-
-        _logger.LogWarning(
-            "Stock count recovered. Company={Company} Branch={Branch} CountNo={CountNo} BatchNo={BatchNo} User={User}",
-            context.CompanyCode, context.BranchCode, header.CountNo, batchNo, uid);
-
-        return IvStockCountOperationResult.OkSaved(header.Id, header.CountNo);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────

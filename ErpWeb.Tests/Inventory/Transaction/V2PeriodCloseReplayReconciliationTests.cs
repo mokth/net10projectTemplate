@@ -94,6 +94,148 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         await ExerciseValuationCountBoundaryAsync(StockCostMethods.MovingAverage);
     }
 
+    [Fact]
+    public Task Zero_variance_stock_count_rollback_is_blocked_in_closed_period() =>
+        ExerciseZeroVarianceStockCountPeriodCloseAsync(checkSqlRace: false);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_zero_variance_stock_count_serializes_with_period_close()
+    {
+        await PrepareSqlScratchAsync();
+        await ExerciseZeroVarianceStockCountPeriodCloseAsync(checkSqlRace: true);
+    }
+
+    private async Task ExerciseZeroVarianceStockCountPeriodCloseAsync(bool checkSqlRace)
+    {
+        var countDate = new DateTime(2026, 9, 10);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (db.Database.IsSqlite())
+                await db.Database.ExecuteSqlRawAsync("PRAGMA ignore_check_constraints=ON;");
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", countDate, 10m, 10m);
+        var count = InventoryLedgerTestFixture.CreateStockCount(_factory, countDate, enableBackdatedReplay: false);
+        var saved = await count.SaveAsync(new IvStockCountSaveRequest
+        {
+            CountDate = countDate, WHCode = "MAIN", IncludeZeroQty = true
+        });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        Assert.True((await count.GenerateAsync(saved.Id, discardCounts: false)).Succeeded);
+        var doc = await count.GetAsync(saved.CountNo!);
+        Assert.True(doc.Succeeded, doc.ErrorMessage);
+        var line = Assert.Single(doc.Document!.Lines);
+        Assert.True((await count.SaveCountsAsync(saved.Id,
+            [new IvStockCountLineCountRequest { BalLocId = line.BalLocId, PhysicalQty = 10m }], null)).Succeeded);
+
+        var close = CreatePeriodCloseService(TodayOct);
+        async Task ReopenSeptemberAsync()
+        {
+            var list = await close.ListAsync();
+            Assert.True(list.Succeeded, list.ErrorMessage);
+            var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == SepFrom);
+            var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+            {
+                Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify stock count close"
+            });
+            Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        }
+
+        if (checkSqlRace)
+        {
+            async Task CloseWhileCountWaitsAsync(bool postingCount)
+            {
+                var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var closeTask = Task.Run(async () =>
+                {
+                    using var observe = BranchStockTransactionLock.Observe(_ =>
+                    {
+                        acquired.TrySetResult();
+                        if (!release.Task.Wait(TimeSpan.FromSeconds(30)))
+                            throw new TimeoutException("The stock-count period-close test was not released.");
+                    });
+                    return await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+                });
+                Task<IvStockCountOperationResult>? countTask = null;
+                var waited = false;
+                try
+                {
+                    await acquired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    countTask = postingCount
+                        ? count.PostAsync(saved.Id)
+                        : count.RollbackAsync(saved.Id, "Concurrent closed-period rollback");
+                    await Task.Delay(500);
+                    waited = !countTask.IsCompleted;
+                }
+                finally
+                {
+                    release.TrySetResult();
+                }
+
+                var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.True(closed.Succeeded, closed.ErrorMessage);
+                var result = await countTask!.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.True(waited, "The zero-variance stock count must wait for an in-progress close.");
+                Assert.False(result.Succeeded);
+                Assert.Contains("closed", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                await using var db = await _factory.CreateDbContextAsync();
+                var hdr = await db.IvStockCountHdrs.SingleAsync(h => h.Id == saved.Id);
+                Assert.Equal(postingCount ? IvStockCountStatuses.Counted : IvStockCountStatuses.Posted, hdr.Status);
+                Assert.Null(hdr.PostedBatchNo);
+            }
+
+            await CloseWhileCountWaitsAsync(postingCount: true);
+            await ReopenSeptemberAsync();
+            var postedOpen = await count.PostAsync(saved.Id);
+            Assert.True(postedOpen.Succeeded, postedOpen.ErrorMessage);
+            Assert.Null(postedOpen.PostedBatchNo);
+            await CloseWhileCountWaitsAsync(postingCount: false);
+            await ReopenSeptemberAsync();
+            Assert.True((await count.RollbackAsync(saved.Id, "Reopened rollback")).Succeeded);
+            Assert.True((await count.PostAsync(saved.Id)).Succeeded);
+            var finalClose = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+            Assert.True(finalClose.Succeeded, finalClose.ErrorMessage);
+            await using var finalDb = await _factory.CreateDbContextAsync();
+            var snap = await finalDb.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .OrderByDescending(h => h.Revision).FirstAsync(h => h.PeriodKey == "2026-09");
+            var snapLine = Assert.Single(snap.Lines, l => l.ItemCode == "WAC-PC");
+            Assert.Equal((10m, 100m), (snapLine.ClosingQty, snapLine.ClosingValue));
+            return;
+        }
+
+        var posted = await count.PostAsync(saved.Id);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        Assert.Null(posted.PostedBatchNo);
+
+        var closeResult = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closeResult.Succeeded, closeResult.ErrorMessage);
+
+        var blocked = await count.RollbackAsync(saved.Id, "Attempt closed-period rollback");
+        Assert.False(blocked.Succeeded, "A zero-variance stock count must not roll back in a closed period.");
+        Assert.Contains("closed", blocked.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var hdr = await db.IvStockCountHdrs.SingleAsync(h => h.Id == saved.Id);
+            Assert.Equal(IvStockCountStatuses.Posted, hdr.Status);
+            Assert.Null(hdr.RolledBackBy);
+        }
+
+        await ReopenSeptemberAsync();
+        var rolledBack = await count.RollbackAsync(saved.Id, "Reopened period rollback");
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(IvStockCountStatuses.Counted, (await db.IvStockCountHdrs.SingleAsync(h => h.Id == saved.Id)).Status);
+
+        var reposted = await count.PostAsync(saved.Id);
+        Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(IvStockCountStatuses.Posted, (await db.IvStockCountHdrs.SingleAsync(h => h.Id == saved.Id)).Status);
+    }
+
     private async Task ExerciseValuationCountBoundaryAsync(string method)
     {
         var countDate = new DateTime(2026, 9, 10);
