@@ -128,6 +128,8 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
             .Select(x => x.DoNo!.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        var deliveryOwners = await SalesCostEvidence.ReadDeliveryOwnersAsync(
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
         var deliveryBillings = await SalesCostEvidence.ReadPostedDeliveryBillingsAsync(
             db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
 
@@ -152,10 +154,9 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
                 && actualQty > 0.0000005m
                 && line.StdQty > 0m
                 && line.StdQty < actualQty - 0.0000005m;
-            var billingProven = SalesCostEvidence.IsWithinPostedBilling(
-                line.LinkDo, line.ICode, ownerNo, line.DoLine, actualQty, deliveryBillings);
-            var partialProven = isPartialLinkedDo && billingProven;
-            var proven = billingProven && (partialProven || (matches.Length > 0 && actualQty == line.StdQty));
+            var proven = SalesCostEvidence.IsComplete(line.LinkDo, line.ICode, line.StdQty,
+                ownerNo, line.DoLine, actualQty, matches.Length, deliveryOwners, deliveryBillings);
+            var partialProven = isPartialLinkedDo && proven;
             var cogs = partialProven
                 ? decimal.Round(totalCost * (line.StdQty / actualQty), 6, MidpointRounding.AwayFromZero)
                 : totalCost;

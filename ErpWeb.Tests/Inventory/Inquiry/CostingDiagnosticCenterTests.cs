@@ -360,6 +360,24 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         await AddFactAsync(delivery, direction: -1, qty: 10m, value: 30m, documentType: "SA_DO", documentNo: "DO-P1", line: "1", split: 0);
 
         var service = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        var missingDelivery = await service.ProveInvoiceCogsAsync("INV-P1");
+        Assert.False(missingDelivery.IsFullyProven);
+        Assert.Contains(missingDelivery.Findings, x => x.Code == CostingFindingCodes.SalesCogsLineageIncomplete);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = new SaDo
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-P1",
+                DoDate = new DateTime(2026, 10, 3), Status = "POSTED", CustCode = "CUST-1"
+            };
+            order.Details.Add(new SaDoDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-P1", Line = 1,
+                ICode = "ITEM-1", Qty = 10m, StdQty = 10m, StockControl = true
+            });
+            db.SaDos.Add(order);
+            await db.SaveChangesAsync();
+        }
         var p1 = await service.ProveInvoiceCogsAsync("INV-P1");
         var p2 = await service.ProveInvoiceCogsAsync("INV-P2");
         Assert.True(p1.IsFullyProven);
@@ -369,6 +387,14 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         Assert.Equal(18m, Assert.Single(p2.Lines).Cogs);
         Assert.Empty(p1.Findings);
         Assert.Empty(p2.Findings);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaDoDetails.Where(x => x.DoNo == "DO-P1" && x.Line == 1)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, 11m));
+        Assert.False((await service.ProveInvoiceCogsAsync("INV-P1")).IsFullyProven);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaDoDetails.Where(x => x.DoNo == "DO-P1" && x.Line == 1)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, 10m));
 
         // Over-billing the DO (4 + 6 + 2 = 12 > 10 shipped) must fail closed.
         await using (var db = await _factory.CreateDbContextAsync())

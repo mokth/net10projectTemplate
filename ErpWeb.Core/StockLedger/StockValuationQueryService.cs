@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Sales;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.StockLedger;
 using Microsoft.EntityFrameworkCore;
@@ -207,9 +208,18 @@ internal static class SalesCostEvidence
     {
         if (deliveryNos.Length == 0)
             return new Dictionary<(string, int), DeliveryOwner>();
-        var owners = await db.SaDoDetails.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && deliveryNos.Contains(x.DoNo))
-            .Select(x => new DeliveryOwner(x.DoNo, x.Line, x.ICode, x.StdQty, x.StockControl))
+        // A force-closed delivery retains its posted shipment; a NEW delivery
+        // cannot own an active Sales cost even if stale valuation facts remain.
+        var owners = await (
+            from detail in db.SaDoDetails.AsNoTracking()
+            join delivery in db.SaDos.AsNoTracking()
+                on new { detail.CompanyCode, detail.BranchCode, detail.DoNo }
+                equals new { delivery.CompanyCode, delivery.BranchCode, delivery.DoNo }
+            where detail.CompanyCode == company && detail.BranchCode == branch
+                && deliveryNos.Contains(detail.DoNo)
+                && delivery.DeletedAtUtc == null
+                && (delivery.Status == SaDoStatuses.Posted || delivery.Status == SaDoStatuses.Closed)
+            select new DeliveryOwner(detail.DoNo, detail.Line, detail.ICode, detail.StdQty, detail.StockControl))
             .ToListAsync(cancellationToken);
         return owners.Where(x => !string.IsNullOrWhiteSpace(x.DeliveryNo))
             .GroupBy(x => (x.DeliveryNo.Trim().ToUpperInvariant(), x.Line))

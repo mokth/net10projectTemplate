@@ -503,6 +503,7 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
         var profit = new SalesGrossProfitInquiryService(_factory, tenant);
         var valuation = new StockValuationQueryService(_factory, tenant);
+        var diagnostic = new CostingDiagnosticService(_factory, tenant, Access().Object);
         try
         {
             foreach (var alteredQty in alteredQuantities)
@@ -528,6 +529,9 @@ public class SaInvoiceServiceTests : IAsyncLifetime
                     Assert.False(costLine.IsResolved);
                     Assert.Equal(0m, costLine.Cogs);
                     Assert.Equal(0m, costs.TotalCogs);
+                    var proof = await diagnostic.ProveInvoiceCogsAsync(invoiceNo);
+                    Assert.False(proof.IsFullyProven);
+                    Assert.False(Assert.Single(proof.Lines).QuantityProven);
                 }
             }
         }
@@ -4906,6 +4910,47 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             "SA_DO", doDraft.DoNo!, [inv1, inv2], 3m, 7m);
         await AssertCogsAsync(60m, 40m, 20m);
 
+        // A sealed shipment cannot prove the current Sales owner if its DO
+        // has reverted to NEW while the linked invoices remain posted.
+        async Task AssertUnavailableDeliveryAsync()
+        {
+            foreach (var invoiceNo in new[] { inv1, inv2 })
+            {
+                var row = Assert.Single((await gpService.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = invoiceNo })).Rows);
+                Assert.False(row.CogsResolved);
+                Assert.False((await valQuery.GetInvoiceCogsAsync(invoiceNo)).IsFullyResolved);
+                Assert.False((await new CostingDiagnosticService(_factory, tenant, access.Object)
+                    .ProveInvoiceCogsAsync(invoiceNo)).IsFullyProven);
+            }
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaDos.Where(x => x.DoNo == doDraft.DoNo)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, SaDoStatuses.New));
+        try
+        {
+            await AssertUnavailableDeliveryAsync();
+        }
+        finally
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            await db.SaDos.Where(x => x.DoNo == doDraft.DoNo)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, SaDoStatuses.Posted));
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaDos.Where(x => x.DoNo == doDraft.DoNo)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.DeletedAtUtc, (DateTime?)day5));
+        try
+        {
+            await AssertUnavailableDeliveryAsync();
+        }
+        finally
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            await db.SaDos.Where(x => x.DoNo == doDraft.DoNo)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.DeletedAtUtc, (DateTime?)null));
+        }
+        await AssertCogsAsync(60m, 40m, 20m);
+
         // Each invoice can be smaller than the delivery while their combined
         // posted quantity exceeds it. A full-sized invoice can be overbilled too.
         try
@@ -5025,6 +5070,17 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             Assert.True(rollback.Succeeded, rollback.ErrorMessage);
             await AssertCogsAsync(60m, 40m, 20m);
         }
+
+        // Force-close retains the posted shipment, so its cost remains valid.
+        var doForClose = (await doService.GetAsync(doDraft.DoNo!)).Document!;
+        var closedDo = await doService.ForceCloseAsync([new SaDoKeyedRequest
+        {
+            DoNo = doDraft.DoNo!, RowVersion = doForClose.RowVersion
+        }]);
+        Assert.True(closedDo.Succeeded, closedDo.ErrorMessage);
+        await AssertCogsAsync(60m, 40m, 20m);
+        Assert.True((await new CostingDiagnosticService(_factory, tenant, access.Object)
+            .ProveInvoiceCogsAsync(inv1)).IsFullyProven);
     }
 
     [MultiWacReceiptSqlFact]
