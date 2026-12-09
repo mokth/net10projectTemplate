@@ -1437,6 +1437,7 @@ public sealed class PoOrderLineVm
 {
     public Guid UiKey { get; set; } = Guid.NewGuid();
     public short Line { get; set; }
+    public short PersistedLine { get; set; }
     public string? PrNo { get; set; }
     public short? PrLineNo { get; set; }
     public bool? OneTime { get; set; }
@@ -1490,6 +1491,7 @@ public sealed class PoOrderLineVm
         {
             UiKey = Guid.NewGuid(),
             Line = dto.Line,
+            PersistedLine = dto.Line,
             PrNo = dto.PrNo,
             PrLineNo = dto.PrLineNo,
             OneTime = dto.OneTime,
@@ -1564,7 +1566,7 @@ public sealed class PoOrderLineVm
     public PoOrderLineDto ToDto() =>
         new()
         {
-            Line = Line,
+            Line = PersistedLine,
             PrNo = PrNo,
             PrLineNo = PrLineNo,
             OneTime = OneTime,
@@ -1613,6 +1615,7 @@ public sealed class PoOrderLineVm
     {
         var clone = FromDto(ToDto());
         clone.UiKey = UiKey;
+        clone.Line = Line;
         return clone;
     }
 }

@@ -13,6 +13,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using PoOrderLineVm = ErpWeb.UI.Purchase.Transactions.PoOrderLineVm;
 
 namespace ErpWeb.Tests.Procurement.Transaction;
 internal sealed class FakePoOrderDocumentNumberingService : IDocumentNumberingService
@@ -282,6 +283,87 @@ public class PoOrderServiceTests : IAsyncLifetime
         });
         Assert.False(cancel.Succeeded);
         Assert.Equal(PoOrderErrorKind.BusinessRule, cancel.ErrorKind);
+    }
+
+    [Fact]
+    public void Purchase_order_line_editor_keeps_persisted_identity_when_display_order_changes()
+    {
+        var existing = PoOrderLineVm.FromDto(new PoOrderLineDto { Line = 2, ICode = "A100" });
+        existing.Line = 1;
+        Assert.Equal(2, existing.ToDto().Line);
+        Assert.Equal((1, 2), ((int)existing.Clone().Line, (int)existing.Clone().ToDto().Line));
+        var added = new PoOrderLineVm { Line = 2, ICode = "A200" };
+        Assert.Equal(0, added.ToDto().Line);
+        Assert.Equal((2, 0), ((int)added.Clone().Line, (int)added.Clone().ToDto().Line));
+    }
+
+    [Fact]
+    public async Task Purchase_order_edit_keeps_received_line_and_assigns_new_line_after_removal()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(Line("A100", qty: 10m), Line("A200", qty: 10m)));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var received = await db.PoOrderDetails.SingleAsync(x => x.PoNo == save.PoNo && x.Line == 2);
+            received.RecvQty = 4m;
+            received.BalanceQty = 6m;
+            await db.SaveChangesAsync();
+        }
+        var current = (await sut.GetAsync(save.PoNo!)).Document!;
+        var edited = await sut.UpdateAsync(save.PoNo!, Request(
+            [Line("A200", qty: 10m, line: 2), Line("A100", qty: 5m)], rowVersion: current.RowVersion));
+        Assert.True(edited.Succeeded, edited.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var lines = await verify.PoOrderDetails.Where(x => x.PoNo == save.PoNo).OrderBy(x => x.Line).ToArrayAsync();
+        Assert.Equal((2, "A200", 4m), ((int)lines[0].Line, lines[0].ICode, lines[0].RecvQty));
+        Assert.Equal((3, "A100", 0m), ((int)lines[1].Line, lines[1].ICode, lines[1].RecvQty));
+    }
+
+    [Fact]
+    public async Task Duplicate_existing_po_line_identity_is_refused()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(Line("A100", qty: 10m)));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.PoOrderDetails.SingleAsync(x => x.PoNo == save.PoNo);
+            detail.RecvQty = 4m;
+            detail.BalanceQty = 6m;
+            await db.SaveChangesAsync();
+        }
+        var current = (await sut.GetAsync(save.PoNo!)).Document!;
+        var duplicate = await sut.UpdateAsync(save.PoNo!, Request(
+            [Line("A100", qty: 10m, line: 1), Line("A100", qty: 10m, line: 1)],
+            rowVersion: current.RowVersion));
+        Assert.False(duplicate.Succeeded, "An existing PO line must not be applied twice.");
+        await using var verify = await _factory.CreateDbContextAsync();
+        var line = Assert.Single(await verify.PoOrderDetails.Where(x => x.PoNo == save.PoNo).ToListAsync());
+        Assert.Equal((1, 4m), ((int)line.Line, line.RecvQty));
+    }
+
+    [Fact]
+    public async Task Purchase_order_edit_preserves_existing_return_credit_quantity()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(Line("A100", qty: 10m)));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.PoOrderDetails.SingleAsync(x => x.PoNo == save.PoNo);
+            detail.RecvQty = 4m;
+            detail.ReturnQtyCn = 1m;
+            detail.BalanceQty = 6m;
+            await db.SaveChangesAsync();
+        }
+        var current = (await sut.GetAsync(save.PoNo!)).Document!;
+        var edit = await sut.UpdateAsync(save.PoNo!, Request(
+            Line("A100", qty: 10m, line: 1), rowVersion: current.RowVersion));
+        Assert.True(edit.Succeeded, edit.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var line = await verify.PoOrderDetails.SingleAsync(x => x.PoNo == save.PoNo);
+        Assert.Equal((4m, 1m), (line.RecvQty, line.ReturnQtyCn));
     }
 
     [Fact]

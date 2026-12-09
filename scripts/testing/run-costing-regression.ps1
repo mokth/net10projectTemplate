@@ -117,6 +117,11 @@ $patterns = @(
     'Linked_credit_note_update_requires_matching_invoice',
     'Linked_credit_note_post_rechecks_invoice_identity_and_status',
     'ForceClose_refuses_closed_period_and_preserves_posted_shipment_until_reopened',
+    'Received_po_line_identity_survives_reordered_edit',
+    'Purchase_order_line_editor_keeps_persisted_identity_when_display_order_changes',
+    'Purchase_order_edit_keeps_received_line_and_assigns_new_line_after_removal',
+    'Duplicate_existing_po_line_identity_is_refused',
+    'Purchase_order_edit_preserves_existing_return_credit_quantity',
     'Delivery_force_close_preserves_partial_invoice_and_stock_across_close_and_reopen',
     'Zero_variance_stock_count_rollback_is_blocked_in_closed_period',
     'Backdated_purchase_invoice_rejects_damaged_delivery_billing',
@@ -547,6 +552,11 @@ $required = @(
     'Linked_credit_note_update_requires_matching_invoice',
     'Linked_credit_note_post_rechecks_invoice_identity_and_status',
     'ForceClose_refuses_closed_period_and_preserves_posted_shipment_until_reopened',
+    'Received_po_line_identity_survives_reordered_edit',
+    'Purchase_order_line_editor_keeps_persisted_identity_when_display_order_changes',
+    'Purchase_order_edit_keeps_received_line_and_assigns_new_line_after_removal',
+    'Duplicate_existing_po_line_identity_is_refused',
+    'Purchase_order_edit_preserves_existing_return_credit_quantity',
     'Delivery_force_close_preserves_partial_invoice_and_stock_across_close_and_reopen',
     'Zero_variance_stock_count_rollback_is_blocked_in_closed_period',
     'Backdated_purchase_invoice_rejects_damaged_delivery_billing',
@@ -748,6 +758,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -MultiLineGrAggregatePoQty
         & $sqlRunner -Server $SqlServer -NoBuild -DeliveryOrderRollbackClose
         & $sqlRunner -Server $SqlServer -NoBuild -DeliveryOrderForceClose
+        & $sqlRunner -Server $SqlServer -NoBuild -PoLineIdentity
         & $sqlRunner -Server $SqlServer -NoBuild -ZeroVarianceStockCountClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit

@@ -96,6 +96,8 @@ public sealed class PoOrderService : IPoOrderService
 
 		public decimal ReturnQty { get; init; }
 
+		public decimal ReturnQtyCn { get; init; }
+
 		public decimal BalanceQty { get; init; }
 
 		public decimal OverRecvQty { get; init; }
@@ -1734,6 +1736,7 @@ public sealed class PoOrderService : IPoOrderService
 			db, companyCode, sourceLines.Select(x => x.ICode), cancellationToken);
 		List<PreparedLine> prepared = new List<PreparedLine>(sourceLines.Count);
 		Dictionary<string, string> errors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		HashSet<short> seenExistingLines = new();
 		bool? documentInclusive = null;
 		bool? documentOneTime = null;
 		for (int i = 0; i < sourceLines.Count; i++)
@@ -1742,6 +1745,11 @@ public sealed class PoOrderService : IPoOrderService
 			string prefix = $"Lines[{i}]";
 			PoOrderDetail existingDetail;
 			PoOrderDetail existing = ((existingByLine != null && src.Line > 0 && existingByLine.TryGetValue(src.Line, out existingDetail)) ? existingDetail : null);
+			if (existing != null && !seenExistingLines.Add(existing.Line))
+			{
+				errors[prefix + ".Line"] = $"Purchase Order line {existing.Line} was supplied more than once.";
+				continue;
+			}
 			string iCode = (src.ICode ?? string.Empty).Trim();
 			if (iCode.Length == 0)
 			{
@@ -1863,6 +1871,7 @@ public sealed class PoOrderService : IPoOrderService
 				Amount = discounted,
 				RecvQty = retainedRecv,
 				ReturnQty = retainedReturn,
+				ReturnQtyCn = existing?.ReturnQtyCn ?? 0m,
 				BalanceQty = balance,
 				OverRecvQty = overRecv,
 				InvoicedQty = retainedInvoiced,
@@ -2012,6 +2021,13 @@ public sealed class PoOrderService : IPoOrderService
 
 	private PoOrderOperationResult? SynchronizeDetails(AppDbContext db, PoOrder header, List<PreparedLine> prepared, IReadOnlyDictionary<short, PoOrderDetail> existingByLine)
 	{
+		// PO line numbers are referenced by receipts, invoices and stock/cost history. Keep existing
+		// identities stable even when the request is reordered; new lines use fresh numbers.
+		int nextLineNo = header.Details.Select(x => (int)x.Line).DefaultIfEmpty(0).Max();
+		if (nextLineNo + prepared.Count(x => !x.ExistingLineNo.HasValue) > short.MaxValue)
+		{
+			return PoOrderOperationResult.Fail("Purchase Order has no available line numbers.");
+		}
 		HashSet<short> requestedExisting = (from x in prepared
 			where x.ExistingLineNo.HasValue
 			select x.ExistingLineNo.Value).ToHashSet();
@@ -2029,10 +2045,9 @@ public sealed class PoOrderService : IPoOrderService
 			db.PoOrderDetails.Remove(item2);
 			header.Details.Remove(item2);
 		}
-		short num = 1;
 		foreach (PreparedLine item3 in prepared.OrderBy((PreparedLine x) => x.RequestOrder))
 		{
-			short assigned = num++;
+			short assigned = item3.ExistingLineNo ?? (short)++nextLineNo;
 			item3.AssignedLineNo = assigned;
 			header.Details.Add(ToDetailEntity(header, item3, assigned));
 		}
@@ -2202,6 +2217,7 @@ public sealed class PoOrderService : IPoOrderService
 			Amount = x.Amount,
 			RecvQty = x.RecvQty,
 			ReturnQty = x.ReturnQty,
+			ReturnQtyCn = x.ReturnQtyCn,
 			BalanceQty = x.BalanceQty,
 			OverRecvQty = x.OverRecvQty,
 			InvoicedQty = x.InvoicedQty,
@@ -2312,6 +2328,7 @@ public sealed class PoOrderService : IPoOrderService
 		detail.Amount = line.Amount;
 		detail.RecvQty = line.RecvQty;
 		detail.ReturnQty = line.ReturnQty;
+		detail.ReturnQtyCn = line.ReturnQtyCn;
 		detail.BalanceQty = line.BalanceQty;
 		detail.OverRecvQty = line.OverRecvQty;
 		detail.InvoicedQty = line.InvoicedQty;
