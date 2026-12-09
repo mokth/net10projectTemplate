@@ -2378,6 +2378,20 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         decimal qty,
         CancellationToken cancellationToken)
     {
+        // Draft validation is only advisory: recheck the authoritative PO after its row lock is held.
+        if (string.Equals(po.Status, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
+            return $"Line {detail.Line}: the Purchase Order is cancelled.";
+        if (string.IsNullOrWhiteSpace(po.VendCode) || string.IsNullOrWhiteSpace(invoice.VendorCode)
+            || !string.Equals(po.VendCode.Trim(), invoice.VendorCode.Trim(), StringComparison.OrdinalIgnoreCase))
+            return $"Line {detail.Line}: the Purchase Order supplier no longer matches the document.";
+        if (string.IsNullOrWhiteSpace(poLine.ICode) || string.IsNullOrWhiteSpace(detail.ICode)
+            || !string.Equals(poLine.ICode.Trim(), detail.ICode.Trim(), StringComparison.OrdinalIgnoreCase))
+            return $"Line {detail.Line}: the Purchase Order item no longer matches the document.";
+        if (!string.Equals((poLine.StdUom ?? string.Empty).Trim(), (detail.StdUom ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
+            || PoOrderCalc.EffectivePackSize(poLine.PackSz) != PoOrderCalc.EffectivePackSize(detail.StdCustPsize)
+            || detail.StdQty != PoOrderCalc.ComputeStdQty(qty, poLine.PackSz))
+            return $"Line {detail.Line}: the Purchase Order unit conversion no longer matches the document. Reload and correct the draft.";
+
         var net = PoOrderCalc.ComputeNetReceived(poLine.RecvQty, poLine.ReturnQty);
         if (!isCn && net <= 0m)
         {

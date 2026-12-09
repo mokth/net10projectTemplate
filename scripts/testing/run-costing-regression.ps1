@@ -71,6 +71,8 @@ $patterns = @(
     'Backdated_subcon_rollback_rejects_changed_link_or_custody_allocation',
     'Backdated_subcon_receive_back_rollback_rejects_changed_custody_allocation',
     'PoInvoiceServiceTests', 'PoCdnServiceTests',
+    'Purchase_invoice_post_refuses_changed_order_identity_and_conversion',
+    'Legacy_purchase_credit_post_refuses_changed_order_pack_and_preserves_invoice_quantity',
     'Backdated_purchase_invoice_reprices_direct_sale_and_rolls_back',
     'Backdated_purchase_invoice_before_sale_respects_disabled_replay',
     'Backdated_purchase_invoice_rejects_changed_direct_sale',
@@ -423,6 +425,8 @@ $required = @(
     'Issue_before_count_rejects_historical_shortage_even_when_current_stock_is_sufficient',
     'Issue_before_zero_count_rejects_insufficient_stock_or_an_unhandled_later_movement',
     'IvPeriodCloseServiceTests', 'QaPhysicalHoldTests', 'QaFgGrantTests', 'QaLogicalHoldTests', 'PoInvoiceServiceTests',
+    'Purchase_invoice_post_refuses_changed_order_identity_and_conversion',
+    'Legacy_purchase_credit_post_refuses_changed_order_pack_and_preserves_invoice_quantity',
     'Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback',
     'Later_period_legacy_purchase_credit_can_roll_back_without_reopening_invoice_month',
     'SubconPostBlockedTests', 'SubconModeTests', 'SubconLiveCustodyPostingTests',
@@ -773,6 +777,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -PoLineIdentity
         & $sqlRunner -Server $SqlServer -NoBuild -PoReceiptReference
         & $sqlRunner -Server $SqlServer -NoBuild -PoReceiptPostRace
+        & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceSourceIdentity
         & $sqlRunner -Server $SqlServer -NoBuild -ZeroVarianceStockCountClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit

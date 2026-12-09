@@ -13,6 +13,7 @@ using ErpWeb.Model.Repositories.Purchase;
 using ErpWeb.Tests.Inventory.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -535,7 +536,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         await Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback(creditNote: true, configuredCoordinator: true);
     }
 
-    private async Task PrepareScratchAsync()
+    private async Task PrepareScratchAsync(SaveChangesInterceptor? interceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
@@ -551,11 +552,115 @@ public class PoInvoiceServiceTests : IAsyncLifetime
             if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
                 throw new InvalidOperationException("The scratch database must be empty.");
         }
-        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options;
-        _factory = new TestDbContextFactory(options);
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString);
+        if (interceptor is not null)
+            options.AddInterceptors(interceptor);
+        _factory = new TestDbContextFactory(options.Options);
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
         await InitializeAsync();
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_purchase_invoice_rechecks_order_identity_and_rolls_back_failure()
+    {
+        var failure = new FailAfterInvoicePostSave();
+        await PrepareScratchAsync(failure);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await SeedPoAsync(db, ordered: 100m, recv: 100m, returned: 0m, invoiced: 0m, poNo: "PO-SECOND");
+        var sut = CreateSut(configuredCoordinator: true);
+        var request = InvRequest(qty: 10m, price: 10m);
+        var second = InvRequest(qty: 10m, price: 10m).Lines!.Single();
+        second.PoNo = "PO-SECOND";
+        request.Lines = [request.Lines!.Single(), second];
+        var draft = await sut.SaveNewAsync(request);
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+
+        async Task AssertStateAsync(bool posted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(posted ? PoInvoiceStatuses.Posted : PoInvoiceStatuses.New,
+                (await db.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+            var lines = await db.PoOrderDetails.Where(x => x.PoNo == "PO-TEST" || x.PoNo == "PO-SECOND").ToListAsync();
+            Assert.Equal(2, lines.Count);
+            Assert.All(lines, x => Assert.Equal(posted ? 10m : 0m, x.InvoicedQty));
+            Assert.Empty(await db.StockPostings.ToListAsync());
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+        }
+        async Task<PoInvoiceKeyedRequest> KeyAsync()
+        {
+            var current = (await sut.GetAsync(draft.DocNo!)).Document!;
+            return new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion };
+        }
+
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var resume = new ManualResetEventSlim())
+        {
+            sut.TestHookAfterSingleLinePostPreflight = () =>
+            {
+                reached.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The purchase invoice test was not released.");
+            };
+            var posting = Task.Run(async () => await sut.PostAsync([Keyed(draft)]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.PoOrderDetails.Where(x => x.PoNo == "PO-SECOND")
+                    .ExecuteUpdateAsync(x => x.SetProperty(d => d.PackSz, 2m)));
+            }
+            finally { resume.Set(); }
+            var rejected = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+            sut.TestHookAfterSingleLinePostPreflight = null;
+            Assert.False(rejected.Succeeded);
+            Assert.Contains("Purchase Order", rejected.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        }
+        await AssertStateAsync(posted: false);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.PoOrderDetails.Where(x => x.PoNo == "PO-SECOND")
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.PackSz, 1m));
+
+        failure.Arm();
+        var failed = await sut.PostAsync([await KeyAsync()]);
+        Assert.False(failed.Succeeded);
+        Assert.True(failure.Triggered, "The injected save failure must be exercised.");
+        await AssertStateAsync(posted: false);
+        Assert.True((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: true);
+        Assert.False((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: true);
+        Assert.True((await sut.RollbackAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: false);
+        Assert.True((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: true);
+    }
+
+    private sealed class FailAfterInvoicePostSave : SaveChangesInterceptor
+    {
+        private int _armed;
+        private int _failAfterSave;
+        public bool Triggered { get; private set; }
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref _armed) == 1 && eventData.Context!.ChangeTracker.Entries<PoInvoice>()
+                .Any(x => x.State == EntityState.Modified && x.Entity.Status == PoInvoiceStatuses.Posted)
+                && Interlocked.Exchange(ref _armed, 0) == 1)
+                Interlocked.Exchange(ref _failAfterSave, 1);
+            return ValueTask.FromResult(result);
+        }
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _failAfterSave, 0) == 1)
+            {
+                Triggered = true;
+                throw new InvalidOperationException("Injected purchase invoice save failure");
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 
     [MultiWacReceiptSqlFact]
@@ -2126,6 +2231,103 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         var save = await sut.SaveNewAsync(InvRequest(qty: 101m, price: 10m));
         Assert.False(save.Succeeded);
         Assert.Contains("invoiceable", string.Join(" ", save.ValidationErrors.Values), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("vendor")]
+    [InlineData("item")]
+    [InlineData("pack")]
+    [InlineData("standard-uom")]
+    [InlineData("standard-quantity")]
+    [InlineData("cancelled")]
+    public async Task Purchase_invoice_post_refuses_changed_order_identity_and_conversion(string change)
+    {
+        var sut = CreateSut();
+        var draft = await sut.SaveNewAsync(InvRequest(qty: 10m, price: 10m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // Model stale/legacy source evidence in this isolated fixture after the draft was saved.
+            var order = await db.PoOrders.Include(x => x.Details).SingleAsync(x => x.PoNo == "PO-TEST");
+            var line = order.Details.Single();
+            var detail = await db.PoInvoiceDetails.SingleAsync(x => x.DocNo == draft.DocNo);
+            switch (change)
+            {
+                case "vendor": order.VendCode = "SUP02"; break;
+                case "item": line.ICode = "B200"; break;
+                case "pack": line.PackSz = 2m; break;
+                case "standard-uom": line.StdUom = "BOX"; break;
+                case "standard-quantity": detail.StdQty = 20m; break;
+                case "cancelled": order.Status = PoOrderStatuses.Cancelled; break;
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var rejected = await sut.PostAsync([Keyed(draft)]);
+        Assert.False(rejected.Succeeded, $"A changed {change} must prevent purchase invoice posting.");
+        Assert.Contains("purchase order", rejected.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(PoInvoiceStatuses.New, (await db.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+            Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+            var order = await db.PoOrders.Include(x => x.Details).SingleAsync(x => x.PoNo == "PO-TEST");
+            var line = order.Details.Single();
+            var detail = await db.PoInvoiceDetails.SingleAsync(x => x.DocNo == draft.DocNo);
+            order.VendCode = "SUP01";
+            order.Status = PoOrderStatuses.Received;
+            line.ICode = "A100";
+            line.PackSz = 1m;
+            line.StdUom = "EA";
+            detail.StdQty = 10m;
+            await db.SaveChangesAsync();
+        }
+
+        var posted = await sut.PostAsync([Keyed(draft)]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        var current = (await sut.GetAsync(draft.DocNo!)).Document!;
+        var rollback = await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion }]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        current = (await sut.GetAsync(draft.DocNo!)).Document!;
+        var repost = await sut.PostAsync([new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion }]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(10m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+        Assert.Equal(PoInvoiceStatuses.Posted, (await verify.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+    }
+
+    [Fact]
+    public async Task Legacy_purchase_credit_post_refuses_changed_order_pack_and_preserves_invoice_quantity()
+    {
+        var sut = CreateSut();
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        var credit = await sut.SaveNewAsync(CnRequest(invoice.DocNo!, qty: 10m, price: 10m));
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).PackSz = 2m;
+            await db.SaveChangesAsync();
+        }
+        var rejected = await sut.PostAsync([Keyed(credit)]);
+        Assert.False(rejected.Succeeded);
+        Assert.Contains("Purchase Order", rejected.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(40m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Equal(PoInvoiceStatuses.New, (await db.PoInvoices.SingleAsync(x => x.DocNo == credit.DocNo)).Status);
+            (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).PackSz = 1m;
+            await db.SaveChangesAsync();
+        }
+        Assert.True((await sut.PostAsync([Keyed(credit)])).Succeeded);
+        var current = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion }])).Succeeded);
+        current = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.PostAsync([new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion }])).Succeeded);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(30m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
     }
 
     [Fact]

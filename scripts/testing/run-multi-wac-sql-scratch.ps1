@@ -201,6 +201,7 @@ param(
     [switch]$PoLineIdentity,
     [switch]$PoReceiptReference,
     [switch]$PoReceiptPostRace,
+    [switch]$PoInvoiceSourceIdentity,
     [switch]$ZeroVarianceStockCountClose,
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
@@ -229,7 +230,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $ZeroVarianceStockCountClose) {
+if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoInvoiceSourceIdentity -or $ZeroVarianceStockCountClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -351,7 +352,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $ZeroVarianceStockCountClose) {
+    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoInvoiceSourceIdentity -or $ZeroVarianceStockCountClose) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -361,6 +362,7 @@ try {
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($ZeroVarianceStockCountClose) { 'SqlServer_zero_variance_stock_count_serializes_with_period_close' }
+        elseif ($PoInvoiceSourceIdentity) { 'SqlServer_purchase_invoice_rechecks_order_identity_and_rolls_back_failure' }
         elseif ($PoReceiptPostRace) { 'SqlServer_goods_receipt_edit_cannot_change_po_during_posting' }
         elseif ($PoReceiptReference) { 'SqlServer_goods_receipt_drafts_serialize_with_po_identity_edits_and_failure' }
         elseif ($PoLineIdentity) { 'SqlServer_po_line_identity_survives_concurrent_receipt_and_failure' }
