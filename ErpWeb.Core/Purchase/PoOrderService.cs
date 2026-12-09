@@ -973,6 +973,11 @@ public sealed class PoOrderService : IPoOrderService
 							await tx.RollbackAsync(cancellationToken);
 							poOrderOperationResult = PoOrderOperationResult.Fail("Received Purchase Order lines cannot be deleted.");
 						}
+						else if (await HasGoodsReceiptReferencesAsync(db, header, cancellationToken))
+						{
+							await tx.RollbackAsync(cancellationToken);
+							poOrderOperationResult = PoOrderOperationResult.Fail("Purchase Order cannot be deleted because goods receipt records refer to it.");
+						}
 						else
 						{
 							await LockConsumptionAsync(db, context.CompanyCode, context.BranchCode, header.Details, Array.Empty<PreparedLine>(), cancellationToken);
@@ -1352,7 +1357,7 @@ public sealed class PoOrderService : IPoOrderService
 									}
 									else
 									{
-										PoOrderOperationResult syncError = SynchronizeDetails(db, header, prepared.Lines, existingByLine);
+										PoOrderOperationResult syncError = await SynchronizeDetailsAsync(db, header, prepared.Lines, existingByLine, cancellationToken);
 										if (syncError != null)
 										{
 											await tx.RollbackAsync(cancellationToken);
@@ -2019,18 +2024,64 @@ public sealed class PoOrderService : IPoOrderService
 		}
 	}
 
-	private PoOrderOperationResult? SynchronizeDetails(AppDbContext db, PoOrder header, List<PreparedLine> prepared, IReadOnlyDictionary<short, PoOrderDetail> existingByLine)
+	private static async Task<bool> HasGoodsReceiptReferencesAsync(AppDbContext db, PoOrder header, CancellationToken cancellationToken)
+	{
+		return await db.IvTrxBatchDetails.AsNoTracking().AnyAsync(x =>
+			x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+			(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+			(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.IvTrxHistories.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken);
+	}
+
+	private async Task<PoOrderOperationResult?> SynchronizeDetailsAsync(AppDbContext db, PoOrder header, List<PreparedLine> prepared, IReadOnlyDictionary<short, PoOrderDetail> existingByLine, CancellationToken cancellationToken)
 	{
 		// PO line numbers are referenced by receipts, invoices and stock/cost history. Keep existing
 		// identities stable even when the request is reordered; new lines use fresh numbers.
 		int nextLineNo = header.Details.Select(x => (int)x.Line).DefaultIfEmpty(0).Max();
+		HashSet<short> requestedExisting = (from x in prepared
+			where x.ExistingLineNo.HasValue
+			select x.ExistingLineNo.Value).ToHashSet();
+		bool IdentityChanged(PoOrderDetail old, PreparedLine line) =>
+			!string.Equals(old.ICode?.Trim(), line.ICode.Trim(), StringComparison.OrdinalIgnoreCase) ||
+			!string.Equals(old.PurchaseUom?.Trim(), line.PurchaseUom?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+			!string.Equals(old.StdUom?.Trim(), line.StdUom?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+			old.PackSz != line.PackSz || (old.OneTime ?? header.OneTime ?? false) != (line.OneTime ?? false);
+		bool structuralEdit = prepared.Any(x => !x.ExistingLineNo.HasValue ||
+			IdentityChanged(existingByLine[x.ExistingLineNo.Value], x)) ||
+			header.Details.Any(x => !requestedExisting.Contains(x.Line));
+		if (structuralEdit)
+		{
+			// Include archived and reversed records: their document keys must remain meaningful.
+			var details = await db.IvTrxBatchDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var history = await db.IvTrxHistories.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var references = details.Concat(history).ToList();
+			if (references.Any(x => !x.PoRelNo.HasValue || x.PoRelNo <= 0 || !x.PoLineNo.HasValue || x.PoLineNo <= 0))
+				return PoOrderOperationResult.Fail("A goods receipt has an incomplete Purchase Order reference. Correct the reference before changing order lines.");
+
+			HashSet<short> receiptLines = references.Select(x => x.PoLineNo!.Value).ToHashSet();
+			foreach (PoOrderDetail old in header.Details.Where(x => receiptLines.Contains(x.Line)))
+			{
+				PreparedLine? replacement = prepared.FirstOrDefault(x => x.ExistingLineNo == old.Line);
+				if (replacement is null || IdentityChanged(old, replacement))
+					return PoOrderOperationResult.Fail($"Line {old.Line} cannot be deleted or change item, UOM, pack size, or stock type because a goods receipt refers to it.");
+			}
+			nextLineNo = Math.Max(nextLineNo, receiptLines.Select(x => (int)x).DefaultIfEmpty(0).Max());
+		}
 		if (nextLineNo + prepared.Count(x => !x.ExistingLineNo.HasValue) > short.MaxValue)
 		{
 			return PoOrderOperationResult.Fail("Purchase Order has no available line numbers.");
 		}
-		HashSet<short> requestedExisting = (from x in prepared
-			where x.ExistingLineNo.HasValue
-			select x.ExistingLineNo.Value).ToHashSet();
 		foreach (PoOrderDetail item in header.Details.Where((PoOrderDetail x) => !requestedExisting.Contains(x.Line)).ToList())
 		{
 			if (item.RecvQty > 0m)

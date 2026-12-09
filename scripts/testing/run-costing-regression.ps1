@@ -118,6 +118,12 @@ $patterns = @(
     'Linked_credit_note_post_rechecks_invoice_identity_and_status',
     'ForceClose_refuses_closed_period_and_preserves_posted_shipment_until_reopened',
     'Received_po_line_identity_survives_reordered_edit',
+    'Purchase_order_refuses_identity_change_with_draft_goods_receipt',
+    'Purchase_order_does_not_reuse_goods_receipt_history_line',
+    'Purchase_order_refuses_ambiguous_receipt_history_reference',
+    'Removing_true_draft_receipt_allows_po_line_removal',
+    'Non_stock_goods_receipt_draft_protects_po_line',
+    'Rolled_back_goods_receipt_keeps_po_line_identity_and_cost_reconciled',
     'Purchase_order_line_editor_keeps_persisted_identity_when_display_order_changes',
     'Purchase_order_edit_keeps_received_line_and_assigns_new_line_after_removal',
     'Duplicate_existing_po_line_identity_is_refused',
@@ -553,6 +559,12 @@ $required = @(
     'Linked_credit_note_post_rechecks_invoice_identity_and_status',
     'ForceClose_refuses_closed_period_and_preserves_posted_shipment_until_reopened',
     'Received_po_line_identity_survives_reordered_edit',
+    'Purchase_order_refuses_identity_change_with_draft_goods_receipt',
+    'Purchase_order_does_not_reuse_goods_receipt_history_line',
+    'Purchase_order_refuses_ambiguous_receipt_history_reference',
+    'Removing_true_draft_receipt_allows_po_line_removal',
+    'Non_stock_goods_receipt_draft_protects_po_line',
+    'Rolled_back_goods_receipt_keeps_po_line_identity_and_cost_reconciled',
     'Purchase_order_line_editor_keeps_persisted_identity_when_display_order_changes',
     'Purchase_order_edit_keeps_received_line_and_assigns_new_line_after_removal',
     'Duplicate_existing_po_line_identity_is_refused',
@@ -759,6 +771,8 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -DeliveryOrderRollbackClose
         & $sqlRunner -Server $SqlServer -NoBuild -DeliveryOrderForceClose
         & $sqlRunner -Server $SqlServer -NoBuild -PoLineIdentity
+        & $sqlRunner -Server $SqlServer -NoBuild -PoReceiptReference
+        & $sqlRunner -Server $SqlServer -NoBuild -PoReceiptPostRace
         & $sqlRunner -Server $SqlServer -NoBuild -ZeroVarianceStockCountClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit

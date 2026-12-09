@@ -558,6 +558,8 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken) is string lockError)
+            return IvGoodsReceiptOperationResult.Fail(lockError);
         var trxType = NormalizeTrxType(request.TrxType);
         var trxDate = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!, trxDate, cancellationToken) is string periodGuard)
@@ -639,6 +641,11 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize edits with posting before it reads the PO and quantity snapshot.
+        // Match receipt posting's branch -> PO -> batch lock order.
+        await new BranchStockTransactionLock().AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+        if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken) is string lockError)
+            return IvGoodsReceiptOperationResult.Fail(lockError);
         var batch = await _postingRepo.LockBatchForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, batchNo, cancellationToken);
         if (batch is null || !IsGoodsReceiptType(batch.TrxType))
         {
@@ -775,6 +782,24 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         var posting = await _posting.RollbackAsync(firstType.TrxType!, batchNos, cancellationToken);
         return IvGoodsReceiptOperationResult.OkPosting(posting);
+    }
+
+    private static async Task<string?> LockRequestedPurchaseOrdersAsync(
+        AppDbContext db, string companyCode, string branchCode,
+        IReadOnlyList<IvGoodsReceiptLineRequest>? lines, CancellationToken cancellationToken)
+    {
+        var poNos = (lines ?? Array.Empty<IvGoodsReceiptLineRequest>())
+            .Select(x => (x.PoNo ?? string.Empty).Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        foreach (var poNo in poNos)
+        {
+            var error = await PurchaseOrderRevisionSetLock.AcquireAsync(db, companyCode, branchCode, poNo, cancellationToken);
+            if (error is not null)
+                return error;
+        }
+        return null;
     }
 
     private async Task<(string? ErrorMessage, List<ValidatedLine>? Lines)> ValidateLinesAsync(
