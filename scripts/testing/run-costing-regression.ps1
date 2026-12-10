@@ -25,6 +25,11 @@ $patterns = @(
     'Period_close_reopen_receipt_before_billed_delivery_reconciles_cogs_and_rollback',
     'Period_close_reopen_direct_sales_invoice_or_return_reconciles_cogs_and_rollback',
     'Closed_month_sales_invoice_financial_credit_reconciles_through_rollback',
+    'Archived_invoice_is_not_available_to_credit_note_readers',
+    'Sales_note_post_refuses_stale_or_missing_approved_exchange_rate',
+    'Sales_note_uses_company_base_currency_for_draft_and_post',
+    'Sales_note_refuses_post_when_company_base_currency_is_missing',
+    'Sales_return_rechecks_rate_and_allows_rollback_after_rate_changes',
     'Delivery_linked_invoice_close_reopen_reconciles_stock_and_sales',
     'Order_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
     'Direct_order_non_stock_invoice_close_reopen_reconciles_order_and_snapshots',
@@ -299,6 +304,11 @@ $patterns = @(
     'Posted_return_rejects_legacy_rollback_after_either_ledger_is_restated'
 )
 $required = @(
+    'Archived_invoice_is_not_available_to_credit_note_readers',
+    'Sales_note_post_refuses_stale_or_missing_approved_exchange_rate',
+    'Sales_note_uses_company_base_currency_for_draft_and_post',
+    'Sales_note_refuses_post_when_company_base_currency_is_missing',
+    'Sales_return_rechecks_rate_and_allows_rollback_after_rate_changes',
     'Production_month_close_refuses_mismatched_verified_wip_value_atomically',
     'Production_month_close_does_not_block_for_pool_created_after_the_period',
     'ProductionStockCardTests', 'Production_location_inquiry_tracks_output_post_rollback_and_repost',
@@ -784,6 +794,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceCurrency
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceFx
         & $sqlRunner -Server $SqlServer -NoBuild -PoCdnFx
+        & $sqlRunner -Server $SqlServer -NoBuild -SalesCdnFx
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceReference
         & $sqlRunner -Server $SqlServer -NoBuild -ZeroVarianceStockCountClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection

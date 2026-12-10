@@ -6748,6 +6748,186 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await ExerciseClosedMonthSalesCreditAsync(StockCostMethods.MovingAverage, checkSqlRace: true);
     }
 
+    private sealed class SalesNoteFxSaveInterceptor : SaveChangesInterceptor
+    {
+        private int _failArmed;
+        private int _failAfterSave;
+        private int _pauseArmed;
+        private TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Reached => _reached.Task;
+        public bool FailureInjected { get; private set; }
+        public void ArmFailure() => Interlocked.Exchange(ref _failArmed, 1);
+        public void ArmPause()
+        {
+            _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref _pauseArmed, 1);
+        }
+        public void Release() => _release.TrySetResult();
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<SaCdn>()
+                .Any(x => x.State == EntityState.Modified && x.Entity.Status == CdnStatuses.Posted))
+            {
+                if (Interlocked.Exchange(ref _failArmed, 0) == 1)
+                    Interlocked.Exchange(ref _failAfterSave, 1);
+                if (Interlocked.Exchange(ref _pauseArmed, 0) == 1)
+                {
+                    _reached.TrySetResult();
+                    await _release.Task.WaitAsync(TimeSpan.FromSeconds(35), cancellationToken);
+                }
+            }
+            return result;
+        }
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _failAfterSave, 0) == 1)
+            {
+                FailureInjected = true;
+                throw new InvalidOperationException("Injected sales note post-save failure");
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_sales_cdn_locks_exchange_rate_and_preserves_retry_and_rollback()
+    {
+        var interceptor = new SalesNoteFxSaveInterceptor();
+        await PrepareSqlReceiptFixtureAsync(interceptor);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 10m, 10m);
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var note = new SaCdnService(_factory, tenant, Access().Object, new FakeCdnDocumentNumberingService(),
+            new RunningNumberService(), new FixedCurrentDateService(FixedToday), new SaCdnRepository(),
+            new SaInvoiceRepository(), new IvStockPostingRepository(), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), InventoryLedgerTestFixture.CreateInventoryPosting(_factory),
+            NullLogger<SaCdnService>.Instance);
+        SaCdnSaveRequest RequestNote() => new()
+        {
+            Type = "DN", DocDate = FixedToday, CustCode = "CUST01", Currency = "USD", SalesmanCode = "SM1",
+            Lines = [new SaCdnLineRequest { ICode = "SVC1", Qty = 1m, UnitPrice = 10m }]
+        };
+        var saved = await note.SaveNewAsync(RequestNote());
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        async Task<SaCdnKeyedRequest> KeyAsync()
+        {
+            var doc = (await note.GetAsync(saved.DocNo!)).Document!;
+            return new SaCdnKeyedRequest { DocNo = saved.DocNo!, RowVersion = doc.RowVersion };
+        }
+        async Task AssertStateAsync(string status)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(status, (await db.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo)).Status);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+            Assert.Empty(await db.IvTrxBatches.Where(x => x.RefNo == SaCdnSpRefs.ToRefNo(saved.DocNo!)).ToListAsync());
+        }
+        async Task RefreshAsync()
+        {
+            var request = RequestNote();
+            request.RowVersion = (await KeyAsync()).RowVersion;
+            var updated = await note.UpdateAsync(saved.DocNo!, request);
+            Assert.True(updated.Succeeded, updated.ErrorMessage);
+        }
+
+        // Existing company/rate writers must not deadlock a note holding its branch lock.
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var tx = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.Database.ExecuteSqlRawAsync("UPDATE dbo.Company SET CurrencyCode = CurrencyCode WHERE CompanyCode = 'DEMO'");
+            var busy = await note.PostAsync([await KeyAsync()]).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await tx.RollbackAsync();
+        }
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var tx = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.SaCurrRates.Where(x => x.CurrCode == "USD" && x.StartDate == new DateTime(2026, 8, 1))
+                .ExecuteUpdateAsync(x => x.SetProperty(r => r.HomeCurPerUnit, 5d));
+            var busy = await note.PostAsync([await KeyAsync()]).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await tx.CommitAsync();
+        }
+        Assert.False((await note.PostAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(CdnStatuses.New);
+        await RefreshAsync();
+
+        interceptor.ArmFailure();
+        Assert.False((await note.PostAsync([await KeyAsync()])).Succeeded);
+        Assert.True(interceptor.FailureInjected);
+        await AssertStateAsync(CdnStatuses.New);
+
+        interceptor.ArmPause();
+        var posting = note.PostAsync([await KeyAsync()]);
+        Task? update = null;
+        Task? insert = null;
+        bool updateWaited = false, insertWaited = false;
+        try
+        {
+            await interceptor.Reached.WaitAsync(TimeSpan.FromSeconds(25));
+            update = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.SaCurrRates.Where(x => x.CurrCode == "USD" && x.StartDate == new DateTime(2026, 8, 1))
+                    .ExecuteUpdateAsync(x => x.SetProperty(r => r.HomeCurPerUnit, 6d));
+            });
+            insert = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                db.SaCurrRates.Add(new SaCurrRate
+                {
+                    CurrCode = "USD", StartDate = FixedToday, EndDate = FixedToday.AddDays(1),
+                    HomeCurPerUnit = 7d, Status = true
+                });
+                await db.SaveChangesAsync();
+            });
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            updateWaited = !update.IsCompleted;
+            insertWaited = !insert.IsCompleted;
+        }
+        finally { interceptor.Release(); }
+        var posted = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.WhenAll(update!, insert!).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(updateWaited, "Rate update must wait for the note to commit.");
+        Assert.True(insertWaited, "A new rate window must wait for the note to commit.");
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await AssertStateAsync(CdnStatuses.Posted);
+
+        var rollback = await note.RollbackAsync([await KeyAsync()]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        Assert.False((await note.PostAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(CdnStatuses.New);
+        await RefreshAsync();
+        var key = await KeyAsync();
+        var concurrent = await Task.WhenAll(note.PostAsync([key]), note.PostAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(concurrent, x => x.Succeeded);
+        Assert.Single(concurrent, x => !x.Succeeded);
+        await AssertStateAsync(CdnStatuses.Posted);
+
+        Assert.True((await note.RollbackAsync([await KeyAsync()])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaCurrRates.Where(x => x.CurrCode == "USD" && x.StartDate == FixedToday)
+                .ExecuteUpdateAsync(x => x.SetProperty(r => r.HomeCurPerUnit, 4.1234567d));
+        await RefreshAsync();
+        var fractional = await note.PostAsync([await KeyAsync()]);
+        Assert.True(fractional.Succeeded, fractional.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(4.123457m, (await db.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo)).CurrRate);
+        await AssertStateAsync(CdnStatuses.Posted);
+    }
+
     [Theory]
     [InlineData(StockCostMethods.MovingAverage, true, 180, 120, 130, 130)]
     [InlineData(StockCostMethods.MovingAverage, false, 180, 120, 130, 130)]

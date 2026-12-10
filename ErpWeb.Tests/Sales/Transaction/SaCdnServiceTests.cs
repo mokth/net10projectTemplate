@@ -5,6 +5,7 @@ using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
+using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.CustomerProfile;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Sales;
@@ -369,6 +370,196 @@ public class SaCdnServiceTests : IAsyncLifetime
     }
 
     public async Task DisposeAsync() => await _connection.DisposeAsync();
+
+    [Theory]
+    [InlineData("picker")]
+    [InlineData("reservations")]
+    [InlineData("report")]
+    [InlineData("copy")]
+    public async Task Archived_invoice_is_not_available_to_credit_note_readers(string reader)
+    {
+        var sut = CreateSut();
+        var invNo = await SeedPostedInvoiceAsync(100m);
+        var draft = await sut.SaveNewAsync(CdnRequest("CN", invNo: invNo));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.SaInvoices.SingleAsync(x => x.InvNo == invNo)).DeletedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        switch (reader)
+        {
+            case "picker":
+                var picker = await sut.SearchPostedInvoicesAsync(null, null);
+                Assert.True(picker.Succeeded, picker.ErrorMessage);
+                Assert.DoesNotContain(picker.InvoicePickerRows, x => x.InvNo == invNo);
+                break;
+            case "reservations":
+                Assert.False((await sut.GetInvoiceReservationsAsync(invNo)).Succeeded);
+                break;
+            case "report":
+                var report = await sut.GetReservationReportAsync();
+                Assert.True(report.Succeeded, report.ErrorMessage);
+                Assert.DoesNotContain(report.ReservationReport!.Rows, x => x.InvNo == invNo);
+                break;
+            case "copy":
+                Assert.False((await sut.CopyFromInvoiceAsync(invNo)).Succeeded);
+                break;
+        }
+    }
+
+    [Theory]
+    [InlineData("CN", "changed")]
+    [InlineData("CN", "disabled")]
+    [InlineData("CN", "removed")]
+    [InlineData("DN", "changed")]
+    [InlineData("DN", "disabled")]
+    [InlineData("DN", "removed")]
+    public async Task Sales_note_post_refuses_stale_or_missing_approved_exchange_rate(string type, string change)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Companies.Add(new Company { CompanyCode = "DEMO", CompanyName = "Demo", CurrencyCode = "MYR" });
+            await db.SaveChangesAsync();
+        }
+        var sut = CreateSut();
+        var request = CdnRequest(type);
+        request.Currency = "USD";
+        var saved = await sut.SaveNewAsync(request);
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        Assert.Equal(4.5m, saved.Document!.CurrRate);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var rate = await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD");
+            if (change == "removed") db.SaCurrRates.Remove(rate);
+            else if (change == "disabled") rate.Status = false;
+            else rate.HomeCurPerUnit = 5d;
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([new SaCdnKeyedRequest { DocNo = saved.DocNo!, RowVersion = saved.Document.RowVersion }]);
+        Assert.False(post.Succeeded);
+        Assert.Contains("exchange rate", post.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var note = await verify.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo);
+        Assert.Equal(CdnStatuses.New, note.Status);
+        Assert.Null(note.PostedDate);
+        Assert.Empty(await verify.IvTrxBatches.Where(x => x.RefNo == SaCdnSpRefs.ToRefNo(saved.DocNo!)).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Sales_note_uses_company_base_currency_for_draft_and_post()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Companies.Add(new Company { CompanyCode = "DEMO", CompanyName = "Demo", CurrencyCode = "USD" });
+            await db.SaveChangesAsync();
+        }
+        var sut = CreateSut();
+        var request = CdnRequest("DN");
+        request.Currency = "USD";
+        var saved = await sut.SaveNewAsync(request);
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        Assert.Equal(1m, saved.Document!.CurrRate);
+        var post = await sut.PostAsync([new SaCdnKeyedRequest { DocNo = saved.DocNo!, RowVersion = saved.Document.RowVersion }]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Sales_return_rechecks_rate_and_allows_rollback_after_rate_changes()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Companies.Add(new Company { CompanyCode = "DEMO", CompanyName = "Demo", CurrencyCode = "MYR" });
+            await db.SaveChangesAsync();
+        }
+        var sut = CreateSut();
+        var request = new SaCdnSaveRequest
+        {
+            Type = "CN", DocDate = FixedToday, CustCode = "CUST01", Currency = "USD",
+            SalesmanCode = "SM1", ReturnStock = true,
+            Lines = [new SaCdnLineRequest
+            {
+                ICode = "A100", Qty = 5m, UnitPrice = 10m,
+                FrWarehouse = "MAIN", LocCode = "BIN1", IStatus = "ACTIVE"
+            }]
+        };
+        await AttachPostedStockSourceAsync(request);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.SaInvoices.SingleAsync(x => x.InvNo == request.InvNo)).Currency = "USD";
+            await db.SaveChangesAsync();
+        }
+        var saved = await sut.SaveNewAsync(request);
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        async Task<SaCdnKeyedRequest> KeyAsync()
+        {
+            var current = (await sut.GetAsync(saved.DocNo!)).Document!;
+            return new SaCdnKeyedRequest { DocNo = saved.DocNo!, RowVersion = current.RowVersion };
+        }
+        async Task SetRateAsync(double rate)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            (await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD")).HomeCurPerUnit = rate;
+            await db.SaveChangesAsync();
+        }
+        async Task RefreshAsync()
+        {
+            request.RowVersion = (await sut.GetAsync(saved.DocNo!)).Document!.RowVersion;
+            var updated = await sut.UpdateAsync(saved.DocNo!, request);
+            Assert.True(updated.Succeeded, updated.ErrorMessage);
+        }
+        await SetRateAsync(5d);
+        Assert.False((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(CdnStatuses.New, (await db.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo)).Status);
+            Assert.Empty(await db.IvTrxBatches.Where(x => x.RefNo == SaCdnSpRefs.ToRefNo(saved.DocNo!)).ToListAsync());
+            Assert.Empty(await db.IvBalLocs.Where(x => x.ICode == "A100").ToListAsync());
+        }
+        await RefreshAsync();
+        var post = await sut.PostAsync([await KeyAsync()]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(5m, (await db.IvBalLocs.SingleAsync(x => x.ICode == "A100")).StdQty);
+
+        await SetRateAsync(6d);
+        var rollback = await sut.RollbackAsync([await KeyAsync()]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(0m, (await db.IvBalLocs.SingleAsync(x => x.ICode == "A100")).StdQty);
+        Assert.False((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        await RefreshAsync();
+        var repost = await sut.PostAsync([await KeyAsync()]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(5m, (await verify.IvBalLocs.SingleAsync(x => x.ICode == "A100")).StdQty);
+        Assert.Equal(6m, (await verify.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo)).CurrRate);
+    }
+
+    [Fact]
+    public async Task Sales_note_refuses_post_when_company_base_currency_is_missing()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Companies.Add(new Company { CompanyCode = "DEMO", CompanyName = "Demo", CurrencyCode = "MYR" });
+            await db.SaveChangesAsync();
+        }
+        var sut = CreateSut();
+        var saved = await sut.SaveNewAsync(CdnRequest("CN"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.Companies.SingleAsync(x => x.CompanyCode == "DEMO")).CurrencyCode = null;
+            await db.SaveChangesAsync();
+        }
+        var post = await sut.PostAsync([new SaCdnKeyedRequest { DocNo = saved.DocNo!, RowVersion = saved.Document!.RowVersion }]);
+        Assert.False(post.Succeeded);
+        Assert.Contains("base currency", post.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(CdnStatuses.New, (await verify.SaCdns.SingleAsync(x => x.DocNo == saved.DocNo)).Status);
+    }
 
     // ─────────────────────────── 2. CN and DN issue different numbering modules ───────────────────────────
 
