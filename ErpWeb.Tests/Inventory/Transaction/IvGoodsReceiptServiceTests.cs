@@ -8980,26 +8980,32 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     }
 
     [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public Task SqlServer_stock_returning_purchase_credit_note_replays_later_issue_atomically() =>
         ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.Fifo, 220m, 80m, 160m, 100m);
 
     [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public Task SqlServer_wac_stock_returning_purchase_credit_note_replays_later_issue_atomically() =>
         ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.MovingAverage, 180m, 120m, 130m, 130m);
 
     [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public Task SqlServer_standard_stock_returning_purchase_credit_note_replays_later_issue_atomically() =>
         ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.Standard, 120m, 80m, 80m, 80m);
 
     [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public Task SqlServer_fifo_chronological_purchase_credit_stock_return_updates_po_atomically() =>
         ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.Fifo, 220m, 80m, 160m, 80m, chronological: true);
 
     [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public Task SqlServer_wac_chronological_purchase_credit_stock_return_updates_po_atomically() =>
         ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.MovingAverage, 180m, 120m, 120m, 120m, chronological: true);
 
     [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public Task SqlServer_standard_chronological_purchase_credit_stock_return_updates_po_atomically() =>
         ExerciseSqlServerStockReturningPurchaseCreditNoteAsync(StockCostMethods.Standard, 120m, 80m, 80m, 80m, chronological: true);
 
@@ -9338,6 +9344,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     }
 
     [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_fifo_backdated_purchase_invoice_replays_later_issue_atomically()
     {
         await PreparePurchaseReplaySqlFixtureAsync();

@@ -4,6 +4,7 @@ using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
+using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Repositories.Inventory;
@@ -42,6 +43,13 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await using var db = await _factory.CreateDbContextAsync();
+        db.Companies.Add(new Company
+        {
+            CompanyCode = "DEMO",
+            CompanyName = "Demo Company",
+            CurrencyCode = "MYR",
+            IsActive = true
+        });
         db.IvWarehouses.Add(new IvWarehouse
         {
             CompanyCode = "DEMO",
@@ -746,6 +754,7 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
                     PoPurQty = 3m,
                     WtQty = 3m,
                     Amount = 3m,
+                    NetAmount = 3m,
                     RecvQty = 0m,
                     ReturnQty = 0m,
                     BalanceQty = 3m,
@@ -798,7 +807,7 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
                     UnitPrice = 1m,
                     CostPrice = 1m,
                     BaseUnitPrices = 1m,
-                    PriceEvidence = "PO_PROVISIONAL|TEST",
+                    PriceEvidence = $"PO_PROVISIONAL|PO={poNo}/0/1|CUR=MYR|RATE=1",
                     Currency = "MYR"
                 }
             ]
