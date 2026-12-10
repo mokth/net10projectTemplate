@@ -790,6 +790,7 @@ public sealed partial class PoCdnService : IPoCdnService
             var now = DateTime.UtcNow;
             var uid = Truncate(context.UserId, 20);
 
+            cdn.DocDate = docDate;
             ApplyHeader(cdn, request, prepared.Vendor!.SuppName, prepared.Currency!, prepared.CurrRate);
             cdn.ReturnStock = docType == PoCdnTypes.CreditNote && request.ReturnStock;
             cdn.GrossAmnt = prepared.GrossAmnt;
@@ -1023,6 +1024,10 @@ public sealed partial class PoCdnService : IPoCdnService
             if (lockedInvoice is null)
             {
                 errors["InvNo"] = $"Invoice {invNo} was not found.";
+            }
+            else if (lockedInvoice.DeletedAtUtc is not null)
+            {
+                errors["InvNo"] = TransactionLifecycleGuard.ArchivedError(lockedInvoice.DeletedAtUtc, $"Invoice {invNo}")!;
             }
             else if (!string.Equals(lockedInvoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase))
             {
@@ -1677,6 +1682,7 @@ public sealed partial class PoCdnService : IPoCdnService
 
         await InventoryBatchRetention.RemoveMutableDetailsAsync(db, existing, cancellationToken);
         existing.Details.Clear();
+        existing.TrxDtTime = cdn.DocDate.Date;
         AddVrBatchDetails(existing, cdn, stockLines, context.CompanyCode!, context.BranchCode!, existing.BatchNo);
         existing.SourceFingerprint = PoCdnCalc.ComputeSourceFingerprint(cdn.Details);
         existing.ModifiedDate = now;
@@ -2060,11 +2066,17 @@ public sealed partial class PoCdnService : IPoCdnService
                 vendorWarning = $"Vendor {vendor.SuppCode} is suspended.";
             }
 
-            // C3/C41: the header reservation is re-checked under the invoice lock.
+            // C3/C41: the source invoice, line ceilings and header reservation are re-checked under lock.
             await db.Entry(cdn).Collection(x => x.Details).LoadAsync(cancellationToken);
             PoInvoice? referencedInvoice = null;
             StockPostingContext? vendorReturnLedgerContext = null;
             IvInventoryPostingBatchResult? vendorReturnResult = null;
+            if (string.Equals(cdn.Type, PoCdnTypes.CreditNote, StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(cdn.InvNo))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, "A credit note requires a referenced purchase invoice.");
+            }
             if (!string.IsNullOrWhiteSpace(cdn.InvNo))
             {
                 if (branchLockHeld && replay is null && db.Database.IsSqlServer())
@@ -2076,8 +2088,92 @@ public sealed partial class PoCdnService : IPoCdnService
                     await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, $"Invoice {cdn.InvNo} was not found.");
                 }
+                if (referencedInvoice.DeletedAtUtc is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(
+                        no, TransactionLifecycleGuard.ArchivedError(referencedInvoice.DeletedAtUtc, $"Invoice {cdn.InvNo}")!);
+                }
+                if (!string.Equals(referencedInvoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The referenced document is not a purchase invoice (INV).");
+                }
+                if (!string.Equals(referencedInvoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The referenced purchase invoice must be POSTED.");
+                }
+                if (!string.Equals(referencedInvoice.VendorCode, cdn.VendorCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The referenced invoice belongs to a different vendor.");
+                }
+                var invoiceCurrency = (referencedInvoice.Currency ?? string.Empty).Trim();
+                var noteCurrency = (cdn.Currency ?? string.Empty).Trim();
+                if (invoiceCurrency.Length == 0 || noteCurrency.Length == 0
+                    || !string.Equals(noteCurrency, invoiceCurrency, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(
+                        no, $"Currency {noteCurrency} does not match the currency {invoiceCurrency} of invoice {cdn.InvNo}.");
+                }
 
                 await db.Entry(referencedInvoice).Collection(x => x.Details).LoadAsync(cancellationToken);
+                var invoiceDetails = referencedInvoice.Details.ToDictionary(x => x.Line);
+                foreach (var detail in cdn.Details.OrderBy(x => x.Line))
+                {
+                    PoInvoiceDetail? invLine = null;
+                    if (detail.InvLineNo is { } invLineNo)
+                        invoiceDetails.TryGetValue(invLineNo, out invLine);
+                    var refError = PoCdnCalc.ValidateInvLineReference(
+                        detail,
+                        cdn.InvNo,
+                        invLine?.Line,
+                        invLine?.ICode,
+                        invLine?.PoNo,
+                        invLine?.PoRelNo,
+                        invLine?.PoLineNo);
+                    if (refError is not null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, refError);
+                    }
+                }
+
+                var reasonInfo = PoCdnCalc.GetReasonInfo(cdn.Type, cdn.ReasonCode);
+                if (reasonInfo is not null && (reasonInfo.QuantityCeiling || reasonInfo.ValueCeiling))
+                {
+                    var consumption = await _cdns.ListSourceLineUsageAsync(
+                        db, write.CompanyCode!, write.BranchCode!, cdn.InvNo!, excludeDocNo: no, cancellationToken);
+                    foreach (var group in cdn.Details.Where(x => x.InvLineNo is not null).GroupBy(x => x.InvLineNo!.Value))
+                    {
+                        if (!invoiceDetails.TryGetValue(group.Key, out var invLine))
+                            continue;
+                        if (reasonInfo.QuantityCeiling)
+                        {
+                            var consumedQty = consumption.Where(x => x.InvLineNo == group.Key).Sum(x => x.StdQty);
+                            var evalQty = PoCdnCalc.EvaluateSourceLineQuantity(
+                                group.Key, invLine.StdQty, consumedQty, group.Sum(x => x.StdQty));
+                            if (!evalQty.Ok)
+                            {
+                                await tx.RollbackAsync(cancellationToken);
+                                return PoCdnPostingItemResult.Failed(no, evalQty.Error!);
+                            }
+                        }
+                        if (reasonInfo.ValueCeiling)
+                        {
+                            var consumedAmount = consumption.Where(x => x.InvLineNo == group.Key).Sum(x => x.Amount);
+                            var evalAmt = PoCdnCalc.EvaluateSourceLineValue(
+                                group.Key, invLine.Amount, consumedAmount, group.Sum(x => x.Amount));
+                            if (!evalAmt.Ok)
+                            {
+                                await tx.RollbackAsync(cancellationToken);
+                                return PoCdnPostingItemResult.Failed(no, evalAmt.Error!);
+                            }
+                        }
+                    }
+                }
 
                 if (string.Equals(cdn.Type, PoCdnTypes.CreditNote, StringComparison.OrdinalIgnoreCase))
                 {
@@ -2096,6 +2192,14 @@ public sealed partial class PoCdnService : IPoCdnService
                             eval.Error ?? "Credit note total exceeds the invoice remaining.");
                     }
                 }
+            }
+
+            var exchangeRateError = await ValidateApprovedExchangeRateOnPostAsync(
+                db, write.CompanyCode!, cdn, cancellationToken);
+            if (exchangeRateError is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, exchangeRateError);
             }
 
             if (replay is not null)
@@ -2353,6 +2457,52 @@ public sealed partial class PoCdnService : IPoCdnService
             if (!postingCompleted)
                 await _posting.AbortPostingInTransactionAsync(activePosting, CancellationToken.None);
         }
+    }
+
+    private async Task<string?> ValidateApprovedExchangeRateOnPostAsync(
+        AppDbContext db,
+        string companyCode,
+        PoCdn cdn,
+        CancellationToken cancellationToken)
+    {
+        var currency = (cdn.Currency ?? string.Empty).Trim().ToUpperInvariant();
+        if (currency.Length == 0)
+            return "Document currency is required before posting.";
+
+        string? homeCurrency;
+        if (db.Database.IsSqlServer())
+        {
+            var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+            homeCurrency = companies.SingleOrDefault()?.CurrencyCode;
+        }
+        else
+        {
+            homeCurrency = await db.Companies.AsNoTracking()
+                .Where(x => x.CompanyCode == companyCode)
+                .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
+        }
+
+        homeCurrency = (homeCurrency ?? string.Empty).Trim().ToUpperInvariant();
+        if (homeCurrency.Length == 0)
+            return $"Company {companyCode} has no configured base currency.";
+
+        if (db.Database.IsSqlServer() && !string.Equals(currency, homeCurrency, StringComparison.OrdinalIgnoreCase))
+        {
+            // Protect the whole currency range, including newly inserted rate windows, until commit.
+            // NOWAIT avoids waiting behind another writer while branch/source locks are held.
+            await db.SaCurrRates.FromSqlInterpolated($@"SELECT * FROM dbo.SaCurrRate WITH (HOLDLOCK, NOWAIT, INDEX(IX_SaCurrRate_CurrCode_Dates))
+                WHERE CurrCode = {currency}").AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        var approved = await _currencyRates.ResolveAsync(db, companyCode, currency, cdn.DocDate, cancellationToken);
+        // SQL Server persists PoCdn.CurrRate as decimal(18,6); SQLite retains the eight-decimal resolved value.
+        var expectedRate = approved.Succeeded && db.Database.IsSqlServer()
+            ? decimal.Round(approved.Rate, 6, MidpointRounding.AwayFromZero)
+            : approved.Rate;
+        if (!approved.Succeeded || cdn.CurrRate <= 0m || cdn.CurrRate != expectedRate)
+            return "The approved exchange rate changed or is unavailable. Edit and save the document before posting.";
+        return null;
     }
 
     private async Task<(string? Error, ErpOperatorError? OperatorError)> AppendCdnCostingAsync(
@@ -3039,6 +3189,7 @@ public sealed partial class PoCdnService : IPoCdnService
         var query = db.PoInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoInvoiceTypes.Invoice
                         && x.Status == PoInvoiceStatuses.Posted
                         && x.VendorCode == vendor);
@@ -3087,7 +3238,7 @@ public sealed partial class PoCdnService : IPoCdnService
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var invoice = await _invoices.GetWithDetailsAsync(
             db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
-        if (invoice is null)
+        if (invoice is null || invoice.DeletedAtUtc is not null)
         {
             return PoCdnOperationResult.Fail($"Invoice {no} was not found.", PoCdnErrorKind.NotFound);
         }
@@ -3147,7 +3298,8 @@ public sealed partial class PoCdnService : IPoCdnService
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var invoice = await _invoices.GetWithDetailsAsync(
             db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
-        if (invoice is null || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
+        if (invoice is null || invoice.DeletedAtUtc is not null
+            || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(invoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
         {
             return PoCdnOperationResult.Fail("A posted purchase invoice is required.", PoCdnErrorKind.NotFound);
@@ -3244,6 +3396,7 @@ public sealed partial class PoCdnService : IPoCdnService
         var query = db.PoInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoInvoiceTypes.Invoice
                         && x.Status == PoInvoiceStatuses.Posted
                         && x.VendorCode == vendor);
@@ -3312,6 +3465,7 @@ public sealed partial class PoCdnService : IPoCdnService
                 cancellationToken);
 
         if (invoice is null
+            || invoice.DeletedAtUtc is not null
             || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(invoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
         {
@@ -3377,6 +3531,7 @@ public sealed partial class PoCdnService : IPoCdnService
         var invoice = await _invoices.GetWithDetailsAsync(
             db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
         if (invoice is null
+            || invoice.DeletedAtUtc is not null
             || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(invoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
         {
@@ -3590,6 +3745,7 @@ public sealed partial class PoCdnService : IPoCdnService
         var invoices = db.PoInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoInvoiceTypes.Invoice
                         && x.Status == PoInvoiceStatuses.Posted);
 
@@ -3608,6 +3764,7 @@ public sealed partial class PoCdnService : IPoCdnService
         var cnTotals = await db.PoCdns.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoCdnTypes.CreditNote
                         && x.InvNo != null
                         && (x.Status == PoCdnStatuses.New || x.Status == PoCdnStatuses.Posted))

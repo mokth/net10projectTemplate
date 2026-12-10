@@ -207,6 +207,7 @@ param(
     [switch]$PoLegacyCreditCurrency,
     [switch]$PoInvoiceCurrency,
     [switch]$PoInvoiceFx,
+    [switch]$PoCdnFx,
     [switch]$ZeroVarianceStockCountClose,
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
@@ -235,7 +236,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $ZeroVarianceStockCountClose) {
+if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $PoCdnFx -or $ZeroVarianceStockCountClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -357,7 +358,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $ZeroVarianceStockCountClose) {
+    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $PoCdnFx -or $ZeroVarianceStockCountClose) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -370,6 +371,7 @@ try {
         elseif ($PoLegacyCreditCurrency) { 'SqlServer_legacy_purchase_credit_rechecks_invoice_currency_and_rolls_back_failure' }
         elseif ($PoInvoiceCurrency) { 'SqlServer_purchase_invoice_rechecks_and_locks_fallback_currency' }
         elseif ($PoInvoiceFx) { 'SqlServer_purchase_invoice_rechecks_and_locks_approved_exchange_rate' }
+        elseif ($PoCdnFx) { 'SqlServer_purchase_cdn_rechecks_source_and_locks_approved_exchange_rate' }
         elseif ($PoInvoiceSourceIdentity) { 'SqlServer_purchase_invoice_rechecks_order_identity_and_rolls_back_failure' }
         elseif ($PoReceiptPostRace) { 'SqlServer_goods_receipt_edit_cannot_change_po_during_posting' }
         elseif ($PoReceiptCost) { 'SqlServer_goods_receipt_rechecks_po_cost_and_serializes_with_edits' }

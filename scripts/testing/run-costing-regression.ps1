@@ -783,6 +783,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -PoLegacyCreditCurrency
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceCurrency
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceFx
+        & $sqlRunner -Server $SqlServer -NoBuild -PoCdnFx
         & $sqlRunner -Server $SqlServer -NoBuild -ZeroVarianceStockCountClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodPurchaseCredit
