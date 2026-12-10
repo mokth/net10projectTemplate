@@ -859,6 +859,162 @@ public class PoInvoiceServiceTests : IAsyncLifetime
 
     [MultiWacReceiptSqlFact]
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_purchase_invoice_drafts_serialize_with_po_edits_and_failure()
+    {
+        var failure = new FailAfterInvoiceDraftSave();
+        var barrier = new PauseBeforeInvoiceDraftSave();
+        await PrepareScratchAsync(failure, barrier);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m, StockCostMethods.MovingAverage);
+            db.PoSuppliers.Add(new PoSupplier
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", SuppCode = "SUP02",
+                SuppName = "Beta Supplier", Currency = "MYR", GlCode = "AP002",
+                Country = "MY", IsActive = true, RowVersion = Guid.NewGuid().ToByteArray()
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var poService = CreatePoOrderSut();
+        var created = await poService.SaveNewAsync(TwoLineOrderRequest());
+        Assert.True(created.Succeeded, created.ErrorMessage);
+        var poNo = created.PoNo!;
+        await PostGoodsReceiptOnLineAsync(poNo, poRelNo: 1, poLineNo: 2, qty: 4m);
+
+        var invService = CreateSut(configuredCoordinator: true);
+        var invReq = InvRequest(qty: 4m, price: 10m, supplierInvNo: "SUP-RACE-1", poNo: poNo, currency: "MYR", poRelNo: 1);
+        invReq.Lines![0].PoLineNo = 2;
+
+        // Injected save failure on draft creation rolls back atomically; retry succeeds.
+        failure.Arm();
+        var failedDraft = await invService.SaveNewAsync(invReq);
+        Assert.False(failedDraft.Succeeded);
+        Assert.True(failure.Triggered);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Empty(await db.PoInvoices.Where(x => x.InvNo == "SUP-RACE-1").ToListAsync());
+
+        // Concurrent PO edit trying to mutate line 2 must wait while invoice draft saves, then be refused.
+        barrier.Arm();
+        var savingDraft = invService.SaveNewAsync(invReq);
+        Task<PoOrderOperationResult>? poEdit = null;
+        var poEditWaited = false;
+        try
+        {
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(25));
+            var currentPo = (await poService.GetAsync(poNo)).Document!;
+            var mutateReq = TwoLineOrderRequest(rowVersion: currentPo.RowVersion);
+            mutateReq.Lines[1].Line = 2;
+            mutateReq.Lines[1].PackSz = 2m;
+            mutateReq.Lines[0].Line = 1;
+            poEdit = Task.Run(() => poService.UpdateAsync(poNo, mutateReq));
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            poEditWaited = !poEdit.IsCompleted;
+        }
+        finally { barrier.Release(); }
+        var savedDraft = await savingDraft.WaitAsync(TimeSpan.FromSeconds(30));
+        var editResult = await poEdit!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(poEditWaited, "PO edit must wait for competing invoice draft save holding PO revision-set lock.");
+        Assert.True(savedDraft.Succeeded, savedDraft.ErrorMessage);
+        Assert.False(editResult.Succeeded, "PO edit must refuse mutating a line referenced by the saved invoice draft.");
+
+        // Same serialization on invoice draft update: PO edit waits and is refused.
+        var updateReq = InvRequest(qty: 3m, price: 10m, supplierInvNo: "SUP-RACE-1", poNo: poNo, currency: "MYR", poRelNo: 1);
+        updateReq.Lines![0].PoLineNo = 2;
+        updateReq.RowVersion = (await invService.GetAsync(savedDraft.DocNo!)).Document!.RowVersion;
+        barrier.Arm();
+        var updatingDraft = invService.UpdateAsync(savedDraft.DocNo!, updateReq);
+        Task<PoOrderOperationResult>? poEdit2 = null;
+        var poEdit2Waited = false;
+        try
+        {
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(25));
+            var currentPo = (await poService.GetAsync(poNo)).Document!;
+            var mutateReq = TwoLineOrderRequest(rowVersion: currentPo.RowVersion);
+            mutateReq.Lines[0].Line = 1;
+            mutateReq.Lines[1].Line = 2;
+            mutateReq.Lines[1].PackSz = 3m;
+            poEdit2 = Task.Run(() => poService.UpdateAsync(poNo, mutateReq));
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            poEdit2Waited = !poEdit2.IsCompleted;
+        }
+        finally { barrier.Release(); }
+        var updatedDraft = await updatingDraft.WaitAsync(TimeSpan.FromSeconds(30));
+        var edit2Result = await poEdit2!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(poEdit2Waited, "PO edit must wait for competing invoice draft update holding PO revision-set lock.");
+        Assert.True(updatedDraft.Succeeded, updatedDraft.ErrorMessage);
+        Assert.False(edit2Result.Succeeded);
+
+        // Post invoice and verify stock/PO reconciliation.
+        var posted = await invService.PostAsync([Keyed(updatedDraft)]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(3m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == poNo && x.Line == 2)).InvoicedQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, 40m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+    }
+
+    private sealed class FailAfterInvoiceDraftSave : SaveChangesInterceptor
+    {
+        private int _armed;
+        private int _failAfterSave;
+        public bool Triggered { get; private set; }
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref _armed) == 1 && eventData.Context!.ChangeTracker.Entries<PoInvoice>()
+                .Any(x => x.State == EntityState.Added)
+                && Interlocked.Exchange(ref _armed, 0) == 1)
+                Interlocked.Exchange(ref _failAfterSave, 1);
+            return ValueTask.FromResult(result);
+        }
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _failAfterSave, 0) == 1)
+            {
+                Triggered = true;
+                throw new InvalidOperationException("Injected purchase invoice draft save failure");
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class PauseBeforeInvoiceDraftSave : SaveChangesInterceptor
+    {
+        private int _armed;
+        private TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private ManualResetEventSlim _release = new(initialState: true);
+        public Task Reached => _reached.Task;
+        public void Arm()
+        {
+            _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new(initialState: false);
+            Interlocked.Exchange(ref _armed, 1);
+        }
+        public void Release() => _release.Set();
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref _armed) == 1 && eventData.Context!.ChangeTracker.Entries<PoInvoice>()
+                .Any(x => x.State is EntityState.Added or EntityState.Modified)
+                && Interlocked.Exchange(ref _armed, 0) == 1)
+            {
+                _reached.TrySetResult();
+                if (!_release.Wait(TimeSpan.FromSeconds(30), cancellationToken))
+                    throw new TimeoutException("The purchase invoice draft barrier was not released.");
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_purchase_invoice_rechecks_and_locks_approved_exchange_rate()
     {
         var failure = new FailAfterInvoicePostSave();
@@ -2980,6 +3136,243 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = postedCredit.DocNo, RowVersion = postedCredit.RowVersion }])).Succeeded);
         await using (var db = await _factory.CreateDbContextAsync())
             Assert.Equal(40m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD-CN")).InvoicedQty);
+    }
+
+    [Theory]
+    [InlineData("invoice")]
+    [InlineData("cdn")]
+    [InlineData("vr")]
+    public async Task Purchase_order_refuses_delete_cancel_supplier_change_line_mutation_and_reuse_for_downstream_references(string referenceKind)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.PoSuppliers.Add(new PoSupplier
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", SuppCode = "SUP02",
+                SuppName = "Beta Supplier", Currency = "MYR", GlCode = "AP002",
+                Country = "MY", IsActive = true, RowVersion = Guid.NewGuid().ToByteArray()
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var poService = CreatePoOrderSut();
+        var created = await poService.SaveNewAsync(TwoLineOrderRequest());
+        Assert.True(created.Succeeded, created.ErrorMessage);
+        var poNo = created.PoNo!;
+
+        await SeedDownstreamPoReferenceAsync(poNo, poRelNo: 1, poLineNo: 2, referenceKind);
+
+        var current = (await poService.GetAsync(poNo)).Document!;
+
+        // 1. Delete PO must be refused.
+        var deleted = await poService.DeleteAsync(new PoOrderKeyedRequest { PoNo = poNo, RowVersion = current.RowVersion });
+        Assert.False(deleted.Succeeded, $"PO delete must be refused when a {referenceKind} references it.");
+
+        // 2. Cancel PO must be refused.
+        var cancelled = await poService.CancelAsync(new PoOrderKeyedRequest { PoNo = poNo, RowVersion = current.RowVersion });
+        Assert.False(cancelled.Succeeded, $"PO cancel must be refused when a {referenceKind} references it.");
+
+        // 3. Supplier change must be refused even with ClearLinesOnSupplierChange = true.
+        var supChange = TwoLineOrderRequest(rowVersion: current.RowVersion);
+        supChange.VendCode = "SUP02";
+        supChange.ClearLinesOnSupplierChange = true;
+        supChange.Lines = [new PoOrderLineDto
+        {
+            Line = 0, ICode = "A100", PoPurQty = 10m, PoQty = 10m,
+            PurchaseUom = "EA", StdUom = "EA", PackSz = 1m, CurCode = "MYR",
+            PoUnitPrice = 10m, TaxGroup = "SR", ToWarehouse = "MAIN"
+        }];
+        var supChanged = await poService.UpdateAsync(poNo, supChange);
+        Assert.False(supChanged.Succeeded, $"PO supplier change must be refused when a {referenceKind} references it.");
+
+        // 4. Deleting referenced line 2 must be refused.
+        var deleteLine = TwoLineOrderRequest(rowVersion: current.RowVersion);
+        deleteLine.Lines = [new PoOrderLineDto
+        {
+            Line = 1, ICode = "A100", PoPurQty = 10m, PoQty = 10m,
+            PurchaseUom = "EA", StdUom = "EA", PackSz = 1m, CurCode = "MYR",
+            PoUnitPrice = 10m, TaxGroup = "SR", ToWarehouse = "MAIN"
+        }];
+        var deletedLine = await poService.UpdateAsync(poNo, deleteLine);
+        Assert.False(deletedLine.Succeeded, $"Deleting PO line 2 must be refused when a {referenceKind} references it.");
+
+        // 5. Mutating pack size on referenced line 2 must be refused.
+        var mutatePack = TwoLineOrderRequest(rowVersion: current.RowVersion);
+        mutatePack.Lines[0].Line = 1;
+        mutatePack.Lines[1].Line = 2;
+        mutatePack.Lines[1].PackSz = 2m;
+        var mutatedPack = await poService.UpdateAsync(poNo, mutatePack);
+        Assert.False(mutatedPack.Succeeded, $"Changing pack size on PO line 2 must be refused when a {referenceKind} references it.");
+
+        // 6. Retained reference to higher line number (line 5) must prevent line-number reuse on add.
+        await SeedDownstreamPoReferenceAsync(poNo, poRelNo: 1, poLineNo: 5, referenceKind, suffix: "B");
+        var addLine = TwoLineOrderRequest(rowVersion: current.RowVersion);
+        addLine.Lines[0].Line = 1;
+        addLine.Lines[1].Line = 2;
+        addLine.Lines = [.. addLine.Lines, new PoOrderLineDto
+        {
+            Line = 0, ICode = "A100", PoPurQty = 5m, PoQty = 5m,
+            PurchaseUom = "EA", StdUom = "EA", PackSz = 1m, CurCode = "MYR",
+            PoUnitPrice = 10m, TaxGroup = "SR", ToWarehouse = "MAIN"
+        }];
+        var added = await poService.UpdateAsync(poNo, addLine);
+        Assert.True(added.Succeeded, added.ErrorMessage);
+        Assert.Contains(added.Document!.Lines, x => x.Line == 6);
+        Assert.DoesNotContain(added.Document!.Lines, x => x.Line == 5);
+
+        // 7. Incomplete reference (missing PoLineNo) must fail closed on structural edit.
+        await SeedDownstreamPoReferenceAsync(poNo, poRelNo: 1, poLineNo: null, referenceKind, suffix: "INC");
+        var afterAdd = (await poService.GetAsync(poNo)).Document!;
+        var addAnother = TwoLineOrderRequest(rowVersion: afterAdd.RowVersion);
+        addAnother.Lines = [.. afterAdd.Lines, new PoOrderLineDto
+        {
+            Line = 0, ICode = "A100", PoPurQty = 1m, PoQty = 1m,
+            PurchaseUom = "EA", StdUom = "EA", PackSz = 1m, CurCode = "MYR",
+            PoUnitPrice = 10m, TaxGroup = "SR", ToWarehouse = "MAIN"
+        }];
+        var incompleteRefused = await poService.UpdateAsync(poNo, addAnother);
+        Assert.False(incompleteRefused.Succeeded, $"Incomplete {referenceKind} PO reference must fail closed.");
+    }
+
+    private PoOrderService CreatePoOrderSut()
+    {
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: "DEMO", branch: "HQ", location: "MAIN", userId: "user");
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var attach = new PoOrderAttachmentService(
+            _factory, tenant, access.Object, new FixedCurrentDateService(FixedToday),
+            Options.Create(new AttachmentStorageOptions { RootPath = Path.Combine(Path.GetTempPath(), "erp-po-ref-tests") }),
+            Options.Create(new PoOrderOptions()), NullLogger<PoOrderAttachmentService>.Instance,
+            TestDisabledProcurementApprovalGuard.Instance);
+        return new PoOrderService(
+            _factory, tenant, access.Object, new FakePoOrderDocumentNumberingService(),
+            new FixedCurrentDateService(FixedToday), new PoOrderRepository(),
+            Options.Create(new PoOrderOptions()), attach,
+            NullLogger<PoOrderService>.Instance, TestDisabledProcurementApprovalGuard.Instance);
+    }
+
+    private static PoOrderSaveRequest TwoLineOrderRequest(byte[]? rowVersion = null) => new()
+    {
+        PoDate = FixedToday,
+        VendCode = "SUP01",
+        VendName = "Alpha Supplier",
+        CurCode = "MYR",
+        RowVersion = rowVersion,
+        Lines =
+        [
+            new PoOrderLineDto
+            {
+                Line = 0, ICode = "A100", PoPurQty = 10m, PoQty = 10m,
+                PurchaseUom = "EA", StdUom = "EA", PackSz = 1m, CurCode = "MYR",
+                PoUnitPrice = 10m, TaxGroup = "SR", ToWarehouse = "MAIN"
+            },
+            new PoOrderLineDto
+            {
+                Line = 0, ICode = "A100", PoPurQty = 10m, PoQty = 10m,
+                PurchaseUom = "EA", StdUom = "EA", PackSz = 1m, CurCode = "MYR",
+                PoUnitPrice = 10m, TaxGroup = "SR", ToWarehouse = "MAIN"
+            }
+        ]
+    };
+
+    private async Task SeedDownstreamPoReferenceAsync(string poNo, short poRelNo, short? poLineNo, string kind, string suffix = "A")
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        if (kind == "invoice")
+        {
+            var docNo = $"PINV-REF-{suffix}";
+            var inv = new PoInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DocNo = docNo, DocDate = FixedToday,
+                Status = PoInvoiceStatuses.New, Type = PoInvoiceTypes.Invoice, VendorCode = "SUP01",
+                Currency = "MYR", CurrRate = 1m, RowVersion = Guid.NewGuid().ToByteArray()[..8]
+            };
+            inv.Details.Add(new PoInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DocNo = docNo, Line = 1,
+                ICode = "A100", Qty = 1m, StdQty = 1m, StdCustPsize = 1m, SellingUom = "EA", StdUom = "EA",
+                UnitPrice = 10m, Amount = 10m, NetAmount = 10m, PoNo = poNo, PoRelNo = poRelNo, PoLineNo = poLineNo
+            });
+            db.PoInvoices.Add(inv);
+        }
+        else if (kind == "cdn")
+        {
+            var docNo = $"PCN-REF-{suffix}";
+            var cdn = new PoCdn
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DocNo = docNo, DocDate = FixedToday,
+                Status = ErpWeb.Core.Purchase.PoCdnStatuses.New, Type = ErpWeb.Core.Purchase.PoCdnTypes.CreditNote, VendorCode = "SUP01",
+                Currency = "MYR", CurrRate = 1m, RowVersion = Guid.NewGuid().ToByteArray()[..8]
+            };
+            cdn.Details.Add(new PoCdnDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DocNo = docNo, Line = 1,
+                ICode = "A100", Qty = 1m, StdQty = 1m, StdCustPsize = 1m, SellingUom = "EA", StdUom = "EA",
+                UnitPrice = 10m, Amount = 10m, NetAmount = 10m, PoNo = poNo, PoRelNo = poRelNo, PoLineNo = poLineNo
+            });
+            db.PoCdns.Add(cdn);
+        }
+        else
+        {
+            var batchNo = suffix == "A" ? 9001 : suffix == "B" ? 9002 : 9003;
+            var batch = new IvTrxBatch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo, TrxDtTime = FixedToday,
+                TrxType = IvTrxTypes.VendorReturn, BatchStatus = IvBatchStatuses.New
+            };
+            batch.Details.Add(new IvTrxBatchDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo, TrxLineNo = 1,
+                DocumentRevision = 1, TrxType = IvTrxTypes.VendorReturn, ICode = "A100",
+                FrStdQty = 1m, FrPurQty = 1m, PoNo = poNo, PoRelNo = poRelNo, PoLineNo = poLineNo
+            });
+            db.IvTrxBatches.Add(batch);
+        }
+        await db.SaveChangesAsync();
+    }
+
+    private async Task PostGoodsReceiptOnLineAsync(string poNo, short poRelNo, short poLineNo, decimal qty)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var item = await db.IvStockMasters.SingleAsync(x => x.CompanyCode == "DEMO" && x.ICode == "A100");
+            item.StockControl = true;
+            if (!await db.IvLocations.AnyAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.WarehouseCode == "MAIN" && x.LocCode == "BIN1"))
+                db.IvLocations.Add(new IvLocation { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "MAIN", LocCode = "BIN1", IsActive = true });
+            if (!await db.IvStatuses.AnyAsync(x => x.CompanyCode == "DEMO" && x.IStatus == "ACTIVE"))
+                db.IvStatuses.Add(new IvStatus { CompanyCode = "DEMO", IStatus = "ACTIVE", IsActive = true });
+            await db.SaveChangesAsync();
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: "DEMO", branch: "HQ", location: "MAIN", userId: "user");
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var postingRepo = new IvStockPostingRepository();
+        var coordinator = new StockPostingCoordinator(
+            _factory, tenant, new BranchStockTransactionLock(),
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var posting = new IvInventoryPostingService(
+            _factory, tenant, access.Object, postingRepo,
+            new IvStockCommonRepository(_factory), new PoOrderRepository(),
+            NullLogger<IvInventoryPostingService>.Instance,
+            currentDate: new FixedCurrentDateService(FixedToday),
+            historyWriter: new IvInventoryHistoryWriter(),
+            coordinator: coordinator,
+            approval: TestDisabledProcurementApprovalGuard.Instance);
+        var receipt = new IvGoodsReceiptService(
+            _factory, tenant, access.Object, new RunningNumberService(),
+            new FixedCurrentDateService(FixedToday),
+            new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
+            new IvStockTransactionRepository(), postingRepo, posting,
+            NullLogger<IvGoodsReceiptService>.Instance,
+            approval: TestDisabledProcurementApprovalGuard.Instance);
+        var gr = await receipt.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.GoodsReceive,
+            TrxDate = FixedToday,
+            Lines = [new IvGoodsReceiptLineRequest { PoNo = poNo, PoRelNo = poRelNo, PoLineNo = poLineNo, ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = qty }]
+        });
+        Assert.True(gr.Succeeded, gr.ErrorMessage);
+        Assert.True((await receipt.PostAsync([gr.BatchNo])).Succeeded);
     }
 
     private async Task PostUsdGoodsReceiptAsync(string poNo, decimal qty, short poRelNo = 1)

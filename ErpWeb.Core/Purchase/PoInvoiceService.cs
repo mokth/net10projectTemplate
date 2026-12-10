@@ -352,6 +352,13 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (await LockRequestedPurchaseOrdersAsync(db, write.CompanyCode, write.BranchCode, request.Lines, cancellationToken)
+                is string poLockError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoInvoiceOperationResult.Fail(poLockError, PoInvoiceErrorKind.BusinessRule);
+            }
+
             var prepared = await PrepareAsync(db, write.CompanyCode, write.BranchCode, request, docType, excludeDocNo: null, cancellationToken);
             if (!prepared.Ok)
             {
@@ -469,6 +476,15 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Match PO-first lock order before locking the draft invoice so PO edits cannot
+            // delete or mutate a PO line concurrently while this draft references it.
+            if (await LockRequestedPurchaseOrdersAsync(db, write.CompanyCode, write.BranchCode, request.Lines, cancellationToken)
+                is string poLockError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoInvoiceOperationResult.Fail(poLockError, PoInvoiceErrorKind.BusinessRule);
+            }
+
             var invoice = await _invoices.LockForUpdateAsync(db, write.CompanyCode, write.BranchCode, no, cancellationToken);
             if (invoice is null)
             {
@@ -3099,6 +3115,27 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 ReferencedInvoiceLineNo = x.ReferencedInvoiceLineNo
             }).ToList()
         };
+    }
+
+    private static async Task<string?> LockRequestedPurchaseOrdersAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IReadOnlyList<PoInvoiceLineRequest>? lines,
+        CancellationToken cancellationToken)
+    {
+        var poNos = (lines ?? Array.Empty<PoInvoiceLineRequest>())
+            .Select(x => (x.PoNo ?? string.Empty).Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        foreach (var poNo in poNos)
+        {
+            var error = await PurchaseOrderRevisionSetLock.AcquireAsync(db, companyCode, branchCode, poNo, cancellationToken);
+            if (error is not null)
+                return error;
+        }
+        return null;
     }
 
     private Task<CurrencyRateResult> ResolveCurrRateAsync(

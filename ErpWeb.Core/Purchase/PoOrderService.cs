@@ -857,7 +857,10 @@ public sealed class PoOrderService : IPoOrderService
 					else
 					{
 						var (header, _) = locked;
-						if (IsTerminal(header.Status) || header.Details.Any((PoOrderDetail x) => x.RecvQty > 0m))
+						if (IsTerminal(header.Status)
+							|| HasAnyLineActivity(header)
+							|| await HasGoodsReceiptReferencesAsync(db, header, cancellationToken)
+							|| await HasDownstreamPurchaseReferencesAsync(db, header, cancellationToken))
 						{
 							await tx.RollbackAsync(cancellationToken);
 							poOrderOperationResult = PoOrderOperationResult.Fail("Purchase Order cannot be cancelled in its current state.");
@@ -977,6 +980,11 @@ public sealed class PoOrderService : IPoOrderService
 						{
 							await tx.RollbackAsync(cancellationToken);
 							poOrderOperationResult = PoOrderOperationResult.Fail("Purchase Order cannot be deleted because goods receipt records refer to it.");
+						}
+						else if (HasAnyLineActivity(header) || await HasDownstreamPurchaseReferencesAsync(db, header, cancellationToken))
+						{
+							await tx.RollbackAsync(cancellationToken);
+							poOrderOperationResult = PoOrderOperationResult.Fail("Purchase Order cannot be deleted because purchase invoice, credit/debit note, or vendor return records refer to it.");
 						}
 						else
 						{
@@ -1212,6 +1220,14 @@ public sealed class PoOrderService : IPoOrderService
 					{
 						await tx.RollbackAsync(cancellationToken);
 						poOrderOperationResult = PoOrderOperationResult.Fail("Supplier cannot be changed after receiving.");
+					}
+					else if (!string.Equals(header.VendCode?.Trim(), request.VendCode?.Trim(), StringComparison.OrdinalIgnoreCase)
+						&& (HasAnyLineActivity(header)
+							|| await HasGoodsReceiptReferencesAsync(db, header, cancellationToken)
+							|| await HasDownstreamPurchaseReferencesAsync(db, header, cancellationToken)))
+					{
+						await tx.RollbackAsync(cancellationToken);
+						poOrderOperationResult = PoOrderOperationResult.Fail("Supplier cannot be changed because downstream receipt, invoice, credit/debit note, or vendor return records refer to this Purchase Order.");
 					}
 					else
 					{
@@ -2024,6 +2040,9 @@ public sealed class PoOrderService : IPoOrderService
 		}
 	}
 
+	private static bool HasAnyLineActivity(PoOrder header) =>
+		header.Details.Any(x => x.RecvQty > 0m || x.InvoicedQty > 0m || x.ReturnQty > 0m || x.ReturnQtyCn > 0m);
+
 	private static async Task<bool> HasGoodsReceiptReferencesAsync(AppDbContext db, PoOrder header, CancellationToken cancellationToken)
 	{
 		return await db.IvTrxBatchDetails.AsNoTracking().AnyAsync(x =>
@@ -2033,6 +2052,24 @@ public sealed class PoOrderService : IPoOrderService
 			|| await db.IvTrxHistories.AsNoTracking().AnyAsync(x =>
 				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
 				(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken);
+	}
+
+	private static async Task<bool> HasDownstreamPurchaseReferencesAsync(AppDbContext db, PoOrder header, CancellationToken cancellationToken)
+	{
+		return await db.PoInvoiceDetails.AsNoTracking().AnyAsync(x =>
+			x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+			(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.PoCdnDetails.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.IvTrxBatchDetails.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				x.TrxType == IvTrxTypes.VendorReturn &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.IvTrxHistories.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				x.TrxType == IvTrxTypes.VendorReturn &&
 				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken);
 	}
 
@@ -2066,7 +2103,7 @@ public sealed class PoOrderService : IPoOrderService
 					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
 				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
 			var references = details.Concat(history).ToList();
-			if (references.Any(x => !x.PoRelNo.HasValue || x.PoRelNo <= 0 || !x.PoLineNo.HasValue || x.PoLineNo <= 0))
+			if (references.Any(x => !x.PoRelNo.HasValue || (x.PoRelNo <= 0 && x.PoRelNo != header.PoRelNo) || !x.PoLineNo.HasValue || x.PoLineNo <= 0))
 				return PoOrderOperationResult.Fail("A goods receipt has an incomplete Purchase Order reference. Correct the reference before changing order lines.");
 
 			HashSet<short> receiptLines = references.Select(x => x.PoLineNo!.Value).ToHashSet();
@@ -2077,6 +2114,37 @@ public sealed class PoOrderService : IPoOrderService
 					return PoOrderOperationResult.Fail($"Line {old.Line} cannot be deleted or change item, UOM, pack size, or stock type because a goods receipt refers to it.");
 			}
 			nextLineNo = Math.Max(nextLineNo, receiptLines.Select(x => (int)x).DefaultIfEmpty(0).Max());
+
+			var invoiceRefs = await db.PoInvoiceDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var cdnRefs = await db.PoCdnDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var vrDetails = await db.IvTrxBatchDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					x.TrxType == IvTrxTypes.VendorReturn &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var vrHistory = await db.IvTrxHistories.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					x.TrxType == IvTrxTypes.VendorReturn &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var downstreamRefs = invoiceRefs.Concat(cdnRefs).Concat(vrDetails).Concat(vrHistory).ToList();
+			if (downstreamRefs.Any(x => !x.PoRelNo.HasValue || (x.PoRelNo <= 0 && x.PoRelNo != header.PoRelNo) || !x.PoLineNo.HasValue || x.PoLineNo <= 0))
+				return PoOrderOperationResult.Fail("A purchase invoice, credit/debit note, or vendor return has an incomplete Purchase Order reference. Correct the reference before changing order lines.");
+
+			HashSet<short> downstreamLines = downstreamRefs.Select(x => x.PoLineNo!.Value).ToHashSet();
+			foreach (PoOrderDetail old in header.Details.Where(x => downstreamLines.Contains(x.Line)))
+			{
+				PreparedLine? replacement = prepared.FirstOrDefault(x => x.ExistingLineNo == old.Line);
+				if (replacement is null || IdentityChanged(old, replacement))
+					return PoOrderOperationResult.Fail($"Line {old.Line} cannot be deleted or change item, UOM, pack size, or stock type because a purchase invoice, credit/debit note, or vendor return refers to it.");
+			}
+			nextLineNo = Math.Max(nextLineNo, downstreamLines.Select(x => (int)x).DefaultIfEmpty(0).Max());
 		}
 		if (nextLineNo + prepared.Count(x => !x.ExistingLineNo.HasValue) > short.MaxValue)
 		{
@@ -2087,6 +2155,10 @@ public sealed class PoOrderService : IPoOrderService
 			if (item.RecvQty > 0m)
 			{
 				return PoOrderOperationResult.Fail($"Line {item.Line} cannot be deleted because it has received quantity.");
+			}
+			if (item.InvoicedQty > 0m || item.ReturnQty > 0m || item.ReturnQtyCn > 0m)
+			{
+				return PoOrderOperationResult.Fail($"Line {item.Line} cannot be deleted because it has invoiced or returned quantity.");
 			}
 			db.PoOrderDetails.Remove(item);
 			header.Details.Remove(item);

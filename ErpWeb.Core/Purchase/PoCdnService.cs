@@ -570,6 +570,13 @@ public sealed partial class PoCdnService : IPoCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken)
+                is string poLockError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnOperationResult.Fail(poLockError, PoCdnErrorKind.BusinessRule);
+            }
+
             var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
 
             if (await IvPeriodCloseGuard.EnsureOpenAsync(
@@ -714,6 +721,13 @@ public sealed partial class PoCdnService : IPoCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken)
+                is string poLockError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnOperationResult.Fail(poLockError, PoCdnErrorKind.BusinessRule);
+            }
+
             var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
             if (await IvPeriodCloseGuard.EnsureOpenAsync(
                     db, context.CompanyCode!, context.BranchCode!, docDate, cancellationToken)
@@ -835,6 +849,27 @@ public sealed partial class PoCdnService : IPoCdnService
             await tx.RollbackAsync(cancellationToken);
             return PoCdnOperationResult.Fail("Unable to save the document.", PoCdnErrorKind.Unexpected);
         }
+    }
+
+    private static async Task<string?> LockRequestedPurchaseOrdersAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IReadOnlyList<PoCdnLineRequest>? lines,
+        CancellationToken cancellationToken)
+    {
+        var poNos = (lines ?? Array.Empty<PoCdnLineRequest>())
+            .Select(x => (x.PoNo ?? string.Empty).Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        foreach (var poNo in poNos)
+        {
+            var error = await PurchaseOrderRevisionSetLock.AcquireAsync(db, companyCode, branchCode, poNo, cancellationToken);
+            if (error is not null)
+                return error;
+        }
+        return null;
     }
 
     private static void ApplyHeader(
