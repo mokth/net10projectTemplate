@@ -2293,6 +2293,12 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             {
                 return "Credit note vendor must match the referenced invoice vendor.";
             }
+            if (sign > 0 && (string.IsNullOrWhiteSpace(referencedInv.Currency)
+                || string.IsNullOrWhiteSpace(invoice.Currency)
+                || !string.Equals(referencedInv.Currency.Trim(), invoice.Currency.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                return "Credit note currency must match the referenced purchase invoice currency.";
+            }
         }
 
         foreach (var detail in invoice.Details.OrderBy(x => x.PoNo).ThenBy(x => x.PoLineNo))
@@ -2392,6 +2398,28 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             || detail.StdQty != PoOrderCalc.ComputeStdQty(qty, poLine.PackSz))
             return $"Line {detail.Line}: the Purchase Order unit conversion no longer matches the document. Reload and correct the draft.";
 
+        string? companyCurrency = null;
+        if (string.IsNullOrWhiteSpace(poLine.CurCode) && string.IsNullOrWhiteSpace(po.CurCode))
+        {
+            // Keep the legacy base-currency fallback stable until commit without waiting
+            // behind another writer while holding the branch and purchase-source locks.
+            if (db.Database.IsSqlServer())
+            {
+                var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {write.CompanyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+                companyCurrency = companies.SingleOrDefault()?.CurrencyCode;
+            }
+            else
+            {
+                companyCurrency = await db.Companies.AsNoTracking()
+                    .Where(x => x.CompanyCode == write.CompanyCode)
+                    .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
+            }
+        }
+        var currencyError = PurchaseCurrencyError(invoice.Currency, poLine.CurCode, po.CurCode, companyCurrency);
+        if (currencyError is not null)
+            return $"Line {detail.Line}: {currencyError}";
+
         var net = PoOrderCalc.ComputeNetReceived(poLine.RecvQty, poLine.ReturnQty);
         if (!isCn && net <= 0m)
         {
@@ -2476,6 +2504,20 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         }
 
         return null;
+    }
+
+    private static string? PurchaseCurrencyError(string? documentCurrency, string? lineCurrency,
+        string? orderCurrency, string? companyCurrency)
+    {
+        var document = (documentCurrency ?? string.Empty).Trim();
+        var order = !string.IsNullOrWhiteSpace(lineCurrency) ? lineCurrency.Trim()
+            : !string.IsNullOrWhiteSpace(orderCurrency) ? orderCurrency.Trim()
+            : (companyCurrency ?? string.Empty).Trim();
+        if (document.Length == 0 || order.Length == 0)
+            return "Purchase document and Purchase Order currencies must be known before comparing prices.";
+        return string.Equals(document, order, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : $"Purchase Order currency {order} must match document currency {document}.";
     }
 
     // ─────────────────────────── Prepare / map ───────────────────────────
@@ -2610,16 +2652,25 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             .Where(x => x.CompanyCode == companyCode)
             .ToDictionaryAsync(x => x.TaxGrCode, x => x.Percentage, StringComparer.OrdinalIgnoreCase, cancellationToken);
 
-        var currency = string.IsNullOrWhiteSpace(request.Currency)
-            ? (vendor!.Currency ?? "MYR")
-            : request.Currency.Trim();
+        var requestedCurrency = (request.Currency ?? string.Empty).Trim();
+        var sourceCurrency = (referencedInv?.Currency ?? string.Empty).Trim();
+        var currency = requestedCurrency.Length > 0
+            ? requestedCurrency
+            : docType == PoInvoiceTypes.CreditNote && sourceCurrency.Length > 0
+                ? sourceCurrency
+                : (vendor!.Currency ?? "MYR").Trim();
+        if (docType == PoInvoiceTypes.CreditNote && referencedInv is not null
+            && (sourceCurrency.Length == 0 || !string.Equals(currency, sourceCurrency, StringComparison.OrdinalIgnoreCase)))
+        {
+            errors["Currency"] = "Credit note currency must match the referenced purchase invoice currency.";
+        }
         var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
         var resolvedRate = await ResolveCurrRateAsync(
             db, companyCode, currency, docDate, cancellationToken);
         var currRate = resolvedRate.Succeeded
             ? resolvedRate.Rate
             : 0m;
-        if (!resolvedRate.Succeeded)
+        if (!resolvedRate.Succeeded && !errors.ContainsKey("Currency"))
         {
             errors["Currency"] = resolvedRate.Error ?? "Currency rate could not be resolved.";
         }
@@ -2759,12 +2810,20 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             }
 
             var unitPrice = PoOrderCalc.RoundPrice(src.UnitPrice, _options.POPriceDecimal);
-            var vendorTol = await PoToleranceLookup.GetPriceToleranceAsync(db, po, poLine, cancellationToken);
-            var effective = PoToleranceLookup.EffectivePriceTolerance(request.PriceTolerance, vendorTol);
-            if (!PoOrderCalc.ValidatePriceTolerance(
-                    poLine.PoUnitPrice, unitPrice, effective, _options.POPriceDecimal, out var priceError))
+            var currencyError = PurchaseCurrencyError(currency, poLine.CurCode, po.CurCode, resolvedRate.CompanyCurrency);
+            if (currencyError is not null)
             {
-                errors[$"{prefix}.UnitPrice"] = priceError!;
+                errors[$"{prefix}.UnitPrice"] = currencyError;
+            }
+            else
+            {
+                var vendorTol = await PoToleranceLookup.GetPriceToleranceAsync(db, po, poLine, cancellationToken);
+                var effective = PoToleranceLookup.EffectivePriceTolerance(request.PriceTolerance, vendorTol);
+                if (!PoOrderCalc.ValidatePriceTolerance(
+                        poLine.PoUnitPrice, unitPrice, effective, _options.POPriceDecimal, out var priceError))
+                {
+                    errors[$"{prefix}.UnitPrice"] = priceError!;
+                }
             }
 
             documentInclusive ??= src.IsInclusive;

@@ -636,6 +636,169 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         await AssertStateAsync(posted: true);
     }
 
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_legacy_purchase_credit_rechecks_invoice_currency_and_rolls_back_failure()
+    {
+        var failure = new FailAfterInvoicePostSave();
+        await PrepareScratchAsync(failure);
+        await SeedUsdRateAsync();
+        var sut = CreateSut(configuredCoordinator: true);
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        var credit = await sut.SaveNewAsync(CnRequest(invoice.DocNo!, qty: 10m, price: 10m));
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+
+        async Task<PoInvoiceKeyedRequest> KeyAsync()
+        {
+            var current = (await sut.GetAsync(credit.DocNo!)).Document!;
+            return new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion };
+        }
+        async Task AssertStateAsync(bool posted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(posted ? PoInvoiceStatuses.Posted : PoInvoiceStatuses.New,
+                (await db.PoInvoices.SingleAsync(x => x.DocNo == credit.DocNo)).Status);
+            Assert.Equal(posted ? 30m : 40m,
+                (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+        }
+
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var resume = new ManualResetEventSlim())
+        {
+            sut.TestHookAfterSingleLinePostPreflight = () =>
+            {
+                reached.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The purchase credit test was not released.");
+            };
+            var posting = Task.Run(async () => await sut.PostAsync([Keyed(credit)]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.PoInvoices.Where(x => x.DocNo == invoice.DocNo)
+                    .ExecuteUpdateAsync(x => x.SetProperty(d => d.Currency, "USD")));
+            }
+            finally { resume.Set(); }
+            try
+            {
+                var rejected = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.False(rejected.Succeeded);
+                Assert.Contains("currency", rejected.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { sut.TestHookAfterSingleLinePostPreflight = null; }
+        }
+        await AssertStateAsync(posted: false);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.PoInvoices.Where(x => x.DocNo == invoice.DocNo)
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.Currency, "MYR"));
+
+        failure.Arm();
+        var failed = await sut.PostAsync([await KeyAsync()]);
+        Assert.False(failed.Succeeded);
+        Assert.True(failure.Triggered, "The injected save failure must be exercised.");
+        await AssertStateAsync(posted: false);
+        var key = await KeyAsync();
+        var duplicates = await Task.WhenAll(sut.PostAsync([key]), sut.PostAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(duplicates, x => x.Succeeded);
+        Assert.Single(duplicates, x => !x.Succeeded);
+        await AssertStateAsync(posted: true);
+        Assert.True((await sut.RollbackAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: false);
+        Assert.True((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: true);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_purchase_invoice_rechecks_and_locks_fallback_currency()
+    {
+        var failure = new FailAfterInvoicePostSave();
+        await PrepareScratchAsync(failure);
+        await SeedUsdRateAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.PoOrders.Where(x => x.PoNo == "PO-TEST").ExecuteUpdateAsync(x => x.SetProperty(d => d.CurCode, (string?)null));
+        var sut = CreateSut(configuredCoordinator: true);
+        var draft = await sut.SaveNewAsync(InvRequest(qty: 10m, price: 10m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        async Task<PoInvoiceKeyedRequest> KeyAsync()
+        {
+            var current = (await sut.GetAsync(draft.DocNo!)).Document!;
+            return new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion };
+        }
+        async Task AssertStateAsync(bool posted)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(posted ? PoInvoiceStatuses.Posted : PoInvoiceStatuses.New,
+                (await db.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+            Assert.Equal(posted ? 10m : 0m,
+                (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+            Assert.Empty(await db.StockPostings.ToListAsync());
+            Assert.Empty(await db.StockValuationFacts.ToListAsync());
+        }
+
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var resume = new ManualResetEventSlim())
+        {
+            sut.TestHookAfterSingleLinePostPreflight = () =>
+            {
+                reached.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("The purchase currency test was not released.");
+            };
+            var posting = Task.Run(async () => await sut.PostAsync([Keyed(draft)]));
+            try
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await using var db = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await db.Companies.Where(x => x.CompanyCode == "DEMO")
+                    .ExecuteUpdateAsync(x => x.SetProperty(d => d.CurrencyCode, "USD")));
+            }
+            finally { resume.Set(); }
+            try
+            {
+                var rejected = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.False(rejected.Succeeded);
+                Assert.Contains("currency", rejected.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { sut.TestHookAfterSingleLinePostPreflight = null; }
+        }
+        await AssertStateAsync(posted: false);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.Companies.Where(x => x.CompanyCode == "DEMO")
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.CurrencyCode, "MYR"));
+
+        // An occupied company row must fail without waiting while the branch lock is held.
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.Database.ExecuteSqlRawAsync("UPDATE dbo.Company SET CurrencyCode = CurrencyCode WHERE CompanyCode = 'DEMO'");
+            try
+            {
+                var rejected = await sut.PostAsync([await KeyAsync()]).WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.False(rejected.Succeeded);
+                Assert.Contains("busy", rejected.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { await transaction.RollbackAsync(); }
+        }
+        await AssertStateAsync(posted: false);
+        failure.Arm();
+        Assert.False((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        Assert.True(failure.Triggered);
+        await AssertStateAsync(posted: false);
+        var key = await KeyAsync();
+        var duplicates = await Task.WhenAll(sut.PostAsync([key]), sut.PostAsync([key])).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(duplicates, x => x.Succeeded);
+        Assert.Single(duplicates, x => !x.Succeeded);
+        await AssertStateAsync(posted: true);
+        Assert.True((await sut.RollbackAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: false);
+        Assert.True((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: true);
+    }
+
     private sealed class FailAfterInvoicePostSave : SaveChangesInterceptor
     {
         private int _armed;
@@ -2231,6 +2394,242 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         var save = await sut.SaveNewAsync(InvRequest(qty: 101m, price: 10m));
         Assert.False(save.Succeeded);
         Assert.Contains("invoiceable", string.Join(" ", save.ValidationErrors.Values), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Purchase_invoice_draft_rejects_economically_inconsistent_currency_price(bool update)
+    {
+        await SeedUsdRateAsync();
+        var sut = CreateSut();
+        PoInvoiceOperationResult? existing = null;
+        if (update)
+        {
+            existing = await sut.SaveNewAsync(InvRequest(qty: 10m, price: 10m));
+            Assert.True(existing.Succeeded, existing.ErrorMessage);
+        }
+        var request = InvRequest(qty: 10m, price: 10m);
+        request.Currency = "USD"; // USD 10 is MYR 40, not the PO's MYR 10.
+        if (update) request.RowVersion = existing!.Document!.RowVersion;
+        var result = update ? await sut.UpdateAsync(existing!.DocNo!, request) : await sut.SaveNewAsync(request);
+        Assert.False(result.Succeeded);
+        Assert.Contains("currency", string.Join(" ", result.ValidationErrors.Values), StringComparison.OrdinalIgnoreCase);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(update ? 1 : 0, await db.PoInvoices.CountAsync());
+        if (update) Assert.Equal("MYR", (await db.PoInvoices.SingleAsync()).Currency);
+        Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+    }
+
+    [Theory]
+    [InlineData("line")]
+    [InlineData("header")]
+    public async Task Purchase_invoice_post_rechecks_changed_order_currency_before_quantity(string changed)
+    {
+        await SeedUsdRateAsync();
+        var sut = CreateSut();
+        var draft = await sut.SaveNewAsync(InvRequest(qty: 10m, price: 10m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (changed == "line") (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).CurCode = "USD";
+            else (await db.PoOrders.SingleAsync(x => x.PoNo == "PO-TEST")).CurCode = "USD";
+            await db.SaveChangesAsync();
+        }
+        var result = await sut.PostAsync([Keyed(draft)]);
+        Assert.False(result.Succeeded);
+        Assert.Contains("currency", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(0m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+        Assert.Equal(PoInvoiceStatuses.New, (await verify.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+        Assert.Empty(await verify.StockValuationFacts.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Purchase_invoice_rejects_changed_currency_on_second_order_atomically()
+    {
+        await SeedUsdRateAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await SeedPoAsync(db, ordered: 100m, recv: 100m, returned: 0m, invoiced: 0m, poNo: "PO-SECOND");
+        var sut = CreateSut();
+        var request = InvRequest(qty: 10m, price: 10m);
+        var second = InvRequest(qty: 10m, price: 10m).Lines!.Single();
+        second.PoNo = "PO-SECOND";
+        request.Lines = [request.Lines!.Single(), second];
+        var draft = await sut.SaveNewAsync(request);
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-SECOND")).CurCode = "USD";
+            await db.SaveChangesAsync();
+        }
+        Assert.False((await sut.PostAsync([Keyed(draft)])).Succeeded);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var lines = await verify.PoOrderDetails.Where(x => x.PoNo == "PO-TEST" || x.PoNo == "PO-SECOND").ToListAsync();
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, x => Assert.Equal(0m, x.InvoicedQty));
+        Assert.Equal(PoInvoiceStatuses.New, (await verify.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+    }
+
+    [Fact]
+    public async Task Purchase_invoice_accepts_matching_foreign_line_currency_and_reposts_with_credit()
+    {
+        await SeedUsdRateAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // Line currency takes precedence over the MYR PO header.
+            (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).CurCode = " usd ";
+            await db.SaveChangesAsync();
+        }
+        var sut = CreateSut();
+        var request = InvRequest(qty: 40m, price: 10m);
+        request.Currency = "USD";
+        var invoice = await sut.SaveNewAsync(request);
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.Equal(4m, invoice.Document!.CurrRate);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        var creditRequest = CnRequest(invoice.DocNo!, qty: 10m, price: 10m);
+        creditRequest.Currency = "";
+        var credit = await sut.SaveNewAsync(creditRequest);
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+        Assert.Equal("USD", credit.Document!.Currency);
+        Assert.True((await sut.PostAsync([Keyed(credit)])).Succeeded);
+        var postedCredit = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = postedCredit.DocNo, RowVersion = postedCredit.RowVersion }])).Succeeded);
+        var newCredit = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.PostAsync([new PoInvoiceKeyedRequest { DocNo = newCredit.DocNo, RowVersion = newCredit.RowVersion }])).Succeeded);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(30m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+    }
+
+    [Fact]
+    public async Task Purchase_invoice_uses_company_currency_for_blank_legacy_po_and_allows_rollback_after_change()
+    {
+        await SeedUsdRateAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrders.SingleAsync(x => x.PoNo == "PO-TEST")).CurCode = null;
+            (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).CurCode = null;
+            await db.SaveChangesAsync();
+        }
+        var sut = CreateSut();
+        var wrong = InvRequest(qty: 10m, price: 10m);
+        wrong.Currency = "USD";
+        Assert.False((await sut.SaveNewAsync(wrong)).Succeeded);
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 10m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrders.SingleAsync(x => x.PoNo == "PO-TEST")).CurCode = "USD";
+            await db.SaveChangesAsync();
+        }
+        var posted = (await sut.GetAsync(invoice.DocNo!)).Document!;
+        Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = posted.DocNo, RowVersion = posted.RowVersion }])).Succeeded);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(0m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+    }
+
+    [Fact]
+    public async Task Legacy_purchase_credit_requires_referenced_invoice_currency_on_save()
+    {
+        await SeedUsdRateAsync();
+        var sut = CreateSut();
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        var request = CnRequest(invoice.DocNo!, qty: 10m, price: 10m);
+        request.Currency = "USD";
+        var credit = await sut.SaveNewAsync(request);
+        Assert.False(credit.Succeeded, "A legacy credit must not use a different currency from its invoice.");
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Single(await verify.PoInvoices.ToListAsync());
+        Assert.Equal(40m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+    }
+
+    [Fact]
+    public async Task Legacy_purchase_credit_rechecks_referenced_invoice_currency_on_post()
+    {
+        await SeedUsdRateAsync();
+        var sut = CreateSut();
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        var credit = await sut.SaveNewAsync(CnRequest(invoice.DocNo!, qty: 10m, price: 10m));
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var source = await db.PoInvoices.SingleAsync(x => x.DocNo == invoice.DocNo);
+            source.Currency = "USD";
+            source.CurrRate = 4m;
+            await db.SaveChangesAsync();
+        }
+        var result = await sut.PostAsync([Keyed(credit)]);
+        Assert.False(result.Succeeded, "A changed source invoice currency must block the credit atomically.");
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(40m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+        Assert.Equal(PoInvoiceStatuses.New, (await verify.PoInvoices.SingleAsync(x => x.DocNo == credit.DocNo)).Status);
+    }
+
+    [Fact]
+    public async Task Legacy_purchase_credit_defaults_to_invoice_currency_and_reposts()
+    {
+        await SeedUsdRateAsync();
+        var sut = CreateSut();
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoSuppliers.SingleAsync(x => x.SuppCode == "SUP01")).Currency = "USD";
+            await db.SaveChangesAsync();
+        }
+        var request = CnRequest(invoice.DocNo!, qty: 10m, price: 10m);
+        request.Currency = "";
+        var credit = await sut.SaveNewAsync(request);
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+        Assert.Equal("MYR", credit.Document!.Currency);
+        Assert.True((await sut.PostAsync([Keyed(credit)])).Succeeded);
+        var posted = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = posted.DocNo, RowVersion = posted.RowVersion }])).Succeeded);
+        var rolledBack = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.PostAsync([new PoInvoiceKeyedRequest { DocNo = rolledBack.DocNo, RowVersion = rolledBack.RowVersion }])).Succeeded);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(30m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+    }
+
+    [Fact]
+    public async Task Legacy_purchase_credit_with_existing_currency_mismatch_can_roll_back()
+    {
+        await SeedUsdRateAsync();
+        var sut = CreateSut();
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        var credit = await sut.SaveNewAsync(CnRequest(invoice.DocNo!, qty: 10m, price: 10m));
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(credit)])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoInvoices.SingleAsync(x => x.DocNo == invoice.DocNo)).Currency = "USD";
+            await db.SaveChangesAsync();
+        }
+        var posted = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = posted.DocNo, RowVersion = posted.RowVersion }])).Succeeded);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(40m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
+    }
+
+    private async Task SeedUsdRateAsync()
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "USD", IsActive = true });
+        db.SaCurrRates.Add(new SaCurrRate
+        {
+            CurrCode = "USD", StartDate = FixedToday.AddDays(-1), EndDate = FixedToday.AddDays(1),
+            HomeCurPerUnit = 4d, Status = true
+        });
+        await db.SaveChangesAsync();
     }
 
     [Theory]
