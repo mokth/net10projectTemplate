@@ -200,7 +200,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
             ? SaInvoiceCalc.HomeCurrency
             : customer.Currency.Trim();
         var date = invDate == default ? _dates.Today.Date : invDate.Date;
-        var rateResult = await ResolveCurrRateAsync(db, currency, date, cancellationToken);
+        var rateResult = await ResolveCurrRateAsync(db, context.CompanyCode!, currency, date, cancellationToken);
         var useMainBill = customer.AppInvoice == true;
         var useMainShip = customer.AppShip == true;
 
@@ -292,7 +292,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var date = invDate == default ? _dates.Today.Date : invDate.Date;
-        var rateResult = await ResolveCurrRateAsync(db, curr, date, cancellationToken);
+        var rateResult = await ResolveCurrRateAsync(db, context.CompanyCode!, curr, date, cancellationToken);
         if (rateResult.Error is not null)
         {
             return SaInvoiceOperationResult.Fail(rateResult.Error, SaInvoiceErrorKind.Validation);
@@ -1563,6 +1563,14 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 return SaInvoicePostingItemResult.Failed(invNo, postPeriodError);
             }
 
+            var exchangeRateError = await ValidateApprovedExchangeRateOnPostAsync(
+                db, context.CompanyCode!, invoice, cancellationToken);
+            if (exchangeRateError is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaInvoicePostingItemResult.Failed(invNo, exchangeRateError);
+            }
+
             await db.Entry(invoice).Collection(x => x.Details).LoadAsync(cancellationToken);
             var refreshedClosePlan = await GetNonStockOrLinkedInvoiceClosePlanAsync(db, context, invoice.Details, cancellationToken);
             if (!NonStockOrLinkedInvoiceClosePlan.Same(closePlan, refreshedClosePlan))
@@ -1589,6 +1597,13 @@ public sealed class SaInvoiceService : ISaInvoiceService
                     invNo,
                     readiness.FirstReasonCode!,
                     readiness.JoinedMessage());
+            }
+
+            if (invoice.Details.Any(line => line.LocalAmount != SaInvoiceCalc.Money(line.NetAmount * invoice.CurrRate)))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaInvoicePostingItemResult.Failed(
+                    invNo, "The invoice local amount does not match its exchange rate. Edit and save the invoice before posting.");
             }
 
             var allocResult = await AllocateInvoiceLinesAsync(
@@ -1781,7 +1796,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
         catch (SqlException ex) when (ex.Number == 308)
         {
             await tx.RollbackAsync(cancellationToken);
-            return SaInvoicePostingItemResult.Failed(invNo, "The required Sales allocation index is missing. Check the database setup before retrying.");
+            return SaInvoicePostingItemResult.Failed(invNo, "A required Sales allocation or exchange-rate index is missing. Check the database setup before retrying.");
         }
         catch (SqlException ex) when (ex.Number == 1222)
         {
@@ -2172,7 +2187,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
         }
 
         var invDate = request.InvDate.Date;
-        var rateResult = await ResolveCurrRateAsync(db, currency, invDate, cancellationToken);
+        var rateResult = await ResolveCurrRateAsync(db, companyCode, currency, invDate, cancellationToken);
         if (rateResult.Error is not null)
         {
             errors["Currency"] = rateResult.Error;
@@ -2910,31 +2925,95 @@ public sealed class SaInvoiceService : ISaInvoiceService
             HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.SoNo ?? string.Empty), obj.CustRel, obj.SoLine);
     }
 
+    private async Task<string?> ValidateApprovedExchangeRateOnPostAsync(
+        AppDbContext db, string companyCode, SaInvoice invoice, CancellationToken cancellationToken)
+    {
+        var currency = (invoice.Currency ?? string.Empty).Trim().ToUpperInvariant();
+        if (currency.Length == 0)
+            return "Invoice currency is required before posting.";
+
+        Company? company;
+        if (db.Database.IsSqlServer())
+        {
+            var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+            company = companies.SingleOrDefault();
+        }
+        else
+        {
+            company = await db.Companies.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.CompanyCode == companyCode, cancellationToken);
+        }
+
+        // Preserve the legacy MYR fallback only when no company row exists.
+        var home = company is null ? SaInvoiceCalc.HomeCurrency : (company.CurrencyCode ?? string.Empty).Trim();
+        if (home.Length == 0)
+            return $"Company {companyCode} has no configured base currency.";
+
+        if (db.Database.IsSqlServer() && !string.Equals(currency, home, StringComparison.OrdinalIgnoreCase))
+        {
+            await db.SaCurrRates.FromSqlInterpolated($@"SELECT * FROM dbo.SaCurrRate WITH (HOLDLOCK, NOWAIT, INDEX(IX_SaCurrRate_CurrCode_Dates))
+                WHERE CurrCode = {currency}").AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        var approved = await ResolveCurrRateAsync(db, companyCode, currency, invoice.InvDate, cancellationToken);
+        var expected = db.Database.IsSqlServer()
+            ? decimal.Round(approved.Rate, 6, MidpointRounding.AwayFromZero)
+            : approved.Rate;
+        if (approved.Error is not null || invoice.CurrRate <= 0m || invoice.CurrRate != expected)
+            return "The approved exchange rate changed or is unavailable. Edit and save the invoice before posting.";
+        return null;
+    }
+
     private async Task<(string? Error, decimal Rate)> ResolveCurrRateAsync(
         AppDbContext db,
+        string companyCode,
         string currency,
         DateTime invDate,
         CancellationToken cancellationToken)
     {
+        currency = (currency ?? string.Empty).Trim().ToUpperInvariant();
+        var company = await db.Companies.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode)
+            .Select(x => new { x.CurrencyCode })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (company is not null)
+        {
+            var approved = await new CompanyCurrencyRateResolver().ResolveAsync(
+                db, companyCode, currency, invDate, cancellationToken);
+            if (!approved.Succeeded)
+                return (approved.Error, 0m);
+            var storedRate = db.Database.IsSqlServer()
+                ? decimal.Round(approved.Rate, 6, MidpointRounding.AwayFromZero)
+                : approved.Rate;
+            if (storedRate <= 0m)
+                return ("The exchange rate is too small for the stored precision.", 0m);
+            if (!string.Equals(approved.CompanyCurrency, currency, StringComparison.OrdinalIgnoreCase)
+                && storedRate == 1m)
+                return ("Non-home currency rate cannot be 1.", 0m);
+            return (null, storedRate);
+        }
+
         var isHome = string.Equals(currency, SaInvoiceCalc.HomeCurrency, StringComparison.OrdinalIgnoreCase);
+        if (isHome)
+            return (null, 1m);
         var rate = await db.SaCurrRates.AsNoTracking()
-            .Where(x => x.CurrCode == currency && x.Status && x.StartDate <= invDate && x.EndDate >= invDate)
+            .Where(x => x.CurrCode == currency && x.Status && x.StartDate.Date <= invDate.Date && x.EndDate.Date >= invDate.Date)
             .OrderByDescending(x => x.StartDate)
             .Select(x => (double?)x.HomeCurPerUnit)
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (rate is null)
+        if (rate is null || rate <= 0d || double.IsNaN(rate.Value) || double.IsInfinity(rate.Value))
         {
-            if (isHome)
-            {
-                return (null, 1m);
-            }
-
             return ($"No currency rate for {currency} on {invDate:yyyy-MM-dd}.", 0m);
         }
 
-        var decimalRate = Convert.ToDecimal(rate.Value);
-        if (!isHome && decimalRate == 1m)
+        var decimalRate = decimal.Round(Convert.ToDecimal(rate.Value), 8, MidpointRounding.AwayFromZero);
+        if (db.Database.IsSqlServer())
+            decimalRate = decimal.Round(decimalRate, 6, MidpointRounding.AwayFromZero);
+        if (decimalRate <= 0m)
+            return ("The exchange rate is too small for the stored precision.", 0m);
+        if (decimalRate == 1m)
         {
             return ("Non-home currency rate cannot be 1.", 0m);
         }

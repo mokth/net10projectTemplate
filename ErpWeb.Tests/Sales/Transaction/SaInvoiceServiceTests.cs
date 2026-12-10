@@ -1237,6 +1237,408 @@ public class SaInvoiceServiceTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(false, "changed")]
+    [InlineData(false, "disabled")]
+    [InlineData(false, "removed")]
+    [InlineData(true, "changed")]
+    [InlineData(true, "disabled")]
+    [InlineData(true, "removed")]
+    public async Task Sales_invoice_post_refuses_stale_or_missing_exchange_rate(bool stock, string change)
+    {
+        int? balId = stock ? await SeedBalLocAsync(10m, FixedToday.AddDays(-5)) : null;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            if (stock)
+            {
+                await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+                await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, StockCostMethods.MovingAverage);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 10m, 10m);
+                await InventoryLedgerTestFixture.SeedOpeningValuationFactAsync(
+                    db, "A100", 10m, 10m, FixedToday.AddDays(-6), StockCostMethods.MovingAverage);
+            }
+        }
+        var invoice = CreateSut(posting: stock ? InventoryLedgerTestFixture.CreateInventoryPosting(_factory) : null);
+        var saved = await invoice.SaveNewAsync(Request(qty: 2m, price: 20m, cust: "CUSTUSD",
+            currency: "USD", iCode: stock ? "A100" : "SVC1"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        Assert.Equal(4.5m, saved.Document!.CurrRate);
+        if (stock) Assert.True((await ShipAsync(invoice, saved.InvNo!)).Succeeded);
+        int beforePostings, beforeHistories;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            beforePostings = await db.StockPostings.CountAsync();
+            beforeHistories = await db.IvTrxHistories.CountAsync();
+            var rates = await db.SaCurrRates.Where(x => x.CurrCode == "USD").ToListAsync();
+            var selected = rates.Single(x => x.StartDate == new DateTime(2026, 8, 1));
+            if (change == "removed") db.SaCurrRates.RemoveRange(rates);
+            else if (change == "disabled") selected.Status = false;
+            else selected.HomeCurPerUnit = 5d;
+            await db.SaveChangesAsync();
+        }
+        var result = await invoice.PostAsync([saved.InvNo!]);
+        Assert.False(result.Succeeded);
+        Assert.Contains("exchange rate", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(SaInvoiceStatuses.New, (await verify.SaInvoices.SingleAsync(x => x.InvNo == saved.InvNo)).Status);
+        Assert.Empty(await verify.SaDocApplications.Where(x => x.TargetDocId == saved.InvNo).ToListAsync());
+        Assert.Equal(beforePostings, await verify.StockPostings.CountAsync());
+        Assert.Equal(beforeHistories, await verify.IvTrxHistories.CountAsync());
+        if (stock)
+        {
+            Assert.Equal(10m, (await verify.IvBalLocs.SingleAsync(x => x.Id == balId)).StdQty);
+            var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+    }
+
+    [Fact]
+    public async Task Sales_invoice_uses_company_base_currency_for_draft_and_post()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db, currency: "USD");
+        var invoice = CreateSut();
+        var saved = await invoice.SaveNewAsync(Request(qty: 1m, price: 20m, cust: "CUSTUSD", currency: "USD", iCode: "SVC1"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        Assert.Equal(1m, saved.Document!.CurrRate);
+        var post = await invoice.PostAsync([saved.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_sales_invoice_fractional_rate_local_amount_matches_stored_rate()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            db.SaCurrRates.RemoveRange(await db.SaCurrRates.Where(x => x.CurrCode == "USD").ToListAsync());
+            db.SaCurrRates.Add(new SaCurrRate
+            {
+                CurrCode = "USD", StartDate = FixedToday.AddDays(-1), EndDate = FixedToday.AddDays(1),
+                HomeCurPerUnit = 4.1234567d, Status = true
+            });
+            await db.SaveChangesAsync();
+        }
+        var invoice = CreateSut();
+        var saved = await invoice.SaveNewAsync(Request(qty: 1m, price: 100000m, cust: "CUSTUSD",
+            currency: "USD", iCode: "SVC1"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var header = await verify.SaInvoices.Include(x => x.Details).SingleAsync(x => x.InvNo == saved.InvNo);
+        Assert.Equal(4.123457m, header.CurrRate);
+        var line = Assert.Single(header.Details);
+        Assert.Equal(412345.70m, line.LocalAmount);
+        Assert.Equal(SaInvoiceCalc.Money(line.NetAmount * header.CurrRate), line.LocalAmount);
+        var post = await invoice.PostAsync([saved.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+        var inquiry = new SalesGrossProfitInquiryService(_factory, InventoryTenantTestHelper.CreateTenantContext());
+        var row = Assert.Single((await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = saved.InvNo })).Rows);
+        Assert.True(row.CogsResolved);
+        Assert.Equal((412345.70m, 0m, 412345.70m), (row.NetSales, row.Cogs, row.GrossProfit));
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_sales_invoice_locks_approved_rate_and_reconciles_stock_and_sales()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        var today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById(CurrentDateService.DefaultTimeZoneId)).Date;
+        var balId = await SeedBalLocAsync(10m, today.AddDays(-5));
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            db.SaCurrRates.RemoveRange(await db.SaCurrRates.Where(x => x.CurrCode == "USD").ToListAsync());
+            db.SaCurrRates.Add(new SaCurrRate
+            {
+                CurrCode = "USD", StartDate = today.AddDays(-1), EndDate = today.AddDays(5),
+                HomeCurPerUnit = 4.5d, Status = true
+            });
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, StockCostMethods.MovingAverage);
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 10m, 10m);
+            await InventoryLedgerTestFixture.SeedOpeningValuationFactAsync(
+                db, "A100", 10m, 10m, today.AddDays(-6), StockCostMethods.MovingAverage);
+        }
+        var invoice = CreateSut(posting: InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: false),
+            currentDate: new FixedCurrentDateService(today));
+        SaInvoiceSaveRequest RequestFx() => Request(qty: 2m, price: 20m, cust: "CUSTUSD", date: today, currency: "USD");
+        var saved = await invoice.SaveNewAsync(RequestFx());
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        Assert.True((await ShipAsync(invoice, saved.InvNo!)).Succeeded);
+        int beforePostings, beforeFacts, beforeHistories;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            beforePostings = await db.StockPostings.CountAsync();
+            beforeFacts = await db.StockValuationFacts.CountAsync();
+            beforeHistories = await db.IvTrxHistories.CountAsync();
+        }
+        async Task AssertStateAsync(string status, decimal qty, decimal value, bool unchangedEvidence = false)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(status, (await db.SaInvoices.SingleAsync(x => x.InvNo == saved.InvNo)).Status);
+            Assert.Equal(qty, (await db.IvBalLocs.SingleAsync(x => x.Id == balId)).StdQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((qty, value), (state.OnHandBaseQty, state.InventoryValue));
+            if (unchangedEvidence)
+            {
+                Assert.Equal(beforePostings, await db.StockPostings.CountAsync());
+                Assert.Equal(beforeFacts, await db.StockValuationFacts.CountAsync());
+                Assert.Equal(beforeHistories, await db.IvTrxHistories.CountAsync());
+            }
+        }
+        async Task RefreshAsync()
+        {
+            var updated = await UpdateDocAsync(invoice, saved.InvNo!, RequestFx());
+            Assert.True(updated.Succeeded, updated.ErrorMessage);
+        }
+        async Task AssertGrossProfitAsync(decimal sales)
+        {
+            var inquiry = new SalesGrossProfitInquiryService(_factory, InventoryTenantTestHelper.CreateTenantContext());
+            var row = Assert.Single((await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = saved.InvNo })).Rows);
+            Assert.True(row.CogsResolved);
+            Assert.True(row.RevenueResolved);
+            Assert.Equal((sales, 20m, sales - 20m), (row.NetSales, row.Cogs, row.GrossProfit));
+        }
+
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var tx = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.Database.ExecuteSqlRawAsync("UPDATE dbo.Company SET CurrencyCode = CurrencyCode WHERE CompanyCode = 'DEMO'");
+            var busy = await invoice.PostAsync([saved.InvNo!]).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await tx.RollbackAsync();
+        }
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var tx = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.SaCurrRates.Where(x => x.CurrCode == "USD")
+                .ExecuteUpdateAsync(x => x.SetProperty(r => r.HomeCurPerUnit, 5d));
+            var busy = await invoice.PostAsync([saved.InvNo!]).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await tx.CommitAsync();
+        }
+        var stale = await invoice.PostAsync([saved.InvNo!]);
+        Assert.False(stale.Succeeded);
+        Assert.Contains("exchange rate", stale.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertStateAsync(SaInvoiceStatuses.New, 10m, 100m, unchangedEvidence: true);
+        await RefreshAsync();
+
+        var injected = false;
+        invoice.TestHookAfterStockCore = () =>
+        {
+            injected = true;
+            throw new InvalidOperationException("Injected invoice failure after stock posting");
+        };
+        try { Assert.False((await invoice.PostAsync([saved.InvNo!])).Succeeded); }
+        finally { invoice.TestHookAfterStockCore = null; }
+        Assert.True(injected);
+        await AssertStateAsync(SaInvoiceStatuses.New, 10m, 100m, unchangedEvidence: true);
+
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        invoice.TestHookAfterInvoiceStatus = () =>
+        {
+            reached.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(35)))
+                throw new TimeoutException("The Sales invoice FX barrier was not released.");
+        };
+        var posting = Task.Run(() => invoice.PostAsync([saved.InvNo!]));
+        Task? update = null;
+        Task? insert = null;
+        bool updateWaited = false, insertWaited = false;
+        try
+        {
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(25));
+            update = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.SaCurrRates.Where(x => x.CurrCode == "USD" && x.StartDate == today.AddDays(-1))
+                    .ExecuteUpdateAsync(x => x.SetProperty(r => r.HomeCurPerUnit, 6d));
+            });
+            insert = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                db.SaCurrRates.Add(new SaCurrRate
+                {
+                    CurrCode = "USD", StartDate = today, EndDate = today.AddDays(1),
+                    HomeCurPerUnit = 7d, Status = true
+                });
+                await db.SaveChangesAsync();
+            });
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            updateWaited = !update.IsCompleted;
+            insertWaited = !insert.IsCompleted;
+        }
+        finally { release.Set(); }
+        var posted = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+        invoice.TestHookAfterInvoiceStatus = null;
+        await Task.WhenAll(update!, insert!).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(updateWaited, "Rate updates must wait for invoice posting to commit.");
+        Assert.True(insertWaited, "A new rate window must wait for invoice posting to commit.");
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await AssertStateAsync(SaInvoiceStatuses.Posted, 8m, 80m);
+        await AssertGrossProfitAsync(200m);
+
+        var rollback = await invoice.RollbackAsync([saved.InvNo!]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await AssertStateAsync(SaInvoiceStatuses.New, 10m, 100m);
+        Assert.False((await invoice.PostAsync([saved.InvNo!])).Succeeded);
+        await RefreshAsync();
+        var duplicates = await Task.WhenAll(invoice.PostAsync([saved.InvNo!]), invoice.PostAsync([saved.InvNo!]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.True(duplicates.Count(x => x.Succeeded) == 1,
+            string.Join("; ", duplicates.Select(x => x.ErrorMessage ?? "Succeeded")));
+        Assert.Single(duplicates, x => !x.Succeeded);
+        await AssertStateAsync(SaInvoiceStatuses.Posted, 8m, 80m);
+        await AssertGrossProfitAsync(280m);
+    }
+
+    [Fact]
+    public async Task Sales_invoice_refuses_post_when_company_base_currency_is_missing()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+        var invoice = CreateSut();
+        var saved = await invoice.SaveNewAsync(Request(qty: 1m, price: 20m, iCode: "SVC1"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.Companies.SingleAsync(x => x.CompanyCode == "DEMO")).CurrencyCode = null;
+            await db.SaveChangesAsync();
+        }
+        var post = await invoice.PostAsync([saved.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Contains("base currency", post.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(SaInvoiceStatuses.New, (await verify.SaInvoices.SingleAsync(x => x.InvNo == saved.InvNo)).Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sales_invoice_post_refuses_inconsistent_local_amount(bool stock)
+    {
+        int? balId = stock ? await SeedBalLocAsync(10m, FixedToday.AddDays(-5)) : null;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            if (stock)
+            {
+                await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+                await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, StockCostMethods.MovingAverage);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 10m, 10m);
+                await InventoryLedgerTestFixture.SeedOpeningValuationFactAsync(
+                    db, "A100", 10m, 10m, FixedToday.AddDays(-6), StockCostMethods.MovingAverage);
+            }
+        }
+        var invoice = CreateSut(posting: stock ? InventoryLedgerTestFixture.CreateInventoryPosting(_factory) : null);
+        var saved = await invoice.SaveNewAsync(Request(qty: 2m, price: 20m, cust: "CUSTUSD",
+            currency: "USD", iCode: stock ? "A100" : "SVC1"));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        if (stock) Assert.True((await ShipAsync(invoice, saved.InvNo!)).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var line = await db.SaInvoiceDetails.SingleAsync(x => x.InvNo == saved.InvNo);
+            line.LocalAmount += 0.01m;
+            await db.SaveChangesAsync();
+        }
+        var result = await invoice.PostAsync([saved.InvNo!]);
+        Assert.False(result.Succeeded);
+        Assert.Contains("local amount", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(SaInvoiceStatuses.New, (await verify.SaInvoices.SingleAsync(x => x.InvNo == saved.InvNo)).Status);
+        Assert.Empty(await verify.SaDocApplications.Where(x => x.TargetDocId == saved.InvNo).ToListAsync());
+        if (stock)
+        {
+            Assert.Equal(10m, (await verify.IvBalLocs.SingleAsync(x => x.Id == balId)).StdQty);
+            var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sales_invoice_rate_change_allows_rollback_and_requires_refresh_before_repost(bool stock)
+    {
+        var today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById(CurrentDateService.DefaultTimeZoneId)).Date;
+        int? balId = stock ? await SeedBalLocAsync(10m, today.AddDays(-5)) : null;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            db.SaCurrRates.RemoveRange(await db.SaCurrRates.Where(x => x.CurrCode == "USD").ToListAsync());
+            db.SaCurrRates.Add(new SaCurrRate
+            {
+                CurrCode = "USD", StartDate = today.AddDays(-1), EndDate = today.AddDays(10),
+                HomeCurPerUnit = 4.5d, Status = true
+            });
+            await db.SaveChangesAsync();
+            if (stock)
+            {
+                await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+                await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, StockCostMethods.MovingAverage);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 10m, 10m);
+                await InventoryLedgerTestFixture.SeedOpeningValuationFactAsync(
+                    db, "A100", 10m, 10m, today.AddDays(-6), StockCostMethods.MovingAverage);
+            }
+        }
+        var invoice = CreateSut(posting: stock ? InventoryLedgerTestFixture.CreateInventoryPosting(_factory) : null,
+            currentDate: new FixedCurrentDateService(today));
+        var request = Request(qty: 2m, price: 20m, cust: "CUSTUSD", date: today,
+            currency: "USD", iCode: stock ? "A100" : "SVC1");
+        var saved = await invoice.SaveNewAsync(request);
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        if (stock) Assert.True((await ShipAsync(invoice, saved.InvNo!)).Succeeded);
+
+        async Task AssertStateAsync(string status, decimal rate, decimal qty, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var document = await db.SaInvoices.SingleAsync(x => x.InvNo == saved.InvNo);
+            Assert.Equal((status, rate), (document.Status, document.CurrRate));
+            if (stock)
+            {
+                Assert.Equal(qty, (await db.IvBalLocs.SingleAsync(x => x.Id == balId)).StdQty);
+                var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+                Assert.Equal((qty, value), (state.OnHandBaseQty, state.InventoryValue));
+            }
+            else
+            {
+                Assert.Empty(await db.IvTrxBatches.ToListAsync());
+                Assert.Empty(await db.StockPostings.ToListAsync());
+            }
+        }
+
+        var post = await invoice.PostAsync([saved.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+        await AssertStateAsync(SaInvoiceStatuses.Posted, 4.5m, 8m, 80m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD")).HomeCurPerUnit = 5d;
+            await db.SaveChangesAsync();
+        }
+        var rollback = await invoice.RollbackAsync([saved.InvNo!]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await AssertStateAsync(SaInvoiceStatuses.New, 4.5m, 10m, 100m);
+        var stale = await invoice.PostAsync([saved.InvNo!]);
+        Assert.False(stale.Succeeded);
+        Assert.Contains("exchange rate", stale.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertStateAsync(SaInvoiceStatuses.New, 4.5m, 10m, 100m);
+        var updated = await UpdateDocAsync(invoice, saved.InvNo!, request);
+        Assert.True(updated.Succeeded, updated.ErrorMessage);
+        Assert.Equal(5m, updated.Document!.CurrRate);
+        var repost = await invoice.PostAsync([saved.InvNo!]);
+        Assert.True(repost.Succeeded, repost.ErrorMessage);
+        await AssertStateAsync(SaInvoiceStatuses.Posted, 5m, 8m, 80m);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Direct_stock_invoice_post_rollback_repost_reconciles_stock_and_cost(bool mixed)

@@ -31,6 +31,11 @@ $patterns = @(
     'Sales_note_refuses_post_when_company_base_currency_is_missing',
     'Sales_return_rechecks_rate_and_allows_rollback_after_rate_changes',
     'Direct_stock_invoice_post_rollback_repost_reconciles_stock_and_cost',
+    'Sales_invoice_post_refuses_stale_or_missing_exchange_rate',
+    'Sales_invoice_uses_company_base_currency_for_draft_and_post',
+    'Sales_invoice_refuses_post_when_company_base_currency_is_missing',
+    'Sales_invoice_post_refuses_inconsistent_local_amount',
+    'Sales_invoice_rate_change_allows_rollback_and_requires_refresh_before_repost',
     'Delivery_linked_invoice_close_reopen_reconciles_stock_and_sales',
     'Order_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
     'Direct_order_non_stock_invoice_close_reopen_reconciles_order_and_snapshots',
@@ -305,6 +310,11 @@ $patterns = @(
     'Posted_return_rejects_legacy_rollback_after_either_ledger_is_restated'
 )
 $required = @(
+    'Sales_invoice_post_refuses_stale_or_missing_exchange_rate',
+    'Sales_invoice_uses_company_base_currency_for_draft_and_post',
+    'Sales_invoice_refuses_post_when_company_base_currency_is_missing',
+    'Sales_invoice_post_refuses_inconsistent_local_amount',
+    'Sales_invoice_rate_change_allows_rollback_and_requires_refresh_before_repost',
     'Direct_stock_invoice_post_rollback_repost_reconciles_stock_and_cost',
     'Archived_invoice_is_not_available_to_credit_note_readers',
     'Sales_note_post_refuses_stale_or_missing_approved_exchange_rate',
@@ -798,6 +808,8 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -PoCdnFx
         & $sqlRunner -Server $SqlServer -NoBuild -SalesCdnFx
         & $sqlRunner -Server $SqlServer -NoBuild -SalesDirectInvoiceLock
+        & $sqlRunner -Server $SqlServer -NoBuild -SalesInvoiceFx
+        & $sqlRunner -Server $SqlServer -NoBuild -SalesInvoiceFxPrecision
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceReference
         & $sqlRunner -Server $SqlServer -NoBuild -ZeroVarianceStockCountClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacClosedPeriodCorrection
