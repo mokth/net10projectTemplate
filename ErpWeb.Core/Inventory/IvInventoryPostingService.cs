@@ -1352,6 +1352,19 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, poValidation);
         }
 
+        // Posted retries are resolved by the existing sealed-posting idempotency check.
+        // Only a NEW receipt may need its provisional PO evidence refreshed.
+        if (string.Equals(snapshot.Batch!.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
+        {
+            var costValidation = await ValidateCurrentGoodsReceiptCostAsync(
+                db, companyCode, locked.Orders!, snapshot.Details!, cancellationToken);
+            if (costValidation is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return IvInventoryPostingBatchResult.Fail(batchNo, costValidation);
+            }
+        }
+
         if (await RejectReversedProductionReceiptAsync(db, companyCode, branchCode,
                 batchNo, expectedTrxType, rollback: false, cancellationToken) is { } reversedProduction)
             return reversedProduction;
@@ -4890,6 +4903,88 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             }
         }
 
+        return null;
+    }
+
+    private static async Task<string?> ValidateCurrentGoodsReceiptCostAsync(
+        AppDbContext db,
+        string companyCode,
+        IReadOnlyDictionary<string, PoOrder> orders,
+        IReadOnlyList<IvTrxBatchDetail> details,
+        CancellationToken cancellationToken)
+    {
+        string? homeCurrency = null;
+        var homeLoaded = false;
+        foreach (var detail in details)
+        {
+            // Older/imported receipts without this evidence retain their existing behavior.
+            // New goods receipts record this authority when the draft is saved.
+            if (detail.PriceEvidence is not string evidence
+                || !evidence.StartsWith("PO_PROVISIONAL|", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var poNo = (detail.PoNo ?? string.Empty).Trim();
+            if (!orders.TryGetValue(poNo, out var po))
+                return $"Line {detail.TrxLineNo}: the Purchase Order was not found.";
+            var line = po.Details.FirstOrDefault(x => x.Line == detail.PoLineNo);
+            if (line is null)
+                return $"Line {detail.TrxLineNo}: the Purchase Order line was not found.";
+
+            var currency = !string.IsNullOrWhiteSpace(line.CurCode) ? line.CurCode.Trim()
+                : !string.IsNullOrWhiteSpace(po.CurCode) ? po.CurCode.Trim() : null;
+            if (currency is null)
+            {
+                if (!homeLoaded)
+                {
+                    try
+                    {
+                        if (db.Database.IsSqlServer())
+                        {
+                            var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                                WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+                            homeCurrency = companies.SingleOrDefault()?.CurrencyCode;
+                        }
+                        else
+                        {
+                            homeCurrency = await db.Companies.AsNoTracking()
+                                .Where(x => x.CompanyCode == companyCode)
+                                .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
+                        }
+                        homeLoaded = true;
+                    }
+                    catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222)
+                    {
+                        return "Company currency is busy. Retry the goods receipt.";
+                    }
+                }
+                currency = (homeCurrency ?? string.Empty).Trim();
+            }
+
+            var changed = $"Line {detail.TrxLineNo}: the Purchase Order price, discount or currency changed. Edit and save the goods receipt before posting.";
+            if (currency.Length == 0 || !string.Equals(currency, detail.Currency?.Trim(), StringComparison.OrdinalIgnoreCase)
+                || detail.UnitPrice != line.PoUnitPrice || line.PoPurQty <= 0m)
+                return changed;
+
+            var prefix = $"PO_PROVISIONAL|PO={detail.PoNo}/{detail.PoRelNo}/{detail.PoLineNo}|CUR={currency}|RATE=";
+            if (!evidence.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || !decimal.TryParse(evidence[prefix.Length..], System.Globalization.NumberStyles.AllowDecimalPoint,
+                    System.Globalization.CultureInfo.InvariantCulture, out var rate) || rate <= 0m)
+                return changed;
+            try
+            {
+                var netUnit = decimal.Round(line.NetAmount / line.PoPurQty, 6, MidpointRounding.AwayFromZero);
+                // SQL Server persists IvTrxBatchDetail.CostPrice as decimal(18,4).
+                // SQLite retains the six-decimal calculated value used by the draft.
+                if (db.Database.IsSqlServer())
+                    netUnit = decimal.Round(netUnit, 4, MidpointRounding.AwayFromZero);
+                if (detail.CostPrice != netUnit)
+                    return changed;
+            }
+            catch (OverflowException)
+            {
+                return changed;
+            }
+        }
         return null;
     }
 

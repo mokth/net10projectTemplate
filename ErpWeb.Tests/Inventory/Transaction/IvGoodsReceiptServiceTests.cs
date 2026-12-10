@@ -132,6 +132,150 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
+    [Fact]
+    public async Task Current_goods_receipt_accepts_fractional_po_unit_cost()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        var request = TwoLineReceiptReferenceOrder();
+        request.Lines[1].PoPurQty = 3m;
+        request.Lines[1].PoQty = 3m;
+        request.Lines[1].ItemDiscount = 1m;
+        request.Lines[1].DiscountType = "AMOUNT";
+        var order = await CreatePoSut().SaveNewAsync(request);
+        Assert.True(order.Succeeded, order.ErrorMessage);
+        var receipt = CreateGrSut(withLedger: true);
+        var draft = await receipt.SaveNewAsync(GrRequest((order.PoNo!, order.Document!.PoRelNo, 2), 1m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        var posted = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(9.666667m, (await verify.IvTrxBatchDetails.SingleAsync(x => x.BatchNo == draft.BatchNo)).CostPrice);
+        var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((1m, 9.666667m), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    [Fact]
+    public async Task Posted_goods_receipt_retry_survives_later_po_price_change()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        var orders = CreatePoSut();
+        var order = await orders.SaveNewAsync(TwoLineReceiptReferenceOrder());
+        Assert.True(order.Succeeded, order.ErrorMessage);
+        var receipt = CreateGrSut(withLedger: true);
+        var draft = await receipt.SaveNewAsync(GrRequest((order.PoNo!, order.Document!.PoRelNo, 2), 4m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        Assert.True((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        var current = (await orders.GetAsync(order.PoNo!)).Document!;
+        current.Lines.Single(x => x.Line == 2).PoUnitPrice = 20m;
+        var edited = await orders.UpdateAsync(order.PoNo!, new PoOrderSaveRequest
+        {
+            PoDate = FixedToday, VendCode = "SUP01", VendName = "Alpha Supplier", CurCode = "MYR",
+            RowVersion = current.RowVersion, Lines = current.Lines
+        });
+        Assert.True(edited.Succeeded, edited.ErrorMessage);
+        var retry = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(retry.Succeeded, retry.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((4m, 40m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal(1, (await verify.IvTrxBatches.SingleAsync(x => x.BatchNo == draft.BatchNo)).PostedCount);
+    }
+
+    [Theory]
+    [InlineData("price", 80, StockCostMethods.MovingAverage)]
+    [InlineData("discount", 36, StockCostMethods.MovingAverage)]
+    [InlineData("currency", 160, StockCostMethods.MovingAverage)]
+    [InlineData("price", 40, StockCostMethods.Standard)]
+    [InlineData("price", 80, StockCostMethods.Fifo)]
+    public async Task Current_goods_receipt_refuses_changed_po_cost_until_draft_is_refreshed(string change, decimal expectedValue, string method)
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 10m, method);
+            }
+            else
+            {
+                if (method == StockCostMethods.Fifo) await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m, method);
+            }
+            db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "USD", IsActive = true });
+            db.SaCurrRates.Add(new SaCurrRate
+            {
+                CurrCode = "USD", StartDate = FixedToday.AddDays(-1), EndDate = FixedToday.AddDays(1),
+                HomeCurPerUnit = 4d, Status = true
+            });
+            await db.SaveChangesAsync();
+        }
+        var orders = CreatePoSut();
+        var order = await orders.SaveNewAsync(TwoLineReceiptReferenceOrder());
+        Assert.True(order.Succeeded, order.ErrorMessage);
+        var poKey = (order.PoNo!, order.Document!.PoRelNo, (short)2);
+        var receipt = CreateGrSut(withLedger: true);
+        var draft = await receipt.SaveNewAsync(GrRequest(poKey, 4m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+
+        var current = (await orders.GetAsync(order.PoNo!)).Document!;
+        var changed = current.Lines.Single(x => x.Line == 2);
+        if (change == "price") changed.PoUnitPrice = 20m;
+        else if (change == "discount") { changed.ItemDiscount = 10m; changed.DiscountType = "%"; }
+        else changed.CurCode = "USD";
+        var edited = await orders.UpdateAsync(order.PoNo!, new PoOrderSaveRequest
+        {
+            PoDate = FixedToday, VendCode = "SUP01", VendName = "Alpha Supplier", CurCode = "MYR",
+            RowVersion = current.RowVersion, Lines = current.Lines
+        });
+        Assert.True(edited.Succeeded, edited.ErrorMessage);
+
+        var rejected = await receipt.PostAsync([draft.BatchNo]);
+        Assert.False(rejected.Succeeded, "A changed PO cost must not silently post the old receipt valuation.");
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == order.PoNo && x.Line == 2)).RecvQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Empty(await db.IvTrxHistories.Where(x => x.BatchNo == draft.BatchNo).ToListAsync());
+        }
+
+        var refreshed = await receipt.UpdateAsync(draft.BatchNo, GrRequest(poKey, 4m));
+        Assert.True(refreshed.Succeeded, refreshed.ErrorMessage);
+        var posted = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(x => x.ItemCode == "A100").ToListAsync();
+                Assert.Equal((4m, expectedValue), (layers.Sum(x => x.RemainingQty), layers.Sum(x => x.RemainingValue)));
+            }
+        }
+        Assert.True((await receipt.RollbackAsync([draft.BatchNo])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(x => x.ItemCode == "A100").ToListAsync();
+                Assert.Equal((0m, 0m), (layers.Sum(x => x.RemainingQty), layers.Sum(x => x.RemainingValue)));
+            }
+        }
+        Assert.True((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        await using var final = await _factory.CreateDbContextAsync();
+        var finalState = await final.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((4m, expectedValue), (finalState.OnHandBaseQty, finalState.InventoryValue));
+    }
+
     [Theory]
     [InlineData("delete-line")]
     [InlineData("change-pack")]
@@ -481,6 +625,141 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.Equal(original.PoNo, (await verify.IvTrxBatchDetails.SingleAsync(x => x.BatchNo == draft.BatchNo)).PoNo);
         var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
         Assert.Equal((4m, 40m), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_goods_receipt_rechecks_po_cost_and_serializes_with_edits()
+    {
+        var failure = new ReceiptDraftSaveGate();
+        var barrier = await PreparePurchaseReplaySqlFixtureAsync(saveFailure: failure);
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        var orders = CreatePoSut();
+        var order = await orders.SaveNewAsync(TwoLineReceiptReferenceOrder());
+        Assert.True(order.Succeeded, order.ErrorMessage);
+        var key = (order.PoNo!, order.Document!.PoRelNo, (short)2);
+        var receipts = CreateGrSut(withLedger: true);
+        var draft = await receipts.SaveNewAsync(GrRequest(key, 4m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+
+        async Task<PoOrderOperationResult> ChangePriceAsync(PoOrderDocument current, decimal price)
+        {
+            current.Lines.Single(x => x.Line == 2).PoUnitPrice = price;
+            return await orders.UpdateAsync(order.PoNo!, new PoOrderSaveRequest
+            {
+                PoDate = FixedToday, VendCode = "SUP01", VendName = "Alpha Supplier", CurCode = "MYR",
+                RowVersion = current.RowVersion, Lines = current.Lines
+            });
+        }
+        async Task AssertStateAsync(decimal qty, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((qty, value), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(qty, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == order.PoNo && x.Line == 2)).RecvQty);
+        }
+
+        var current = (await orders.GetAsync(order.PoNo!)).Document!;
+        var changed = await ChangePriceAsync(current, 20m);
+        Assert.True(changed.Succeeded, changed.ErrorMessage);
+        var stale = await receipts.PostAsync([draft.BatchNo]);
+        Assert.False(stale.Succeeded);
+        Assert.Contains("goods receipt", stale.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertStateAsync(0m, 0m);
+        var refreshed = await receipts.UpdateAsync(draft.BatchNo, GrRequest(key, 4m));
+        Assert.True(refreshed.Succeeded, refreshed.ErrorMessage);
+
+        failure.ArmFailure();
+        var failed = await receipts.PostAsync([draft.BatchNo]);
+        Assert.False(failed.Succeeded);
+        Assert.True(failure.FailureTriggered);
+        await AssertStateAsync(0m, 0m);
+
+        var beforePost = (await orders.GetAsync(order.PoNo!)).Document!;
+        barrier.Arm();
+        var posting = receipts.PostAsync([draft.BatchNo]);
+        Task<PoOrderOperationResult>? editing = null;
+        bool waited = false;
+        try
+        {
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(25));
+            editing = ChangePriceAsync(beforePost, 30m);
+            waited = await Task.WhenAny(editing, Task.Delay(TimeSpan.FromSeconds(3))) != editing;
+        }
+        finally { barrier.Release(); }
+        var posted = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+        var edit = await editing!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(waited, "The PO edit must wait for the receipt's locked posting transaction.");
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        Assert.False(edit.Succeeded, "The competing edit must refresh the PO after receipt posting.");
+        await AssertStateAsync(4m, 80m);
+        current = (await orders.GetAsync(order.PoNo!)).Document!;
+        changed = await ChangePriceAsync(current, 30m);
+        Assert.True(changed.Succeeded, changed.ErrorMessage);
+        Assert.True((await receipts.PostAsync([draft.BatchNo])).Succeeded);
+        await AssertStateAsync(4m, 80m);
+        Assert.True((await receipts.RollbackAsync([draft.BatchNo])).Succeeded);
+        await AssertStateAsync(0m, 0m);
+        Assert.False((await receipts.PostAsync([draft.BatchNo])).Succeeded);
+        await AssertStateAsync(0m, 0m);
+        Assert.True((await receipts.UpdateAsync(draft.BatchNo, GrRequest(key, 4m))).Succeeded);
+        var duplicates = await Task.WhenAll(receipts.PostAsync([draft.BatchNo]), receipts.PostAsync([draft.BatchNo]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Contains(duplicates, x => x.Succeeded);
+        await AssertStateAsync(4m, 120m);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(2, (await db.IvTrxBatches.SingleAsync(x => x.BatchNo == draft.BatchNo)).PostedCount);
+
+        // Legacy PO lines with no explicit currency use the locked company currency.
+        var legacy = await orders.SaveNewAsync(TwoLineReceiptReferenceOrder());
+        Assert.True(legacy.Succeeded, legacy.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.PoOrders.Where(x => x.PoNo == legacy.PoNo)
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.CurCode, (string?)null));
+            await db.PoOrderDetails.Where(x => x.PoNo == legacy.PoNo && x.Line == 2)
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.CurCode, (string?)null));
+        }
+        var legacyReceipt = await receipts.SaveNewAsync(GrRequest((legacy.PoNo!, legacy.Document!.PoRelNo, 2), 4m));
+        Assert.True(legacyReceipt.Succeeded, legacyReceipt.ErrorMessage);
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.Database.ExecuteSqlRawAsync("UPDATE dbo.Company SET CurrencyCode = CurrencyCode WHERE CompanyCode = 'DEMO'");
+            try
+            {
+                var busy = await receipts.PostAsync([legacyReceipt.BatchNo]).WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.False(busy.Succeeded);
+                Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { await transaction.RollbackAsync(); }
+        }
+        await AssertStateAsync(4m, 120m);
+        Assert.True((await receipts.PostAsync([legacyReceipt.BatchNo])).Succeeded);
+        await using var final = await _factory.CreateDbContextAsync();
+        var finalState = await final.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((8m, 160m), (finalState.OnHandBaseQty, finalState.InventoryValue));
+        Assert.Equal(4m, (await final.PoOrderDetails.SingleAsync(x => x.PoNo == legacy.PoNo && x.Line == 2)).RecvQty);
+
+        // SQL stores the six-decimal draft calculation in a four-decimal cost column.
+        var fractionalOrder = TwoLineReceiptReferenceOrder();
+        fractionalOrder.Lines[1].PoPurQty = 3m;
+        fractionalOrder.Lines[1].PoQty = 3m;
+        fractionalOrder.Lines[1].ItemDiscount = 1m;
+        fractionalOrder.Lines[1].DiscountType = "AMOUNT";
+        var fractional = await orders.SaveNewAsync(fractionalOrder);
+        Assert.True(fractional.Succeeded, fractional.ErrorMessage);
+        var fractionalReceipt = await receipts.SaveNewAsync(GrRequest((fractional.PoNo!, fractional.Document!.PoRelNo, 2), 1m));
+        Assert.True(fractionalReceipt.Succeeded, fractionalReceipt.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(9.6667m, (await db.IvTrxBatchDetails.SingleAsync(x => x.BatchNo == fractionalReceipt.BatchNo)).CostPrice);
+        var fractionalPost = await receipts.PostAsync([fractionalReceipt.BatchNo]);
+        Assert.True(fractionalPost.Succeeded, fractionalPost.ErrorMessage);
+        await using var fractionalState = await _factory.CreateDbContextAsync();
+        var afterFraction = await fractionalState.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((9m, 169.6667m), (afterFraction.OnHandBaseQty, afterFraction.InventoryValue));
     }
 
     private sealed class ReceiptDraftSaveGate : SaveChangesInterceptor

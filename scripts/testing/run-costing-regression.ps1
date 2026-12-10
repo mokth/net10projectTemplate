@@ -777,6 +777,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -PoLineIdentity
         & $sqlRunner -Server $SqlServer -NoBuild -PoReceiptReference
         & $sqlRunner -Server $SqlServer -NoBuild -PoReceiptPostRace
+        & $sqlRunner -Server $SqlServer -NoBuild -PoReceiptCost
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceSourceIdentity
         & $sqlRunner -Server $SqlServer -NoBuild -PoLegacyCreditCurrency
         & $sqlRunner -Server $SqlServer -NoBuild -PoInvoiceCurrency
