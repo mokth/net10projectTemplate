@@ -4,11 +4,14 @@ using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
+using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Sales;
+using ErpWeb.Model.Entities.StockLedger;
+using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Purchase;
 using ErpWeb.Tests.Inventory.Transaction;
 using Microsoft.Data.Sqlite;
@@ -536,7 +539,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         await Closed_period_purchase_invoice_and_legacy_credit_refuse_rollback(creditNote: true, configuredCoordinator: true);
     }
 
-    private async Task PrepareScratchAsync(SaveChangesInterceptor? interceptor = null)
+    private async Task PrepareScratchAsync(params SaveChangesInterceptor[] interceptors)
     {
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
@@ -553,8 +556,8 @@ public class PoInvoiceServiceTests : IAsyncLifetime
                 throw new InvalidOperationException("The scratch database must be empty.");
         }
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString);
-        if (interceptor is not null)
-            options.AddInterceptors(interceptor);
+        if (interceptors.Length > 0)
+            options.AddInterceptors(interceptors);
         _factory = new TestDbContextFactory(options.Options);
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
@@ -824,6 +827,192 @@ public class PoInvoiceServiceTests : IAsyncLifetime
             }
             return ValueTask.FromResult(result);
         }
+    }
+
+    private sealed class PauseBeforeInvoicePostSave : SaveChangesInterceptor
+    {
+        private int _armed;
+        private TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private ManualResetEventSlim _release = new(initialState: true);
+        public Task Reached => _reached.Task;
+        public void Arm()
+        {
+            _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new(initialState: false);
+            Interlocked.Exchange(ref _armed, 1);
+        }
+        public void Release() => _release.Set();
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref _armed) == 1 && eventData.Context!.ChangeTracker.Entries<PoInvoice>()
+                .Any(x => x.State == EntityState.Modified && x.Entity.Status == PoInvoiceStatuses.Posted)
+                && Interlocked.Exchange(ref _armed, 0) == 1)
+            {
+                _reached.TrySetResult();
+                if (!_release.Wait(TimeSpan.FromSeconds(30), cancellationToken))
+                    throw new TimeoutException("The purchase invoice FX barrier was not released.");
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_purchase_invoice_rechecks_and_locks_approved_exchange_rate()
+    {
+        var failure = new FailAfterInvoicePostSave();
+        var barrier = new PauseBeforeInvoicePostSave();
+        await PrepareScratchAsync(failure, barrier);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m, StockCostMethods.MovingAverage);
+            db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "USD", IsActive = true });
+            db.SaCurrRates.Add(new SaCurrRate
+            {
+                CurrCode = "USD", StartDate = FixedToday.AddDays(-1), EndDate = FixedToday.AddDays(1),
+                HomeCurPerUnit = 4d, Status = true
+            });
+            await db.SaveChangesAsync();
+            await SeedPoAsync(db, ordered: 10m, recv: 0m, returned: 0m, invoiced: 0m, poNo: "PO-USD-SQL", currency: "USD", poRelNo: 1);
+        }
+
+        await PostUsdGoodsReceiptAsync("PO-USD-SQL", 4m, poRelNo: 1);
+        var sut = CreateSut(configuredCoordinator: true);
+        var request = InvRequest(qty: 4m, price: 10m, poNo: "PO-USD-SQL", currency: "USD", poRelNo: 1);
+        var draft = await sut.SaveNewAsync(request);
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        Assert.Equal(4m, draft.Document!.CurrRate);
+
+        async Task<PoInvoiceKeyedRequest> KeyAsync()
+        {
+            var current = (await sut.GetAsync(draft.DocNo!)).Document!;
+            return new PoInvoiceKeyedRequest { DocNo = current.DocNo, RowVersion = current.RowVersion };
+        }
+        async Task AssertStateAsync(bool posted, decimal expectedInvoiced, decimal expectedValue)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            Assert.Equal(posted ? PoInvoiceStatuses.Posted : PoInvoiceStatuses.New,
+                (await db.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+            Assert.Equal(expectedInvoiced, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD-SQL")).InvoicedQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+        }
+
+        // Busy company row must fail fast without waiting while branch/source locks are held.
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.Database.ExecuteSqlRawAsync("UPDATE dbo.Company SET CurrencyCode = CurrencyCode WHERE CompanyCode = 'DEMO'");
+            try
+            {
+                var busy = await sut.PostAsync([await KeyAsync()]).WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.False(busy.Succeeded);
+                Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { await transaction.RollbackAsync(); }
+        }
+        await AssertStateAsync(posted: false, expectedInvoiced: 0m, expectedValue: 160m);
+
+        // Busy rate row must fail fast without waiting; after commit, the stale rate is refused.
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.SaCurrRates.Where(x => x.CurrCode == "USD")
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.HomeCurPerUnit, 5d));
+            var busy = await sut.PostAsync([await KeyAsync()]).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await transaction.CommitAsync();
+        }
+        await AssertStateAsync(posted: false, expectedInvoiced: 0m, expectedValue: 160m);
+
+        var stale = await sut.PostAsync([await KeyAsync()]);
+        Assert.False(stale.Succeeded);
+        Assert.Contains("exchange rate", stale.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertStateAsync(posted: false, expectedInvoiced: 0m, expectedValue: 160m);
+
+        var refreshReq = InvRequest(qty: 4m, price: 10m, poNo: "PO-USD-SQL", currency: "USD", poRelNo: 1);
+        refreshReq.RowVersion = (await sut.GetAsync(draft.DocNo!)).Document!.RowVersion;
+        var refreshed = await sut.UpdateAsync(draft.DocNo!, refreshReq);
+        Assert.True(refreshed.Succeeded, refreshed.ErrorMessage);
+        Assert.Equal(5m, refreshed.Document!.CurrRate);
+
+        // Injected save failure rolls back atomically.
+        failure.Arm();
+        Assert.False((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        Assert.True(failure.Triggered);
+        await AssertStateAsync(posted: false, expectedInvoiced: 0m, expectedValue: 160m);
+
+        // Concurrent rate UPDATE and INSERT must wait while invoice posting holds the rate range.
+        barrier.Arm();
+        var posting = sut.PostAsync([await KeyAsync()]);
+        Task? update = null;
+        Task? insert = null;
+        bool updateWaited = false, insertWaited = false;
+        try
+        {
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(25));
+            update = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.SaCurrRates.Where(x => x.CurrCode == "USD" && x.StartDate == FixedToday.AddDays(-1))
+                    .ExecuteUpdateAsync(x => x.SetProperty(d => d.HomeCurPerUnit, 6d));
+            });
+            insert = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                db.SaCurrRates.Add(new SaCurrRate
+                {
+                    CurrCode = "USD", StartDate = FixedToday,
+                    EndDate = FixedToday.AddDays(1), HomeCurPerUnit = 7d, Status = true
+                });
+                await db.SaveChangesAsync();
+            });
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            updateWaited = !update.IsCompleted;
+            insertWaited = !insert.IsCompleted;
+        }
+        finally { barrier.Release(); }
+        var posted = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.WhenAll(update!, insert!).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(updateWaited, "An approved rate update must wait for purchase invoice posting.");
+        Assert.True(insertWaited, "A new rate window must wait for purchase invoice posting.");
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await AssertStateAsync(posted: true, expectedInvoiced: 4m, expectedValue: 200m);
+
+        // Rollback succeeds despite the newer approved rate (7.0).
+        Assert.True((await sut.RollbackAsync([await KeyAsync()])).Succeeded);
+        await AssertStateAsync(posted: false, expectedInvoiced: 0m, expectedValue: 160m);
+
+        // Reposting with stale rate 5.0 is refused; refreshing to 7.0 allows exactly one concurrent post.
+        Assert.False((await sut.PostAsync([await KeyAsync()])).Succeeded);
+        var refresh2 = InvRequest(qty: 4m, price: 10m, poNo: "PO-USD-SQL", currency: "USD", poRelNo: 1);
+        refresh2.RowVersion = (await sut.GetAsync(draft.DocNo!)).Document!.RowVersion;
+        Assert.True((await sut.UpdateAsync(draft.DocNo!, refresh2)).Succeeded);
+        var repostKey = await KeyAsync();
+        var duplicates = await Task.WhenAll(sut.PostAsync([repostKey]), sut.PostAsync([repostKey]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Single(duplicates, x => x.Succeeded);
+        Assert.Single(duplicates, x => !x.Succeeded);
+        await AssertStateAsync(posted: true, expectedInvoiced: 4m, expectedValue: 280m);
+
+        // Fractional 7-decimal rate (4.1234567 -> stored as decimal(18,6) = 4.123457 on SQL Server) posts cleanly.
+        Assert.True((await sut.RollbackAsync([await KeyAsync()])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.SaCurrRates.Where(x => x.CurrCode == "USD" && x.StartDate == FixedToday)
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.HomeCurPerUnit, 4.1234567d));
+        }
+        var refreshFractional = InvRequest(qty: 4m, price: 10m, poNo: "PO-USD-SQL", currency: "USD", poRelNo: 1);
+        refreshFractional.RowVersion = (await sut.GetAsync(draft.DocNo!)).Document!.RowVersion;
+        var updatedFractional = await sut.UpdateAsync(draft.DocNo!, refreshFractional);
+        Assert.True(updatedFractional.Succeeded, updatedFractional.ErrorMessage);
+        var postedFractional = await sut.PostAsync([await KeyAsync()]);
+        Assert.True(postedFractional.Succeeded, postedFractional.ErrorMessage);
+        await AssertStateAsync(posted: true, expectedInvoiced: 4m, expectedValue: 164.93828m);
     }
 
     [MultiWacReceiptSqlFact]
@@ -2620,6 +2809,229 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         Assert.Equal(40m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-TEST")).InvoicedQty);
     }
 
+    [Theory]
+    [InlineData("rate", StockCostMethods.MovingAverage, 200)]
+    [InlineData("inactive", StockCostMethods.MovingAverage, 200)]
+    [InlineData("deleted", StockCostMethods.MovingAverage, 200)]
+    [InlineData("base", StockCostMethods.MovingAverage, 200)]
+    [InlineData("rate", StockCostMethods.Standard, 40)]
+    [InlineData("rate", StockCostMethods.Fifo, 200)]
+    public async Task Purchase_invoice_refuses_changed_approved_exchange_rate_until_refreshed(
+        string change, string method, decimal expectedValue)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 10m, method);
+            }
+            else
+            {
+                if (method == StockCostMethods.Fifo) await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+                else await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m, method);
+            }
+            db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "USD", IsActive = true });
+            db.SaCurrRates.Add(new SaCurrRate
+            {
+                CurrCode = "USD", StartDate = FixedToday.AddDays(-1), EndDate = FixedToday.AddDays(1),
+                HomeCurPerUnit = 4d, Status = true
+            });
+            await db.SaveChangesAsync();
+            await SeedPoAsync(db, ordered: 10m, recv: 0m, returned: 0m, invoiced: 0m, poNo: "PO-USD-FX", currency: "USD", poRelNo: 1);
+        }
+
+        await PostUsdGoodsReceiptAsync("PO-USD-FX", 4m, poRelNo: 1);
+        var initialValue = method == StockCostMethods.Standard ? 40m : 160m;
+        var sut = CreateSut(configuredCoordinator: true);
+        var draft = await sut.SaveNewAsync(InvRequest(qty: 4m, price: 10m, poNo: "PO-USD-FX", currency: "USD", poRelNo: 1));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        Assert.Equal(4m, draft.Document!.CurrRate);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var rate = await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD");
+            if (change == "rate") rate.HomeCurPerUnit = 5d;
+            else if (change == "inactive") rate.Status = false;
+            else if (change == "deleted") db.SaCurrRates.Remove(rate);
+            else (await db.Companies.SingleAsync(x => x.CompanyCode == "DEMO")).CurrencyCode = "USD";
+            await db.SaveChangesAsync();
+        }
+
+        var rejected = await sut.PostAsync([Keyed(draft)]);
+        Assert.False(rejected.Succeeded, "A purchase invoice must not post an out-of-date exchange rate.");
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(PoInvoiceStatuses.New, (await db.PoInvoices.SingleAsync(x => x.DocNo == draft.DocNo)).Status);
+            Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD-FX")).InvoicedQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, initialValue), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Empty(await db.PurchaseReceiptCostSettlements.ToListAsync());
+            if (method == StockCostMethods.Fifo)
+            {
+                var layer = await db.StockFifoLayers.SingleAsync(x => x.ItemCode == "A100");
+                Assert.Equal((4m, 160m), (layer.RemainingQty, layer.RemainingValue));
+            }
+
+            (await db.Companies.SingleAsync(x => x.CompanyCode == "DEMO")).CurrencyCode = "MYR";
+            var rate = await db.SaCurrRates.SingleOrDefaultAsync(x => x.CurrCode == "USD");
+            if (rate is null)
+                db.SaCurrRates.Add(new SaCurrRate
+                {
+                    CurrCode = "USD", StartDate = FixedToday.AddDays(-1),
+                    EndDate = FixedToday.AddDays(1), HomeCurPerUnit = 5d, Status = true
+                });
+            else { rate.HomeCurPerUnit = 5d; rate.Status = true; }
+            await db.SaveChangesAsync();
+        }
+
+        var refreshReq = InvRequest(qty: 4m, price: 10m, poNo: "PO-USD-FX", currency: "USD", poRelNo: 1);
+        refreshReq.RowVersion = (await sut.GetAsync(draft.DocNo!)).Document!.RowVersion;
+        var refreshed = await sut.UpdateAsync(draft.DocNo!, refreshReq);
+        Assert.True(refreshed.Succeeded, refreshed.ErrorMessage);
+        Assert.Equal(5m, refreshed.Document!.CurrRate);
+
+        var posted = await sut.PostAsync([Keyed(refreshed)]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(4m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD-FX")).InvoicedQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layer = await db.StockFifoLayers.SingleAsync(x => x.ItemCode == "A100");
+                Assert.Equal((4m, 200m), (layer.RemainingQty, layer.RemainingValue));
+            }
+            (await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD")).HomeCurPerUnit = 6d;
+            await db.SaveChangesAsync();
+        }
+
+        // Later rate change must not block rollback; reposting requires refresh.
+        var postedDoc = (await sut.GetAsync(draft.DocNo!)).Document!;
+        Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = postedDoc.DocNo, RowVersion = postedDoc.RowVersion }])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD-FX")).InvoicedQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, initialValue), (state.OnHandBaseQty, state.InventoryValue));
+        }
+
+        var rolledBackDoc = (await sut.GetAsync(draft.DocNo!)).Document!;
+        Assert.False((await sut.PostAsync([new PoInvoiceKeyedRequest { DocNo = rolledBackDoc.DocNo, RowVersion = rolledBackDoc.RowVersion }])).Succeeded);
+        var refresh2 = InvRequest(qty: 4m, price: 10m, poNo: "PO-USD-FX", currency: "USD", poRelNo: 1);
+        refresh2.RowVersion = rolledBackDoc.RowVersion;
+        Assert.True((await sut.UpdateAsync(draft.DocNo!, refresh2)).Succeeded);
+        var refreshedDoc2 = (await sut.GetAsync(draft.DocNo!)).Document!;
+        Assert.True((await sut.PostAsync([new PoInvoiceKeyedRequest { DocNo = refreshedDoc2.DocNo, RowVersion = refreshedDoc2.RowVersion }])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, method == StockCostMethods.Standard ? 40m : 240m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+    }
+
+    [Fact]
+    public async Task Legacy_purchase_credit_refuses_changed_approved_exchange_rate_until_refreshed()
+    {
+        await SeedUsdRateAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await SeedPoAsync(db, ordered: 100m, recv: 100m, returned: 0m, invoiced: 0m, poNo: "PO-USD-CN", currency: "USD");
+        var sut = CreateSut();
+        var invoice = await sut.SaveNewAsync(InvRequest(qty: 40m, price: 10m, poNo: "PO-USD-CN", currency: "USD"));
+        Assert.True(invoice.Succeeded, invoice.ErrorMessage);
+        Assert.True((await sut.PostAsync([Keyed(invoice)])).Succeeded);
+        var creditReq = CnRequest(invoice.DocNo!, qty: 10m, price: 10m, poNo: "PO-USD-CN", currency: "USD");
+        var credit = await sut.SaveNewAsync(creditReq);
+        Assert.True(credit.Succeeded, credit.ErrorMessage);
+        Assert.Equal(4m, credit.Document!.CurrRate);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD")).HomeCurPerUnit = 5d;
+            await db.SaveChangesAsync();
+        }
+
+        var rejected = await sut.PostAsync([Keyed(credit)]);
+        Assert.False(rejected.Succeeded, "A legacy purchase credit must not post an out-of-date exchange rate.");
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(PoInvoiceStatuses.New, (await db.PoInvoices.SingleAsync(x => x.DocNo == credit.DocNo)).Status);
+            Assert.Equal(40m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD-CN")).InvoicedQty);
+        }
+
+        var refreshCredit = CnRequest(invoice.DocNo!, qty: 10m, price: 10m, poNo: "PO-USD-CN", currency: "USD");
+        refreshCredit.RowVersion = (await sut.GetAsync(credit.DocNo!)).Document!.RowVersion;
+        var refreshed = await sut.UpdateAsync(credit.DocNo!, refreshCredit);
+        Assert.True(refreshed.Succeeded, refreshed.ErrorMessage);
+        Assert.Equal(5m, refreshed.Document!.CurrRate);
+        Assert.True((await sut.PostAsync([Keyed(refreshed)])).Succeeded);
+
+        // Later rate change still allows rollback.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD")).HomeCurPerUnit = 6d;
+            await db.SaveChangesAsync();
+        }
+        var postedCredit = (await sut.GetAsync(credit.DocNo!)).Document!;
+        Assert.True((await sut.RollbackAsync([new PoInvoiceKeyedRequest { DocNo = postedCredit.DocNo, RowVersion = postedCredit.RowVersion }])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.Equal(40m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == "PO-USD-CN")).InvoicedQty);
+    }
+
+    private async Task PostUsdGoodsReceiptAsync(string poNo, decimal qty, short poRelNo = 1)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var item = await db.IvStockMasters.SingleAsync(x => x.CompanyCode == "DEMO" && x.ICode == "A100");
+            item.StockControl = true;
+            if (!await db.IvLocations.AnyAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.WarehouseCode == "MAIN" && x.LocCode == "BIN1"))
+                db.IvLocations.Add(new IvLocation { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "MAIN", LocCode = "BIN1", IsActive = true });
+            if (!await db.IvStatuses.AnyAsync(x => x.CompanyCode == "DEMO" && x.IStatus == "ACTIVE"))
+                db.IvStatuses.Add(new IvStatus { CompanyCode = "DEMO", IStatus = "ACTIVE", IsActive = true });
+            await db.SaveChangesAsync();
+        }
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: "DEMO", branch: "HQ", location: "MAIN", userId: "user");
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var postingRepo = new IvStockPostingRepository();
+        var coordinator = new StockPostingCoordinator(
+            _factory, tenant, new BranchStockTransactionLock(),
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(), new InventoryValuationService());
+        var posting = new IvInventoryPostingService(
+            _factory, tenant, access.Object, postingRepo,
+            new IvStockCommonRepository(_factory), new PoOrderRepository(),
+            NullLogger<IvInventoryPostingService>.Instance,
+            currentDate: new FixedCurrentDateService(FixedToday),
+            historyWriter: new IvInventoryHistoryWriter(),
+            coordinator: coordinator,
+            approval: TestDisabledProcurementApprovalGuard.Instance);
+        var receipt = new IvGoodsReceiptService(
+            _factory, tenant, access.Object, new RunningNumberService(),
+            new FixedCurrentDateService(FixedToday),
+            new IvStockMasterRepository(_factory), new IvStockCommonRepository(_factory),
+            new IvStockTransactionRepository(), postingRepo, posting,
+            NullLogger<IvGoodsReceiptService>.Instance,
+            approval: TestDisabledProcurementApprovalGuard.Instance);
+        var gr = await receipt.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.GoodsReceive,
+            TrxDate = FixedToday,
+            Lines = [new IvGoodsReceiptLineRequest
+            {
+                PoNo = poNo, PoRelNo = poRelNo, PoLineNo = 1,
+                ToWarehouse = "MAIN", ToLocation = "BIN1",
+                ToRecvQty = qty
+            }]
+        });
+        Assert.True(gr.Succeeded, gr.ErrorMessage);
+        var posted = await receipt.PostAsync([gr.BatchNo]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+    }
+
     private async Task SeedUsdRateAsync()
     {
         await using var db = await _factory.CreateDbContextAsync();
@@ -2919,14 +3331,20 @@ public class PoInvoiceServiceTests : IAsyncLifetime
     private static PoInvoiceKeyedRequest Keyed(PoInvoiceOperationResult result) =>
         new() { DocNo = result.DocNo!, RowVersion = result.Document!.RowVersion };
 
-    private static PoInvoiceSaveRequest InvRequest(decimal qty, decimal price, string supplierInvNo = "SUP-INV-1") =>
+    private static PoInvoiceSaveRequest InvRequest(
+        decimal qty,
+        decimal price,
+        string supplierInvNo = "SUP-INV-1",
+        string poNo = "PO-TEST",
+        string currency = "MYR",
+        short poRelNo = 0) =>
         new()
         {
             Type = PoInvoiceTypes.Invoice,
             DocDate = FixedToday,
             VendorCode = "SUP01",
             InvNo = supplierInvNo,
-            Currency = "MYR",
+            Currency = currency,
             CurrRate = 1m,
             Lines =
             [
@@ -2937,8 +3355,8 @@ public class PoInvoiceServiceTests : IAsyncLifetime
                     Qty = qty,
                     UnitPrice = price,
                     SellingUom = "EA",
-                    PoNo = "PO-TEST",
-                    PoRelNo = 0,
+                    PoNo = poNo,
+                    PoRelNo = poRelNo,
                     PoLineNo = 1,
                     TaxGroup = "SR",
                     ItemGlCode = "GLPUR"
@@ -2946,14 +3364,19 @@ public class PoInvoiceServiceTests : IAsyncLifetime
             ]
         };
 
-    private static PoInvoiceSaveRequest CnRequest(string invDocNo, decimal qty, decimal price) =>
+    private static PoInvoiceSaveRequest CnRequest(
+        string invDocNo,
+        decimal qty,
+        decimal price,
+        string poNo = "PO-TEST",
+        string currency = "MYR") =>
         new()
         {
             Type = PoInvoiceTypes.CreditNote,
             DocDate = FixedToday,
             VendorCode = "SUP01",
             InvNo = invDocNo,
-            Currency = "MYR",
+            Currency = currency,
             CurrRate = 1m,
             Lines =
             [
@@ -2964,7 +3387,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
                     Qty = qty,
                     UnitPrice = price,
                     SellingUom = "EA",
-                    PoNo = "PO-TEST",
+                    PoNo = poNo,
                     PoRelNo = 0,
                     PoLineNo = 1,
                     ReferencedInvoiceLineNo = 1,
@@ -2980,19 +3403,21 @@ public class PoInvoiceServiceTests : IAsyncLifetime
         decimal recv,
         decimal returned,
         decimal invoiced,
-        string poNo = "PO-TEST")
+        string poNo = "PO-TEST",
+        string currency = "MYR",
+        short poRelNo = 0)
     {
         var po = new PoOrder
         {
             CompanyCode = "DEMO",
             BranchCode = "HQ",
             PoNo = poNo,
-            PoRelNo = 0,
+            PoRelNo = poRelNo,
             PoDate = FixedToday,
             VendCode = "SUP01",
             VendName = "Alpha Supplier",
-            CurCode = "MYR",
-            Status = PoOrderStatuses.Received,
+            CurCode = currency,
+            Status = recv > 0m ? PoOrderStatuses.Received : PoOrderStatuses.New,
             TaxGrpCode = "SR",
             LocationCode = "MAIN",
             CreatedDate = FixedToday,
@@ -3005,7 +3430,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
                     CompanyCode = "DEMO",
                     BranchCode = "HQ",
                     PoNo = poNo,
-                    PoRelNo = 0,
+                    PoRelNo = poRelNo,
                     Line = 1,
                     ICode = "A100",
                     IDesc = "Stock A",
@@ -3020,6 +3445,8 @@ public class PoInvoiceServiceTests : IAsyncLifetime
                     InvoicedQty = invoiced,
                     BalanceQty = PoOrderCalc.ComputeBalance(ordered, recv, returned),
                     OverRecvQty = PoOrderCalc.ComputeOverRecv(ordered, recv, returned),
+                    NetAmount = ordered * 10m,
+                    Amount = ordered * 10m,
                     TaxGroup = "SR",
                     ToWarehouse = "MAIN"
                 }

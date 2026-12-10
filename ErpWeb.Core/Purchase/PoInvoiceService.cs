@@ -1211,10 +1211,10 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             await tx.RollbackAsync(cancellationToken);
             return PoInvoicePostingItemResult.Failed(docNo, "Document was changed by another user.");
         }
-        catch (SqlException ex) when (ex.Number == 308 && (invoicePostPlan is not null || creditPostPlan is not null || MissingCostingServices))
+        catch (SqlException ex) when (ex.Number == 308)
         {
             await tx.RollbackAsync(cancellationToken);
-            return PoInvoicePostingItemResult.Failed(docNo, "A required purchase or costing index is missing. Check the database setup before retrying.");
+            return PoInvoicePostingItemResult.Failed(docNo, "A required purchase, costing or exchange-rate index is missing. Check the database setup before retrying.");
         }
         catch (SqlException ex) when (ex.Number == 1205)
         {
@@ -2301,6 +2301,26 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             }
         }
 
+        string? homeCurrency = null;
+        if (sign > 0)
+        {
+            // Keep the company base currency stable through commit without waiting behind
+            // another writer while the branch and purchase-source locks are held.
+            if (db.Database.IsSqlServer())
+            {
+                var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {write.CompanyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+                homeCurrency = companies.SingleOrDefault()?.CurrencyCode;
+            }
+            else
+            {
+                homeCurrency = await db.Companies.AsNoTracking()
+                    .Where(x => x.CompanyCode == write.CompanyCode)
+                    .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
+            }
+            homeCurrency = (homeCurrency ?? string.Empty).Trim().ToUpperInvariant();
+        }
+
         foreach (var detail in invoice.Details.OrderBy(x => x.PoNo).ThenBy(x => x.PoLineNo))
         {
             var poNo = (detail.PoNo ?? string.Empty).Trim();
@@ -2330,7 +2350,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             if (sign > 0)
             {
                 var matchError = await ValidateMatchOnPostAsync(
-                    db, write, invoice, detail, po, poLine, referencedInv, isCn, qty, cancellationToken);
+                    db, write, invoice, detail, po, poLine, referencedInv, isCn, qty, homeCurrency, cancellationToken);
                 if (matchError is not null)
                 {
                     return matchError;
@@ -2356,6 +2376,16 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             PoOrderCalc.ApplyComputedQtyFields(poLine);
         }
 
+        if (sign > 0)
+        {
+            var rateError = await ValidateApprovedExchangeRateAsync(
+                db, write.CompanyCode, invoice, homeCurrency!, cancellationToken);
+            if (rateError is not null)
+            {
+                return rateError;
+            }
+        }
+
         var now = DateTime.UtcNow;
         var uid = Truncate(write.UserId, 20);
         foreach (var po in orders.Values)
@@ -2372,6 +2402,36 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         return null;
     }
 
+    private async Task<string?> ValidateApprovedExchangeRateAsync(
+        AppDbContext db,
+        string companyCode,
+        PoInvoice invoice,
+        string homeCurrency,
+        CancellationToken cancellationToken)
+    {
+        var currency = (invoice.Currency ?? string.Empty).Trim().ToUpperInvariant();
+        if (currency.Length == 0)
+            return "Purchase document currency is required before posting.";
+        if (homeCurrency.Length == 0)
+            return $"Company {companyCode} has no configured base currency.";
+        if (db.Database.IsSqlServer() && !string.Equals(currency, homeCurrency, StringComparison.OrdinalIgnoreCase))
+        {
+            // Protect the whole currency range, including newly inserted rate windows, until commit.
+            // NOWAIT avoids waiting behind another writer while branch/source locks are held.
+            await db.SaCurrRates.FromSqlInterpolated($@"SELECT * FROM dbo.SaCurrRate WITH (HOLDLOCK, NOWAIT, INDEX(IX_SaCurrRate_CurrCode_Dates))
+                WHERE CurrCode = {currency}").AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        var approved = await ResolveCurrRateAsync(db, companyCode, currency, invoice.DocDate, cancellationToken);
+        // SQL Server persists PoInvoice.CurrRate as decimal(18,6); SQLite retains the eight-decimal resolved value.
+        var expectedRate = approved.Succeeded && db.Database.IsSqlServer()
+            ? decimal.Round(approved.Rate, 6, MidpointRounding.AwayFromZero)
+            : approved.Rate;
+        if (!approved.Succeeded || invoice.CurrRate <= 0m || invoice.CurrRate != expectedRate)
+            return "The approved exchange rate changed or is unavailable. Edit and save the document before posting.";
+        return null;
+    }
+
     private async Task<string?> ValidateMatchOnPostAsync(
         AppDbContext db,
         InventoryTenantScope write,
@@ -2382,6 +2442,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         PoInvoice? referencedInv,
         bool isCn,
         decimal qty,
+        string? companyCurrency,
         CancellationToken cancellationToken)
     {
         // Draft validation is only advisory: recheck the authoritative PO after its row lock is held.
@@ -2398,24 +2459,6 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             || detail.StdQty != PoOrderCalc.ComputeStdQty(qty, poLine.PackSz))
             return $"Line {detail.Line}: the Purchase Order unit conversion no longer matches the document. Reload and correct the draft.";
 
-        string? companyCurrency = null;
-        if (string.IsNullOrWhiteSpace(poLine.CurCode) && string.IsNullOrWhiteSpace(po.CurCode))
-        {
-            // Keep the legacy base-currency fallback stable until commit without waiting
-            // behind another writer while holding the branch and purchase-source locks.
-            if (db.Database.IsSqlServer())
-            {
-                var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
-                    WHERE CompanyCode = {write.CompanyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
-                companyCurrency = companies.SingleOrDefault()?.CurrencyCode;
-            }
-            else
-            {
-                companyCurrency = await db.Companies.AsNoTracking()
-                    .Where(x => x.CompanyCode == write.CompanyCode)
-                    .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
-            }
-        }
         var currencyError = PurchaseCurrencyError(invoice.Currency, poLine.CurCode, po.CurCode, companyCurrency);
         if (currencyError is not null)
             return $"Line {detail.Line}: {currencyError}";
