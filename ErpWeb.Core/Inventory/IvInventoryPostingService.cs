@@ -1357,7 +1357,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (string.Equals(snapshot.Batch!.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
         {
             var costValidation = await ValidateCurrentGoodsReceiptCostAsync(
-                db, companyCode, locked.Orders!, snapshot.Details!, cancellationToken);
+                db, companyCode, snapshot.Batch.TrxDtTime, locked.Orders!, snapshot.Details!, cancellationToken);
             if (costValidation is not null)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -4909,20 +4909,46 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
     private static async Task<string?> ValidateCurrentGoodsReceiptCostAsync(
         AppDbContext db,
         string companyCode,
+        DateTime transactionDate,
         IReadOnlyDictionary<string, PoOrder> orders,
         IReadOnlyList<IvTrxBatchDetail> details,
         CancellationToken cancellationToken)
     {
-        string? homeCurrency = null;
-        var homeLoaded = false;
-        foreach (var detail in details)
-        {
-            // Older/imported receipts without this evidence retain their existing behavior.
-            // New goods receipts record this authority when the draft is saved.
-            if (detail.PriceEvidence is not string evidence
-                || !evidence.StartsWith("PO_PROVISIONAL|", StringComparison.OrdinalIgnoreCase))
-                continue;
+        var provisional = details.Where(x => x.PriceEvidence?.StartsWith(
+            "PO_PROVISIONAL|", StringComparison.OrdinalIgnoreCase) == true).ToArray();
+        if (provisional.Length == 0)
+            return null; // Older/imported receipts retain their existing behavior.
 
+        string? homeCurrency;
+        try
+        {
+            if (db.Database.IsSqlServer())
+            {
+                // Hold the base currency through commit without waiting behind a writer
+                // while the branch and purchase-source locks are held.
+                var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+                homeCurrency = companies.SingleOrDefault()?.CurrencyCode;
+            }
+            else
+            {
+                homeCurrency = await db.Companies.AsNoTracking()
+                    .Where(x => x.CompanyCode == companyCode)
+                    .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
+            }
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222)
+        {
+            return "Company currency is busy. Retry the goods receipt.";
+        }
+        homeCurrency = (homeCurrency ?? string.Empty).Trim().ToUpperInvariant();
+        if (homeCurrency.Length == 0)
+            return "The company base currency is missing. Check the company setup before posting.";
+
+        var frozenRates = new List<(short Line, string Currency, decimal Rate)>();
+        foreach (var detail in provisional)
+        {
+            var evidence = detail.PriceEvidence!;
             var poNo = (detail.PoNo ?? string.Empty).Trim();
             if (!orders.TryGetValue(poNo, out var po))
                 return $"Line {detail.TrxLineNo}: the Purchase Order was not found.";
@@ -4931,34 +4957,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 return $"Line {detail.TrxLineNo}: the Purchase Order line was not found.";
 
             var currency = !string.IsNullOrWhiteSpace(line.CurCode) ? line.CurCode.Trim()
-                : !string.IsNullOrWhiteSpace(po.CurCode) ? po.CurCode.Trim() : null;
-            if (currency is null)
-            {
-                if (!homeLoaded)
-                {
-                    try
-                    {
-                        if (db.Database.IsSqlServer())
-                        {
-                            var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
-                                WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
-                            homeCurrency = companies.SingleOrDefault()?.CurrencyCode;
-                        }
-                        else
-                        {
-                            homeCurrency = await db.Companies.AsNoTracking()
-                                .Where(x => x.CompanyCode == companyCode)
-                                .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
-                        }
-                        homeLoaded = true;
-                    }
-                    catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222)
-                    {
-                        return "Company currency is busy. Retry the goods receipt.";
-                    }
-                }
-                currency = (homeCurrency ?? string.Empty).Trim();
-            }
+                : !string.IsNullOrWhiteSpace(po.CurCode) ? po.CurCode.Trim() : homeCurrency;
 
             var changed = $"Line {detail.TrxLineNo}: the Purchase Order price, discount or currency changed. Edit and save the goods receipt before posting.";
             if (currency.Length == 0 || !string.Equals(currency, detail.Currency?.Trim(), StringComparison.OrdinalIgnoreCase)
@@ -4983,6 +4982,43 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             catch (OverflowException)
             {
                 return changed;
+            }
+            frozenRates.Add((detail.TrxLineNo, currency.ToUpperInvariant(), rate));
+        }
+
+        var currencies = frozenRates.Select(x => x.Currency).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (db.Database.IsSqlServer())
+        {
+            try
+            {
+                // Protect the whole currency range, including new rate windows, until commit.
+                // Sorted acquisition and NOWAIT avoid waiting with branch/PO locks held.
+                foreach (var currency in currencies.Where(x =>
+                    !string.Equals(x, homeCurrency, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await db.SaCurrRates.FromSqlInterpolated($@"SELECT * FROM dbo.SaCurrRate WITH (HOLDLOCK, NOWAIT, INDEX(IX_SaCurrRate_CurrCode_Dates))
+                        WHERE CurrCode = {currency}").AsNoTracking().ToArrayAsync(cancellationToken);
+                }
+            }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222)
+            {
+                return "An exchange rate is busy. Retry the goods receipt.";
+            }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 308)
+            {
+                return "A required exchange-rate index is missing. Check the database setup before retrying.";
+            }
+        }
+        var resolver = new CompanyCurrencyRateResolver();
+        foreach (var currency in currencies)
+        {
+            var approved = await resolver.ResolveAsync(db, companyCode, currency, transactionDate, cancellationToken);
+            if (!approved.Succeeded || frozenRates.Any(x =>
+                string.Equals(x.Currency, currency, StringComparison.OrdinalIgnoreCase) && x.Rate != approved.Rate))
+            {
+                var line = frozenRates.First(x => string.Equals(x.Currency, currency, StringComparison.OrdinalIgnoreCase)).Line;
+                return $"Line {line}: the approved exchange rate changed or is unavailable. Edit and save the goods receipt before posting.";
             }
         }
         return null;

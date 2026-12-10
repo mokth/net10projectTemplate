@@ -132,6 +132,93 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
+    [Theory]
+    [InlineData("rate", StockCostMethods.MovingAverage, 200)]
+    [InlineData("inactive", StockCostMethods.MovingAverage, 200)]
+    [InlineData("deleted", StockCostMethods.MovingAverage, 200)]
+    [InlineData("base", StockCostMethods.MovingAverage, 200)]
+    [InlineData("rate", StockCostMethods.Standard, 40)]
+    [InlineData("rate", StockCostMethods.Fifo, 200)]
+    public async Task Current_goods_receipt_refuses_changed_approved_exchange_rate_until_refreshed(
+        string change, string method, decimal expectedValue)
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (method == StockCostMethods.Standard)
+            {
+                await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "A100", 10m);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 10m, method);
+            }
+            else
+            {
+                if (method == StockCostMethods.Fifo) await InventoryLedgerTestFixture.SeedFifoPolicyAsync(db);
+                await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m, method);
+            }
+            db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "USD", IsActive = true });
+            db.SaCurrRates.Add(new SaCurrRate
+            {
+                CurrCode = "USD", StartDate = FixedToday.AddDays(-1), EndDate = FixedToday.AddDays(1),
+                HomeCurPerUnit = 4d, Status = true
+            });
+            await db.SaveChangesAsync();
+        }
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 10m, currency: "USD");
+        var receipt = CreateGrSut(withLedger: true);
+        var draft = await receipt.SaveNewAsync(GrRequest(po, 4m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var rate = await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD");
+            if (change == "rate") rate.HomeCurPerUnit = 5d;
+            else if (change == "inactive") rate.Status = false;
+            else if (change == "deleted") db.SaCurrRates.Remove(rate);
+            else (await db.Companies.SingleAsync(x => x.CompanyCode == "DEMO")).CurrencyCode = "USD";
+            await db.SaveChangesAsync();
+        }
+        var rejected = await receipt.PostAsync([draft.BatchNo]);
+        Assert.False(rejected.Succeeded, "A receipt must not post an out-of-date exchange rate.");
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(0m, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo)).RecvQty);
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Empty(await db.IvTrxHistories.Where(x => x.BatchNo == draft.BatchNo).ToListAsync());
+            (await db.Companies.SingleAsync(x => x.CompanyCode == "DEMO")).CurrencyCode = "MYR";
+            var rate = await db.SaCurrRates.SingleOrDefaultAsync(x => x.CurrCode == "USD");
+            if (rate is null)
+                db.SaCurrRates.Add(new SaCurrRate { CurrCode = "USD", StartDate = FixedToday.AddDays(-1),
+                    EndDate = FixedToday.AddDays(1), HomeCurPerUnit = 5d, Status = true });
+            else { rate.HomeCurPerUnit = 5d; rate.Status = true; }
+            await db.SaveChangesAsync();
+        }
+        var refreshed = await receipt.UpdateAsync(draft.BatchNo, GrRequest(po, 4m));
+        Assert.True(refreshed.Succeeded, refreshed.ErrorMessage);
+        var posted = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((4m, expectedValue), (state.OnHandBaseQty, state.InventoryValue));
+            if (method == StockCostMethods.Fifo)
+            {
+                var layers = await db.StockFifoLayers.Where(x => x.ItemCode == "A100").ToListAsync();
+                Assert.Equal((4m, expectedValue), (layers.Sum(x => x.RemainingQty), layers.Sum(x => x.RemainingValue)));
+            }
+            (await db.SaCurrRates.SingleAsync(x => x.CurrCode == "USD")).HomeCurPerUnit = 6d;
+            await db.SaveChangesAsync();
+        }
+        Assert.True((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        Assert.True((await receipt.RollbackAsync([draft.BatchNo])).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+        Assert.False((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+    }
+
     [Fact]
     public async Task Current_goods_receipt_accepts_fractional_po_unit_cost()
     {
@@ -625,6 +712,113 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.Equal(original.PoNo, (await verify.IvTrxBatchDetails.SingleAsync(x => x.BatchNo == draft.BatchNo)).PoNo);
         var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
         Assert.Equal((4m, 40m), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_goods_receipt_rechecks_and_locks_approved_exchange_rate()
+    {
+        var failure = new ReceiptDraftSaveGate();
+        var barrier = await PreparePurchaseReplaySqlFixtureAsync(saveFailure: failure);
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+            db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "USD", IsActive = true });
+            db.SaCurrRates.Add(new SaCurrRate { CurrCode = "USD", StartDate = FixedToday.AddDays(-1),
+                EndDate = FixedToday.AddDays(1), HomeCurPerUnit = 4d, Status = true });
+            await db.SaveChangesAsync();
+        }
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 10m, currency: "USD");
+        var receipt = CreateGrSut(withLedger: true);
+        var draft = await receipt.SaveNewAsync(GrRequest(po, 4m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        async Task AssertStateAsync(decimal qty, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((qty, value), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal(qty, (await db.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo)).RecvQty);
+        }
+
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.Database.ExecuteSqlRawAsync("UPDATE dbo.Company SET CurrencyCode = CurrencyCode WHERE CompanyCode = 'DEMO'");
+            try
+            {
+                var busy = await receipt.PostAsync([draft.BatchNo]).WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.False(busy.Succeeded);
+                Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+            finally { await transaction.RollbackAsync(); }
+        }
+        await AssertStateAsync(0m, 0m);
+        await using (var holder = await _factory.CreateDbContextAsync())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.SaCurrRates.Where(x => x.CurrCode == "USD")
+                .ExecuteUpdateAsync(x => x.SetProperty(d => d.HomeCurPerUnit, 5d));
+            var busy = await receipt.PostAsync([draft.BatchNo]).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(busy.Succeeded);
+            Assert.Contains("busy", busy.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await transaction.CommitAsync();
+        }
+        await AssertStateAsync(0m, 0m);
+        var stale = await receipt.PostAsync([draft.BatchNo]);
+        Assert.False(stale.Succeeded);
+        Assert.Contains("exchange rate", stale.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertStateAsync(0m, 0m);
+        Assert.True((await receipt.UpdateAsync(draft.BatchNo, GrRequest(po, 4m))).Succeeded);
+
+        failure.ArmFailure();
+        Assert.False((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        Assert.True(failure.FailureTriggered);
+        await AssertStateAsync(0m, 0m);
+
+        barrier.Arm();
+        var posting = receipt.PostAsync([draft.BatchNo]);
+        Task? update = null;
+        Task? insert = null;
+        bool updateWaited = false, insertWaited = false;
+        try
+        {
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(25));
+            update = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                await db.SaCurrRates.Where(x => x.CurrCode == "USD" && x.StartDate == FixedToday.AddDays(-1))
+                    .ExecuteUpdateAsync(x => x.SetProperty(d => d.HomeCurPerUnit, 6d));
+            });
+            insert = Task.Run(async () =>
+            {
+                await using var db = await _factory.CreateDbContextAsync();
+                db.SaCurrRates.Add(new SaCurrRate { CurrCode = "USD", StartDate = FixedToday,
+                    EndDate = FixedToday.AddDays(1), HomeCurPerUnit = 7d, Status = true });
+                await db.SaveChangesAsync();
+            });
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            updateWaited = !update.IsCompleted;
+            insertWaited = !insert.IsCompleted;
+        }
+        finally { barrier.Release(); }
+        var posted = await posting.WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.WhenAll(update!, insert!).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(updateWaited, "The approved rate update must wait for receipt posting.");
+        Assert.True(insertWaited, "A new rate window must wait for receipt posting.");
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await AssertStateAsync(4m, 200m);
+        Assert.True((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        Assert.True((await receipt.RollbackAsync([draft.BatchNo])).Succeeded);
+        await AssertStateAsync(0m, 0m);
+        Assert.False((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        Assert.True((await receipt.UpdateAsync(draft.BatchNo, GrRequest(po, 4m))).Succeeded);
+        var duplicates = await Task.WhenAll(receipt.PostAsync([draft.BatchNo]), receipt.PostAsync([draft.BatchNo]))
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Contains(duplicates, x => x.Succeeded);
+        await AssertStateAsync(4m, 280m);
+        await using var final = await _factory.CreateDbContextAsync();
+        Assert.Equal(2, (await final.IvTrxBatches.SingleAsync(x => x.BatchNo == draft.BatchNo)).PostedCount);
     }
 
     [MultiWacReceiptSqlFact]
