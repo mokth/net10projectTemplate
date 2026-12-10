@@ -1501,14 +1501,15 @@ public sealed class SaInvoiceService : ISaInvoiceService
 
         try
         {
-            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || closePlan is not null;
-            if (branchLockHeld)
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
             {
-                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
-                    .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+                if (closePlan is not null)
+                    await LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, closePlan, cancellationToken);
+                else
+                    await LockUnplannedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, cancellationToken);
             }
-            if (closePlan is not null && db.Database.IsSqlServer())
-                await LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, closePlan, cancellationToken);
 
             var invoice = await _invoices.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
             if (invoice is null)
@@ -1777,7 +1778,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
             await tx.CommitAsync(cancellationToken);
             return SaInvoicePostingItemResult.Posted(invNo);
         }
-        catch (SqlException ex) when (ex.Number == 308 && closePlan is { HasAllocations: true })
+        catch (SqlException ex) when (ex.Number == 308)
         {
             await tx.RollbackAsync(cancellationToken);
             return SaInvoicePostingItemResult.Failed(invNo, "The required Sales allocation index is missing. Check the database setup before retrying.");
@@ -1810,14 +1811,15 @@ public sealed class SaInvoiceService : ISaInvoiceService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var branchLockHeld = _posting.IsOpenPeriodBackdatedReplayEnabled || closePlan is not null;
-            if (branchLockHeld)
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
             {
-                await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
-                    .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+                if (closePlan is not null)
+                    await LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, closePlan, cancellationToken);
+                else
+                    await LockUnplannedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, cancellationToken);
             }
-            if (closePlan is not null && db.Database.IsSqlServer())
-                await LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(db, context, invNo, closePlan, cancellationToken);
 
             var invoice = await _invoices.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, invNo, cancellationToken);
             if (invoice is null)
@@ -1999,7 +2001,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
             await tx.CommitAsync(cancellationToken);
             return SaInvoicePostingItemResult.RolledBack(invNo);
         }
-        catch (SqlException ex) when (ex.Number == 308 && closePlan is { HasAllocations: true })
+        catch (SqlException ex) when (ex.Number == 308)
         {
             await tx.RollbackAsync(cancellationToken);
             return SaInvoicePostingItemResult.Failed(invNo, "The required Sales allocation index is missing. Check the database setup before retrying.");
@@ -3140,8 +3142,85 @@ public sealed class SaInvoiceService : ISaInvoiceService
             lines.Length);
     }
 
-    private static async Task LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(
-        AppDbContext db, UserContext context, string invNo, NonStockOrLinkedInvoiceClosePlan plan, CancellationToken cancellationToken)
+    private static Task LockNonStockOrLinkedInvoiceSourcesWithoutWaitingAsync(
+        AppDbContext db, UserContext context, string invNo, NonStockOrLinkedInvoiceClosePlan plan, CancellationToken cancellationToken) =>
+        LockInvoiceSourceGraphWithoutWaitingAsync(db, context, invNo, plan.DoNos, plan.SoNos,
+            plan.HasAllocations, plan.HasStandaloneDeliveryAllocation, cancellationToken);
+
+    private static async Task LockUnplannedInvoiceSourcesWithoutWaitingAsync(
+        AppDbContext db, UserContext context, string invNo, CancellationToken cancellationToken)
+    {
+        // Read the actual source graph under the branch lock. Draft edits can hold any of these
+        // rows before asking for that lock, so every probe here must fail fast instead of waiting.
+        await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {invNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var details = await db.SaInvoiceDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoiceDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {invNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var applications = await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_TargetLine))
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                AND TargetDocType = {SaDocTypes.Inv} AND TargetDocId = {invNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+
+        var doNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var soNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static void AddKey(HashSet<string> keys, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) keys.Add(value.Trim());
+        }
+        foreach (var detail in details)
+        {
+            AddKey(doNos, detail.DoNo);
+            AddKey(soNos, detail.SoNo);
+        }
+        foreach (var application in applications)
+        {
+            if (string.Equals(application.SourceDocType, SaDocTypes.Do, StringComparison.OrdinalIgnoreCase))
+                AddKey(doNos, application.SourceDocId);
+            if (string.Equals(application.SourceDocType, SaDocTypes.So, StringComparison.OrdinalIgnoreCase))
+                AddKey(soNos, application.SourceDocId);
+            AddKey(soNos, application.RelatedSoNo);
+        }
+        foreach (var doNo in doNos.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+        {
+            await db.SaDos.FromSqlInterpolated($@"SELECT * FROM dbo.SaDO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            var sourceLines = await db.SaDoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaDODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            foreach (var source in sourceLines) AddKey(soNos, source.SoNo);
+        }
+
+        await LockInvoiceSourceGraphWithoutWaitingAsync(db, context, invNo,
+            doNos.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray(),
+            soNos.OrderBy(x => x, SaSoLockOrder.Comparer).ToArray(),
+            hasAllocations: true, hasStandaloneDeliveryAllocation: doNos.Count > 0, cancellationToken);
+
+        var batches = await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                AND TrxType = {IvTrxTypes.SalesOut} AND RefNo = {invNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var balanceIds = new HashSet<int>();
+        foreach (var batch in batches.OrderBy(x => x.Id))
+        {
+            var batchLines = await db.IvTrxBatchDetails.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatchDetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE BatchId = {batch.Id}").AsNoTracking().ToArrayAsync(cancellationToken);
+            foreach (var line in batchLines)
+                if (line.FromBalLocId is > 0) balanceIds.Add(line.FromBalLocId.Value);
+        }
+        foreach (var id in balanceIds.OrderBy(x => x))
+        {
+            await db.IvBalLocs.FromSqlInterpolated($@"SELECT * FROM dbo.IvBalLoc WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE ID = {id} AND CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+    }
+
+    private static async Task LockInvoiceSourceGraphWithoutWaitingAsync(
+        AppDbContext db, UserContext context, string invNo, IReadOnlyList<string> doNos, IReadOnlyList<string> soNos,
+        bool hasAllocations, bool hasStandaloneDeliveryAllocation, CancellationToken cancellationToken)
     {
         // A document or source lock held by a transaction waiting for the branch lock must not block us.
         await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
@@ -3152,7 +3231,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 AND TrxType = {IvTrxTypes.SalesOut} AND RefNo = {invNo}")
             .AsNoTracking().ToArrayAsync(cancellationToken);
 
-        if (!plan.HasAllocations)
+        if (!hasAllocations)
         {
             await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
@@ -3166,7 +3245,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 AND TargetDocType = {SaDocTypes.Inv} AND TargetDocId = {invNo}")
             .AsNoTracking().ToArrayAsync(cancellationToken);
 
-        foreach (var doNo in plan.DoNos)
+        foreach (var doNo in doNos)
         {
             await db.SaDos.FromSqlInterpolated($@"SELECT * FROM dbo.SaDO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
                 WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DONo = {doNo}")
@@ -3188,7 +3267,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 .AsNoTracking().ToArrayAsync(cancellationToken);
         }
 
-        if (plan.HasStandaloneDeliveryAllocation)
+        if (hasStandaloneDeliveryAllocation)
         {
             await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_RelatedSO))
                 WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
@@ -3197,7 +3276,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 .AsNoTracking().ToArrayAsync(cancellationToken);
         }
 
-        foreach (var soNo in plan.SoNos)
+        foreach (var soNo in soNos)
         {
             // Order allocation and recalculation read related live documents and all four allocation indexes.
             // Protect those rows and indexed ranges without waiting while the branch lock is held.
