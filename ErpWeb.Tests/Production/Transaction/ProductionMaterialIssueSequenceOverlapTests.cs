@@ -34,6 +34,10 @@ namespace ErpWeb.Tests.Production.Transaction;
 [Trait(TestCategories.Name, TestCategories.Production)]
 public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposable
 {
+    private static readonly DateTime CloseSepFrom = new(2026, 9, 1);
+    private static readonly DateTime CloseSepTo = new(2026, 9, 30);
+    private static readonly DateTime CloseTodayOct = new(2026, 10, 15);
+
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly IDbContextFactory<AppDbContext> _factory;
     private readonly FifoReceiptPostingBarrier? _fifoPostingBarrier;
@@ -93,6 +97,44 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
         await using var fixture = new ProductionMaterialIssueSequenceOverlapTests(factory);
         await fixture.ExerciseProductionLocationInquiryAsync();
     }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_production_material_issue_drafts_serialize_with_period_close()
+    {
+        var barrier = new ProductionMiCloseBarrier();
+        var failure = new FailIssueBatchInsertInterceptor();
+        var connectionString = Environment.GetEnvironmentVariable("ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var info = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
+        if (!string.Equals(info.DataSource, @".\SQLEXPRESS", StringComparison.OrdinalIgnoreCase)
+            || !System.Text.RegularExpressions.Regex.IsMatch(info.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("The SQL test requires a dedicated SQLEXPRESS scratch database.");
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CASE WHEN DB_NAME() = @name THEN COUNT(*) ELSE -1 END FROM sys.tables";
+            command.Parameters.AddWithValue("@name", info.InitialCatalog);
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The identity-checked scratch database must be empty.");
+        }
+        IDbContextFactory<AppDbContext> factory = new TestDbContextFactory(
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString)
+                .AddInterceptors(barrier).AddInterceptors(failure).Options);
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            await db.Database.EnsureCreatedAsync();
+            await ProductionLedgerTestFixture.SeedActiveEpochAsync(db);
+        }
+        await using var fixture = new ProductionMaterialIssueSequenceOverlapTests(factory);
+        await fixture.ExerciseMaterialIssueDraftCloseRaceAsync(barrier, failure);
+    }
+
+    [Fact]
+    public async Task Material_issue_drafts_respect_close_and_reopen()
+        => await ExerciseMaterialIssueDraftCloseLifecycleAsync();
 
     private async Task ExerciseProductionLocationInquiryAsync()
     {
@@ -9718,6 +9760,246 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
             inventoryPosting ?? ProductionLedgerTestFixture.CreateInventoryPosting(_factory));
     }
 
+    private IvPeriodCloseService CreatePeriodCloseService(DateTime today)
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
+        var reconciliation = new IvInventoryReconciliationService(_factory, tenant, access.Object);
+        return new IvPeriodCloseService(
+            _factory, tenant, access.Object,
+            new FixedCurrentDateService(today), reconciliation,
+            NullLogger<IvPeriodCloseService>.Instance);
+    }
+
+    private async Task<(IvPeriodCloseService Close, int BalanceId, GraphIds Graph,
+        ProductionMaterialIssueService Issues, int FutureBatchNo)> PrepareMaterialIssueDraftCloseAsync()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            EnsureStock(db);
+            if (!await db.MsUoms.AnyAsync(x => x.CompanyCode == "DEMO" && x.UomCode == "EA"))
+                db.MsUoms.Add(new MsUom { CompanyCode = "DEMO", UomCode = "EA", IsActive = true });
+            if (!await db.IvClasses.AnyAsync(x => x.CompanyCode == "DEMO" && x.IClassCode == "RAW"))
+                db.IvClasses.Add(new IvClass { CompanyCode = "DEMO", IClassCode = "RAW", IsActive = true });
+            if (!await db.IvStatuses.AnyAsync(x => x.CompanyCode == "DEMO" && x.IStatus == "ACTIVE"))
+                db.IvStatuses.Add(new IvStatus { CompanyCode = "DEMO", IStatus = "ACTIVE", IsActive = true });
+            if (!await db.IvLocations.AnyAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.WarehouseCode == "WH01" && x.LocCode == "BIN-A"))
+                db.IvLocations.Add(new IvLocation
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH01",
+                    LocCode = "BIN-A", IsActive = true, RowVersion = [1]
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, CloseTodayOct);
+        var savedReceipt = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = new DateTime(2026, 9, 5),
+            Lines =
+            [
+                new IvMiscReceiptLineRequest
+                {
+                    ICode = "RM001", ToWarehouse = "WH01", ToLocation = "BIN-A",
+                    Quantity = 10m, Uom = "EA", UnitPrice = 10m, PriceConfirmed = true,
+                    IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PC_TEST"
+                }
+            ]
+        });
+        Assert.True(savedReceipt.Succeeded, savedReceipt.ErrorMessage);
+        var postedReceipt = await receipt.PostAsync([savedReceipt.BatchNo]);
+        Assert.True(postedReceipt.Succeeded, postedReceipt.ErrorMessage);
+
+        var graph = await SeedSingleOperationWithMaterialAsync("WO-IP-CLOSE");
+
+        int balanceId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            balanceId = await db.IvBalLocs
+                .Where(b => b.ICode == "RM001" && b.WhCode == "WH01" && b.IStatus == "ACTIVE")
+                .Select(b => b.Id).SingleAsync();
+
+        var issues = CreateIssueService(businessDate: CloseTodayOct);
+        var futureRequest = await CreateIssueSaveAsync(
+            graph.WorkOrderNo, graph.Process2Id, graph.MaterialId, balanceId, 1m);
+        futureRequest.TrxDateTime = new DateTime(2026, 10, 5);
+        var future = await issues.CreateAsync(futureRequest);
+        Assert.True(future.Succeeded, future.Message);
+
+        var close = CreatePeriodCloseService(CloseTodayOct);
+        return (close, balanceId, graph, issues, future.Data!.BatchNo);
+    }
+
+    private async Task ExerciseMaterialIssueDraftCloseLifecycleAsync()
+    {
+        var (close, balanceId, graph, issues, futureBatchNo) = await PrepareMaterialIssueDraftCloseAsync();
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = CloseSepFrom, PeriodTo = CloseSepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+
+        var sepRequest = await CreateIssueSaveAsync(
+            graph.WorkOrderNo, graph.Process2Id, graph.MaterialId, balanceId, 1m);
+        sepRequest.TrxDateTime = new DateTime(2026, 9, 6);
+        var created = await issues.CreateAsync(sepRequest);
+        var updated = await issues.UpdateAsync(futureBatchNo, sepRequest);
+        Assert.False(created.Succeeded);
+        Assert.False(updated.Succeeded);
+        Assert.Contains("closed", created.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("closed", updated.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        var list = await close.ListAsync();
+        Assert.True(list.Succeeded, list.ErrorMessage);
+        var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == CloseSepFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Correct issue draft"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        var recreated = await issues.CreateAsync(sepRequest);
+        var reupdated = await issues.UpdateAsync(futureBatchNo, sepRequest);
+        Assert.True(recreated.Succeeded, recreated.Message);
+        Assert.True(reupdated.Succeeded, reupdated.Message);
+    }
+
+    private async Task ExerciseMaterialIssueDraftCloseRaceAsync(
+        ProductionMiCloseBarrier barrier, FailIssueBatchInsertInterceptor failure)
+    {
+        var (close, balanceId, graph, issues, futureBatchNo) = await PrepareMaterialIssueDraftCloseAsync();
+
+        // Round 1: a new issue dated inside the closing month must wait for close's
+        // branch lock and then be refused once the period is closed.
+        barrier.Arm();
+        var closeTask = close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = CloseSepFrom, PeriodTo = CloseSepTo });
+        Task<IvMasterOperationResult<ProductionMaterialIssueSaveResult>>? createTask = null;
+        var createWaited = false;
+        try
+        {
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+            var sepRequest = await CreateIssueSaveAsync(
+                graph.WorkOrderNo, graph.Process2Id, graph.MaterialId, balanceId, 1m);
+            sepRequest.TrxDateTime = new DateTime(2026, 9, 6);
+            createTask = issues.CreateAsync(sepRequest);
+            await Task.Delay(1000);
+            createWaited = !createTask.IsCompleted;
+            if (createWaited)
+            {
+                // A waiting create must not hold the branch batch number or the future row.
+                await using var probe = await _factory.CreateDbContextAsync();
+                await using var probeTx = await probe.Database.BeginTransactionAsync();
+                await probe.Database.ExecuteSqlRawAsync(
+                    "SELECT [LastNo] FROM dbo.[MsRunningNo] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [CompanyCode] = N'DEMO' AND [DocKey] = N'IV_BATCH'");
+                await probeTx.RollbackAsync();
+            }
+        }
+        finally
+        {
+            barrier.Release();
+        }
+
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        var created = await createTask!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        await AssertNoStrandedBatchesAsync();
+        Assert.True(createWaited, "Material issue create must wait for the close transaction's branch lock.");
+        Assert.False(created.Succeeded);
+        Assert.Contains("closed", created.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        var list = await close.ListAsync();
+        Assert.True(list.Succeeded, list.ErrorMessage);
+        var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == CloseSepFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Correct issue draft"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        // Round 2: re-dating the future draft into the closing month must wait for the
+        // re-close's branch lock and then be refused once the period is closed again.
+        barrier.Arm();
+        var recloseTask = close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = CloseSepFrom, PeriodTo = CloseSepTo });
+        Task<IvMasterOperationResult<ProductionMaterialIssueSaveResult>>? updateTask = null;
+        var updateWaited = false;
+        try
+        {
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+            var sepUpdate = await CreateIssueSaveAsync(
+                graph.WorkOrderNo, graph.Process2Id, graph.MaterialId, balanceId, 1m);
+            sepUpdate.TrxDateTime = new DateTime(2026, 9, 7);
+            updateTask = issues.UpdateAsync(futureBatchNo, sepUpdate);
+            await Task.Delay(1000);
+            updateWaited = !updateTask.IsCompleted;
+            if (updateWaited)
+            {
+                // A waiting update must not hold the future receipt row.
+                await using var probe = await _factory.CreateDbContextAsync();
+                await using var probeTx = await probe.Database.BeginTransactionAsync();
+                await probe.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT [BatchNo] FROM dbo.[IvTrxBatch] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [CompanyCode] = N'DEMO' AND [BranchCode] = N'HQ' AND [BatchNo] = {futureBatchNo}");
+                await probeTx.RollbackAsync();
+            }
+        }
+        finally
+        {
+            barrier.Release();
+        }
+
+        var reclosed = await recloseTask.WaitAsync(TimeSpan.FromSeconds(30));
+        var updated = await updateTask!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await AssertNoStrandedBatchesAsync();
+        Assert.True(updateWaited, "Material issue update must wait for the re-close transaction's branch lock.");
+        Assert.False(updated.Succeeded);
+        Assert.Contains("closed", updated.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        var reList = await close.ListAsync();
+        Assert.True(reList.Succeeded, reList.ErrorMessage);
+        var reHeader = Assert.Single(reList.ListPage!.Headers, h => h.PeriodFrom == CloseSepFrom);
+        var reReopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = reHeader.Id, RowVersion = reHeader.RowVersion, ReopenReason = "Correct issue draft"
+        });
+        Assert.True(reReopened.Succeeded, reReopened.ErrorMessage);
+
+        int priorNumber;
+        int priorBatches;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            priorNumber = await db.MsRunningNos
+                .Where(x => x.CompanyCode == "DEMO" && x.DocKey == RunningNumberKeys.IvBatch)
+                .Select(x => x.LastNo).SingleAsync();
+            priorBatches = await db.IvTrxBatches.CountAsync();
+        }
+        var failRequest = await CreateIssueSaveAsync(
+            graph.WorkOrderNo, graph.Process2Id, graph.MaterialId, balanceId, 1m);
+        failRequest.TrxDateTime = new DateTime(2026, 9, 6);
+        failure.Arm();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => issues.CreateAsync(failRequest));
+        await using (var verifyDb = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(priorNumber, await verifyDb.MsRunningNos
+                .Where(x => x.CompanyCode == "DEMO" && x.DocKey == RunningNumberKeys.IvBatch)
+                .Select(x => x.LastNo).SingleAsync());
+            Assert.Equal(priorBatches, await verifyDb.IvTrxBatches.CountAsync());
+        }
+
+        var recreated = await issues.CreateAsync(failRequest);
+        Assert.True(recreated.Succeeded, recreated.Message);
+    }
+
+    private async Task AssertNoStrandedBatchesAsync()
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var stranded = await db.IvTrxBatches.AsNoTracking()
+            .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                && x.BatchStatus == IvBatchStatuses.New && x.TrxDtTime >= CloseSepFrom && x.TrxDtTime < CloseSepTo.AddDays(1))
+            .Select(x => x.BatchNo).ToArrayAsync();
+        Assert.True(stranded.Length == 0,
+            $"Close committed with NEW batches dated in the closed period: {string.Join(", ", stranded)}.");
+    }
+
     private ProductionStockReturnService CreateReturnService(bool canPost = true, bool canRollback = true)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
@@ -9958,6 +10240,37 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
         if (db.Database.IsSqlite())
             await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON;");
         return new GraphIds(workOrderNo, order.Uid, first.Uid, later.Uid, material.Uid);
+    }
+
+    private async Task<GraphIds> SeedSingleOperationWithMaterialAsync(string workOrderNo)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        if (db.Database.IsSqlite())
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+        EnsureStock(db);
+        var order = Order(workOrderNo, plannedQty: 100m);
+        if (db.Database.IsSqlServer())
+        {
+            var bom = new PrBomHdr
+            {
+                CompanyCode = "DEMO", ProdCode = "FG001", DefinitionCode = "FG001",
+                BaseQty = 1m, BaseUom = "EA"
+            };
+            db.PrBomHdrs.Add(bom);
+            await db.SaveChangesAsync();
+            order.SourceBomHdrId = bom.Uid;
+        }
+        var route = Route(order, 10, "WC10", PrRouteOutputTypes.WipStocked);
+        var operation = Operation(order, route, "P1", 10, planned: 100m, isFinal: true);
+        var material = Material(order, operation, requiredQty: 100m);
+        route.Operations.Add(operation);
+        order.RouteSteps.Add(route);
+        order.Operations.Add(operation);
+        db.ProductionWorkOrderMaterials.Add(material);
+        await db.SaveChangesAsync();
+        if (db.Database.IsSqlite())
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON;");
+        return new GraphIds(workOrderNo, order.Uid, operation.Uid, operation.Uid, material.Uid);
     }
 
     private async Task<StageGraphIds> SeedTwoStageWithLaterMaterialAsync(string workOrderNo)
@@ -11574,6 +11887,49 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
             Task.FromResult(_next + 1);
         public Task<int> GetNextAsync(AppDbContext db, string companyCode, string docKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(Interlocked.Increment(ref _next));
+    }
+
+    private sealed class FailIssueBatchInsertInterceptor : SaveChangesInterceptor
+    {
+        private int _armed;
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<IvTrxBatch>().Any(e => e.State == EntityState.Added)
+                && Interlocked.CompareExchange(ref _armed, 0, 1) == 1)
+                throw new InvalidOperationException("Injected material issue draft insert failure");
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class ProductionMiCloseBarrier : DbCommandInterceptor
+    {
+        private int _armed;
+        private TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Reached => _reached.Task;
+        public void Arm()
+        {
+            _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref _armed, 1);
+        }
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM [IvBalLoc]", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.CompareExchange(ref _armed, 0, 1) == 1)
+            {
+                _reached.TrySetResult();
+                await _release.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            return result;
+        }
     }
 
     private sealed class SqliteUnicodeLiteralInterceptor : DbCommandInterceptor

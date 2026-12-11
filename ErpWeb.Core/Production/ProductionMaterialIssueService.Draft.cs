@@ -48,6 +48,12 @@ public sealed partial class ProductionMaterialIssueService
 
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Serialize draft save/edit with posting and month close before reading the
+        // period state or locking the batch row. Close checks for NEW IvTrxBatch rows
+        // under this same branch lock, so a create cannot slip a NEW batch dated inside
+        // a period that close has already validated.
+        await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(
+            db, scope.CompanyCode, scope.BranchCode!, ct);
         IvTrxBatch? batch = null;
         ProductionPostingLink? link = null;
         List<ProductionMaterialIssueLine> oldMaps = [];
