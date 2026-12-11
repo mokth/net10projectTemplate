@@ -306,6 +306,9 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Month close checks for NEW batches under this same branch lock.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
         var vendorResult = await ResolveActiveVendorAsync(
             db, context.CompanyCode!, context.BranchCode!, request.VendCode, cancellationToken);
@@ -420,6 +423,9 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Match posting and close: branch lock before the receipt batch row.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
         var batch = await _postingRepo.LockBatchForUpdateAsync(
             db,
