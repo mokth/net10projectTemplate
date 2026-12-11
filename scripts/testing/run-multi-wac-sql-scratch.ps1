@@ -217,6 +217,7 @@ param(
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
     [switch]$CrossEpochClose,
+    [switch]$ProductionPadjClosedCorrection,
     [switch]$WacValuationSnapshotWatermark,
     [switch]$StandardValuationSnapshotWatermark,
     [switch]$FifoValuationSnapshotWatermark,
@@ -242,7 +243,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($CrossEpochClose) {
+if ($CrossEpochClose -or $ProductionPadjClosedCorrection) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -375,7 +376,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($CrossEpochClose) {
+    if ($CrossEpochClose -or $ProductionPadjClosedCorrection) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -385,6 +386,7 @@ try {
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($CrossEpochClose) { 'SqlServer_cross_epoch_valuation_and_competing_closes_refuse_atomically' }
+        elseif ($ProductionPadjClosedCorrection) { 'SqlServer_closed_month_padj_correction_is_atomic_and_idempotent' }
         elseif ($ZeroVarianceStockCountClose) { 'SqlServer_zero_variance_stock_count_serializes_with_period_close' }
         elseif ($PoLegacyCreditCurrency) { 'SqlServer_legacy_purchase_credit_rechecks_invoice_currency_and_rolls_back_failure' }
         elseif ($PoInvoiceCurrency) { 'SqlServer_purchase_invoice_rechecks_and_locks_fallback_currency' }

@@ -19,6 +19,7 @@ $patterns = @(
     'Period_close_reopen_direct_prtn_replay_and_rollback_reconcile_wip_and_inventory',
     'Production_month_close_uses_period_end_wip_after_later_issue_or_return',
     'Production_month_close_refuses_mismatched_verified_wip_value_atomically',
+    'ProductionStockAdjustmentServiceTests',
     'Production_month_close_does_not_block_for_pool_created_after_the_period',
     'ProductionStockCardTests', 'Production_location_inquiry_tracks_output_post_rollback_and_repost',
     'Production_month_close_refuses_inconsistent_later_pool_history_atomically',
@@ -311,6 +312,7 @@ $patterns = @(
     'Posted_return_rejects_legacy_rollback_after_either_ledger_is_restated'
 )
 $required = @(
+    'Closed_month_padj_uses_current_period_correction_without_rewriting_wip',
     'Post_freeline_amount_zero_allows_blank_selling_gl',
     'Sales_invoice_post_refuses_stale_or_missing_exchange_rate',
     'Sales_invoice_uses_company_base_currency_for_draft_and_post',
@@ -775,6 +777,7 @@ try {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
         & $sqlRunner -Server $SqlServer -NoBuild -PeriodCloseReport
         & $sqlRunner -Server $SqlServer -NoBuild -CrossEpochClose
+        & $sqlRunner -Server $SqlServer -NoBuild -ProductionPadjClosedCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -StandardValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -FifoValuationSnapshotWatermark

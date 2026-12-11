@@ -11,8 +11,10 @@ using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Tests.Infrastructure.Helpers;
+using ErpWeb.Tests.Inventory.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace ErpWeb.Tests.Production.Transaction;
@@ -35,6 +37,174 @@ public sealed class ProductionStockAdjustmentServiceTests : IAsyncDisposable
         db.Database.EnsureCreated();
         ProductionLedgerTestFixture.SeedActiveEpochAsync(db, effectiveFrom: new DateTime(2026, 10, 1))
             .GetAwaiter().GetResult();
+    }
+
+    private ProductionStockAdjustmentServiceTests(IDbContextFactory<AppDbContext> factory)
+    {
+        _factory = factory;
+        _coordinator = ProductionLedgerTestFixture.CreateCoordinator(factory);
+    }
+
+    [Fact]
+    public Task Closed_month_padj_uses_current_period_correction_without_rewriting_wip() =>
+        ExerciseClosedMonthCorrectionAsync(concurrent: false);
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_closed_month_padj_correction_is_atomic_and_idempotent()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var info = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString);
+        if (!string.Equals(info.DataSource, @".\SQLEXPRESS", StringComparison.OrdinalIgnoreCase)
+            || !System.Text.RegularExpressions.Regex.IsMatch(info.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("The SQL test requires a dedicated SQLEXPRESS scratch database.");
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CASE WHEN DB_NAME() = @name THEN COUNT(*) ELSE -1 END FROM sys.tables";
+            command.Parameters.AddWithValue("@name", info.InitialCatalog);
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The identity-checked scratch database must be empty.");
+        }
+        IDbContextFactory<AppDbContext> factory = new TestDbContextFactory(
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options);
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            await db.Database.EnsureCreatedAsync();
+            await ProductionLedgerTestFixture.SeedActiveEpochAsync(db, effectiveFrom: new DateTime(2026, 10, 1));
+        }
+        await using var fixture = new ProductionStockAdjustmentServiceTests(factory);
+        await fixture.ExerciseClosedMonthCorrectionAsync(concurrent: true);
+    }
+
+    private async Task ExerciseClosedMonthCorrectionAsync(bool concurrent)
+    {
+        var (workOrderId, poolId) = await SeedWorkOrderAndPoolAsync();
+        var originalService = CreateService();
+        var original = await SaveAndPostAsync(originalService, workOrderId, poolId, 3m);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = ProductionLedgerTestFixture.Allow(MenuCodes.InventoryPeriodClose);
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(new DateTime(2026, 11, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access),
+            NullLogger<IvPeriodCloseService>.Instance);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 10, 1), PeriodTo = new DateTime(2026, 10, 31)
+        });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+
+        async Task<(long Id, string Hash, long Watermark, decimal Quantity)> SnapshotAsync()
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var header = await db.StockPeriodSnapshotHdrs.Include(x => x.Lines)
+                .SingleAsync(x => x.PeriodKey == "2026-10");
+            var line = Assert.Single(header.Lines, x => x.LedgerArea == "PRODUCTION"
+                && x.StockIdentity == poolId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return (header.Id, header.SourceDataHash, header.PostingSequenceWatermark, line.BaseQty);
+        }
+
+        async Task AssertPoolAsync(decimal quantity, decimal value)
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            var pool = await db.ProductionBalLots.SingleAsync(x => x.Uid == poolId);
+            var valuation = await db.ProductionPoolValuationRows.SingleAsync(x => x.ProductionBalLotId == poolId);
+            Assert.Equal((quantity, value, quantity, value),
+                (pool.BaseQty, pool.TotalCost, valuation.TrackedBaseQty, valuation.TrackedValue));
+            Assert.Equal(ProductionPoolValuationService.Verified, valuation.Status);
+        }
+
+        var snapshot = await SnapshotAsync();
+        Assert.Equal(3m, snapshot.Quantity);
+        await AssertPoolAsync(3m, 3m);
+        var correctionAt = new DateTime(2026, 11, 2, 8, 0, 0);
+        var service = CreateService(now: correctionAt);
+        var refused = await service.RollbackAsync(new ProductionStockAdjustmentCommand(
+            original.Id, original.RowVersion, Guid.NewGuid(), "Closed-month rollback must be refused"));
+        Assert.False(refused.Succeeded);
+        Assert.Contains("closed", refused.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(snapshot, await SnapshotAsync());
+        await AssertPoolAsync(3m, 3m);
+
+        async Task<ProductionStockAdjustmentDocument> SaveCorrectionAsync(ProductionStockAdjustmentService target)
+        {
+            var saved = await target.SaveAsync(new ProductionStockAdjustmentSaveRequest
+            {
+                WorkOrderId = workOrderId, SnapshotRevision = 1, SnapshotHash = new string('A', 64),
+                EffectiveDate = correctionAt,
+                Lines = [new ProductionStockAdjustmentLineInput
+                {
+                    ProductionBalLotId = poolId, AdjustmentQty = -1m,
+                    Reason = ProductionStockAdjustmentReasons.Count, Remarks = "Approved current-period correction"
+                }]
+            });
+            Assert.True(saved.Succeeded, saved.Message);
+            await SetSqliteRowVersionAsync(saved.Data!.Id);
+            var draft = await target.GetAsync(saved.Data.Id);
+            Assert.True(draft.Succeeded, draft.Message);
+            return draft.Data!;
+        }
+
+        var failingService = CreateService(new ThrowAfterApplyWriter(new ProductionStockWriter(new StockMovementRegistry())),
+            now: correctionAt);
+        var failingDraft = await SaveCorrectionAsync(failingService);
+        var failed = await failingService.PostAsync(new(failingDraft.Id, failingDraft.RowVersion, Guid.NewGuid()));
+        Assert.False(failed.Succeeded);
+        Assert.Contains("Injected PADJ failure", failed.Message, StringComparison.OrdinalIgnoreCase);
+        await AssertPoolAsync(3m, 3m);
+        Assert.Equal(snapshot, await SnapshotAsync());
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Single(await db.StockPostings.ToArrayAsync());
+            Assert.Single(await db.ProductionBalLotMovements.ToArrayAsync());
+            Assert.Single(await db.ProductionStockAdjustmentFacts.ToArrayAsync());
+        }
+
+        var draftCorrection = await SaveCorrectionAsync(service);
+        var postRequest = new ProductionStockAdjustmentCommand(draftCorrection.Id, draftCorrection.RowVersion, Guid.NewGuid());
+        var posts = concurrent
+            ? await Task.WhenAll(service.PostAsync(postRequest), service.PostAsync(postRequest))
+            : new[] { await service.PostAsync(postRequest) };
+        Assert.All(posts, result => Assert.True(result.Succeeded, result.Message));
+        Assert.All(posts, result => Assert.Equal(posts[0].Data!.PostingId, result.Data!.PostingId));
+        await AssertPoolAsync(2m, 2m);
+        Assert.Equal(snapshot, await SnapshotAsync());
+
+        var current = await service.GetAsync(draftCorrection.Id);
+        Assert.True(current.Succeeded, current.Message);
+        var rollbackRequest = new ProductionStockAdjustmentCommand(
+            current.Data!.Id, current.Data.RowVersion, Guid.NewGuid(), "Reverse current-period correction");
+        var rollbacks = concurrent
+            ? await Task.WhenAll(service.RollbackAsync(rollbackRequest), service.RollbackAsync(rollbackRequest))
+            : new[] { await service.RollbackAsync(rollbackRequest) };
+        Assert.All(rollbacks, result => Assert.True(result.Succeeded, result.Message));
+        Assert.All(rollbacks, result => Assert.Equal(rollbacks[0].Data!.ReversalPostingId, result.Data!.ReversalPostingId));
+        await AssertPoolAsync(3m, 3m);
+        Assert.Equal(snapshot, await SnapshotAsync());
+
+        await SetSqliteRowVersionAsync(draftCorrection.Id);
+        current = await service.GetAsync(draftCorrection.Id);
+        Assert.True(current.Succeeded, current.Message);
+        var reposted = await service.PostAsync(new(current.Data!.Id, current.Data.RowVersion, Guid.NewGuid()));
+        Assert.True(reposted.Succeeded, reposted.Message);
+        await AssertPoolAsync(2m, 2m);
+        Assert.Equal(snapshot, await SnapshotAsync());
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var originalMovement = await db.ProductionBalLotMovements.SingleAsync(x => x.StockPostingId == original.PostingId);
+            Assert.Equal((3m, 3m), (originalMovement.BaseQty, originalMovement.TotalCost));
+            Assert.Equal(ProductionPoolValuationService.Verified,
+                (await db.ProductionValuationEvidenceRows.SingleAsync(x => x.MovementId == originalMovement.Uid)).Status);
+            Assert.Equal(4, await db.StockPostings.CountAsync());
+            Assert.Equal(4, await db.ProductionBalLotMovements.CountAsync());
+            Assert.Equal(4, await db.ProductionStockAdjustmentFacts.CountAsync());
+            Assert.Empty(await db.IvTrxHistories.ToArrayAsync());
+            Assert.Empty(await db.StockValuationFacts.ToArrayAsync());
+        }
     }
 
     [Fact]
@@ -370,12 +540,13 @@ public sealed class ProductionStockAdjustmentServiceTests : IAsyncDisposable
     private async Task<(long WorkOrderId, long PoolId)> SeedWorkOrderAndPoolAsync(string? balanceStage = null)
     {
         await using var db = await _factory.CreateDbContextAsync();
-        await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+        if (db.Database.IsSqlite())
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
         var workOrder = new ProductionWorkOrder
         {
             CompanyCode = "DEMO",
             BranchCode = "HQ",
-            WorkOrderNo = $"WO-PADJ-{Guid.NewGuid():N}",
+            WorkOrderNo = ($"WO-PADJ-{Guid.NewGuid():N}")[..24],
             ProductCode = "FG-PADJ",
             OutputUom = "EA",
             Status = ProductionWorkOrderStatuses.Released,
@@ -391,6 +562,17 @@ public sealed class ProductionStockAdjustmentServiceTests : IAsyncDisposable
             PlannedCompletionDateTime = EffectiveAt.Date.AddDays(1),
             RowVersion = [1],
         };
+        if (db.Database.IsSqlServer())
+        {
+            var bom = new ErpWeb.Model.Entities.Planning.PrBomHdr
+            {
+                CompanyCode = "DEMO", ProdCode = "FG-PADJ", DefinitionCode = "PADJ",
+                BaseQty = 1m, BaseUom = "EA"
+            };
+            db.PrBomHdrs.Add(bom);
+            await db.SaveChangesAsync();
+            workOrder.SourceBomHdrId = bom.Uid;
+        }
         db.ProductionWorkOrders.Add(workOrder);
         await db.SaveChangesAsync();
 
@@ -436,7 +618,8 @@ public sealed class ProductionStockAdjustmentServiceTests : IAsyncDisposable
         db.ProductionBalLots.Add(pool);
         await db.SaveChangesAsync();
         await ProductionLedgerTestFixture.SeedVerifiedPoolAsync(db, pool);
-        await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON;");
+        if (db.Database.IsSqlite())
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON;");
         return (workOrder.Uid, pool.Uid);
     }
 
@@ -480,11 +663,12 @@ public sealed class ProductionStockAdjustmentServiceTests : IAsyncDisposable
     private ProductionStockAdjustmentService CreateService(
         IProductionStockWriter? productionWriter = null,
         IAccessRightService? access = null,
-        IQaFgAuthorization? qaFg = null) => new(
+        IQaFgAuthorization? qaFg = null,
+        DateTime? now = null) => new(
         _factory,
         InventoryTenantTestHelper.CreateTenantContext(),
         access ?? ProductionLedgerTestFixture.Allow(MenuCodes.PlanningStockAdjustment),
-        new FixedCurrentDateService(EffectiveAt.AddDays(1)),
+        new FixedCurrentDateService(now ?? EffectiveAt.AddDays(1)),
         _numbers,
         new BranchStockTransactionLock(),
         _coordinator,
@@ -505,7 +689,8 @@ public sealed class ProductionStockAdjustmentServiceTests : IAsyncDisposable
     private async Task SetSqliteRowVersionAsync(int id)
     {
         await using var db = await _factory.CreateDbContextAsync();
-        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE PrProductionStockAdjustment SET RowVersion = X'01' WHERE BatchId = {id};");
+        if (db.Database.IsSqlite())
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE PrProductionStockAdjustment SET RowVersion = X'01' WHERE BatchId = {id};");
     }
 
     public ValueTask DisposeAsync() => _connection.DisposeAsync();
