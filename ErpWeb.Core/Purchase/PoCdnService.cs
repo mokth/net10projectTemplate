@@ -570,6 +570,11 @@ public sealed partial class PoCdnService : IPoCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Serialize draft save with posting and month close before reading the period
+            // state or creating the owned vendor-return batch. Close checks for NEW
+            // IvTrxBatch rows under this same branch lock.
+            await (_branchStockLock ?? new BranchStockTransactionLock()).AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken)
                 is string poLockError)
             {
@@ -721,6 +726,10 @@ public sealed partial class PoCdnService : IPoCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Serialize draft edit with posting and month close before reading the period
+            // state or touching the owned vendor-return batch.
+            await (_branchStockLock ?? new BranchStockTransactionLock()).AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
             if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken)
                 is string poLockError)
             {

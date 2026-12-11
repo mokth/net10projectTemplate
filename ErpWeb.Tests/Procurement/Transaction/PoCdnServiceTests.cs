@@ -1,3 +1,4 @@
+using System.Data.Common;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
@@ -568,6 +569,103 @@ public class PoCdnServiceTests : IAsyncLifetime
         await ExercisePurchaseNoteCloseRaceAsync(rollback: true);
     }
 
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_stock_returning_purchase_note_draft_serializes_with_period_close()
+    {
+        var barrier = new CloseReconciliationBarrier();
+        await PrepareScratchAsync(barrier);
+        await ExerciseStockReturningNoteDraftCloseRaceAsync(barrier);
+    }
+
+    private async Task ExerciseStockReturningNoteDraftCloseRaceAsync(CloseReconciliationBarrier barrier)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            if (!await db.MsUoms.AnyAsync(x => x.CompanyCode == "DEMO" && x.UomCode == "EA"))
+                db.MsUoms.Add(new MsUom { CompanyCode = "DEMO", UomCode = "EA", IsActive = true });
+            if (!await db.IvClasses.AnyAsync(x => x.CompanyCode == "DEMO" && x.IClassCode == "RAW"))
+                db.IvClasses.Add(new IvClass { CompanyCode = "DEMO", IClassCode = "RAW", IsActive = true });
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, new DateTime(2026, 10, 15));
+        var savedReceipt = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = new DateTime(2026, 9, 5),
+            Lines =
+            [
+                new IvMiscReceiptLineRequest
+                {
+                    ICode = "ITEM1", ToWarehouse = "MAIN", ToLocation = "BIN1",
+                    Quantity = 10m, Uom = "EA", UnitPrice = 100m, PriceConfirmed = true,
+                    IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PC_TEST"
+                }
+            ]
+        });
+        Assert.True(savedReceipt.Succeeded, savedReceipt.ErrorMessage);
+        Assert.True((await receipt.PostAsync([savedReceipt.BatchNo])).Succeeded);
+
+        int balLocId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            balLocId = await db.IvBalLocs
+                .Where(b => b.ICode == "ITEM1" && b.WhCode == "MAIN" && b.IStatus == "ACTIVE")
+                .Select(b => b.Id).SingleAsync();
+
+        var sut = CreateSut(missingCostService: "none");
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
+        var access = AlwaysAllowed();
+        var close = new IvPeriodCloseService(_factory, tenant, access.Object,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access.Object), NullLogger<IvPeriodCloseService>.Instance);
+        var from = new DateTime(2026, 9, 1);
+
+        PoCdnSaveRequest Request(DateTime date, string supplierDocNo)
+        {
+            var request = CNRequest(qty: 2m, unitPrice: 100m, reasonCode: "RETURN",
+                returnStock: true, isStockReturn: true, supplierDocNo: supplierDocNo);
+            request.DocDate = date;
+            request.Lines![0].FromBalLocId = balLocId;
+            return request;
+        }
+
+        var future = await sut.SaveNewAsync(Request(new DateTime(2026, 10, 5), "SUP-DRAFT-F"));
+        Assert.True(future.Succeeded, future.ErrorMessage);
+
+        barrier.Arm();
+        var closeTask = close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = from, PeriodTo = from.AddMonths(1).AddDays(-1) });
+        Task<PoCdnOperationResult>? saveTask = null;
+        var waited = false;
+        try
+        {
+            // Reached after close has checked for NEW batches while holding its branch lock.
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+            saveTask = sut.SaveNewAsync(Request(new DateTime(2026, 9, 6), "SUP-DRAFT-S"));
+            await Task.Delay(1000);
+            waited = !saveTask.IsCompleted;
+        }
+        finally
+        {
+            barrier.Release();
+        }
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(45));
+        var save = await saveTask!.WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            var stranded = await verify.IvTrxBatches.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.BatchStatus == IvBatchStatuses.New && x.TrxType == IvTrxTypes.VendorReturn
+                    && x.TrxDtTime >= from && x.TrxDtTime < from.AddMonths(1))
+                .Select(x => x.BatchNo).ToArrayAsync();
+            Assert.Empty(stranded);
+        }
+        Assert.True(waited, "A stock-returning purchase note draft must wait for the close transaction's branch lock.");
+        Assert.False(save.Succeeded);
+        Assert.Contains("closed", save.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task ExercisePurchaseNoteCloseRaceAsync(bool rollback)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
@@ -786,7 +884,7 @@ public class PoCdnServiceTests : IAsyncLifetime
         await AssertStateAsync(PoCdnStatuses.New);
     }
 
-    private async Task PrepareScratchAsync(params SaveChangesInterceptor[] interceptors)
+    private async Task PrepareScratchAsync(params IInterceptor[] interceptors)
     {
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
@@ -863,6 +961,29 @@ public class PoCdnServiceTests : IAsyncLifetime
                     throw new TimeoutException("The purchase CN/DN FX barrier was not released.");
             }
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CloseReconciliationBarrier : DbCommandInterceptor
+    {
+        private int _armed;
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Reached => _reached.Task;
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM [IvBalLoc]", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.CompareExchange(ref _armed, 0, 1) == 1)
+            {
+                _reached.TrySetResult();
+                await _release.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            return result;
         }
     }
 

@@ -781,6 +781,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -GoodsReceiptDraftClose
         & $sqlRunner -Server $SqlServer -NoBuild -MiscIssueDraftClose
         & $sqlRunner -Server $SqlServer -NoBuild -ProductionMiDraftClose
+        & $sqlRunner -Server $SqlServer -NoBuild -StockReturningCdnDraftClose
         & $sqlRunner -Server $SqlServer -NoBuild -ProductionPadjClosedCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -StandardValuationSnapshotWatermark

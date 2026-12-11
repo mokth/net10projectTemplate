@@ -11304,6 +11304,10 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
             IBranchStockTransactionLock branchLock = new BranchStockTransactionLock();
+            // The stale lock mutates the invoice once, but only after the draft is saved:
+            // the draft save itself now takes the branch lock, and the one-shot edit must
+            // simulate a change between plan build and commit during POST, not during SAVE.
+            var staleArmed = false;
             if (cdnReplayCase == "stale")
             {
                 var actualLock = branchLock;
@@ -11314,7 +11318,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                     .Returns(async (AppDbContext locked, string company, string branch, CancellationToken token) =>
                     {
                         await actualLock.AcquireAsync(locked, company, branch, token);
-                        if (changed) return;
+                        if (!staleArmed || changed) return;
                         changed = true;
                         await locked.PoInvoiceDetails.Where(d => d.DocNo == piDocNo)
                             .ExecuteUpdateAsync(u => u.SetProperty(d => d.NetAmount, d => d.NetAmount + 1m), token);
@@ -11366,6 +11370,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                 }]
             });
             Assert.True(saved.Succeeded, saved.ErrorMessage);
+            staleArmed = true;
             var noteNo = saved.DocNo!;
             async Task<PoCdnKeyedRequest> KeyAsync()
             {
