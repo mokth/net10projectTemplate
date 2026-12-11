@@ -61,6 +61,10 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
         var scope = _tenant.TryBranchScope()
                     ?? throw new InvalidOperationException("A trusted company/branch scope is required.");
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode!, cancellationToken))
+            throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
+                StockValuationEpochGuard.UnresolvedMessage));
         var exclusiveEnd = asOf.Date.AddDays(1);
         var facts = await db.StockValuationFacts.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode

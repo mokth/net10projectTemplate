@@ -65,8 +65,16 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
             if (_valuationReports is null)
                 return IvMasterOperationResult<IvStockSummaryPage>.Fail(IvMasterErrorCode.Validation,
                     "Inventory valuation is temporarily unavailable. Contact support.");
-            var report = await _valuationReports.SearchAsync(
-                context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
+            StockValuationReportPage report;
+            try
+            {
+                report = await _valuationReports.SearchAsync(
+                    context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
+            }
+            catch (StockLedgerException ex)
+            {
+                return IvMasterOperationResult<IvStockSummaryPage>.Fail(IvMasterErrorCode.Validation, ex.Error.Message);
+            }
             var authoritativeRows = report.Rows.Select(x => MapAuthoritativeRow(x, canViewValue)).ToList();
             Decorate(authoritativeRows, prepared.GroupBy, canViewValue);
             return IvMasterOperationResult<IvStockSummaryPage>.Ok(new IvStockSummaryPage
@@ -107,8 +115,16 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
             if (_valuationReports is null)
                 return IvMasterOperationResult<IvStockSummarySummary>.Fail(IvMasterErrorCode.Validation,
                     "Inventory valuation is temporarily unavailable. Contact support.");
-            var report = await _valuationReports.SummariseAsync(
-                context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
+            StockValuationReportSummary report;
+            try
+            {
+                report = await _valuationReports.SummariseAsync(
+                    context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
+            }
+            catch (StockLedgerException ex)
+            {
+                return IvMasterOperationResult<IvStockSummarySummary>.Fail(IvMasterErrorCode.Validation, ex.Error.Message);
+            }
             return IvMasterOperationResult<IvStockSummarySummary>.Ok(new IvStockSummarySummary
             {
                 GroupCount = report.GroupCount,
@@ -154,8 +170,16 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
             if (_valuationReports is null)
                 return IvMasterOperationResult<IvStockSummaryPage>.Fail(IvMasterErrorCode.Validation,
                     "Inventory valuation is temporarily unavailable. Contact support.");
-            var report = await _valuationReports.ExportAsync(
-                context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
+            StockValuationReportPage report;
+            try
+            {
+                report = await _valuationReports.ExportAsync(
+                    context.CompanyCode!, context.BranchCode!, prepared, cancellationToken);
+            }
+            catch (StockLedgerException ex)
+            {
+                return IvMasterOperationResult<IvStockSummaryPage>.Fail(IvMasterErrorCode.Validation, ex.Error.Message);
+            }
             var authoritativeRows = report.Rows.Select(x => MapAuthoritativeRow(x, canViewValue)).ToList();
             Decorate(authoritativeRows, prepared.GroupBy, canViewValue);
             return IvMasterOperationResult<IvStockSummaryPage>.Ok(new IvStockSummaryPage

@@ -903,6 +903,7 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             detail.SellingGlCode = null;
             detail.Amount = 0m;
             detail.NetAmount = 0m;
+            detail.LocalAmount = 0m;
             detail.TaxAmt = 0m;
             await db.SaveChangesAsync();
         }

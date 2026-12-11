@@ -681,6 +681,12 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         if (canViewPrice)
             return await MapHeadersWithValuationAsync(db, headers, cancellationToken);
         var rows = headers.Select(MapHeader).ToList();
+        MaskHeaderValues(rows);
+        return rows;
+    }
+
+    private static void MaskHeaderValues(IEnumerable<IvPeriodCloseHeaderRow> rows)
+    {
         foreach (var row in rows)
         {
             row.TotalOpeningValue = null;
@@ -690,7 +696,6 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             row.TotalClosingValue = null;
             row.LastReopenClosingValue = null;
         }
-        return rows;
     }
 
     private static async Task<IReadOnlyList<IvPeriodCloseHeaderRow>> MapHeadersWithValuationAsync(
@@ -699,6 +704,14 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         var rows = headers.Select(MapHeader).ToList();
         if (headers.Count == 0)
             return rows;
+
+        var company = headers[0].CompanyCode;
+        var branch = headers[0].BranchCode;
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+        {
+            MaskHeaderValues(rows);
+            return rows;
+        }
 
         // A month key alone cannot prove the snapshot's date range; only a bound fingerprint can.
         static bool IsClosedMonth(IvPeriodCloseHdr h) =>
@@ -710,8 +723,6 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         if (periods.Length == 0)
             return rows;
 
-        var company = headers[0].CompanyCode;
-        var branch = headers[0].BranchCode;
         var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                         && x.Status == StockLedgerEpochStatuses.Active)

@@ -106,6 +106,10 @@ public sealed class StockValuationReportService : IStockValuationReportService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
 
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+            throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
+                StockValuationEpochGuard.UnresolvedMessage));
+
         var snapshot = await FindSnapshotAsync(db, company, branch, asOf, cancellationToken);
         var pools = new Dictionary<PoolKey, PoolValue>();
         if (snapshot is not null)

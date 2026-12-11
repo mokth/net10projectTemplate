@@ -216,6 +216,7 @@ param(
     [switch]$ZeroVarianceStockCountClose,
     [switch]$PurchaseEstimate,
     [switch]$PeriodCloseReport,
+    [switch]$CrossEpochClose,
     [switch]$WacValuationSnapshotWatermark,
     [switch]$StandardValuationSnapshotWatermark,
     [switch]$FifoValuationSnapshotWatermark,
@@ -241,6 +242,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CrossEpochClose) {
+    $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
+    if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
+}
 if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $PoCdnFx -or $SalesCdnFx -or $SalesDirectInvoiceLock -or $SalesInvoiceFxPrecision -or $SalesInvoiceFx -or $PoInvoiceReference -or $ZeroVarianceStockCountClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
@@ -370,9 +375,17 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
+    if ($CrossEpochClose) {
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
+            'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
+        [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
+            "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
+        [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
+    }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
-    $testName = if ($ZeroVarianceStockCountClose) { 'SqlServer_zero_variance_stock_count_serializes_with_period_close' }
+    $testName = if ($CrossEpochClose) { 'SqlServer_cross_epoch_valuation_and_competing_closes_refuse_atomically' }
+        elseif ($ZeroVarianceStockCountClose) { 'SqlServer_zero_variance_stock_count_serializes_with_period_close' }
         elseif ($PoLegacyCreditCurrency) { 'SqlServer_legacy_purchase_credit_rechecks_invoice_currency_and_rolls_back_failure' }
         elseif ($PoInvoiceCurrency) { 'SqlServer_purchase_invoice_rechecks_and_locks_fallback_currency' }
         elseif ($PoInvoiceFx) { 'SqlServer_purchase_invoice_rechecks_and_locks_approved_exchange_rate' }

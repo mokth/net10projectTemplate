@@ -25,6 +25,9 @@ public static class StockValuationSnapshotBuilder
         if (epoch is null)
             return null;
 
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+            return $"Cannot close: {StockValuationEpochGuard.UnresolvedMessage}";
+
         var exclusiveEnd = periodTo.Date.AddDays(1);
         // A replay root can be dated after this period while its correction
         // belongs to an older, still-open business period. Include its sequence

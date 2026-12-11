@@ -35,6 +35,7 @@ $patterns = @(
     'Sales_invoice_uses_company_base_currency_for_draft_and_post',
     'Sales_invoice_refuses_post_when_company_base_currency_is_missing',
     'Sales_invoice_post_refuses_inconsistent_local_amount',
+    'Post_freeline_amount_zero_allows_blank_selling_gl',
     'Sales_invoice_rate_change_allows_rollback_and_requires_refresh_before_repost',
     'Delivery_linked_invoice_close_reopen_reconciles_stock_and_sales',
     'Order_delivery_linked_invoice_close_reopen_reconciles_order_stock_and_sales',
@@ -310,6 +311,7 @@ $patterns = @(
     'Posted_return_rejects_legacy_rollback_after_either_ledger_is_restated'
 )
 $required = @(
+    'Post_freeline_amount_zero_allows_blank_selling_gl',
     'Sales_invoice_post_refuses_stale_or_missing_exchange_rate',
     'Sales_invoice_uses_company_base_currency_for_draft_and_post',
     'Sales_invoice_refuses_post_when_company_base_currency_is_missing',
@@ -326,6 +328,11 @@ $required = @(
     'ProductionStockCardTests', 'Production_location_inquiry_tracks_output_post_rollback_and_repost',
     'Reconciliation_uses_recorded_first_close_opening_balance', 'IvReconciliationServiceTests',
     'Stock_valuation_includes_selected_day_stock_count',
+    'Inventory_value_refuses_unproven_cross_epoch_totals',
+    'Stock_as_of_query_refuses_unproven_cross_epoch_totals',
+    'Closed_report_withholds_a_previously_saved_cross_epoch_snapshot',
+    'Period_close_refuses_unproven_cross_epoch_totals_atomically',
+    'Empty_retired_epoch_does_not_block_active_valuation_or_close',
     'StockLedgerInfrastructureTests', 'StockReplayWacSimulatorTests', 'StockReplayFifoLayerAllocatorTests',
     'Recorded_first_close_opening_balance_carries_forward_to_next_close',
     'Recorded_opening_balance_survives_movements_reopen_and_reclose',
@@ -767,6 +774,7 @@ try {
     if ($IncludeSqlServer) {
         $sqlRunner = Join-Path $PSScriptRoot 'run-multi-wac-sql-scratch.ps1'
         & $sqlRunner -Server $SqlServer -NoBuild -PeriodCloseReport
+        & $sqlRunner -Server $SqlServer -NoBuild -CrossEpochClose
         & $sqlRunner -Server $SqlServer -NoBuild -WacValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -StandardValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -FifoValuationSnapshotWatermark
