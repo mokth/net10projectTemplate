@@ -418,6 +418,347 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Misc_issue_drafts_respect_close_and_reopen_post_rollback_repost()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        var pileId = await GetWacPcPileIdAsync();
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct);
+        var future = await issue.SaveNewAsync(MiscIssueDraft(pileId, new DateTime(2026, 10, 5)));
+        Assert.True(future.Succeeded, future.ErrorMessage);
+
+        var close = CreatePeriodCloseService(TodayOct);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        var created = await issue.SaveNewAsync(MiscIssueDraft(pileId, new DateTime(2026, 9, 6)));
+        var updated = await issue.UpdateAsync(future.BatchNo, MiscIssueDraft(pileId, new DateTime(2026, 9, 7)));
+        Assert.False(created.Succeeded);
+        Assert.False(updated.Succeeded);
+        Assert.Contains("closed", created.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("closed", updated.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await ExerciseIssueDraftReopenAsync(close, issue, pileId, future.BatchNo, null);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_misc_issue_drafts_serialize_with_period_close()
+    {
+        var barrier = new CloseReconciliationBarrier();
+        var failure = new FailReceiptInsertInterceptor();
+        await PrepareSqlScratchAsync(barrier, failure);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        var pileId = await GetWacPcPileIdAsync();
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct);
+        var future = await issue.SaveNewAsync(MiscIssueDraft(pileId, new DateTime(2026, 10, 5)));
+        Assert.True(future.Succeeded, future.ErrorMessage);
+
+        var close = CreatePeriodCloseService(TodayOct);
+        barrier.Arm();
+        var closeTask = close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Task<IvMiscIssueOperationResult>? createTask = null;
+        Task<IvMiscIssueOperationResult>? updateTask = null;
+        var bothWaited = false;
+        try
+        {
+            // Reached after close has checked for NEW batches while holding its branch lock.
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+            createTask = issue.SaveNewAsync(MiscIssueDraft(pileId, new DateTime(2026, 9, 6)));
+            updateTask = issue.UpdateAsync(future.BatchNo, MiscIssueDraft(pileId, new DateTime(2026, 9, 7)));
+            await Task.Delay(1000);
+            bothWaited = !createTask.IsCompleted && !updateTask.IsCompleted;
+            if (bothWaited)
+            {
+                // Waiting requests must not hold the receipt row or the branch batch number.
+                await using var probe = await _factory.CreateDbContextAsync();
+                await using var probeTx = await probe.Database.BeginTransactionAsync();
+                await probe.Database.ExecuteSqlRawAsync(
+                    "SELECT [LastNo] FROM dbo.[MsRunningNo] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [CompanyCode] = N'DEMO' AND [DocKey] = N'IV_BATCH'");
+                await probe.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT [BatchNo] FROM dbo.[IvTrxBatch] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [CompanyCode] = N'DEMO' AND [BranchCode] = N'HQ' AND [BatchNo] = {future.BatchNo}");
+                await probeTx.RollbackAsync();
+            }
+        }
+        finally
+        {
+            barrier.Release();
+        }
+
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        var created = await createTask!.WaitAsync(TimeSpan.FromSeconds(30));
+        var updated = await updateTask!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var stranded = await db.IvTrxBatches.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.BatchStatus == IvBatchStatuses.New && x.TrxDtTime >= SepFrom && x.TrxDtTime < SepTo.AddDays(1))
+                .Select(x => x.BatchNo).ToArrayAsync();
+            Assert.True(stranded.Length == 0, $"Close committed with NEW batches dated in the closed period: {string.Join(", ", stranded)}.");
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+        Assert.True(bothWaited, "Miscellaneous issue create and update must wait for the close transaction's branch lock.");
+        Assert.False(created.Succeeded);
+        Assert.False(updated.Succeeded);
+        Assert.Contains("closed", created.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("closed", updated.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await ExerciseIssueDraftReopenAsync(close, issue, pileId, future.BatchNo, failure);
+    }
+
+    private async Task ExerciseIssueDraftReopenAsync(
+        IvPeriodCloseService close, IvMiscIssueService issue, int pileId, int futureBatchNo,
+        FailReceiptInsertInterceptor? failure)
+    {
+        var list = await close.ListAsync();
+        Assert.True(list.Succeeded, list.ErrorMessage);
+        var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == SepFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Correct issue drafts"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        if (failure is not null)
+        {
+            int priorNumber;
+            int priorBatches;
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                priorNumber = await db.MsRunningNos.Where(x => x.CompanyCode == "DEMO" && x.DocKey == RunningNumberKeys.IvBatch)
+                    .Select(x => x.LastNo).SingleAsync();
+                priorBatches = await db.IvTrxBatches.CountAsync();
+            }
+            failure.Arm();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => issue.SaveNewAsync(MiscIssueDraft(pileId, new DateTime(2026, 9, 6))));
+            await using var verifyDb = await _factory.CreateDbContextAsync();
+            Assert.Equal(priorNumber, await verifyDb.MsRunningNos.Where(x => x.CompanyCode == "DEMO" && x.DocKey == RunningNumberKeys.IvBatch)
+                .Select(x => x.LastNo).SingleAsync());
+            Assert.Equal(priorBatches, await verifyDb.IvTrxBatches.CountAsync());
+            var state = await verifyDb.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+
+        var created = await issue.SaveNewAsync(MiscIssueDraft(pileId, new DateTime(2026, 9, 6)));
+        Assert.True(created.Succeeded, created.ErrorMessage);
+        // Replay is off: same-day issues can be reversed and reposted without crossing a later day.
+        var updated = await issue.UpdateAsync(futureBatchNo, MiscIssueDraft(pileId, new DateTime(2026, 9, 6)));
+        Assert.True(updated.Succeeded, updated.ErrorMessage);
+        foreach (var no in new[] { created.BatchNo, futureBatchNo })
+        {
+            var posted = await issue.PostAsync([no]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        foreach (var no in new[] { futureBatchNo, created.BatchNo })
+        {
+            var rolledBack = await issue.RollbackAsync([no]);
+            Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+        foreach (var no in new[] { created.BatchNo, futureBatchNo })
+        {
+            var reposted = await issue.PostAsync([no]);
+            Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        }
+        var reclosed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+            Assert.Equal((6m, 60m), (state.OnHandBaseQty, state.InventoryValue));
+            var snapshot = await verify.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .Where(h => h.PeriodKey == "2026-09").OrderByDescending(h => h.Revision).FirstAsync();
+            var line = Assert.Single(snapshot.Lines, l => l.ItemCode == "WAC-PC");
+            Assert.Equal((6m, 60m), (line.ClosingQty, line.ClosingValue));
+        }
+    }
+
+    [Fact]
+    public async Task Scrap_drafts_respect_close_and_reopen()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        var pileId = await GetWacPcPileIdAsync();
+        var scrap = InventoryLedgerTestFixture.CreateScrap(_factory, TodayOct);
+        await AssertDraftCloseRefusesClosedPeriodAsync(
+            async date =>
+            {
+                var result = await scrap.SaveNewAsync(ScrapDraft(pileId, date));
+                return (result.Succeeded, result.BatchNo, result.ErrorMessage);
+            },
+            async (no, date) =>
+            {
+                var result = await scrap.UpdateAsync(no, ScrapDraft(pileId, date));
+                return (result.Succeeded, result.ErrorMessage);
+            });
+    }
+
+    [Fact]
+    public async Task Stock_adjustment_drafts_respect_close_and_reopen()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        var pileId = await GetWacPcPileIdAsync();
+        var adjustment = InventoryLedgerTestFixture.CreateStockAdjustment(_factory, TodayOct);
+        await AssertDraftCloseRefusesClosedPeriodAsync(
+            async date =>
+            {
+                var result = await adjustment.SaveNewAsync(AdjustmentDraft(pileId, date));
+                return (result.Succeeded, result.BatchNo, result.ErrorMessage);
+            },
+            async (no, date) =>
+            {
+                var result = await adjustment.UpdateAsync(no, AdjustmentDraft(pileId, date));
+                return (result.Succeeded, result.ErrorMessage);
+            });
+    }
+
+    [Fact]
+    public async Task Stock_transfer_drafts_respect_close_and_reopen()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+            db.IvLocations.Add(new IvLocation
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "MAIN", LocCode = "BIN2", IsActive = true
+            });
+            await db.SaveChangesAsync();
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        var pileId = await GetWacPcPileIdAsync();
+        var transfer = InventoryLedgerTestFixture.CreateStockTransfer(_factory, TodayOct);
+        await AssertDraftCloseRefusesClosedPeriodAsync(
+            async date =>
+            {
+                var result = await transfer.SaveNewAsync(TransferDraft(pileId, date));
+                return (result.Succeeded, result.BatchNo, result.ErrorMessage);
+            },
+            async (no, date) =>
+            {
+                var result = await transfer.UpdateAsync(no, TransferDraft(pileId, date));
+                return (result.Succeeded, result.ErrorMessage);
+            });
+    }
+
+    private async Task AssertDraftCloseRefusesClosedPeriodAsync(
+        Func<DateTime, Task<(bool Succeeded, int BatchNo, string? Error)>> saveNew,
+        Func<int, DateTime, Task<(bool Succeeded, string? Error)>> update)
+    {
+        var future = await saveNew(new DateTime(2026, 10, 5));
+        Assert.True(future.Succeeded, future.Error);
+
+        var close = CreatePeriodCloseService(TodayOct);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+
+        var created = await saveNew(new DateTime(2026, 9, 6));
+        var updated = await update(future.BatchNo, new DateTime(2026, 9, 7));
+        Assert.False(created.Succeeded);
+        Assert.False(updated.Succeeded);
+        Assert.Contains("closed", created.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("closed", updated.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var stranded = await db.IvTrxBatches.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.BatchStatus == IvBatchStatuses.New && x.TrxDtTime >= SepFrom && x.TrxDtTime < SepTo.AddDays(1))
+                .Select(x => x.BatchNo).ToArrayAsync();
+            Assert.Empty(stranded);
+        }
+
+        var list = await close.ListAsync();
+        Assert.True(list.Succeeded, list.ErrorMessage);
+        var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == SepFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Correct draft"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        var recreated = await saveNew(new DateTime(2026, 9, 6));
+        var reupdated = await update(future.BatchNo, new DateTime(2026, 9, 6));
+        Assert.True(recreated.Succeeded, recreated.Error);
+        Assert.True(reupdated.Succeeded, reupdated.Error);
+    }
+
+    private async Task<int> GetWacPcPileIdAsync()
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        return await db.IvBalLocs
+            .Where(b => b.ICode == "WAC-PC" && b.WhCode == "MAIN" && b.IStatus == "ACTIVE")
+            .Select(b => b.Id).SingleAsync();
+    }
+
+    private static IvMiscIssueSaveRequest MiscIssueDraft(int balLocId, DateTime date) => new()
+    {
+        TrxDate = date,
+        Lines =
+        [
+            new IvMiscIssueLineRequest
+            {
+                FromBalLocId = balLocId, ICode = "WAC-PC", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                Quantity = 2m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PC_TEST"
+            }
+        ]
+    };
+
+    private static IvScrapSaveRequest ScrapDraft(int balLocId, DateTime date) => new()
+    {
+        TrxDate = date,
+        Lines =
+        [
+            new IvScrapLineRequest
+            {
+                FromBalLocId = balLocId, ICode = "WAC-PC", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                Quantity = 2m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "DAMAGED"
+            }
+        ]
+    };
+
+    private static IvStockAdjustmentSaveRequest AdjustmentDraft(int balLocId, DateTime date) => new()
+    {
+        TrxDate = date,
+        Lines =
+        [
+            new IvStockAdjustmentLineRequest
+            {
+                BalLocId = balLocId, ICode = "WAC-PC", Warehouse = "MAIN", Location = "BIN1",
+                AdjustQty = -1m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "SHRINKAGE"
+            }
+        ]
+    };
+
+    private static IvStockTransferSaveRequest TransferDraft(int balLocId, DateTime date) => new()
+    {
+        TrxDate = date,
+        Lines =
+        [
+            new IvStockTransferLineRequest
+            {
+                FromBalLocId = balLocId, ICode = "WAC-PC", FrWarehouse = "MAIN", FrLocation = "BIN1",
+                ToWarehouse = "MAIN", ToLocation = "BIN2", LineNo = 1,
+                Quantity = 2m, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE"
+            }
+        ]
+    };
+
+    [Fact]
     public Task Zero_variance_stock_count_rollback_is_blocked_in_closed_period() =>
         ExerciseZeroVarianceStockCountPeriodCloseAsync(checkSqlRace: false);
 

@@ -264,6 +264,10 @@ public sealed class IvStockAdjustmentService : IIvStockAdjustmentService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize draft save with posting and month close before reading the
+        // period state; close checks for NEW batches under this same branch lock.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
         var validatedResult = await ValidateLinesAsync(
             db,
@@ -357,6 +361,10 @@ public sealed class IvStockAdjustmentService : IIvStockAdjustmentService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize draft edits with posting and month close before locking the
+        // receipt row; close checks for NEW batches under this same branch lock.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
         var batch = await _postingRepo.LockBatchForUpdateAsync(
             db,
