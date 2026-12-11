@@ -558,6 +558,12 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize draft save with posting and month close before reading the PO,
+        // quantity snapshot and period state. Month close checks for NEW batches
+        // under this same branch lock, so a create cannot slip a NEW batch dated
+        // inside a period that close has already validated.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
         if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken) is string lockError)
             return IvGoodsReceiptOperationResult.Fail(lockError);
         var trxType = NormalizeTrxType(request.TrxType);

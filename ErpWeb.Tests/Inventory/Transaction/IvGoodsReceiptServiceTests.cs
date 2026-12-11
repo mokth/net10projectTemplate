@@ -36,6 +36,9 @@ namespace ErpWeb.Tests.Inventory.Transaction;
 public class IvGoodsReceiptServiceTests : IAsyncLifetime
 {
     private static readonly DateTime FixedToday = new(2026, 9, 12);
+    private static readonly DateTime CloseToday = new(2026, 10, 15);
+    private static readonly DateTime SepFrom = new(2026, 9, 1);
+    private static readonly DateTime SepTo = new(2026, 9, 30);
 
     private readonly SqliteConnection _connection;
     private IDbContextFactory<AppDbContext> _factory;
@@ -675,6 +678,176 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
 
     [MultiWacReceiptSqlFact]
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_goods_receipt_drafts_serialize_with_period_close()
+    {
+        var barrier = new CloseReconciliationBarrier();
+        var failure = new FailReceiptInsertInterceptor();
+        await PreparePurchaseReplaySqlFixtureAsync(saveFailure: failure, commandInterceptor: barrier);
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 10m);
+        var receipts = CreateGrSut(withLedger: true);
+        await PostGrAsync(receipts, po, new DateTime(2026, 9, 5), 2m);
+        var future = await receipts.SaveNewAsync(GrRequest(po, 2m, trxDate: new DateTime(2026, 10, 5)));
+        Assert.True(future.Succeeded, future.ErrorMessage);
+
+        var close = CreatePeriodCloseService(CloseToday);
+        barrier.Arm();
+        var closeTask = close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Task<IvGoodsReceiptOperationResult>? createTask = null;
+        Task<IvGoodsReceiptOperationResult>? updateTask = null;
+        var bothWaited = false;
+        try
+        {
+            // Reached after close has checked for NEW batches while holding its branch lock.
+            await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+            createTask = receipts.SaveNewAsync(GrRequest(po, 2m, trxDate: new DateTime(2026, 9, 6)));
+            updateTask = receipts.UpdateAsync(future.BatchNo, GrRequest(po, 2m, trxDate: new DateTime(2026, 9, 7)));
+            await Task.Delay(1000);
+            bothWaited = !createTask.IsCompleted && !updateTask.IsCompleted;
+            if (bothWaited)
+            {
+                // Waiting requests must not hold the PO row, the receipt row, or the branch batch number.
+                await using var probe = await _factory.CreateDbContextAsync();
+                await using var probeTx = await probe.Database.BeginTransactionAsync();
+                await probe.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT [PoNo] FROM dbo.[PoOrder] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [CompanyCode] = N'DEMO' AND [BranchCode] = N'HQ' AND [PoNo] = {po.PoNo}");
+                await probe.Database.ExecuteSqlRawAsync(
+                    "SELECT [LastNo] FROM dbo.[MsRunningNo] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [CompanyCode] = N'DEMO' AND [DocKey] = N'IV_BATCH'");
+                await probe.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT [BatchNo] FROM dbo.[IvTrxBatch] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [CompanyCode] = N'DEMO' AND [BranchCode] = N'HQ' AND [BatchNo] = {future.BatchNo}");
+                await probeTx.RollbackAsync();
+            }
+        }
+        finally
+        {
+            barrier.Release();
+        }
+
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        var created = await createTask!.WaitAsync(TimeSpan.FromSeconds(30));
+        var updated = await updateTask!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var stranded = await db.IvTrxBatches.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.BatchStatus == IvBatchStatuses.New && x.TrxDtTime >= SepFrom && x.TrxDtTime < SepTo.AddDays(1))
+                .Select(x => x.BatchNo).ToArrayAsync();
+            Assert.True(stranded.Length == 0, $"Close committed with NEW batches dated in the closed period: {string.Join(", ", stranded)}.");
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((2m, 20m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+        Assert.True(bothWaited, "Goods receipt create and update must wait for the close transaction's branch lock.");
+        Assert.False(created.Succeeded);
+        Assert.False(updated.Succeeded);
+        Assert.Contains("closed", created.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("closed", updated.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await ExerciseGrDraftReopenAsync(close, receipts, po, future.BatchNo, failure);
+    }
+
+    [Fact]
+    public async Task Goods_receipt_drafts_respect_close_and_reopen_post_rollback_repost()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+
+        var po = await CreatePoAsync(qty: 10m, unitPrice: 10m);
+        var receipts = CreateGrSut(withLedger: true);
+        await PostGrAsync(receipts, po, new DateTime(2026, 9, 5), 2m);
+        var future = await receipts.SaveNewAsync(GrRequest(po, 2m, trxDate: new DateTime(2026, 10, 5)));
+        Assert.True(future.Succeeded, future.ErrorMessage);
+
+        var close = CreatePeriodCloseService(CloseToday);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        var created = await receipts.SaveNewAsync(GrRequest(po, 2m, trxDate: new DateTime(2026, 9, 6)));
+        var updated = await receipts.UpdateAsync(future.BatchNo, GrRequest(po, 2m, trxDate: new DateTime(2026, 9, 7)));
+        Assert.False(created.Succeeded);
+        Assert.False(updated.Succeeded);
+        Assert.Contains("closed", created.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("closed", updated.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await ExerciseGrDraftReopenAsync(close, receipts, po, future.BatchNo, null);
+    }
+
+    private async Task ExerciseGrDraftReopenAsync(
+        IvPeriodCloseService close, IvGoodsReceiptService receipts,
+        (string PoNo, short PoRelNo, short PoLineNo) po, int futureBatchNo,
+        FailReceiptInsertInterceptor? failure)
+    {
+        var list = await close.ListAsync();
+        Assert.True(list.Succeeded, list.ErrorMessage);
+        var header = Assert.Single(list.ListPage!.Headers, h => h.PeriodFrom == SepFrom);
+        var reopened = await close.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Correct receipt drafts"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+
+        if (failure is not null)
+        {
+            int priorNumber;
+            int priorBatches;
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                priorNumber = await db.MsRunningNos.Where(x => x.CompanyCode == "DEMO" && x.DocKey == RunningNumberKeys.IvBatch)
+                    .Select(x => x.LastNo).SingleAsync();
+                priorBatches = await db.IvTrxBatches.CountAsync();
+            }
+            failure.Arm();
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => receipts.SaveNewAsync(GrRequest(po, 2m, trxDate: new DateTime(2026, 9, 6))));
+            await using var verifyDb = await _factory.CreateDbContextAsync();
+            Assert.Equal(priorNumber, await verifyDb.MsRunningNos.Where(x => x.CompanyCode == "DEMO" && x.DocKey == RunningNumberKeys.IvBatch)
+                .Select(x => x.LastNo).SingleAsync());
+            Assert.Equal(priorBatches, await verifyDb.IvTrxBatches.CountAsync());
+            var state = await verifyDb.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((2m, 20m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+
+        var created = await receipts.SaveNewAsync(GrRequest(po, 2m, trxDate: new DateTime(2026, 9, 6)));
+        Assert.True(created.Succeeded, created.ErrorMessage);
+        // Replay is off: same-day receipts can be reversed and reposted without crossing a later day.
+        var updated = await receipts.UpdateAsync(futureBatchNo, GrRequest(po, 2m, trxDate: new DateTime(2026, 9, 6)));
+        Assert.True(updated.Succeeded, updated.ErrorMessage);
+        foreach (var no in new[] { created.BatchNo, futureBatchNo })
+        {
+            var posted = await receipts.PostAsync([no]);
+            Assert.True(posted.Succeeded, posted.ErrorMessage);
+        }
+        foreach (var no in new[] { futureBatchNo, created.BatchNo })
+        {
+            var rolledBack = await receipts.RollbackAsync([no]);
+            Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((2m, 20m), (state.OnHandBaseQty, state.InventoryValue));
+        }
+        foreach (var no in new[] { created.BatchNo, futureBatchNo })
+        {
+            var reposted = await receipts.PostAsync([no]);
+            Assert.True(reposted.Succeeded, reposted.ErrorMessage);
+        }
+        var reclosed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((6m, 60m), (state.OnHandBaseQty, state.InventoryValue));
+            var snapshot = await verify.StockValuationPeriodSnapshotHdrs.Include(h => h.Lines)
+                .Where(h => h.PeriodKey == "2026-09").OrderByDescending(h => h.Revision).FirstAsync();
+            var line = Assert.Single(snapshot.Lines, l => l.ItemCode == "A100");
+            Assert.Equal((6m, 60m), (line.ClosingQty, line.ClosingValue));
+        }
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_goods_receipt_edit_cannot_change_po_during_posting()
     {
         var barrier = await PreparePurchaseReplaySqlFixtureAsync();
@@ -996,6 +1169,44 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
                 throw new InvalidOperationException("Injected receipt draft save failure");
             }
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class FailReceiptInsertInterceptor : SaveChangesInterceptor
+    {
+        private int _armed;
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<IvTrxBatch>().Any(e => e.State == EntityState.Added)
+                && Interlocked.CompareExchange(ref _armed, 0, 1) == 1)
+                throw new InvalidOperationException("Injected receipt draft insert failure");
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CloseReconciliationBarrier : DbCommandInterceptor
+    {
+        private int _armed;
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Reached => _reached.Task;
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM [IvBalLoc]", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.CompareExchange(ref _armed, 0, 1) == 1)
+            {
+                _reached.TrySetResult();
+                await _release.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            return result;
         }
     }
 
@@ -10704,7 +10915,8 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     }
 
     private async Task<IvMultiWacReceiptSqlServerTests.ReceiptBatchLockBarrier> PreparePurchaseReplaySqlFixtureAsync(
-        ReplayReadCounter? readCounter = null, SaveChangesInterceptor? saveFailure = null)
+        ReplayReadCounter? readCounter = null, SaveChangesInterceptor? saveFailure = null,
+        DbCommandInterceptor? commandInterceptor = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
             ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
@@ -10728,6 +10940,8 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             options.AddInterceptors(readCounter);
         if (saveFailure is not null)
             options.AddInterceptors(saveFailure);
+        if (commandInterceptor is not null)
+            options.AddInterceptors(commandInterceptor);
         _factory = new TestDbContextFactory(options.Options);
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.EnsureCreatedAsync();
@@ -15016,11 +15230,11 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
 
     private static IvGoodsReceiptSaveRequest GrRequest(
         (string PoNo, short PoRelNo, short PoLineNo) po,
-        decimal recvQty, string? lotNo = null) =>
+        decimal recvQty, string? lotNo = null, DateTime? trxDate = null) =>
         new()
         {
             TrxType = IvTrxTypes.GoodsReceive,
-            TrxDate = FixedToday,
+            TrxDate = trxDate ?? FixedToday,
             Lines =
             [
                 new IvGoodsReceiptLineRequest
@@ -15129,6 +15343,32 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             posting,
             NullLogger<IvGoodsReceiptService>.Instance,
             approval: approval);
+    }
+
+    private async Task<int> PostGrAsync(
+        IvGoodsReceiptService receipts,
+        (string PoNo, short PoRelNo, short PoLineNo) po,
+        DateTime date,
+        decimal qty)
+    {
+        var save = await receipts.SaveNewAsync(GrRequest(po, qty, trxDate: date));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var post = await receipts.PostAsync([save.BatchNo]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+        return save.BatchNo;
+    }
+
+    private IvPeriodCloseService CreatePeriodCloseService(DateTime today)
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
+        var reconciliation = new IvInventoryReconciliationService(_factory, tenant, access.Object);
+        return new IvPeriodCloseService(
+            _factory, tenant, access.Object,
+            new FixedCurrentDateService(today), reconciliation,
+            NullLogger<IvPeriodCloseService>.Instance);
     }
 
     private async Task AssertCreditNoteReplacementOwnerResolutionAsync(

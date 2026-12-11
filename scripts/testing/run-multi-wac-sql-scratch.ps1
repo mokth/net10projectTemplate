@@ -218,6 +218,7 @@ param(
     [switch]$PeriodCloseReport,
     [switch]$CrossEpochClose,
     [switch]$MiscReceiptDraftClose,
+    [switch]$GoodsReceiptDraftClose,
     [switch]$ProductionPadjClosedCorrection,
     [switch]$WacValuationSnapshotWatermark,
     [switch]$StandardValuationSnapshotWatermark,
@@ -244,7 +245,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose) {
+if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose -or $GoodsReceiptDraftClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -377,7 +378,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose) {
+    if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose -or $GoodsReceiptDraftClose) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -388,6 +389,7 @@ try {
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($CrossEpochClose) { 'SqlServer_cross_epoch_valuation_and_competing_closes_refuse_atomically' }
         elseif ($MiscReceiptDraftClose) { 'SqlServer_misc_receipt_drafts_serialize_with_period_close' }
+        elseif ($GoodsReceiptDraftClose) { 'SqlServer_goods_receipt_drafts_serialize_with_period_close' }
         elseif ($ProductionPadjClosedCorrection) { 'SqlServer_closed_month_padj_correction_is_atomic_and_idempotent' }
         elseif ($ZeroVarianceStockCountClose) { 'SqlServer_zero_variance_stock_count_serializes_with_period_close' }
         elseif ($PoLegacyCreditCurrency) { 'SqlServer_legacy_purchase_credit_rechecks_invoice_currency_and_rolls_back_failure' }

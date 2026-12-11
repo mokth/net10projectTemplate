@@ -778,6 +778,7 @@ try {
         & $sqlRunner -Server $SqlServer -NoBuild -PeriodCloseReport
         & $sqlRunner -Server $SqlServer -NoBuild -CrossEpochClose
         & $sqlRunner -Server $SqlServer -NoBuild -MiscReceiptDraftClose
+        & $sqlRunner -Server $SqlServer -NoBuild -GoodsReceiptDraftClose
         & $sqlRunner -Server $SqlServer -NoBuild -ProductionPadjClosedCorrection
         & $sqlRunner -Server $SqlServer -NoBuild -WacValuationSnapshotWatermark
         & $sqlRunner -Server $SqlServer -NoBuild -StandardValuationSnapshotWatermark
