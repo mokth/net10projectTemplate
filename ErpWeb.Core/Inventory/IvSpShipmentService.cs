@@ -1,4 +1,5 @@
 using ErpWeb.Core.Numbering;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.Transactions;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -47,6 +48,12 @@ public sealed class IvSpShipmentService : IIvSpShipmentService
         var location = command.LocationCode.Trim();
         var documentNo = command.DocumentNo.Trim();
         var documentDate = command.DocumentDate.Date;
+        // Serialize shipment rebuild with posting and month close before reading the
+        // period state. Close checks for NEW batches under this same branch lock, so an
+        // AddShipment cannot slip a NEW SalesOut batch dated inside a period that close
+        // has already validated. The caller owns the transaction.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, company, branch, cancellationToken);
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, company, branch, documentDate, cancellationToken) is string periodGuard)
         {
             return IvSpShipmentResult.Fail(periodGuard);

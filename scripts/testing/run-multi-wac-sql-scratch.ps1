@@ -222,6 +222,7 @@ param(
     [switch]$MiscIssueDraftClose,
     [switch]$ProductionMiDraftClose,
     [switch]$StockReturningCdnDraftClose,
+    [switch]$ShipmentRebuildClose,
     [switch]$ProductionPadjClosedCorrection,
     [switch]$WacValuationSnapshotWatermark,
     [switch]$StandardValuationSnapshotWatermark,
@@ -248,7 +249,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose -or $GoodsReceiptDraftClose -or $MiscIssueDraftClose -or $ProductionMiDraftClose -or $StockReturningCdnDraftClose) {
+if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose -or $GoodsReceiptDraftClose -or $MiscIssueDraftClose -or $ProductionMiDraftClose -or $StockReturningCdnDraftClose -or $ShipmentRebuildClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -396,6 +397,7 @@ try {
         elseif ($MiscIssueDraftClose) { 'SqlServer_misc_issue_drafts_serialize_with_period_close' }
         elseif ($ProductionMiDraftClose) { 'SqlServer_production_material_issue_drafts_serialize_with_period_close' }
         elseif ($StockReturningCdnDraftClose) { 'SqlServer_stock_returning_purchase_note_draft_serializes_with_period_close' }
+        elseif ($ShipmentRebuildClose) { 'SqlServer_delivery_shipment_rebuild_serializes_with_period_close' }
         elseif ($ProductionPadjClosedCorrection) { 'SqlServer_closed_month_padj_correction_is_atomic_and_idempotent' }
         elseif ($ZeroVarianceStockCountClose) { 'SqlServer_zero_variance_stock_count_serializes_with_period_close' }
         elseif ($PoLegacyCreditCurrency) { 'SqlServer_legacy_purchase_credit_rechecks_invoice_currency_and_rolls_back_failure' }

@@ -2147,6 +2147,122 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await ExerciseDeliveryForceCloseAsync(checkSqlRace: true, failure);
     }
 
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_delivery_shipment_rebuild_serializes_with_period_close()
+    {
+        await PrepareSqlReceiptFixtureAsync();
+        const string soNo = "SO-SHIP-CLOSE";
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, StockCostMethods.MovingAverage);
+            db.SaSos.Add(new SaSo
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", SoNo = soNo, CustRel = 1,
+                IsCurrent = true, LastCustRel = 1, SoDate = FixedToday, Status = SaSoStatuses.New,
+                CustCode = "CUST01", Currency = "MYR", CurrRate = 1m, PayCode = "NET30", LocationCode = "SITE",
+                RowVersion = [1, 0, 0, 0, 0, 0, 0, 0],
+                Details = [new SaSoDetail
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", SoNo = soNo, CustRel = 1, Line = 1,
+                    ICode = "A100", IDesc = "Item A", OrderQty = 10m, BalanceQty = 10m,
+                    StdQty = 10m, StdPsize = 1m, StdUom = "EA", SellingUom = "EA",
+                    UnitPrice = 30m, Warehouse = "MAIN", StockControl = true
+                }]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, FixedToday);
+        var receiptDraft = await receipt.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = FixedToday.AddDays(-1),
+            Lines = [new IvMiscReceiptLineRequest
+            {
+                ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 10m,
+                UnitPrice = 10m, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW", IStatus = "ACTIVE", Reason = "PERIOD_TEST"
+            }]
+        });
+        Assert.True(receiptDraft.Succeeded, receiptDraft.ErrorMessage);
+        Assert.True((await receipt.PostAsync([receiptDraft.BatchNo])).Succeeded);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var access = Access().Object;
+        var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, enableBackdatedReplay: false);
+        var doRepo = new SaDoRepository();
+        var soRepo = new SaSoRepository();
+        var postingRepo = new IvStockPostingRepository();
+        var delivery = new SaDoService(_factory, tenant, access,
+            new FakeDoDocumentNumberingService(), new FixedCurrentDateService(FixedToday),
+            doRepo, new SaCustRepository(_factory), new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory), new IvStockTransactionRepository(), postingRepo,
+            posting, new IvSpShipmentService(postingRepo, new IvStockTransactionRepository(), new RunningNumberService()),
+            soRepo, new SaDocApplicationService(soRepo, doRepo),
+            new SaCustLookupService(_factory, tenant), NullLogger<SaDoService>.Instance);
+        var draft = await delivery.SaveNewAsync(new SaDoSaveRequest
+        {
+            DoDate = FixedToday, CustCode = "CUST01", Currency = "MYR", PayCode = "NET30", SalesRep = "SM1",
+            Lines = [new SaDoLineRequest
+            {
+                ICode = "A100", Qty = 4m, UnitPrice = 30m, FrWarehouse = "MAIN",
+                SoNo = soNo, SoLine = 1, CustRel = 1
+            }]
+        });
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+
+        var close = new IvPeriodCloseService(_factory, tenant, access,
+            new FixedCurrentDateService(new DateTime(2026, 10, 15)),
+            new IvInventoryReconciliationService(_factory, tenant, access), NullLogger<IvPeriodCloseService>.Instance);
+        var september = new DateTime(2026, 9, 1);
+
+        var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closeTask = Task.Run(async () =>
+        {
+            using var observe = BranchStockTransactionLock.Observe(_ =>
+            {
+                acquired.TrySetResult();
+                if (!release.Task.Wait(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException("The shipment rebuild close test was not released.");
+            });
+            return await close.CloseAsync(new IvPeriodCloseRequest
+            {
+                PeriodFrom = september, PeriodTo = september.AddMonths(1).AddDays(-1)
+            });
+        });
+        Task<SaDoOperationResult>? shipTask = null;
+        var waited = false;
+        try
+        {
+            await acquired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            var document = (await delivery.GetAsync(draft.DoNo!)).Document!;
+            shipTask = delivery.AddShipmentAsync(draft.DoNo!, false, document.RowVersion);
+            await Task.Delay(1000);
+            waited = !shipTask.IsCompleted;
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+        var ship = await shipTask!.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(waited, "Shipment rebuild must wait for the close transaction's branch lock.");
+        Assert.False(ship.Succeeded);
+        Assert.Contains("closed", ship.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            var stranded = await verify.IvTrxBatches.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.TrxType == IvTrxTypes.SalesOut && x.BatchStatus == IvBatchStatuses.New
+                    && x.TrxDtTime >= september && x.TrxDtTime < september.AddMonths(1))
+                .Select(x => x.BatchNo).ToArrayAsync();
+            Assert.Empty(stranded);
+        }
+    }
+
     private sealed class FailAfterDeliveryForceCloseSave : SaveChangesInterceptor
     {
         private int _armed;
