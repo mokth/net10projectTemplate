@@ -1,5 +1,9 @@
 This document tracks the current work against the [v5 plan](C:/wincom/net10projects/plans/productionv2_open_period_backdated_stock_cost_replay_AI_AGENT_PLAN_v5.md), including QA and safeguards for future stock and costing transactions. Older slice entries record the status at that time; the roadmap below contains the latest verification status.
 
+## Clean current-HEAD full non-SQL sweep — 12 December 2026
+
+**Verification-only.** The full non-SQL sweep (`dotnet test ErpWeb.Tests --filter "Category!=SqlServer"`) at current `productionv2` HEAD (implementation `3276adbed424a550fd5a45c540cc001bcc80f4c3` + documentation commit) passed **6,694 / 6,694**, **0 failed / 0 skipped** (`ErpWeb.Tests/TestResults/full-non-sql-3276adb.trx`, 33m14s). This closes the "clean current-HEAD full non-SQL sweep" Phase A item; it does not exercise the SQL Server concurrency cases, which remain in the separate selected SQL sweep. No code, schema, flags, cap or timeout changed.
+
 ## Sales shipment rebuild and month-end close — 12 December 2026
 
 **Reproduced:** `IvSpShipmentService.CreateOrReplaceShipmentAsync` creates or rebuilds the NEW `IvTrxBatch` (`SalesOut`) behind `SaDoService.AddShipmentAsync` / `SaInvoiceService.AddShipmentAsync` and runs the period guard without the branch stock lock. While month-end held the branch lock after checking unposted batches, a concurrent shipment rebuild dated inside the closing month raced the `NEW`-batch check: in the before-fix SQL reproduction the shipment slipped in first and close refused non-deterministically (**0 passed / 1 failed / 0 skipped**, `ErpWeb.Tests/TestResults/MultiWacScratch/multi-wac-sql-Codex_ReplayNeutral_Test_6963e0d8d292.trx`, "Cannot close: 1 unposted batch(es) are dated inside the period (2)").
@@ -990,6 +994,7 @@ The final receive-back SQL tests passed **6 / 6**, one isolated database per cas
 **Current worktree & commit state (12 December 2026):** Worktree `C:\wincom\net10projects\.replay-productionv2-20261104` on local branch `productionv2` contains verified implementation commit `3276adbed424a550fd5a45c540cc001bcc80f4c3` followed by this documentation commit. `master.sys.databases` has **0** matching scratch/benchmark databases. Do not touch the operational `ERPWeb` database or the separate main checkout `C:\wincom\net10projects`.
 
 **Completed in the latest stabilization batch:**
+- **Full non-SQL sweep (verification-only, 12 December 2026):** **6,694 / 6,694**, **0 failed / 0 skipped** at `3276adbed424a550fd5a45c540cc001bcc80f4c3` (`ErpWeb.Tests/TestResults/full-non-sql-3276adb.trx`). The selected SQL sweep remains open.
 - `3276adbed424a550fd5a45c540cc001bcc80f4c3`: Sales shipment rebuild (DO/invoice AddShipment) serializes with month-end (before-fix SQL race 0/1 made close refuse non-deterministically; SaInvoiceServiceTests 551 passed / 63 skipped / 0 failed, SaDoServiceTests 145/145, SQL `-ShipmentRebuildClose` 1/1, focused gate 1,933/1,933); see the exact evidence and remaining bounds above.
 - `82037aee488a007cc31258c6f939a00e3662fed0`: Stock-returning Purchase CN/DN draft create/edit serialize with month-end (before-fix SQL race 0/1 stranded NEW VR batch 3; PoCdnServiceTests 92 passed / 6 skipped / 0 failed, CDN replay evidence 6/6, SQL `-StockReturningCdnDraftClose` 1/1, focused gate 1,933/1,933); see the exact evidence and remaining bounds above.
 - `700661bb6dfcb89cca7b412d37b61450e0c337ae`: Production material-issue draft create/edit serialize with month-end (before-fix SQL race 0/1 stranded NEW batch 3; SQLite lifecycle 1/1, Production MI classes 587 passed / 2 skipped / 0 failed, SQL `-ProductionMiDraftClose` 1/1 covering create-vs-close and update-vs-reclose, focused gate 1,933/1,933); see the exact evidence and remaining bounds above.
@@ -1008,7 +1013,7 @@ The final receive-back SQL tests passed **6 / 6**, one isolated database per cas
 
 **Next concrete slices identified by code audit (ready to implement in bounded slices):**
 1. **Remaining Phase A–F work:**
-   - Complete a clean current-HEAD full non-SQL sweep (`Category!=SqlServer`, expected 0 failed / 0 skipped) and fresh selected SQL sweep for the stabilization batch.
+   - ~~Complete a clean current-HEAD full non-SQL sweep~~ — **done 12 December 2026** at `3276adbed424a550fd5a45c540cc001bcc80f4c3`: **6,694 / 6,694**, **0 failed / 0 skipped** (`ErpWeb.Tests/TestResults/full-non-sql-3276adb.trx`). The fresh selected SQL sweep for the stabilization batch remains open.
    - Remaining Phase B month-end close/reopen/reclose combinations across Procurement, QA, Subcon and Production.
    - Remaining Phase C audit of existing posting/rollback idempotency, lock ordering and fail-closed operator messages within the frozen replay scope.
    - Remaining Phase D report/inquiry accuracy (including reviewing the intended return-netting contract for `StockValuationQueryService.GetInvoiceCogsAsync` vs `SalesGrossProfitInquiryService`).
