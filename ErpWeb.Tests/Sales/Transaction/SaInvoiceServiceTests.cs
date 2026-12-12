@@ -13997,15 +13997,18 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         }
         if (barrier is not null && injectSqlFailure)
         {
-            var editor = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, today, enableBackdatedReplay: true);
             barrier.Arm();
             var pendingPost = receipt.PostAsync([saved.BatchNo]);
             try
             {
                 var reached = await Task.WhenAny(barrier.Reached, pendingPost, Task.Delay(TimeSpan.FromSeconds(30)));
                 Assert.True(reached == barrier.Reached, "The receipt did not reach its lock checkpoint.");
-                var edited = await editor.UpdateAsync(saved.BatchNo, ReceiptDraft(5m, receiptUnitCost + 1m));
-                Assert.True(edited.Succeeded, edited.ErrorMessage);
+                // A service draft edit now serializes with posting via the branch lock, so the
+                // stale-plan guard is exercised with a direct cost change that bypasses it.
+                await using var editor = await _factory.CreateDbContextAsync();
+                Assert.Equal(1, await editor.IvTrxBatchDetails
+                    .Where(d => d.BatchNo == saved.BatchNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.UnitPrice, receiptUnitCost + 1m)));
             }
             finally
             {
@@ -14013,8 +14016,10 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             }
             Assert.False((await pendingPost).Succeeded, "A changed receipt was posted after replay planning.");
             await AssertUnchangedAfterFailureAsync(baseQuantity, baseValue, IvBatchStatuses.New, expectReceiptRoot: false);
-            var restored = await editor.UpdateAsync(saved.BatchNo, ReceiptDraft(5m, receiptUnitCost));
-            Assert.True(restored.Succeeded, restored.ErrorMessage);
+            await using (var restore = await _factory.CreateDbContextAsync())
+                Assert.Equal(1, await restore.IvTrxBatchDetails
+                    .Where(d => d.BatchNo == saved.BatchNo)
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.UnitPrice, receiptUnitCost)));
         }
         if (barrier is not null && injectSqlFailure && addLaterGoodsReceipt)
         {
@@ -15058,25 +15063,18 @@ public class SaInvoiceServiceTests : IAsyncLifetime
             }
             if (barrier is not null && injectSqlFailure)
             {
-                var editor = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, today, enableBackdatedReplay: true);
-                IvMiscReceiptSaveRequest ReceiptDraft(decimal unitCost) => new()
-                {
-                    TrxDate = sameTimeReceipt ? today : today.AddDays(-1), RefNo = "AUTO",
-                    Lines = [new IvMiscReceiptLineRequest
-                    {
-                        ICode = "A100", ToWarehouse = "MAIN", ToLocation = "BIN1", Quantity = 5m,
-                        UnitPrice = unitCost, PriceConfirmed = true, Uom = "EA", IClassCode = "RAW",
-                        IStatus = "ACTIVE", Reason = "ADJ"
-                    }]
-                };
                 barrier.Arm();
                 var pendingPost = receipt.PostAsync([savedReceipt.BatchNo]);
                 try
                 {
                     var reached = await Task.WhenAny(barrier.Reached, pendingPost, Task.Delay(TimeSpan.FromSeconds(30)));
                     Assert.True(reached == barrier.Reached, "The receipt did not reach its lock checkpoint.");
-                    var edited = await editor.UpdateAsync(savedReceipt.BatchNo, ReceiptDraft(receiptUnitCost + 1m));
-                    Assert.True(edited.Succeeded, edited.ErrorMessage);
+                    // A service draft edit now serializes with posting via the branch lock, so the
+                    // stale-plan guard is exercised with a direct cost change that bypasses it.
+                    await using var editor = await _factory.CreateDbContextAsync();
+                    Assert.Equal(1, await editor.IvTrxBatchDetails
+                        .Where(d => d.BatchNo == savedReceipt.BatchNo)
+                        .ExecuteUpdateAsync(update => update.SetProperty(d => d.UnitPrice, receiptUnitCost + 1m)));
                 }
                 finally
                 {
@@ -15090,8 +15088,10 @@ public class SaInvoiceServiceTests : IAsyncLifetime
                     Assert.Empty(await unchanged.StockReplayEffects.Where(e =>
                         e.EffectKind == "SALES_REVERSAL_VALUE_UNDO").ToArrayAsync());
                 }
-                var restoredDraft = await editor.UpdateAsync(savedReceipt.BatchNo, ReceiptDraft(receiptUnitCost));
-                Assert.True(restoredDraft.Succeeded, restoredDraft.ErrorMessage);
+                await using (var restore = await _factory.CreateDbContextAsync())
+                    Assert.Equal(1, await restore.IvTrxBatchDetails
+                        .Where(d => d.BatchNo == savedReceipt.BatchNo)
+                        .ExecuteUpdateAsync(update => update.SetProperty(d => d.UnitPrice, receiptUnitCost)));
             }
             for (var iteration = 0; iteration < 2; iteration++)
             {
