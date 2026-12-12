@@ -139,13 +139,28 @@ The application menu sync may still run from `Menus/menus.xml` on startup, but i
 
 ## Environment Variables Reference
 
-You can override any appsettings value using environment variables:
+Supply credentials through your deployment's protected configuration or secret store. The tracked
+production settings intentionally leave the database connection and e-invoice credentials empty;
+the tracked default settings also leave the SMTP password empty. For example, set these environment
+variable names using your deployment platform (do not commit their values):
 
 ```
-ConnectionStrings__DefaultConnection=Server=...;Database=...
-Einvoice__EInv_SecretID=your_secret_id
-Einvoice__EInv_SecretKey=your_secret_key
+ConnectionStrings__DefaultConnection=<connection string from secret store>
+Email__Password=<SMTP password from secret store>
+Einvoice__EInv_SecretID=<e-invoice client ID from secret store>
+Einvoice__EInv_SecretKey=<e-invoice secret from secret store>
 ```
+
+Production needs a valid `ConnectionStrings__DefaultConnection` before startup. If SMTP is enabled
+with a user name, supply `Email__Password` before sending mail; otherwise password-reset messages may
+not be delivered. Supply the e-invoice values before using that integration.
+
+If `appsettings.local.json` exists, it is loaded after the default configuration providers and overrides
+matching environment variables. Use it only for local development, keep it out of deployment packages,
+and remove conflicting local entries when the deployed environment must supply a value. Local settings
+files are excluded from new build and publish outputs. Existing artifacts are not automatically cleaned.
+Credentials previously committed to Git history must be treated as exposed and rotated or revoked by
+their owners; removing them from current configuration does not remove them from history.
 
 ## Security Considerations
 

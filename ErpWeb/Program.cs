@@ -30,8 +30,8 @@ try
     var builder = WebApplication.CreateBuilder(args);
 
     // Machine/deployment overrides that must never be committed. appsettings.local.json is
-    // git-ignored and is where the MyInvois credentials live (see the "Einvoice" section);
-    // environment variables (Einvoice__EInv_SecretID, ...) override it in deployed environments.
+    // git-ignored and can hold local credentials (see the "Einvoice" section). It is loaded
+    // after the default providers, so matching values here override environment variables.
     builder.Configuration.AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: true);
 
     builder.Host.UseSerilog((context, services, configuration) => configuration
