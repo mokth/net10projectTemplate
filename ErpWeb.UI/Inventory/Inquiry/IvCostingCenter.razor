@@ -80,6 +80,7 @@
                     <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="@(HealthRunning ? "Checking…" : "Check health")" Enabled="@(!HealthRunning)" Click="@RunHealthAsync" />
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="@(TraceRunning ? "Tracing…" : "Item cost timeline")" Enabled="@(!TraceRunning)" Click="@RunTraceAsync" />
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="@(BackdateRunning ? "Loading…" : "Later movements to roll back")" Enabled="@(!BackdateRunning)" Click="@RunBackdateImpactAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="@(StandardRunning ? "Loading…" : "Preview Standard Cost revaluation")" Enabled="@(!StandardRunning)" Click="@PreviewStandardRevaluationAsync" />
                 </div>
 
                 <div class="iv-costing-advanced">
@@ -102,6 +103,24 @@
                 </div>
             </div>
         </section>
+
+        @if (StandardPreview is not null)
+        {
+            <section class="iv-card" id="standard-cost-revaluation-preview">
+                <h2 class="iv-title">Standard Cost revaluation preview</h2>
+                <p>Item @StandardPreview.ItemCode · approved revision @StandardPreview.Revision · revaluation date @StandardPreview.EffectiveAt.ToString("dd/MM/yyyy")</p>
+                <p>Quantity @StandardPreview.Quantity.ToString("N6") · current value @StandardPreview.CurrentValue.ToString("N6")</p>
+                <p>Approved unit cost @StandardPreview.ApprovedUnitCost.ToString("N6") · new value @StandardPreview.TargetValue.ToString("N6") · adjustment @StandardPreview.Adjustment.ToString("N6")</p>
+                <p>This records an inventory valuation adjustment. Physical stock quantity does not change, and no accounting journal is created.</p>
+                <div class="iv-costing-field">
+                    <label class="iv-field-label">Reason *</label>
+                    <DxTextBox @bind-Text="@StandardReason" NullText="Why this revaluation is required" InputCssClass="required-field" />
+                </div>
+                <div class="iv-costing-row iv-costing-row--actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Review and confirm" Enabled="@(!StandardRunning)" Click="@AskStandardRevaluation" />
+                </div>
+            </section>
+        }
 
         @if (BackdateRan)
         {
@@ -369,6 +388,19 @@
             <FooterContentTemplate>
                 <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="@(PreviewKind == CostingRepairTargetKind.CostState ? "Rebuild cost state" : "Rollback for correction")" Enabled="@(!RepairRunning)" Click="@ConfirmRepairAsync" />
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelConfirm" />
+            </FooterContentTemplate>
+        </DxPopup>
+        <DxPopup @bind-Visible="@StandardConfirmVisible" HeaderText="Confirm Standard Cost revaluation" Width="480px" CloseOnOutsideClick="false" ShowFooter="true">
+            <BodyContentTemplate>
+                @if (StandardPreview is not null)
+                {
+                    <p>Adjust @StandardPreview.ItemCode inventory value by @StandardPreview.Adjustment.ToString("N6"). Quantity remains @StandardPreview.Quantity.ToString("N6").</p>
+                    <p>Reason: @StandardReason</p>
+                }
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Confirm revaluation" Enabled="@(!StandardRunning)" Click="@ConfirmStandardRevaluationAsync" />
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelStandardRevaluation" />
             </FooterContentTemplate>
         </DxPopup>
     </div>

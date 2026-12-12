@@ -110,6 +110,7 @@ public static class CoreServiceCollectionExtensions
         services.AddScoped<ICompanyCurrencyRateResolver, CompanyCurrencyRateResolver>();
         services.AddScoped<IStockValueAdjustmentWriter, StockValueAdjustmentWriter>();
         services.AddScoped<IStandardCostRevaluationService, StandardCostRevaluationService>();
+        services.AddScoped<IAuthorizedStandardCostRevaluationService, AuthorizedStandardCostRevaluationService>();
         services.AddScoped<IStockCostMethodCutoverService, StockCostMethodCutoverService>();
         services.AddScoped<IPurchaseCostPostingCommandFactory, PurchaseCostPostingCommandFactory>();
         services.AddScoped<IPurchaseCostAdjustmentPostingService, PurchaseCostAdjustmentPostingService>();

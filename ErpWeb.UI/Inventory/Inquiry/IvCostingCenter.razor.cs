@@ -16,6 +16,7 @@ public partial class IvCostingCenter : PageBase
     [Inject] private ICostingRepairService RepairService { get; set; } = default!;
     [Inject] private ICostingRepairOwnershipResolver Ownership { get; set; } = default!;
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
+    [Inject] private IAuthorizedStandardCostRevaluationService StandardRevaluation { get; set; } = default!;
 
     protected string? ItemCode;
     protected string? WarehouseCode;
@@ -46,6 +47,10 @@ public partial class IvCostingCenter : PageBase
     protected bool ShowAdvanced;
     protected bool ShowPreviewTechnical;
     protected bool ConfirmVisible;
+    protected bool StandardConfirmVisible;
+    protected bool StandardRunning;
+    protected StandardCostRevaluationPreview? StandardPreview;
+    protected string? StandardReason;
     protected long? TechnicalTracePostingId;
     protected decimal OpeningQty;
     protected decimal OpeningValue;
@@ -105,8 +110,88 @@ public partial class IvCostingCenter : PageBase
 
     protected Task OnItemCodeChangedAsync(string? itemCode)
     {
-        ItemCode = string.IsNullOrWhiteSpace(itemCode) ? null : itemCode.Trim();
+        var selected = string.IsNullOrWhiteSpace(itemCode) ? null : itemCode.Trim();
+        if (!string.Equals(ItemCode, selected, StringComparison.OrdinalIgnoreCase))
+        {
+            StandardPreview = null;
+            StandardConfirmVisible = false;
+        }
+        ItemCode = selected;
         return Task.CompletedTask;
+    }
+
+    protected async Task PreviewStandardRevaluationAsync()
+    {
+        ErrorMessage = null;
+        RepairOutcome = null;
+        StandardPreview = null;
+        StandardRunning = true;
+        try
+        {
+            var result = await StandardRevaluation.PreviewAsync(ItemCode ?? string.Empty);
+            if (!result.Succeeded)
+                ErrorMessage = result.Message ?? "Unable to preview Standard Cost revaluation.";
+            else
+                StandardPreview = result.Preview;
+        }
+        finally
+        {
+            StandardRunning = false;
+        }
+    }
+
+    protected void AskStandardRevaluation()
+    {
+        if (StandardPreview is null)
+            return;
+        if (!string.Equals(ItemCode?.Trim(), StandardPreview.ItemCode, StringComparison.OrdinalIgnoreCase))
+        {
+            StandardPreview = null;
+            ErrorMessage = "The selected item changed. Create a new revaluation preview.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(StandardReason) || StandardReason.Trim().Length > 250)
+        {
+            ErrorMessage = "Enter a reason of up to 250 characters before continuing.";
+            return;
+        }
+        StandardConfirmVisible = true;
+    }
+
+    protected void CancelStandardRevaluation() => StandardConfirmVisible = false;
+
+    protected async Task ConfirmStandardRevaluationAsync()
+    {
+        StandardConfirmVisible = false;
+        if (StandardPreview is null)
+            return;
+        if (!string.Equals(ItemCode?.Trim(), StandardPreview.ItemCode, StringComparison.OrdinalIgnoreCase))
+        {
+            StandardPreview = null;
+            ErrorMessage = "The selected item changed. Create a new revaluation preview.";
+            return;
+        }
+        StandardRunning = true;
+        ErrorMessage = null;
+        try
+        {
+            var result = await StandardRevaluation.ExecuteAsync(StandardPreview, StandardReason ?? string.Empty);
+            if (!result.Succeeded)
+            {
+                ErrorMessage = result.Message ?? "Standard Cost revaluation did not complete.";
+                return;
+            }
+
+            RepairOutcome = result.WasReplay
+                ? $"This revaluation was already completed. Stock posting {result.StockPostingId}."
+                : $"Standard Cost revaluation completed. Stock posting {result.StockPostingId}.";
+            StandardPreview = null;
+            StandardReason = null;
+        }
+        finally
+        {
+            StandardRunning = false;
+        }
     }
 
     private async Task LoadWarehousesAsync()

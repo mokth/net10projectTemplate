@@ -3,7 +3,9 @@
    (/inventory/costing-center).
    Manual DBA script - do NOT run at app startup. Idempotent: safe to re-run.
    menus.xml must contain INV_COSTING_CENTER. MenuSyncService grants ACCESS only
-   for a newly inserted XML menu, so VIEW_COST and REPAIR_COST are mapped here.
+   for a newly inserted XML menu, so VIEW_COST, REPAIR_COST and APPROVE are mapped here.
+   APPROVE is required for authorized Standard Cost revaluation. Mapping a
+   permission does not grant it to any role.
    A role still needs RoleMenuPermission before a user can open the page.
    ============================================================================ */
 
@@ -51,7 +53,7 @@ INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
 SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
 FROM dbo.Menu m
 INNER JOIN dbo.Permission p
-    ON p.PermissionCode IN (N'ACCESS', N'VIEW_COST', N'REPAIR_COST')
+    ON p.PermissionCode IN (N'ACCESS', N'VIEW_COST', N'REPAIR_COST', N'APPROVE')
 WHERE m.MenuCode = N'INV_COSTING_CENTER'
   AND NOT EXISTS (
       SELECT 1 FROM dbo.MenuPermission mp
@@ -64,6 +66,6 @@ FROM dbo.MenuPermission mp
 INNER JOIN dbo.Menu m ON m.MenuId = mp.MenuId
 INNER JOIN dbo.Permission p ON p.PermissionId = mp.PermissionId
 WHERE m.MenuCode = N'INV_COSTING_CENTER'
-  AND p.PermissionCode IN (N'ACCESS', N'VIEW_COST', N'REPAIR_COST')
+  AND p.PermissionCode IN (N'ACCESS', N'VIEW_COST', N'REPAIR_COST', N'APPROVE')
   AND mp.IsActive <> 1;
 GO

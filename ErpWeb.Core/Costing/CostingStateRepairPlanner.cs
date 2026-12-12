@@ -68,6 +68,9 @@ internal sealed record CostingStateRepairDecision(
     long LatestPostingSequence,
     bool StateMissing)
 {
+    // A healthy state is distinct from a repairable mismatch or an incomplete evidence set.
+    public bool IsReconciled { get; init; }
+
     public CostingRepairPlan ToPlan()
     {
         if (!CanRepair)
@@ -212,7 +215,7 @@ internal static class CostingStateRepairEvaluator
             && currentQty == expectedQty
             && currentValue == expectedValue
             && StockLedgerPrecision.Money(state!.AverageUnitCost) == average)
-            return decision with { BlockingReason = "The cost state already matches sealed valuation evidence." };
+            return decision with { IsReconciled = true, BlockingReason = "The cost state already matches sealed valuation evidence." };
 
         return decision with { CanRepair = true };
     }

@@ -242,6 +242,7 @@ param(
     [switch]$MonthEndBoundary,
     [switch]$ValuationCountBoundary,
     [switch]$StandardFinalDepletion,
+    [switch]$StandardOperatorRevaluation,
     [switch]$LegacyPartialReclose,
     [switch]$StockCardReplay,
     [switch]$StandardStockCardReplay,
@@ -253,7 +254,7 @@ if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftCl
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
-if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $PoCdnFx -or $SalesCdnFx -or $SalesDirectInvoiceLock -or $SalesInvoiceFxPrecision -or $SalesInvoiceFx -or $PoInvoiceReference -or $ZeroVarianceStockCountClose) {
+if ($StandardOperatorRevaluation -or $StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $PoCdnFx -or $SalesCdnFx -or $SalesDirectInvoiceLock -or $SalesInvoiceFxPrecision -or $SalesInvoiceFx -or $PoInvoiceReference -or $ZeroVarianceStockCountClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -375,7 +376,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $PoCdnFx -or $SalesCdnFx -or $SalesDirectInvoiceLock -or $SalesInvoiceFxPrecision -or $SalesInvoiceFx -or $PoInvoiceReference -or $ZeroVarianceStockCountClose) {
+    if ($StandardOperatorRevaluation -or $StandardFinalDepletion -or $FifoMultilineCustomerReturn -or $MultiLineGrAggregatePoQty -or $DeliveryOrderRollbackClose -or $DeliveryOrderForceClose -or $PoLineIdentity -or $PoReceiptReference -or $PoReceiptPostRace -or $PoReceiptCost -or $PoReceiptFx -or $PoInvoiceSourceIdentity -or $PoLegacyCreditCurrency -or $PoInvoiceCurrency -or $PoInvoiceFx -or $PoCdnFx -or $SalesCdnFx -or $SalesDirectInvoiceLock -or $SalesInvoiceFxPrecision -or $SalesInvoiceFx -or $PoInvoiceReference -or $ZeroVarianceStockCountClose) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -420,6 +421,7 @@ try {
         elseif ($MultiLineGrAggregatePoQty) { 'SqlServer_multiline_gr_same_po_line_enforces_aggregate_po_limits' }
         elseif ($FifoMultilineCustomerReturn) { 'SqlServer_fifo_multiline_customer_return_allocates_each_sale_split_once' }
         elseif ($StandardFinalDepletion) { 'SqlServer_standard_revision_requires_revaluation_before_final_issue' }
+        elseif ($StandardOperatorRevaluation) { 'SqlServer_authorized_standard_revaluation_is_atomic_locked_and_idempotent' }
         elseif ($StandardStockCardReplay) { 'SqlServer_standard_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
         elseif ($FifoStockCardReplay) { 'SqlServer_fifo_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
         elseif ($StockCardReplay) { 'SqlServer_wac_stock_card_shows_replay_and_rollback_movements_with_operational_estimates' }
