@@ -93,6 +93,9 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
         var lines = itemCode is null ? allLines : allLines
             .Where(x => string.Equals(x.ItemCode, itemCode, StringComparison.OrdinalIgnoreCase))
             .ToList();
+        var unresolvedEpoch = lines.Any(x => x.StockControl)
+            && await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
 
         var noteRevenue = await ReadLinkedNoteRevenueAsync(
             db, scope.CompanyCode, scope.BranchCode, invoiceNos, invoiceByNo, allLines, cancellationToken);
@@ -192,7 +195,7 @@ public sealed class SalesGrossProfitInquiryService : ISalesGrossProfitInquirySer
                 || !string.Equals(source.OwnerNo, ownerNo, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(source.OwnerLine, ownerLine, StringComparison.OrdinalIgnoreCase));
             var shippedQty = matches.Sum(x => x.BaseQty);
-            var resolved = !line.StockControl || !staleReturnCost && !returnSourceMissing
+            var resolved = !line.StockControl || !unresolvedEpoch && !staleReturnCost && !returnSourceMissing
                 && SalesCostEvidence.IsComplete(line.LinkDo, line.ItemCode, line.StdQty,
                     ownerNo, line.DoLine, shippedQty, matches.Length, deliveryOwners, deliveryBillings);
             var revenueResolved = !noteRevenue.UnresolvedInvoices.Contains(line.InvoiceNo);

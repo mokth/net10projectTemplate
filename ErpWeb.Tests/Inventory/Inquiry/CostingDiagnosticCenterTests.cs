@@ -1,6 +1,8 @@
 using ErpWeb.Core.Costing;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Sales;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
@@ -279,6 +281,78 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         Assert.Equal(CostingEpochCoverage.UnresolvedCrossEpoch, page.EpochCoverage);
         Assert.Contains(page.Findings, x => x.Code == CostingFindingCodes.EpochCoverage);
         Assert.DoesNotContain(page.Findings, x => x.Code == CostingFindingCodes.CostStateQuantityMismatch);
+    }
+
+    [Theory]
+    [InlineData("invoice lookup")]
+    [InlineData("gross profit")]
+    [InlineData("cost proof")]
+    public async Task Sales_cost_readers_refuse_sealed_facts_from_an_inactive_epoch(string reader)
+    {
+        long preparedId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var prepared = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 10, 1),
+                Version = 2, Status = StockLedgerEpochStatuses.Prepared,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('B', 64)
+            };
+            db.StockLedgerEpochs.Add(prepared);
+            var invoice = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", DoNo = "INV-EPOCH",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "POSTED", CurrRate = 1m
+            };
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 20m, LocalAmount = 20m
+            });
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", Line = 2,
+                ICode = "SERVICE", Qty = 1m, StdQty = 1m, StdUom = "EA", StockControl = false,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 8m, LocalAmount = 8m
+            });
+            db.SaInvoices.Add(invoice);
+            await db.SaveChangesAsync();
+            preparedId = prepared.Id;
+        }
+        var posting = await AddPostingAsync("SA_INVOICE", "INV-EPOCH", isSealed: true,
+            epochId: preparedId, sourceDocumentNo: "INV-EPOCH", sequence: 201);
+        await AddFactAsync(posting, direction: -1, qty: 2m, value: 6m, epochId: preparedId,
+            documentType: "SA_INVOICE", documentNo: "INV-EPOCH", line: "1");
+
+        if (reader == "invoice lookup")
+        {
+            var result = await new StockValuationQueryService(_factory, new Tenant()).GetInvoiceCogsAsync("INV-EPOCH");
+            Assert.False(result.IsFullyResolved);
+            Assert.Equal(0m, result.TotalCogs);
+            Assert.False(Assert.Single(result.Lines).IsResolved);
+        }
+        else if (reader == "gross profit")
+        {
+            var page = await new SalesGrossProfitInquiryService(_factory, new Tenant())
+                .SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = "INV-EPOCH" });
+            var stockLine = Assert.Single(page.Rows, x => x.InvoiceLine == 1);
+            Assert.False(stockLine.CogsResolved);
+            Assert.Null(stockLine.Cogs);
+            Assert.Null(stockLine.GrossProfit);
+            var serviceLine = Assert.Single(page.Rows, x => x.InvoiceLine == 2);
+            Assert.True(serviceLine.CogsResolved);
+            Assert.Equal(0m, serviceLine.Cogs);
+            Assert.Equal((1, 1), (page.Totals.ResolvedLineCount, page.Totals.UnresolvedLineCount));
+        }
+        else
+        {
+            var proof = await new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true))
+                .ProveInvoiceCogsAsync("INV-EPOCH");
+            Assert.False(proof.IsFullyProven);
+            Assert.Contains("epoch", proof.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(proof.Lines);
+        }
     }
 
     [Fact]

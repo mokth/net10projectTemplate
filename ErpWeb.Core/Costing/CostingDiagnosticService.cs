@@ -110,6 +110,18 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
             .Select(x => new { x.Line, x.ICode, x.LinkDo, x.DoNo, x.DoLine, x.StdQty })
             .ToListAsync(cancellationToken);
 
+        if (invoiceActivePosted && lines.Count > 0
+            && await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode, cancellationToken))
+        {
+            return new CostingCogsProof
+            {
+                InvoiceNo = no,
+                MonetaryValuesVisible = showMoney,
+                Error = StockValuationEpochGuard.UnresolvedMessage
+            };
+        }
+
         var ownerNos = lines.Select(x => x.LinkDo ? x.DoNo : no)
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Distinct(StringComparer.OrdinalIgnoreCase)

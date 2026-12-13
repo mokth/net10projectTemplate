@@ -123,6 +123,10 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
             })
             .ToListAsync(cancellationToken);
 
+        // Do not attribute sealed facts to an invoice while their ledger epoch is ambiguous.
+        var unresolvedEpoch = lines.Count > 0 && await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+            db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+
         var ownerNos = lines.Select(x => x.LinkDo ? x.DoNo : no)
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -171,7 +175,7 @@ public sealed class StockValuationQueryService : IStockValuationQueryService
 
             var totalCost = matches.Sum(x => x.CostAmount);
             var shippedQty = matches.Sum(x => x.BaseQty);
-            var resolved = invoiceActivePosted && SalesCostEvidence.IsComplete(
+            var resolved = invoiceActivePosted && !unresolvedEpoch && SalesCostEvidence.IsComplete(
                 line.LinkDo, line.ICode, line.StdQty, ownerNo, line.DoLine,
                 shippedQty, matches.Length, deliveryOwners, deliveryBillings);
             var lineCogs = !resolved ? 0m

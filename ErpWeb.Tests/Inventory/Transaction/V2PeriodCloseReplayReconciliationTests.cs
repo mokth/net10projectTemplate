@@ -2,12 +2,14 @@ using ErpWeb.Core.Costing;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Sales;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.Quality;
+using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Purchase;
@@ -291,12 +293,72 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             var old = await change.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Retired);
             old.Status = StockLedgerEpochStatuses.Prepared;
             await change.SaveChangesAsync();
+
+            // Synthetic historical sales evidence deliberately belongs to the inactive epoch.
+            var invoice = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", DoNo = "INV-EPOCH",
+                CustCode = "CUST-1", InvDate = SepFrom, Status = "POSTED", CurrRate = 1m
+            };
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", Line = 1,
+                ICode = "WAC-PC", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 20m, LocalAmount = 20m
+            });
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", Line = 2,
+                ICode = "SERVICE", Qty = 1m, StdQty = 1m, StdUom = "EA", StockControl = false,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 8m, LocalAmount = 8m
+            });
+            change.SaInvoices.Add(invoice);
+            var posting = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = old.Id,
+                PostingSequence = await change.StockPostings.MaxAsync(x => x.PostingSequence) + 1,
+                RequestId = Guid.NewGuid(), CommandType = "SA_INVOICE", RequestFingerprint = new string('C', 64),
+                SourceModule = "SALES", SourceDocumentType = "SA_INVOICE", SourceDocumentId = "INV-EPOCH",
+                SourceDocumentNo = "INV-EPOCH", DocumentRevision = 1, PostingRole = "PRIMARY",
+                SourceSnapshotJson = "{}", SourceSnapshotHash = new string('D', 64),
+                EffectiveAt = SepFrom, BusinessDate = SepFrom, PeriodKey = "2026-09",
+                PostedAtUtc = DateTime.UtcNow, PostedBy = "tester", SealedAtUtc = DateTime.UtcNow
+            };
+            change.StockPostings.Add(posting);
+            await change.SaveChangesAsync();
+            change.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = old.Id,
+                StockPostingId = posting.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "SA_INVOICE", SourceDocumentId = "INV-EPOCH", SourceDocumentNo = "INV-EPOCH",
+                SourceDocumentLine = "1", EffectiveAt = SepFrom, BusinessDate = SepFrom, PeriodKey = "2026-09",
+                ItemCode = "WAC-PC", BaseUom = "EA", MovementCode = "SA_INVOICE", Direction = -1, BaseQty = 2m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 3m, CostAmount = 6m, BaseCostAmount = 6m,
+                ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+                CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester"
+            });
+            await change.SaveChangesAsync();
         }
         Assert.False((await service.SearchAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
         Assert.False((await service.GetSummaryAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
         Assert.False((await service.ExportRowsAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
         await Assert.ThrowsAsync<StockLedgerException>(() => queryService.GetAsOfAsync(SepTo));
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var invoiceCogs = await queryService.GetInvoiceCogsAsync("INV-EPOCH");
+        Assert.False(invoiceCogs.IsFullyResolved);
+        Assert.Equal(0m, invoiceCogs.TotalCogs);
+        Assert.False(Assert.Single(invoiceCogs.Lines).IsResolved);
+        var profit = await new SalesGrossProfitInquiryService(_factory, tenant)
+            .SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = "INV-EPOCH" });
+        var stockLine = Assert.Single(profit.Rows, x => x.InvoiceLine == 1);
+        Assert.False(stockLine.CogsResolved);
+        Assert.Null(stockLine.Cogs);
+        Assert.Null(stockLine.GrossProfit);
+        Assert.True(Assert.Single(profit.Rows, x => x.InvoiceLine == 2).CogsResolved);
+        var proof = await new CostingDiagnosticService(_factory, tenant, access.Object).ProveInvoiceCogsAsync("INV-EPOCH");
+        Assert.False(proof.IsFullyProven);
+        Assert.Contains("epoch", proof.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(proof.Lines);
         var health = await new CostingDiagnosticService(_factory, tenant, access.Object)
             .SearchAsync(new CostingHealthQuery("WAC-PC"));
         Assert.Equal(CostingEpochCoverage.UnresolvedCrossEpoch, health.EpochCoverage);
