@@ -268,6 +268,194 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Broken_reversals_are_detected_past_initial_valid_reversals_and_for_mismatched_lineage()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var seq = 2000L;
+            var now = DateTime.UtcNow;
+            var day = new DateTime(2026, 10, 2);
+            for (var i = 0; i < 105; i++)
+            {
+                var origPost = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = day, BusinessDate = day,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                var revPost = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    DocumentRevision = 1, PostingRole = "REVERSAL", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = day, BusinessDate = day,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.AddRange(origPost, revPost);
+                await db.SaveChangesAsync();
+                revPost.ReversesPostingId = origPost.Id;
+
+                var origFact = new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = origPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    EffectiveAt = day, BusinessDate = day, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-1", BaseUom = i == 0 ? "ea" : "EA", MovementCode = "MR",
+                    Direction = 1, BaseQty = 2m, CostMethod = StockCostMethods.MovingAverage,
+                    UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                };
+                db.StockValuationFacts.Add(origFact);
+                await db.SaveChangesAsync();
+
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = revPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    EffectiveAt = day, BusinessDate = day, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-1", BaseUom = "EA", MovementCode = "MR",
+                    Direction = -1, BaseQty = 2m, CostMethod = StockCostMethods.MovingAverage,
+                    UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Reversed,
+                    ReversesValuationFactId = origFact.Id, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        // 1. Unsealed original after 105 valid reversals (dated later so chronological indexes cannot place it first).
+        var brokenDay = new DateTime(2026, 10, 3);
+        var unsealedHost = await AddPostingAsync("MR", "9001", isSealed: false, effective: brokenDay, sourceDocumentNo: "BROKEN-UNSEALED", sequence: 3001);
+        var unsealedRev = await AddPostingAsync("MR", "9002", isSealed: true, effective: brokenDay, sourceDocumentNo: "BROKEN-UNSEALED", sequence: 3002, postingRole: "REVERSAL");
+        var unsealedOrig = await AddFactAsync(unsealedHost, direction: 1, qty: 2m, value: 10m, effective: brokenDay, documentNo: "BROKEN-UNSEALED");
+        await AddFactAsync(unsealedRev, direction: -1, qty: 2m, value: 10m, reverses: unsealedOrig, effective: brokenDay, documentNo: "BROKEN-UNSEALED");
+
+        // 2. Mismatched CostAmount against a sealed original.
+        var amtHost = await AddPostingAsync("MR", "9003", isSealed: true, sourceDocumentNo: "BROKEN-AMT", sequence: 3003);
+        var amtRev = await AddPostingAsync("MR", "9004", isSealed: true, sourceDocumentNo: "BROKEN-AMT", sequence: 3004, postingRole: "REVERSAL");
+        var amtOrig = await AddFactAsync(amtHost, direction: 1, qty: 2m, value: 10m, documentNo: "BROKEN-AMT");
+        await AddFactAsync(amtRev, direction: -1, qty: 2m, value: 7m, reverses: amtOrig, documentNo: "BROKEN-AMT");
+
+        // 3. Same-direction reversal against a sealed original.
+        var signHost = await AddPostingAsync("MR", "9005", isSealed: true, sourceDocumentNo: "BROKEN-SIGN", sequence: 3005);
+        var signRev = await AddPostingAsync("MR", "9006", isSealed: true, sourceDocumentNo: "BROKEN-SIGN", sequence: 3006, postingRole: "REVERSAL");
+        var signOrig = await AddFactAsync(signHost, direction: 1, qty: 2m, value: 10m, documentNo: "BROKEN-SIGN");
+        await AddFactAsync(signRev, direction: 1, qty: 2m, value: 10m, reverses: signOrig, documentNo: "BROKEN-SIGN");
+
+        var page = await new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true))
+            .SearchAsync(new CostingHealthQuery(FindingCode: CostingFindingCodes.ReversalLineageBroken));
+
+        Assert.Equal(
+            new[] { "BROKEN-AMT", "BROKEN-SIGN", "BROKEN-UNSEALED" },
+            page.Findings.Select(x => x.SourceDocumentNo).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task Backdate_impact_finds_open_blocker_past_fifty_reversed_postings_and_signals_overflow()
+    {
+        var openPost = await AddPostingAsync("MR", "5000", isSealed: true,
+            effective: new DateTime(2026, 10, 2), sourceDocumentNo: "MR-OPEN", sequence: 5000);
+        await AddFactAsync(openPost, direction: 1, qty: 3m, value: 15m,
+            effective: new DateTime(2026, 10, 2), documentNo: "MR-OPEN");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var seq = 5100L;
+            var now = DateTime.UtcNow;
+            for (var i = 0; i < 50; i++)
+            {
+                var when = new DateTime(2026, 10, 3).AddMinutes(i);
+                var primary = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"REV-{i}", SourceDocumentNo = $"REV-{i}",
+                    DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = when, BusinessDate = when.Date,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.Add(primary);
+                await db.SaveChangesAsync();
+
+                db.StockPostings.Add(new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"REV-{i}", SourceDocumentNo = $"REV-{i}",
+                    DocumentRevision = 1, PostingRole = "REVERSAL", ReversesPostingId = primary.Id,
+                    SourceSnapshotJson = "{}", SourceSnapshotHash = new string('D', 64),
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                });
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = primary.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"REV-{i}", SourceDocumentNo = $"REV-{i}",
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-1", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                    CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 5m, BaseCostAmount = 5m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
+
+            // Second item with 51 open later PRIMARY postings to verify overflow guidance.
+            for (var i = 0; i < 51; i++)
+            {
+                var when = new DateTime(2026, 10, 3).AddMinutes(i);
+                var primary = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"MANY-{i}", SourceDocumentNo = $"MANY-{i}",
+                    DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = when, BusinessDate = when.Date,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.Add(primary);
+                await db.SaveChangesAsync();
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = primary.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"MANY-{i}", SourceDocumentNo = $"MANY-{i}",
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-MANY", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                    CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 5m, BaseCostAmount = 5m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var trace = new CostingTraceService(_factory, new Tenant(), new Access(viewCost: true));
+        var impact = await trace.GetBackdateImpactAsync("ITEM-1", new DateTime(2026, 10, 1));
+        var openBlocker = Assert.Single(impact.Blockers, x => !x.AlreadyReversed);
+        Assert.Equal("MR-OPEN", openBlocker.SourceDocumentNo);
+        Assert.Contains("1 later document(s)", impact.Guidance, StringComparison.Ordinal);
+
+        var overflow = await trace.GetBackdateImpactAsync("ITEM-MANY", new DateTime(2026, 10, 1));
+        Assert.Equal(50, overflow.Blockers.Count);
+        Assert.All(overflow.Blockers, x => Assert.False(x.AlreadyReversed));
+        Assert.Contains("50+", overflow.Guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Cost_state_mismatches_and_zero_quantity_residue_are_reported()
     {
         var postingId = await AddPostingAsync("MR", "5", isSealed: true);

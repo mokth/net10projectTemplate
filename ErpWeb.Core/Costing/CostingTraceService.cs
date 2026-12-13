@@ -167,57 +167,78 @@ public sealed class CostingTraceService : ICostingTraceService
             };
         }
 
-        var rows = await (
-            from f in db.StockValuationFacts.AsNoTracking()
-            join p in db.StockPostings.AsNoTracking() on f.StockPostingId equals p.Id
-            where f.CompanyCode == scope.CompanyCode
-                  && f.BranchCode == scope.BranchCode
-                  && f.ItemCode == item
-                  && f.EffectiveAt > asOf
-                  && p.SealedAtUtc != null
-                  && p.PostingRole == "PRIMARY"
-            group new { f, p } by new { p.Id, p.EffectiveAt, p.SourceDocumentType, p.SourceDocumentNo, p.PostingRole } into g
-            select new
+        var baseQuery = db.StockPostings.AsNoTracking()
+            .Where(p => p.CompanyCode == scope.CompanyCode
+                && p.BranchCode == scope.BranchCode
+                && p.SealedAtUtc != null
+                && p.PostingRole == "PRIMARY"
+                && db.StockValuationFacts.Any(f =>
+                    f.StockPostingId == p.Id
+                    && f.CompanyCode == scope.CompanyCode
+                    && f.BranchCode == scope.BranchCode
+                    && f.ItemCode == item
+                    && f.EffectiveAt > asOf))
+            .Select(p => new
             {
-                g.Key.Id,
-                g.Key.EffectiveAt,
-                g.Key.SourceDocumentType,
-                g.Key.SourceDocumentNo,
-                g.Key.PostingRole
-            })
+                p.Id,
+                p.EffectiveAt,
+                p.SourceDocumentType,
+                p.SourceDocumentNo,
+                p.PostingRole
+            });
+
+        // Always find open (unreversed) later PRIMARY postings first so already-reversed
+        // postings cannot crowd out an open blocker beyond the 50-row display limit.
+        var openRows = await baseQuery
+            .Where(x => !db.StockPostings.Any(r =>
+                r.CompanyCode == scope.CompanyCode
+                && r.BranchCode == scope.BranchCode
+                && r.ReversesPostingId == x.Id
+                && r.SealedAtUtc != null))
             .OrderByDescending(x => x.EffectiveAt)
             .ThenByDescending(x => x.Id)
-            .Take(50)
+            .Take(51)
             .ToListAsync(cancellationToken);
+        var hasMoreOpen = openRows.Count > 50;
+        if (hasMoreOpen)
+            openRows.RemoveAt(50);
 
-        var postingIds = rows.Select(x => x.Id).ToArray();
-        var reversed = postingIds.Length == 0
-            ? new HashSet<long>()
-            : (await db.StockPostings.AsNoTracking()
-                .Where(x => x.CompanyCode == scope.CompanyCode
-                    && x.BranchCode == scope.BranchCode
-                    && x.ReversesPostingId != null
-                    && postingIds.Contains(x.ReversesPostingId.Value)
-                    && x.SealedAtUtc != null)
-                .Select(x => x.ReversesPostingId!.Value)
-                .ToListAsync(cancellationToken))
-                .ToHashSet();
+        var remaining = 50 - openRows.Count;
+        var reversedRows = remaining <= 0
+            ? []
+            : await baseQuery
+                .Where(x => db.StockPostings.Any(r =>
+                    r.CompanyCode == scope.CompanyCode
+                    && r.BranchCode == scope.BranchCode
+                    && r.ReversesPostingId == x.Id
+                    && r.SealedAtUtc != null))
+                .OrderByDescending(x => x.EffectiveAt)
+                .ThenByDescending(x => x.Id)
+                .Take(remaining)
+                .ToListAsync(cancellationToken);
 
-        var blockers = rows.Select(x => new CostingBackdateBlocker(
-            x.Id,
-            x.EffectiveAt,
-            x.SourceDocumentType,
-            x.SourceDocumentNo,
-            InventoryValuationService.FormatBlockingDocumentLabel(
-                x.SourceDocumentType, x.SourceDocumentNo, null),
-            x.PostingRole,
-            reversed.Contains(x.Id))).ToArray();
+        var blockers = openRows.Select(x => (Row: x, AlreadyReversed: false))
+            .Concat(reversedRows.Select(x => (Row: x, AlreadyReversed: true)))
+            .OrderByDescending(x => x.Row.EffectiveAt)
+            .ThenByDescending(x => x.Row.Id)
+            .Select(x => new CostingBackdateBlocker(
+                x.Row.Id,
+                x.Row.EffectiveAt,
+                x.Row.SourceDocumentType,
+                x.Row.SourceDocumentNo,
+                InventoryValuationService.FormatBlockingDocumentLabel(
+                    x.Row.SourceDocumentType, x.Row.SourceDocumentNo, null),
+                x.Row.PostingRole,
+                x.AlreadyReversed))
+            .ToArray();
 
-        var actionable = blockers.Count(x => !x.AlreadyReversed);
+        var actionable = openRows.Count;
         var asOfText = asOf.ToString("yyyy-MM-dd HH:mm");
         var guidance = actionable == 0
             ? $"No open later PRIMARY cost postings for {item} after {asOfText}. You can post a document dated on/before this time for this item."
-            : $"To post {item} on/before {asOfText}, roll back these {actionable} later document(s) newest-first (Preview rollback on each), then post, then re-post them in date order.";
+            : hasMoreOpen
+                ? $"To post {item} on/before {asOfText}, roll back at least {actionable}+ later document(s) newest-first (showing newest {actionable}; Preview rollback on each), then post, then re-post them in date order."
+                : $"To post {item} on/before {asOfText}, roll back these {actionable} later document(s) newest-first (Preview rollback on each), then post, then re-post them in date order.";
 
         return new CostingBackdateImpactPage
         {

@@ -400,34 +400,37 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
         AppDbContext db, string company, string branch, CostingHealthQuery query, HashSet<long>? postingIds,
         List<CostingFinding> findings, CancellationToken cancellationToken)
     {
-        var reversals = await db.StockValuationFacts.AsNoTracking()
+        // Filter broken reversal lineage before limiting results so healthy rollbacks
+        // cannot hide later broken reversals. Match CostingStateRepairPlanner's checks.
+        var broken = await db.StockValuationFacts.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                 && x.ReversesValuationFactId != null
                 && (query.ItemCode == null || x.ItemCode == query.ItemCode)
-                && (postingIds == null || postingIds.Contains(x.StockPostingId)))
-            .Select(x => new { x.Id, x.ItemCode, x.ReversesValuationFactId, x.SourceDocumentNo, x.StockPostingId })
+                && (postingIds == null || postingIds.Contains(x.StockPostingId))
+                && !db.StockValuationFacts.Any(o =>
+                    o.Id == x.ReversesValuationFactId
+                    && o.CompanyCode == company
+                    && o.BranchCode == branch
+                    && o.StockPosting!.SealedAtUtc != null
+                    && o.LedgerEpochId == x.LedgerEpochId
+                    && o.ItemCode == x.ItemCode
+                    && o.CostMethod == x.CostMethod
+                    && o.BaseUom.ToUpper() == x.BaseUom.ToUpper()
+                    && o.Direction == -x.Direction
+                    && o.BaseQty == x.BaseQty
+                    && o.CostAmount == x.CostAmount))
+            .OrderBy(x => x.Id)
             .Take(100)
+            .Select(x => new { x.Id, x.ItemCode, x.SourceDocumentNo, x.StockPostingId })
             .ToListAsync(cancellationToken);
-        if (reversals.Count == 0)
-            return;
-        var originalIds = reversals.Select(x => x.ReversesValuationFactId!.Value).Distinct().ToArray();
-        var originals = await db.StockValuationFacts.AsNoTracking()
-            .Where(x => originalIds.Contains(x.Id))
-            .Select(x => new { x.Id, x.CompanyCode, x.BranchCode, Sealed = x.StockPosting!.SealedAtUtc != null })
-            .ToListAsync(cancellationToken);
-        foreach (var reversal in reversals)
+
+        foreach (var reversal in broken)
         {
-            var original = originals.FirstOrDefault(x => x.Id == reversal.ReversesValuationFactId);
-            if (original is not null
-                && original.CompanyCode == company
-                && original.BranchCode == branch
-                && original.Sealed)
-                continue;
             findings.Add(new CostingFinding(
                 CostingFindingCodes.ReversalLineageBroken, CostingFindingSeverity.Critical, true,
                 reversal.ItemCode, null, null, null, null, null, reversal.SourceDocumentNo,
                 reversal.StockPostingId, reversal.Id,
-                "A valuation reversal does not point at a sealed original fact in this branch.",
+                "A valuation reversal does not point at a matching sealed original fact in this branch.",
                 "Append-only reversal lineage is broken, so the cost state cannot be trusted.",
                 null, null, null, null,
                 "Do not edit the facts. Trace the original posting and repair it through a registered adapter.",

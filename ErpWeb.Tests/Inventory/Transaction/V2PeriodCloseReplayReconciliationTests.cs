@@ -781,7 +781,174 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Contains("closed", updated.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         await ExerciseReceiptDraftReopenAsync(close, receipt, future.BatchNo, failure);
         await AssertMissingSourcesAfterManyValidBatchesAsync();
+        await AssertBrokenReversalsAndBackdateBlockersAfterInitialRecordsAsync();
         await AssertStagingHealthPreflightAsync();
+    }
+
+    private async Task AssertBrokenReversalsAndBackdateBlockersAfterInitialRecordsAsync()
+    {
+        // Synthetic read-only diagnostic records on a dedicated item leave WAC-PC stock/cost untouched.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.AsNoTracking()
+                .SingleAsync(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.Status == StockLedgerEpochStatuses.Active);
+            var seq = (await db.StockPostings.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ")
+                .MaxAsync(x => (long?)x.PostingSequence) ?? 0L) + 1000L;
+            var now = DateTime.UtcNow;
+
+            var openPost = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                RequestFingerprint = new string('A', 64), SourceModule = "INVENTORY",
+                SourceDocumentType = "MR", SourceDocumentId = "DIAG-OPEN", SourceDocumentNo = "DIAG-OPEN",
+                DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                SourceSnapshotHash = new string('B', 64), EffectiveAt = TodayOct.AddDays(1),
+                BusinessDate = TodayOct.AddDays(1), PeriodKey = "2026-10",
+                PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+            };
+            db.StockPostings.Add(openPost);
+            await db.SaveChangesAsync();
+            db.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                StockPostingId = openPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "MR", SourceDocumentId = "DIAG-OPEN", SourceDocumentNo = "DIAG-OPEN",
+                EffectiveAt = TodayOct.AddDays(1), BusinessDate = TodayOct.AddDays(1), PeriodKey = "2026-10",
+                ItemCode = "DIAG-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 5m, BaseCostAmount = 5m,
+                ValuationSource = StockValuationSources.MovingAverage,
+                ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+            });
+
+            for (var i = 0; i < 105; i++)
+            {
+                var when = TodayOct.AddDays(2).AddMinutes(i);
+                var origPost = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('A', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"DIAG-V{i}", SourceDocumentNo = $"DIAG-V{i}",
+                    DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('B', 64), EffectiveAt = when, BusinessDate = when.Date,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.Add(origPost);
+                await db.SaveChangesAsync();
+                var revPost = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('A', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"DIAG-V{i}", SourceDocumentNo = $"DIAG-V{i}",
+                    DocumentRevision = 1, PostingRole = "REVERSAL", ReversesPostingId = origPost.Id,
+                    SourceSnapshotJson = "{}", SourceSnapshotHash = new string('B', 64),
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.Add(revPost);
+                await db.SaveChangesAsync();
+
+                var origFact = new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                    StockPostingId = origPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"DIAG-V{i}", SourceDocumentNo = $"DIAG-V{i}",
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    ItemCode = "DIAG-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 2m,
+                    CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                };
+                db.StockValuationFacts.Add(origFact);
+                await db.SaveChangesAsync();
+
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                    StockPostingId = revPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"DIAG-V{i}", SourceDocumentNo = $"DIAG-V{i}",
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    ItemCode = "DIAG-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = -1, BaseQty = 2m,
+                    CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Reversed,
+                    ReversesValuationFactId = origFact.Id, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
+
+            var brokenOrigPost = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                RequestFingerprint = new string('A', 64), SourceModule = "INVENTORY",
+                SourceDocumentType = "MR", SourceDocumentId = "DIAG-BROKEN", SourceDocumentNo = "DIAG-BROKEN",
+                DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                SourceSnapshotHash = new string('B', 64), EffectiveAt = TodayOct.AddDays(3),
+                BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
+                PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+            };
+            db.StockPostings.Add(brokenOrigPost);
+            await db.SaveChangesAsync();
+            var brokenRevPost = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                RequestFingerprint = new string('A', 64), SourceModule = "INVENTORY",
+                SourceDocumentType = "MR", SourceDocumentId = "DIAG-BROKEN", SourceDocumentNo = "DIAG-BROKEN",
+                DocumentRevision = 1, PostingRole = "REVERSAL", ReversesPostingId = brokenOrigPost.Id,
+                SourceSnapshotJson = "{}", SourceSnapshotHash = new string('B', 64),
+                EffectiveAt = TodayOct.AddDays(3), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
+                PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+            };
+            db.StockPostings.Add(brokenRevPost);
+            await db.SaveChangesAsync();
+            var brokenOrigFact = new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                StockPostingId = brokenOrigPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "MR", SourceDocumentId = "DIAG-BROKEN", SourceDocumentNo = "DIAG-BROKEN",
+                EffectiveAt = TodayOct.AddDays(3), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
+                ItemCode = "DIAG-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 2m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
+                ValuationSource = StockValuationSources.MovingAverage,
+                ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+            };
+            db.StockValuationFacts.Add(brokenOrigFact);
+            await db.SaveChangesAsync();
+            db.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                StockPostingId = brokenRevPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "MR", SourceDocumentId = "DIAG-BROKEN", SourceDocumentNo = "DIAG-BROKEN",
+                EffectiveAt = TodayOct.AddDays(3), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
+                ItemCode = "DIAG-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = -1, BaseQty = 2m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 4m, CostAmount = 8m, BaseCostAmount = 8m,
+                ValuationSource = StockValuationSources.MovingAverage,
+                ValuationStatus = StockValuationStatuses.Reversed,
+                ReversesValuationFactId = brokenOrigFact.Id, CreatedAtUtc = now, CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var health = await new CostingDiagnosticService(_factory, tenant, access.Object)
+            .SearchAsync(new CostingHealthQuery(ItemCode: "DIAG-ITEM", FindingCode: CostingFindingCodes.ReversalLineageBroken));
+        Assert.Equal("DIAG-BROKEN", Assert.Single(health.Findings).SourceDocumentNo);
+
+        var impact = await new CostingTraceService(_factory, tenant, access.Object)
+            .GetBackdateImpactAsync("DIAG-ITEM", TodayOct);
+        Assert.Equal("DIAG-OPEN", Assert.Single(impact.Blockers, x => !x.AlreadyReversed).SourceDocumentNo);
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+        Assert.Equal((14m, 140m), (state.OnHandBaseQty, state.InventoryValue));
     }
 
     private async Task AssertStagingHealthPreflightAsync()
