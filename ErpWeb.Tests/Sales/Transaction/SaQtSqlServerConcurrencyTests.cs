@@ -8,14 +8,13 @@ using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace ErpWeb.Tests.Sales.Transaction;
 /// <summary>
 /// SQL Server concurrency tests for the quotation → Sales Order conversion. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with DEMO masters.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with DEMO masters.
 /// SQLite cannot express UPDLOCK/HOLDLOCK or the filtered unique index UX_SaSO_QtSource, so the
 /// real "two operators convert the same revision" race can only be proven here.
 /// </summary>
@@ -26,27 +25,7 @@ public class SaQtSqlServerConcurrencyTests
 {
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -76,13 +55,11 @@ public class SaQtSqlServerConcurrencyTests
         return new TestDbContextFactory(options);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_QT_convert_produces_exactly_one_SO()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "QT") || !await EnsureNumberingAsync(factory, "SO"))
@@ -165,13 +142,11 @@ public class SaQtSqlServerConcurrencyTests
         Assert.All(details, d => Assert.Equal(d.OrderQty, d.ConvertedQty));
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_UX_SaSO_QtSource_rejects_second_SO_for_the_same_QT_revision()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "QT") || !await EnsureNumberingAsync(factory, "SO"))

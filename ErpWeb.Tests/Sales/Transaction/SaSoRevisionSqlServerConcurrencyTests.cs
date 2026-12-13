@@ -8,14 +8,13 @@ using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace ErpWeb.Tests.Sales.Transaction;
 /// <summary>
 /// SQL Server concurrency tests for SO revision (CustRel). Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with DEMO masters.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with DEMO masters.
 /// SQLite does not prove UPDLOCK/HOLDLOCK or filtered UX_SaSO_Current.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Sales)]
@@ -25,27 +24,7 @@ public class SaSoRevisionSqlServerConcurrencyTests
 {
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -75,13 +54,11 @@ public class SaSoRevisionSqlServerConcurrencyTests
         return new TestDbContextFactory(options);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_UX_SaSO_Current_rejects_second_current_row()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO"))
@@ -121,13 +98,11 @@ public class SaSoRevisionSqlServerConcurrencyTests
         Assert.Contains("UX_SaSO_Current", ex.InnerException?.Message ?? ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_Revise_second_caller_does_not_insert_duplicate_CustRel()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO"))
@@ -184,13 +159,11 @@ public class SaSoRevisionSqlServerConcurrencyTests
         Assert.DoesNotContain(rows, x => x.CustRel == 2 && !x.IsCurrent && rows.Count(r => r.CustRel == 2) > 1);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_Revise_rollback_then_other_session_creates_Rev2()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO"))

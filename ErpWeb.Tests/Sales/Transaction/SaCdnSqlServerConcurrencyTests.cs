@@ -13,7 +13,6 @@ using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -114,7 +113,7 @@ internal sealed class FailRollbackInventoryPostingService : IIvInventoryPostingS
 
 /// <summary>
 /// SQL Server concurrency / atomicity tests for Credit and Debit Notes (SaCdn).
-/// Skipped silently unless ConnectionStrings:DefaultConnection points at SQL Server
+/// Skipped unless ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at the approved scratch SQL Server
 /// with DEMO masters and the SaCdns table is present.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Sales)]
@@ -126,20 +125,7 @@ public class SaCdnSqlServerConcurrencyTests
 
     // ── Connection helpers ──────────────────────────────────────────
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs)) return null;
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-            return null;
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -535,10 +521,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Two parallel SaveNewAsync CNs each for ~80 against the same invoice of ~100.
     /// Exactly one must succeed; the committed CN total must not exceed the invoice total.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_remaining_overcredit_one_winner()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -572,10 +559,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Save a NEW CN, then fire two parallel PostAsync with the same RowVersion.
     /// Exactly one posting succeeds; the other returns Concurrency or StatusConflict.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_duplicate_Post_one_success_one_status_conflict()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -606,10 +594,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Post a CN to POSTED, then fire two parallel RollbackAsync with the same
     /// RowVersion.  Exactly one rollback succeeds; the CN ends up NEW exactly once.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_Post_vs_Rollback_one_winner()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -649,10 +638,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// RollBackStockInInTransactionAsync returns Succeeded=false.
     /// RollbackAsync must fail, and both the CN and the CR batch must remain POSTED.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_rollback_inventory_fail_both_stay_POSTED()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -717,10 +707,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// The post must fail and the whole transaction must roll back:
     /// CN stays NEW and no POSTED IvTrxBatch exists for that CN.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_CR_stock_in_then_CN_fail_full_rollback()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -768,10 +759,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Classic stale RowVersion: update once to bump the version, then update again
     /// with the original token — must fail with Concurrency.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_stale_RowVersion_Update_fails()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -801,10 +793,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// After a successful ReturnStock post the database must contain exactly one
     /// CR batch with <c>RefNo == CN/{docNo}</c>. Verifies no duplicates can arise.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_unique_CR_RefNo_after_ReturnStock_post()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);

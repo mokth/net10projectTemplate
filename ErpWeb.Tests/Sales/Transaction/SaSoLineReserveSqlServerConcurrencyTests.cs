@@ -8,7 +8,6 @@ using ErpWeb.Model.Entities;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -16,7 +15,7 @@ using ErpWeb.Tests.Procurement.Transaction;
 namespace ErpWeb.Tests.Sales.Transaction;
 /// <summary>
 /// SQL Server concurrency tests for SO soft-reserve. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with DEMO masters.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with DEMO masters.
 /// SQLite does not prove UPDLOCK/HOLDLOCK.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Sales)]
@@ -26,27 +25,7 @@ public class SaSoLineReserveSqlServerConcurrencyTests
 {
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -76,13 +55,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
         return new TestDbContextFactory(options);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_parallel_NEW_DO_saves_only_one_takes_full_qty()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO") || !await EnsureNumberingAsync(factory, "DO"))
@@ -113,13 +90,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
         Assert.Equal(100m, live);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_parallel_DO_vs_direct_invoice_never_both_full()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO")
@@ -147,13 +122,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
         Assert.Equal(1, winners);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_parallel_direct_invoice_saves_only_one_full()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO") || !await EnsureNumberingAsync(factory, "INV"))
@@ -178,13 +151,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
         Assert.Equal(1, results.Count(x => !x.Succeeded));
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_POST_DO_vs_SAVE_invoice_and_second_DO()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO")
@@ -241,13 +212,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
         Assert.True(delivered + newDoQty <= 100m);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_parallel_standalone_DO_INV_posts_cannot_over_allocate()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "DO") || !await EnsureNumberingAsync(factory, "INV"))
@@ -301,13 +270,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
     /// I10: two concurrent force-closes against the same SO line must not lose an increment.
     /// <c>WrittenOffQty</c> is a read-modify-write on one <c>SaSoDetail</c> row.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_Concurrent_force_close_of_two_DOs_same_SO_line()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO") || !await EnsureNumberingAsync(factory, "DO"))
@@ -353,13 +320,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
     /// I3 + I8: force-close and DO→INV allocation are mutually exclusive for the same quantity. Both
     /// paths take the DO header lock, so exactly one wins and the contested qty is accounted once.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_ForceClose_vs_InvoiceAllocation_concurrency()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO")
@@ -413,13 +378,11 @@ public class SaSoLineReserveSqlServerConcurrencyTests
     /// invoices are submitted concurrently. The unique index is duplicate-record protection only —
     /// capacity is enforced by the lock-and-revalidate protocol.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_Do_inv_allocation_capacity_exceeded_rejected()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         if (!await EnsureNumberingAsync(factory, "SO")

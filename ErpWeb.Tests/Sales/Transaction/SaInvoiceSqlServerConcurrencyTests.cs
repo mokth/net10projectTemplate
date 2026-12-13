@@ -11,7 +11,6 @@ using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -19,7 +18,7 @@ using ErpWeb.Tests.Procurement.Transaction;
 namespace ErpWeb.Tests.Sales.Transaction;
 /// <summary>
 /// SQL Server concurrency/atomicity tests for sales invoices. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with DEMO masters.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with DEMO masters.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Sales)]
 [Trait(TestCategories.Name, TestCategories.SalesInvoice)]
@@ -28,27 +27,7 @@ public class SaInvoiceSqlServerConcurrencyTests
 {
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -70,13 +49,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_stale_invoice_token_fails()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -98,13 +75,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         Assert.Equal(SaInvoiceErrorKind.Concurrency, second.ErrorKind);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_AddShipment_bumps_RowVersion()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -123,13 +98,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         Assert.False(before.SequenceEqual(ship.Document!.RowVersion));
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_stale_shipment_confirm_token_fails_after_rebuild()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -153,13 +126,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         Assert.Equal(SaInvoiceErrorKind.Concurrency, staleConfirm.ErrorKind);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_sp_create_one_batch()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -191,13 +162,11 @@ public class SaInvoiceSqlServerConcurrencyTests
             && x.RefNo == save.InvNo));
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_forced_exception_mid_rebuild_keeps_old_sp()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -223,13 +192,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         Assert.Equal(detailCount, after.Document.Shipment.Count);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_new_invoices_no_duplicate_InvNo()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -248,13 +215,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         Assert.NotEqual(results[0].InvNo, results[1].InvNo);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_update_vs_shipment_race_one_winner()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -279,13 +244,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         Assert.Contains(results, x => x.ErrorKind == SaInvoiceErrorKind.Concurrency);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_opposite_discovery_order_no_deadlock_on_shared_lots()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: false);
@@ -356,13 +319,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         Assert.Contains(results, r => r.Succeeded);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_stale_Post_fails_before_physical_deduction()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -436,13 +397,11 @@ public class SaInvoiceSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_alter_script_columns_present_and_legacy_row_loads()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         await using var db = factory.CreateDbContext();
