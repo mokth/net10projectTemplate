@@ -8,6 +8,7 @@ using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Production;
+using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Quality;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Entities.StockLedger;
@@ -524,6 +525,235 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Contains("closed", updated.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         await ExerciseReceiptDraftReopenAsync(close, receipt, future.BatchNo, failure);
         await AssertMissingSourcesAfterManyValidBatchesAsync();
+        await AssertStagingHealthPreflightAsync();
+    }
+
+    private async Task AssertStagingHealthPreflightAsync()
+    {
+        // Simulated historical defects exist only in the disposable SQL database.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PeriodFrom = AugFrom, PeriodTo = AugTo,
+                Status = "CLOSED", ClosedBy = "tester", ClosedOn = TodayOct
+            });
+            foreach (var (batchNo, branch, status, when, deleted) in new[]
+            {
+                (99100, "HQ", "NEW", SepTo.AddHours(23), false),
+                (99101, "HQ", "NEW", SepFrom, true),
+                (99102, "HQ", "NEW", TodayOct, false),
+                (99103, "OTHER", "NEW", SepFrom, false),
+                (99104, "HQ", "POSTED", SepFrom, false)
+            })
+                db.IvTrxBatches.Add(new IvTrxBatch
+                {
+                    CompanyCode = "DEMO", BranchCode = branch, BatchNo = batchNo, TrxType = "MR",
+                    BatchStatus = status, TrxDtTime = when, DeletedAtUtc = deleted ? DateTime.UtcNow : null
+                });
+
+            SaInvoice Invoice(string no, string branch, decimal net, decimal local, decimal rate,
+                bool archived = false, string status = "POSTED")
+            {
+                var invoice = new SaInvoice
+                {
+                    CompanyCode = "DEMO", BranchCode = branch, InvNo = no, DoNo = no, CustCode = "CUST",
+                    InvDate = TodayOct, Status = status, Currency = "USD", CurrRate = rate,
+                    DeletedAtUtc = archived ? DateTime.UtcNow : null
+                };
+                invoice.Details.Add(new SaInvoiceDetail
+                {
+                    CompanyCode = "DEMO", BranchCode = branch, InvNo = no, Line = 1, ICode = "SERVICE",
+                    Qty = 1m, StdQty = 1m, StdUom = "EA", StockControl = false,
+                    DoNo = string.Empty, SoNo = string.Empty, NetAmount = net, LocalAmount = local
+                });
+                return invoice;
+            }
+            db.SaInvoices.AddRange(
+                Invoice("INV-FX-BAD", "HQ", 10m, 29.99m, 3m),
+                Invoice("INV-FX-OK", "HQ", 10m, 33.33m, 3.333333m),
+                Invoice("INV-FX-ROUND", "HQ", 0.01m, 0.02m, 1.5m),
+                Invoice("INV-FX-NEG", "HQ", -0.01m, -0.02m, 1.5m),
+                Invoice("INV-FX-DRAFT", "HQ", 10m, 1m, 3m, status: "NEW"),
+                Invoice("INV-FX-ARCH", "HQ", 10m, 1m, 3m, archived: true),
+                Invoice("INV-FX-OTHER", "OTHER", 10m, 1m, 3m));
+
+            var order = new PoOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-DIAG", PoRelNo = 1,
+                CurCode = "EUR", VendCode = "VEND", Status = "APPROVED"
+            };
+            order.Details.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-DIAG", PoRelNo = 1,
+                Line = 1, ICode = "ITEM", CurCode = "USD"
+            });
+            order.Details.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-DIAG", PoRelNo = 1,
+                Line = 2, ICode = "ITEM", CurCode = null
+            });
+            var baseOrder = new PoOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-BASE", PoRelNo = 1,
+                CurCode = null, VendCode = "VEND", Status = "APPROVED"
+            };
+            baseOrder.Details.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = "PO-BASE", PoRelNo = 1,
+                Line = 1, ICode = "ITEM", CurCode = null
+            });
+            db.PoOrders.AddRange(order, baseOrder);
+            PoInvoice Purchase(string no, string? currency, short poLine, string poNo = "PO-DIAG", bool archived = false)
+            {
+                var invoice = new PoInvoice
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", DocNo = no, DocDate = TodayOct,
+                    Status = "POSTED", Type = "INV", VendorCode = "VEND", Currency = currency, CurrRate = 1m,
+                    DeletedAtUtc = archived ? DateTime.UtcNow : null
+                };
+                invoice.Details.Add(new PoInvoiceDetail
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", DocNo = no, Line = 1, ICode = "ITEM",
+                    Qty = 1m, StdQty = 1m, PoNo = poNo, PoRelNo = 1, PoLineNo = poLine
+                });
+                return invoice;
+            }
+            db.PoInvoices.AddRange(
+                Purchase("PI-CUR-BAD", "MYR", 1), Purchase("PI-CUR-OK", "USD", 1),
+                Purchase("PI-CUR-PAD", "USD", 1, poNo: "  PO-DIAG  "),
+                Purchase("PI-CUR-HDR", "EUR", 2), Purchase("PI-CUR-UNKNOWN", null, 2),
+                Purchase("PI-CUR-BASE", "MYR", 1, poNo: "PO-BASE"),
+                Purchase("PI-CUR-BASE-BAD", "USD", 1, poNo: "PO-BASE"),
+                Purchase("PI-CUR-MISS", "USD", 1, poNo: "PO-MISSING"),
+                Purchase("PI-CUR-ARCH", "MYR", 1, archived: true));
+            var woId = await db.ProductionWorkOrders.Where(x => x.WorkOrderNo == "WO-DIAG").Select(x => x.Uid).SingleAsync();
+            foreach (var (batchNo, status) in new[] { (99777, "DRAFT"), (99778, "CANCELLED") })
+                db.ProductionPostingLinks.Add(new ProductionPostingLink
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", CommandType = "MATERIAL_ISSUE_POST",
+                    PostingRequestId = $"diag-{batchNo}", WorkOrderId = woId, InventoryBatchNo = batchNo,
+                    Status = status, CreatedDate = DateTime.UtcNow, CreatedBy = "tester"
+                });
+            var inactive = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = SepFrom,
+                Status = StockLedgerEpochStatuses.Prepared, Version = 2,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('B', 64)
+            };
+            db.StockLedgerEpochs.Add(inactive);
+            await db.SaveChangesAsync();
+        }
+
+        var noScopeError = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(
+            () => ReadStagingHealthPreflightAsync(includeScope: false));
+        Assert.Equal(51622, noScopeError.Number);
+        var before = await ReadStagingHealthPreflightAsync();
+        Assert.DoesNotContain(before, x => x.Code == "STAGING_EPOCH_REVIEW");
+        var otherBranch = await ReadStagingHealthPreflightAsync(branch: "OTHER");
+        Assert.Contains(("STAGING_EPOCH_REVIEW", "DEMO/OTHER"), otherBranch);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inactive = await db.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Prepared);
+            var posting = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = inactive.Id,
+                PostingSequence = await db.StockPostings.MaxAsync(x => x.PostingSequence) + 1,
+                RequestId = Guid.NewGuid(), CommandType = "MR", RequestFingerprint = new string('C', 64),
+                SourceModule = "INVENTORY", SourceDocumentType = "MR", SourceDocumentId = "DIAG",
+                SourceDocumentNo = "DIAG", DocumentRevision = 1, PostingRole = "PRIMARY",
+                SourceSnapshotJson = "{}", SourceSnapshotHash = new string('D', 64),
+                EffectiveAt = SepFrom, BusinessDate = SepFrom, PeriodKey = "2026-09",
+                PostedAtUtc = DateTime.UtcNow, PostedBy = "tester", SealedAtUtc = DateTime.UtcNow
+            };
+            db.StockPostings.Add(posting);
+            await db.SaveChangesAsync();
+            db.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = inactive.Id,
+                StockPostingId = posting.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "MR", SourceDocumentId = "DIAG", SourceDocumentNo = "DIAG", SourceDocumentLine = "1",
+                EffectiveAt = SepFrom, BusinessDate = SepFrom, PeriodKey = "2026-09", ItemCode = "WAC-PC",
+                BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 1m, CostAmount = 1m, BaseCostAmount = 1m,
+                ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+                CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        (int batches, int histories, int links, int postings, int facts, int sales, int purchases) countsBefore;
+        await using (var db = await _factory.CreateDbContextAsync())
+            countsBefore = (await db.IvTrxBatches.CountAsync(), await db.IvTrxHistories.CountAsync(),
+                await db.ProductionPostingLinks.CountAsync(), await db.StockPostings.CountAsync(),
+                await db.StockValuationFacts.CountAsync(), await db.SaInvoices.CountAsync(), await db.PoInvoices.CountAsync());
+        var results = await ReadStagingHealthPreflightAsync();
+        Assert.Contains(("STAGING_CLOSED_DRAFT_BATCH", "99100"), results);
+        Assert.DoesNotContain(results, x => x.Code == "STAGING_CLOSED_DRAFT_BATCH" && x.Reference != "99100");
+        Assert.Contains(("STAGING_ORPHAN_INVENTORY_SOURCE", "88050"), results);
+        Assert.Contains(("STAGING_ORPHAN_PRODUCTION_SOURCE", "99050"), results);
+        Assert.DoesNotContain(results, x => x.Code == "STAGING_ORPHAN_PRODUCTION_SOURCE" && (x.Reference is "99777" or "99778"));
+        Assert.DoesNotContain(("STAGING_ORPHAN_INVENTORY_SOURCE", "88000"), results);
+        Assert.Contains(("STAGING_SALES_FX_MISMATCH", "INV-FX-BAD:1"), results);
+        Assert.DoesNotContain(results, x => x.Code == "STAGING_SALES_FX_MISMATCH" && x.Reference != "INV-FX-BAD:1");
+        Assert.Contains(("STAGING_PURCHASE_CURRENCY_MISMATCH", "PI-CUR-BAD:1"), results);
+        Assert.Contains(("STAGING_PURCHASE_CURRENCY_MISMATCH", "PI-CUR-BASE-BAD:1"), results);
+        Assert.Contains(("STAGING_PURCHASE_CURRENCY_UNKNOWN", "PI-CUR-UNKNOWN:1"), results);
+        Assert.Contains(("STAGING_PURCHASE_PO_SOURCE", "PI-CUR-MISS:1"), results);
+        Assert.DoesNotContain(results, x => x.Reference is "PI-CUR-OK:1" or "PI-CUR-PAD:1" or "PI-CUR-HDR:1" or "PI-CUR-BASE:1" or "PI-CUR-ARCH:1");
+        Assert.Contains(("STAGING_EPOCH_REVIEW", "DEMO/HQ"), results);
+        Assert.Contains(("STAGING_SNAPSHOT_REVIEW", "2026-08"), results);
+        Assert.DoesNotContain(("STAGING_SNAPSHOT_REVIEW", "2026-09"), results);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var countsAfter = (await verify.IvTrxBatches.CountAsync(), await verify.IvTrxHistories.CountAsync(),
+            await verify.ProductionPostingLinks.CountAsync(), await verify.StockPostings.CountAsync(),
+            await verify.StockValuationFacts.CountAsync(), await verify.SaInvoices.CountAsync(), await verify.PoInvoices.CountAsync());
+        Assert.Equal(countsBefore, countsAfter);
+        var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+        Assert.Equal((14m, 140m), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    private async Task<IReadOnlyList<(string Code, string Reference)>> ReadStagingHealthPreflightAsync(
+        string company = "DEMO", string branch = "HQ", bool includeScope = true)
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        string? path = null;
+        while (directory is not null)
+        {
+            var candidate = Path.Combine(directory.FullName, "scripts", "inventory_stock_integrity_cutover_preflight.sql");
+            if (File.Exists(candidate)) { path = candidate; break; }
+            directory = directory.Parent;
+        }
+        Assert.NotNull(path);
+        await using var db = await _factory.CreateDbContextAsync();
+        await db.Database.OpenConnectionAsync();
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        var script = await File.ReadAllTextAsync(path);
+        if (includeScope)
+        {
+            const string companyDeclaration = "DECLARE @Company nvarchar(5) = NULL;";
+            const string branchDeclaration = "DECLARE @Branch  nvarchar(5) = NULL;";
+            Assert.Contains(companyDeclaration, script);
+            Assert.Contains(branchDeclaration, script);
+            script = script.Replace(companyDeclaration, $"DECLARE @Company nvarchar(5) = N'{company.Replace("'", "''")}';", StringComparison.Ordinal)
+                .Replace(branchDeclaration, $"DECLARE @Branch  nvarchar(5) = N'{branch.Replace("'", "''")}';", StringComparison.Ordinal);
+        }
+        command.CommandText = script;
+        await using var reader = await command.ExecuteReaderAsync();
+        var findings = new List<(string Code, string Reference)>();
+        do
+        {
+            if (reader.FieldCount < 2 || !string.Equals(reader.GetName(0), "Finding", StringComparison.OrdinalIgnoreCase))
+                continue;
+            while (await reader.ReadAsync())
+            {
+                var code = reader.GetString(0);
+                if (code.StartsWith("STAGING_", StringComparison.Ordinal))
+                    findings.Add((code, reader.GetString(1)));
+            }
+        } while (await reader.NextResultAsync());
+        return findings;
     }
 
     private async Task AssertMissingSourcesAfterManyValidBatchesAsync()
