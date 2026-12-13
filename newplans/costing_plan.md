@@ -1,5 +1,13 @@
 This document tracks the current work against the [v5 plan](C:/wincom/net10projects/plans/productionv2_open_period_backdated_stock_cost_replay_AI_AGENT_PLAN_v5.md), including QA and safeguards for future stock and costing transactions. Older slice entries record the status at that time; the roadmap below contains the latest verification status.
 
+## Inactive-ledger valuation safeguard — 13 December 2026
+
+Implementation `c3d7f313a862cd113a8a82e58ab06b56ec523626` applies a shared epoch-coverage guard to Inventory valuation, month-end close, Costing Center diagnostics/trace/backdate impact and cost-state repair. With an active ledger, sealed valuation facts in a prepared or retired ledger are refused until reconciled; an empty inactive ledger does not block a valid active ledger. Multiple active or populated epochs are also ambiguous. No stock, schema, replay flags or live data were changed.
+
+Before the fix, **0 / 3** new cases passed (3 expected failures; `ErpWeb.Tests/TestResults/InactiveEpochGuard/inactive-epoch-before.trx`). Targeted SQLite passed **56 / 56**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/InactiveEpochGuard/inactive-epoch-targeted.trx`). Isolated SQL `-CrossEpochClose` passed **1 / 1**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/MultiWacScratch/multi-wac-sql-Codex_ReplayNeutral_Test_16cfecf9fe82.trx`), including prepared and retired histories, competing closes and repair refusal; scratch removed, 0 matching databases remained. Both projects built with 0 errors and the focused non-SQL regression passed **1,941 / 1,941**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/InactiveEpochGuard/costing-focused-ceb8214de3574f49af4aed017d220820.trx`). The full SQL matrix and full non-SQL suite were not repeated.
+
+The tested cases involve an active ledger; no-active-ledger configurations and Sales/Production cross-epoch readers outside the listed paths are not certified by this slice. It does not automatically reconcile historical data. Staging, UAT, credential rotation and release approval remain open.
+
 ## Authorized Standard Cost revaluation — 12 December 2026
 
 Implementation `0a53cb286286d9d5735c0fe37b9accd8a4ab0e04` adds an authorized one-item Costing Center preview, reason and confirmation for an already-approved Standard Cost revision. It uses the existing branch-locked value-only writer, rechecks evidence and period status, preserves stock quantity and QA physical holds, and makes retries idempotent. Preview needs ACCESS and VIEW_COST; execution also needs REPAIR_COST and APPROVE. The permission setup file was updated but not run or assigned to roles.
