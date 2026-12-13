@@ -1,5 +1,13 @@
 This document tracks the current work against the [v5 plan](C:/wincom/net10projects/plans/productionv2_open_period_backdated_stock_cost_replay_AI_AGENT_PLAN_v5.md), including QA and safeguards for future stock and costing transactions. Older slice entries record the status at that time; the roadmap below contains the latest verification status.
 
+## Costing Center missing-source detection — 13 December 2026
+
+Implementation `48b7a533d3013609dd8bf52340c63a6171f3847f` filters for missing Inventory history and Production-link source batches before the existing 50-result limits. Archived batches still count as existing; a same-number batch in another branch does not satisfy the source. This is read-only and does not alter posting, rollback, quantities, values, schema, flags or costing calculations.
+
+Before-fix **0 / 2** (2 expected failures; `ErpWeb.Tests/TestResults/CostingMissingSource/missing-source-before.trx`). Targeted non-SQL **54 / 54**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/CostingMissingSource/missing-source-targeted.trx`); isolated SQL `-MiscReceiptDraftClose` **1 / 1**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/MultiWacScratch/multi-wac-sql-Codex_ReplayNeutral_Test_3933560d4e74.trx`) with synthetic Inventory/Production evidence after 50 valid rows and the existing WAC receipt/close lifecycle. The read-only check is method independent; this SQL case does not independently certify FIFO or Standard lifecycles. Scratch removed; catalog check **0** matching databases. Both projects built with 0 errors.
+
+The user chose targeted checks for future read-only report fixes and the full focused gate for posting/costing changes and release. The already-started gate for this read-only fix was stopped and is **not** a pass. The last completed focused gate remains **1,946 / 1,946** at `4b4f57b`, before this fix (`ErpWeb.Tests/TestResults/ReplayReadinessEpoch/costing-focused-ba193fd081b74376af40f15b7459770f.trx`). Full current-release verification, staging and sign-off remain open. Results are capped at 50 missing batch numbers per source category and do not enumerate all beyond that limit. The user reports more than one costing method in use; exact methods were not specified.
+
 ## Replay readiness inactive-ledger safeguard — 13 December 2026
 
 Implementation `4b4f57b60fad66b45d6567dc933d9e597276f6b4` makes the programmatic branch replay-readiness report and existing SQL preflight flag sealed valuation history outside the active ledger. An empty inactive epoch is allowed. The checks are read-only; no posting, costing formula, schema, flag or replay scope changed.
