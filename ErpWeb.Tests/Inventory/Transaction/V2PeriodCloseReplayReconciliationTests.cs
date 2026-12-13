@@ -2947,6 +2947,50 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Contains("Physical stock", mismatch.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Authorized_standard_revaluation_refuses_missing_revision_approval(bool missingApprover)
+    {
+        await SeedStandardOperatorRevaluationAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var revision = await db.ItemStandardCostRevisions.SingleAsync(x => x.EffectiveTo == null);
+            if (missingApprover) revision.ApprovedBy = "  ";
+            else revision.ApprovedAtUtc = default;
+            await db.SaveChangesAsync();
+        }
+
+        var preview = await CreateAuthorizedStandardRevaluation().PreviewAsync("STD-PC");
+        Assert.False(preview.Succeeded);
+        Assert.Contains("approval", preview.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertStandardOperatorStateAsync(10m, 100m, 0);
+    }
+
+    [Theory]
+    [InlineData("clear-approver")]
+    [InlineData("replace-approver")]
+    [InlineData("replace-time")]
+    public async Task Authorized_standard_revaluation_refuses_revision_approval_changed_after_preview(string change)
+    {
+        await SeedStandardOperatorRevaluationAsync();
+        var service = CreateAuthorizedStandardRevaluation();
+        var preview = await service.PreviewAsync("STD-PC");
+        Assert.True(preview.Succeeded, preview.Message);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var revision = await db.ItemStandardCostRevisions.SingleAsync(x => x.EffectiveTo == null);
+            if (change == "clear-approver") revision.ApprovedBy = " ";
+            else if (change == "replace-approver") revision.ApprovedBy = "OTHER-APPROVER";
+            else revision.ApprovedAtUtc = revision.ApprovedAtUtc.AddMinutes(1);
+            await db.SaveChangesAsync();
+        }
+
+        var result = await service.ExecuteAsync(preview.Preview!, "Approved cost revision");
+        Assert.False(result.Succeeded);
+        await AssertStandardOperatorStateAsync(10m, 100m, 0);
+    }
+
     [Fact]
     public async Task Authorized_standard_revaluation_refuses_a_closed_period()
     {
@@ -3009,6 +3053,28 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         var result = await service.PreviewAsync("STD-PC");
         Assert.True(result.Succeeded, result.Message);
         var preview = result.Preview!;
+
+        string approvedBy;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var revision = await db.ItemStandardCostRevisions.SingleAsync(x => x.EffectiveTo == null);
+            approvedBy = revision.ApprovedBy;
+            revision.ApprovedBy = " ";
+            await db.SaveChangesAsync();
+        }
+        var missingApproval = await service.ExecuteAsync(preview, "Approved cost revision");
+        Assert.False(missingApproval.Succeeded);
+        Assert.Contains("approval", missingApproval.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.False((await service.PreviewAsync("STD-PC")).Succeeded);
+        await AssertStandardOperatorStateAsync(10m, 100m, 0);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.ItemStandardCostRevisions.SingleAsync(x => x.EffectiveTo == null)).ApprovedBy = approvedBy;
+            await db.SaveChangesAsync();
+        }
+        result = await service.PreviewAsync("STD-PC");
+        Assert.True(result.Succeeded, result.Message);
+        preview = result.Preview!;
 
         var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)!;
         await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))

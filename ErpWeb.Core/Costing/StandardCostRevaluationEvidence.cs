@@ -95,6 +95,8 @@ internal static class StandardCostRevaluationEvidenceReader
         var standard = await new ItemStandardCostResolver().ResolveAsync(
             db, company, branch, item, effectiveAt, cancellationToken);
         var revision = await db.ItemStandardCostRevisions.AsNoTracking().SingleAsync(x => x.Id == standard.Id, cancellationToken);
+        if (string.IsNullOrWhiteSpace(revision.ApprovedBy) || revision.ApprovedAtUtc == default)
+            throw Error("The Standard Cost revision is missing approval details. Check the approved revision before revaluation.");
         var later = await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
             x.CompanyCode == company && x.BranchCode == branch && x.ItemCode == item
             && x.EffectiveAt > effectiveAt, cancellationToken);
@@ -117,6 +119,7 @@ internal static class StandardCostRevaluationEvidenceReader
             state.AverageUnitCost, state.CurrentUnitCost,
             StateVersion = Convert.ToHexString(state.RowVersion ?? []),
             StandardId = standard.Id, standard.Revision, standard.TotalStandardCost,
+            revision.ApprovedBy, revision.ApprovedAtUtc,
             RevisionVersion = Convert.ToHexString(revision.RowVersion ?? []),
             BaseUom = units[0], Piles = piles
         });
