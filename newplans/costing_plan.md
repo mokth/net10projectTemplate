@@ -1,5 +1,13 @@
 This document tracks the current work against the [v5 plan](C:/wincom/net10projects/plans/productionv2_open_period_backdated_stock_cost_replay_AI_AGENT_PLAN_v5.md), including QA and safeguards for future stock and costing transactions. Older slice entries record the status at that time; the roadmap below contains the latest verification status.
 
+## Sales inactive-ledger cost safeguard — 13 December 2026
+
+Implementation `a03fc1166f3e134cbb2719b56837340b92db427a` applies the branch epoch guard to invoice COGS, Sales gross profit and Costing Center invoice-cost proof. Ambiguous stock cost is unresolved while non-stock service lines remain usable. No costing formula, return accounting, stock posting, schema or replay scope changed.
+
+Before-fix **0 / 3** (3 expected failures; `ErpWeb.Tests/TestResults/SalesInactiveEpoch/sales-inactive-epoch-before.trx`). Targeted non-SQL **50 / 50**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/SalesInactiveEpoch/sales-inactive-epoch-targeted.trx`); isolated SQL `-CrossEpochClose` **1 / 1**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/MultiWacScratch/multi-wac-sql-Codex_ReplayNeutral_Test_5b14ec483ce7.trx`), with synthetic inactive-ledger Sales evidence and existing competing-close and repair-refusal checks. Scratch removed; catalog check **0** matching databases. Both projects built with 0 errors and the focused non-SQL gate passed **1,944 / 1,944**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/SalesInactiveEpoch/costing-focused-acefb6111a3247f68298ccf85cb0ec0e.trx`). Full SQL and full non-SQL suites were not repeated.
+
+The refusal is branch-wide and does not repair history. No-active-ledger configurations, concurrent-reader consistency and other Production readers are outside this slice. The invoice COGS gross-versus-net return contract, Standard Cost revision source and accounting, staging, UAT, coordinated credential rotation and release approval remain open. Replay and Subcon production flags remain off.
+
 ## Inactive-ledger valuation safeguard — 13 December 2026
 
 Implementation `c3d7f313a862cd113a8a82e58ab06b56ec523626` applies a shared epoch-coverage guard to Inventory valuation, month-end close, Costing Center diagnostics/trace/backdate impact and cost-state repair. With an active ledger, sealed valuation facts in a prepared or retired ledger are refused until reconciled; an empty inactive ledger does not block a valid active ledger. Multiple active or populated epochs are also ambiguous. No stock, schema, replay flags or live data were changed.
