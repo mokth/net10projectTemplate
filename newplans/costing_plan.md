@@ -1,5 +1,13 @@
 This document tracks the current work against the [v5 plan](C:/wincom/net10projects/plans/productionv2_open_period_backdated_stock_cost_replay_AI_AGENT_PLAN_v5.md), including QA and safeguards for future stock and costing transactions. Older slice entries record the status at that time; the roadmap below contains the latest verification status.
 
+## Replay readiness inactive-ledger safeguard — 13 December 2026
+
+Implementation `4b4f57b60fad66b45d6567dc933d9e597276f6b4` makes the programmatic branch replay-readiness report and existing SQL preflight flag sealed valuation history outside the active ledger. An empty inactive epoch is allowed. The checks are read-only; no posting, costing formula, schema, flag or replay scope changed.
+
+Before-fix application **0 / 2** (2 expected failures; `ErpWeb.Tests/TestResults/ReplayReadinessEpoch/readiness-epoch-before.trx`) and SQL **0 / 1** (1 expected failure; `ErpWeb.Tests/TestResults/MultiWacScratch/multi-wac-sql-Codex_ReplayNeutral_Test_37302adc51cf.trx`). Targeted non-SQL **52 / 52**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/ReplayReadinessEpoch/readiness-epoch-targeted.trx`); isolated SQL `-CrossEpochClose` **1 / 1**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/MultiWacScratch/multi-wac-sql-Codex_ReplayNeutral_Test_69e4349d8f4f.trx`) for prepared/retired history and existing close/repair refusals. Scratch removed; catalog check **0** matching databases. Both projects built with 0 errors and the focused non-SQL gate passed **1,946 / 1,946**, 0 failed / 0 skipped (`ErpWeb.Tests/TestResults/ReplayReadinessEpoch/costing-focused-ba193fd081b74376af40f15b7459770f.trx`). Full SQL and full non-SQL suites were not repeated.
+
+No screen invoking the programmatic check was found. The SQL script reports across branches and does not prove a selected branch has exactly one active epoch, including branches with no epoch rows. Concurrent-reader consistency, restored staging, the global replay-flag limitation, owner decisions and release approval remain open. No operational database was queried; replay and Subcon production flags remain off.
+
 ## Sales inactive-ledger cost safeguard — 13 December 2026
 
 Implementation `a03fc1166f3e134cbb2719b56837340b92db427a` applies the branch epoch guard to invoice COGS, Sales gross profit and Costing Center invoice-cost proof. Ambiguous stock cost is unresolved while non-stock service lines remain usable. No costing formula, return accounting, stock posting, schema or replay scope changed.
