@@ -692,6 +692,35 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         Assert.Contains("preview-only", plan.BlockingReason, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(StockLedgerEpochStatuses.Prepared)]
+    [InlineData(StockLedgerEpochStatuses.Retired)]
+    public async Task Replay_preflight_refuses_inactive_epoch_with_sealed_valuation_facts(string inactiveStatus)
+    {
+        var diagnostics = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        long inactiveId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inactive = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 10, 1),
+                Version = 2, Status = inactiveStatus, MigrationBatchId = Guid.NewGuid(),
+                ReconciliationManifestHash = new string('B', 64)
+            };
+            db.StockLedgerEpochs.Add(inactive);
+            await db.SaveChangesAsync();
+            inactiveId = inactive.Id;
+        }
+
+        Assert.True((await diagnostics.CheckReplayReadinessAsync()).IsReadyForReplay);
+        var posting = await AddPostingAsync("MR", "201", isSealed: true, epochId: inactiveId, sequence: 201);
+        await AddFactAsync(posting, direction: 1, qty: 2m, value: 6m, epochId: inactiveId);
+
+        var report = await diagnostics.CheckReplayReadinessAsync();
+        Assert.False(report.IsReadyForReplay);
+        Assert.Contains(report.Findings, finding => finding.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
+    }
+
     [Fact]
     public async Task Replay_preflight_blocks_legacy_counts_unsealed_postings_and_invalid_bases_and_passes_clean_v2_branch()
     {

@@ -174,6 +174,7 @@ public sealed class CostingCogsProof
 public static class ReplayPreflightFindingCodes
 {
     public const string NoActiveEpoch = "NO_ACTIVE_EPOCH";
+    public const string UnresolvedCrossEpoch = "UNRESOLVED_CROSS_EPOCH";
     public const string UnsealedStockPosting = "UNSEALED_STOCK_POSTING";
     public const string LegacyZeroCountUnordered = "LEGACY_ZERO_COUNT_UNORDERED";
     public const string LegacyCountUnanchored = "LEGACY_COUNT_UNANCHORED";

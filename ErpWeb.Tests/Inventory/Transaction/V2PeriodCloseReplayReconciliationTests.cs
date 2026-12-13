@@ -269,6 +269,12 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
+        var replayFindings = await ReadSqlReplayPreflightFindingsAsync();
+        Assert.Contains(replayFindings, finding => finding == ("DEMO", "HQ", "UNRESOLVED_CROSS_EPOCH"));
+        var replayReadiness = await new CostingDiagnosticService(_factory,
+            InventoryTenantTestHelper.CreateTenantContext(), access.Object).CheckReplayReadinessAsync();
+        Assert.False(replayReadiness.IsReadyForReplay);
+        Assert.Contains(replayReadiness.Findings, finding => finding.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
         var service = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
             InventoryTenantTestHelper.CreateTenantContext(), access.Object,
             new StockValuationReportService(_factory, new InventoryAsOfStockService()));
@@ -344,6 +350,12 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.False((await service.ExportRowsAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
         await Assert.ThrowsAsync<StockLedgerException>(() => queryService.GetAsOfAsync(SepTo));
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        Assert.Contains(await ReadSqlReplayPreflightFindingsAsync(),
+            finding => finding == ("DEMO", "HQ", "UNRESOLVED_CROSS_EPOCH"));
+        var preparedReadiness = await new CostingDiagnosticService(_factory, tenant, access.Object)
+            .CheckReplayReadinessAsync();
+        Assert.False(preparedReadiness.IsReadyForReplay);
+        Assert.Contains(preparedReadiness.Findings, finding => finding.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
         var invoiceCogs = await queryService.GetInvoiceCogsAsync("INV-EPOCH");
         Assert.False(invoiceCogs.IsFullyResolved);
         Assert.Equal(0m, invoiceCogs.TotalCogs);
@@ -389,6 +401,28 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Empty(await db.CostingRepairCases.ToArrayAsync());
         var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
         Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    private async Task<IReadOnlyList<(string Company, string Branch, string Code)>> ReadSqlReplayPreflightFindingsAsync()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        string? path = null;
+        while (directory is not null)
+        {
+            var candidate = Path.Combine(directory.FullName, "scripts", "preflight-open-period-backdated-replay.sql");
+            if (File.Exists(candidate)) { path = candidate; break; }
+            directory = directory.Parent;
+        }
+        Assert.NotNull(path);
+        await using var db = await _factory.CreateDbContextAsync();
+        await db.Database.OpenConnectionAsync();
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.CommandText = await File.ReadAllTextAsync(path);
+        await using var reader = await command.ExecuteReaderAsync();
+        var findings = new List<(string Company, string Branch, string Code)>();
+        while (await reader.ReadAsync())
+            findings.Add((reader.GetString(0), reader.GetString(1), reader.GetString(4)));
+        return findings;
     }
 
     private async Task SeedUnresolvedCrossEpochAsync(bool activeHasFacts = true)
