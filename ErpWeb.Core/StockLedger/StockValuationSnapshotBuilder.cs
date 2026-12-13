@@ -19,14 +19,14 @@ public static class StockValuationSnapshotBuilder
         string createdBy,
         CancellationToken cancellationToken)
     {
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+            return $"Cannot close: {StockValuationEpochGuard.UnresolvedMessage}";
+
         var epoch = await db.StockLedgerEpochs.SingleOrDefaultAsync(x =>
             x.CompanyCode == company && x.BranchCode == branch
             && x.Status == StockLedgerEpochStatuses.Active, cancellationToken);
         if (epoch is null)
             return null;
-
-        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
-            return $"Cannot close: {StockValuationEpochGuard.UnresolvedMessage}";
 
         var exclusiveEnd = periodTo.Date.AddDays(1);
         // A replay root can be dated after this period while its correction

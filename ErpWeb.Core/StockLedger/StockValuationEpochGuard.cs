@@ -15,14 +15,7 @@ internal static class StockValuationEpochGuard
     {
         var epochs = await db.StockLedgerEpochs.AsNoTracking()
             .Where(epoch => epoch.CompanyCode == company && epoch.BranchCode == branch)
-            .Select(epoch => new
-            {
-                epoch.Id,
-                epoch.Status,
-                HasSealedFacts = db.StockValuationFacts.Any(fact =>
-                    fact.CompanyCode == company && fact.BranchCode == branch
-                    && fact.LedgerEpochId == epoch.Id && fact.StockPosting!.SealedAtUtc != null)
-            })
+            .Select(epoch => new { epoch.Id, epoch.Status })
             .ToListAsync(cancellationToken);
 
         var active = epochs.Where(epoch =>
@@ -30,8 +23,17 @@ internal static class StockValuationEpochGuard
         if (active.Length > 1)
             return true;
 
-        var populated = epochs.Where(epoch => epoch.HasSealedFacts).ToArray();
-        return populated.Length > 1
-            || (active.Length == 1 && populated.Any(epoch => epoch.Id != active[0].Id));
+        if (active.Length == 0)
+        {
+            return await db.StockValuationFacts.AsNoTracking()
+                .AnyAsync(fact => fact.CompanyCode == company && fact.BranchCode == branch
+                    && fact.StockPosting!.SealedAtUtc != null, cancellationToken);
+        }
+
+        var activeId = active[0].Id;
+        return await db.StockValuationFacts.AsNoTracking()
+            .AnyAsync(fact => fact.CompanyCode == company && fact.BranchCode == branch
+                && fact.LedgerEpochId != activeId
+                && fact.StockPosting!.SealedAtUtc != null, cancellationToken);
     }
 }

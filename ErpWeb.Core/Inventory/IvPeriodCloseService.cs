@@ -912,6 +912,9 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         string userId,
         CancellationToken cancellationToken)
     {
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+            return $"Cannot close: {StockValuationEpochGuard.UnresolvedMessage}";
+
         var epoch = await db.StockLedgerEpochs.AsNoTracking()
             .SingleOrDefaultAsync(x =>
                 x.CompanyCode == company

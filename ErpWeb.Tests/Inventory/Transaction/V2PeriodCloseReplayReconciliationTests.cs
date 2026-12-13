@@ -173,6 +173,220 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal(activeHasFacts ? (10m, 100m) : (5m, 50m), (state.OnHandBaseQty, state.InventoryValue));
     }
 
+    [Theory]
+    [InlineData(StockLedgerEpochStatuses.Retired)]
+    [InlineData(StockLedgerEpochStatuses.Prepared)]
+    public async Task No_active_epoch_with_sealed_inactive_facts_cannot_close_or_report_valuation(
+        string inactiveStatus)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 10), 5m, 10m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Active);
+            var invoice = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-NOACTIVE", DoNo = "INV-NOACTIVE",
+                CustCode = "CUST-1", InvDate = SepFrom, Status = "POSTED", CurrRate = 1m
+            };
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-NOACTIVE", Line = 1,
+                ICode = "WAC-PC", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 20m, LocalAmount = 20m
+            });
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-NOACTIVE", Line = 2,
+                ICode = "SERVICE", Qty = 1m, StdQty = 1m, StdUom = "EA", StockControl = false,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 8m, LocalAmount = 8m
+            });
+            db.SaInvoices.Add(invoice);
+            var posting = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                PostingSequence = await db.StockPostings.MaxAsync(x => x.PostingSequence) + 1,
+                RequestId = Guid.NewGuid(), CommandType = "SA_INVOICE", RequestFingerprint = new string('E', 64),
+                SourceModule = "SALES", SourceDocumentType = "SA_INVOICE", SourceDocumentId = "INV-NOACTIVE",
+                SourceDocumentNo = "INV-NOACTIVE", DocumentRevision = 1, PostingRole = "PRIMARY",
+                SourceSnapshotJson = "{}", SourceSnapshotHash = new string('F', 64),
+                EffectiveAt = SepFrom, BusinessDate = SepFrom, PeriodKey = "2026-09",
+                PostedAtUtc = DateTime.UtcNow, PostedBy = "tester", SealedAtUtc = DateTime.UtcNow
+            };
+            db.StockPostings.Add(posting);
+            await db.SaveChangesAsync();
+            db.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                StockPostingId = posting.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "SA_INVOICE", SourceDocumentId = "INV-NOACTIVE", SourceDocumentNo = "INV-NOACTIVE",
+                SourceDocumentLine = "1", EffectiveAt = SepFrom, BusinessDate = SepFrom, PeriodKey = "2026-09",
+                ItemCode = "WAC-PC", BaseUom = "EA", MovementCode = "SA_INVOICE", Direction = -1, BaseQty = 2m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 3m, CostAmount = 6m, BaseCostAmount = 6m,
+                ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+                CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester"
+            });
+            epoch.Status = inactiveStatus;
+            await db.SaveChangesAsync();
+        }
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext();
+        var queryService = new StockValuationQueryService(_factory, tenant);
+        var error = await Assert.ThrowsAsync<StockLedgerException>(() => queryService.GetAsOfAsync(SepTo));
+        Assert.Contains("epoch", error.Error.Message, StringComparison.OrdinalIgnoreCase);
+
+        var summary = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
+            tenant, access.Object, new StockValuationReportService(_factory, new InventoryAsOfStockService()));
+        var query = new IvStockSummaryQuery { ICode = "WAC-PC", AsOfDate = SepTo };
+        Assert.False((await summary.SearchAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
+        Assert.False((await summary.GetSummaryAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
+        Assert.False((await summary.ExportRowsAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
+
+        var invoiceCogs = await queryService.GetInvoiceCogsAsync("INV-NOACTIVE");
+        Assert.False(invoiceCogs.IsFullyResolved);
+        Assert.Equal(0m, invoiceCogs.TotalCogs);
+        Assert.False(Assert.Single(invoiceCogs.Lines).IsResolved);
+
+        var profit = await new SalesGrossProfitInquiryService(_factory, tenant)
+            .SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = "INV-NOACTIVE" });
+        var stockLine = Assert.Single(profit.Rows, x => x.InvoiceLine == 1);
+        Assert.False(stockLine.CogsResolved);
+        Assert.Null(stockLine.Cogs);
+        Assert.Null(stockLine.GrossProfit);
+        Assert.True(Assert.Single(profit.Rows, x => x.InvoiceLine == 2).CogsResolved);
+
+        var diagnostics = new CostingDiagnosticService(_factory, tenant, access.Object);
+        var proof = await diagnostics.ProveInvoiceCogsAsync("INV-NOACTIVE");
+        Assert.False(proof.IsFullyProven);
+        Assert.Contains("epoch", proof.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(proof.Lines);
+
+        var readiness = await diagnostics.CheckReplayReadinessAsync();
+        Assert.False(readiness.IsReadyForReplay);
+        Assert.Contains(readiness.Findings, x => x.Code == ReplayPreflightFindingCodes.NoActiveEpoch);
+        Assert.Contains(readiness.Findings, x => x.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
+
+        var closed = await CreatePeriodCloseService(TodayOct).CloseAsync(
+            new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.False(closed.Succeeded);
+        Assert.Contains("epoch", closed.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Empty(await check.IvPeriodCloseHdrs.ToArrayAsync());
+        Assert.Empty(await check.StockPeriodSnapshotHdrs.ToArrayAsync());
+        Assert.Empty(await check.StockValuationPeriodSnapshotHdrs.ToArrayAsync());
+        var state = await check.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+        Assert.Equal((5m, 50m), (state.OnHandBaseQty, state.InventoryValue));
+    }
+
+    [Fact]
+    public async Task Closed_report_withholds_values_when_sole_active_epoch_is_retired()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 10), 5m, 10m);
+        var close = CreatePeriodCloseService(TodayOct);
+        var closed = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(closed.Succeeded, closed.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Active);
+            epoch.Status = StockLedgerEpochStatuses.Retired;
+            await db.SaveChangesAsync();
+        }
+
+        var result = await close.GetAsync(closed.Id);
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        var header = result.Document!.Header;
+        Assert.False(header.HasAuthoritativeValuation);
+        Assert.Null(header.TotalOpeningValue);
+        Assert.Null(header.TotalInValue);
+        Assert.Null(header.TotalOutValue);
+        Assert.Null(header.TotalAdjustmentValue);
+        Assert.Null(header.TotalClosingValue);
+        Assert.Null(header.LastReopenClosingValue);
+    }
+
+    [Fact]
+    public async Task Period_close_refuses_multiple_active_epochs_without_throwing()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 10), 5m, 10m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS \"UQ_StockLedgerEpoch_ActiveBranch\";");
+            db.StockLedgerEpochs.Add(new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = SepFrom,
+                Version = 2, Status = StockLedgerEpochStatuses.Active,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('C', 64),
+                ActivatedAtUtc = DateTime.UtcNow, ActivatedBy = "TEST"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var close = CreatePeriodCloseService(TodayOct);
+        var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.False(result.Succeeded);
+        Assert.Contains("epoch", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var readiness = await new CostingDiagnosticService(
+            _factory, InventoryTenantTestHelper.CreateTenantContext(), access.Object).CheckReplayReadinessAsync();
+        Assert.False(readiness.IsReadyForReplay);
+        Assert.Contains(readiness.Findings, x => x.Code == ReplayPreflightFindingCodes.NoActiveEpoch);
+        Assert.Contains(readiness.Findings, x => x.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
+
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Empty(await check.IvPeriodCloseHdrs.ToArrayAsync());
+        Assert.Empty(await check.StockPeriodSnapshotHdrs.ToArrayAsync());
+        Assert.Empty(await check.StockValuationPeriodSnapshotHdrs.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task Legacy_branch_without_active_epoch_and_without_sealed_facts_still_closes()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Active);
+            epoch.Status = StockLedgerEpochStatuses.Retired;
+            await db.SaveChangesAsync();
+        }
+
+        var close = CreatePeriodCloseService(TodayOct);
+        var result = await close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.IvPeriodCloseHdrs.Where(h => h.Id == result.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.TotalOpeningValue, 999m));
+        }
+        var legacyHeader = Assert.Single((await close.ListAsync()).ListPage!.Headers, h => h.Id == result.Id);
+        Assert.False(legacyHeader.HasAuthoritativeValuation);
+        Assert.Null(legacyHeader.TotalAdjustmentValue);
+        Assert.Equal(999m, legacyHeader.TotalOpeningValue);
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var readiness = await new CostingDiagnosticService(
+            _factory, InventoryTenantTestHelper.CreateTenantContext(), access.Object).CheckReplayReadinessAsync();
+        Assert.False(readiness.IsReadyForReplay);
+        Assert.Contains(readiness.Findings, x => x.Code == ReplayPreflightFindingCodes.NoActiveEpoch);
+        Assert.DoesNotContain(readiness.Findings, x => x.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
+    }
+
     [Fact]
     public async Task Closed_report_withholds_a_previously_saved_cross_epoch_snapshot()
     {
@@ -395,6 +609,48 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             Assert.False(result.Succeeded);
             Assert.Contains("epoch", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
         });
+
+        // Retire the active epoch as well so zero active epochs remain while sealed facts exist.
+        await using (var retire = await _factory.CreateDbContextAsync())
+        {
+            var active = await retire.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Active);
+            active.Status = StockLedgerEpochStatuses.Retired;
+            await retire.SaveChangesAsync();
+        }
+        Assert.Contains(await ReadSqlReplayPreflightFindingsAsync(),
+            finding => finding == ("DEMO", "HQ", "UNRESOLVED_CROSS_EPOCH"));
+        var noActiveReadiness = await new CostingDiagnosticService(_factory, tenant, access.Object)
+            .CheckReplayReadinessAsync();
+        Assert.False(noActiveReadiness.IsReadyForReplay);
+        Assert.Contains(noActiveReadiness.Findings, finding => finding.Code == ReplayPreflightFindingCodes.NoActiveEpoch);
+        Assert.Contains(noActiveReadiness.Findings, finding => finding.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
+        Assert.False((await service.SearchAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
+        Assert.False((await service.GetSummaryAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
+        Assert.False((await service.ExportRowsAsync(MenuCodes.InventoryStockValue, query)).Succeeded);
+        await Assert.ThrowsAsync<StockLedgerException>(() => queryService.GetAsOfAsync(SepTo));
+        var noActiveCogs = await queryService.GetInvoiceCogsAsync("INV-EPOCH");
+        Assert.False(noActiveCogs.IsFullyResolved);
+        Assert.Equal(0m, noActiveCogs.TotalCogs);
+        var noActiveProfit = await new SalesGrossProfitInquiryService(_factory, tenant)
+            .SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = "INV-EPOCH" });
+        var noActiveStockLine = Assert.Single(noActiveProfit.Rows, x => x.InvoiceLine == 1);
+        Assert.False(noActiveStockLine.CogsResolved);
+        Assert.Null(noActiveStockLine.Cogs);
+        Assert.Null(noActiveStockLine.GrossProfit);
+        Assert.True(Assert.Single(noActiveProfit.Rows, x => x.InvoiceLine == 2).CogsResolved);
+        var noActiveProof = await new CostingDiagnosticService(_factory, tenant, access.Object)
+            .ProveInvoiceCogsAsync("INV-EPOCH");
+        Assert.False(noActiveProof.IsFullyProven);
+        Assert.Contains("epoch", noActiveProof.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var noActiveCloseResults = await Task.WhenAll(
+            close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo }),
+            close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo }));
+        Assert.All(noActiveCloseResults, result =>
+        {
+            Assert.False(result.Succeeded);
+            Assert.Contains("epoch", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        });
+
         await using var db = await _factory.CreateDbContextAsync();
         Assert.Empty(await db.IvPeriodCloseHdrs.ToArrayAsync());
         Assert.Empty(await db.StockPeriodSnapshotHdrs.ToArrayAsync());
@@ -1951,12 +2207,16 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             .Select(h => h.TotalOpeningValue).SingleAsync());
         await db.StockLedgerEpochs.Where(e => e.Status == StockLedgerEpochStatuses.Active)
             .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Retired));
+        // Retiring a populated V2 epoch leaves sealed valuation history outside any active ledger,
+        // so stored close-header estimates are withheld rather than shown as authoritative.
         var withoutActiveEpoch = Assert.Single((await closeSvc.ListAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id);
         Assert.False(withoutActiveEpoch.HasAuthoritativeValuation);
         Assert.Null(withoutActiveEpoch.TotalAdjustmentValue);
-        Assert.Equal(999m, withoutActiveEpoch.TotalOpeningValue);
+        Assert.Null(withoutActiveEpoch.TotalOpeningValue);
+        Assert.Null(withoutActiveEpoch.TotalClosingValue);
         await db.StockLedgerEpochs.Where(e => e.Status == StockLedgerEpochStatuses.Retired)
             .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Active));
+        AssertReported(Assert.Single((await closeSvc.ListAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id));
 
         var st = await db.StockCostStates.SingleAsync(s => s.ItemCode == "WAC-PC" && s.CostMethod == StockCostMethods.MovingAverage);
         Assert.Equal(15m, st.OnHandBaseQty);

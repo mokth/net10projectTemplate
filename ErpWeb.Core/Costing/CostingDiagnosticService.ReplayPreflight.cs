@@ -36,12 +36,15 @@ public sealed partial class CostingDiagnosticService
             findings.Add(new(ReplayPreflightFindingCodes.NoActiveEpoch, null, null,
                 $"Expected one active V2 stock ledger epoch for {company}/{branch}; found {activeEpochIds.Length}."));
         }
-        else
-        {
-            if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch!, cancellationToken))
-                findings.Add(new(ReplayPreflightFindingCodes.UnresolvedCrossEpoch, null, null,
-                    "Sealed stock valuation history exists outside the active ledger. Reconcile ledger epochs before assessing replay readiness."));
 
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch!, cancellationToken))
+        {
+            findings.Add(new(ReplayPreflightFindingCodes.UnresolvedCrossEpoch, null, null,
+                "Sealed stock valuation history exists outside a single active ledger. Reconcile ledger epochs before assessing replay readiness."));
+        }
+
+        if (activeEpochIds.Length == 1)
+        {
             var epochId = activeEpochIds[0];
             var unsealed = await db.StockPostings.AsNoTracking()
                 .Where(p => p.CompanyCode == company && p.BranchCode == branch

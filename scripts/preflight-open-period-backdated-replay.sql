@@ -20,19 +20,27 @@ DECLARE @Findings table
     Detail nvarchar(500) NOT NULL
 );
 
--- Match the branch valuation guard: an inactive epoch with sealed valuation facts
--- makes this active epoch's relationship to historical costs unresolved.
+-- Match the branch valuation guard: sealed valuation facts outside a single active
+-- ledger epoch (including branches with no active epoch or multiple active epochs)
+-- make historical valuation relationships unresolved.
 INSERT INTO @Findings
-SELECT e.CompanyCode, e.BranchCode, NULL, NULL, N'UNRESOLVED_CROSS_EPOCH',
-       N'Sealed stock valuation history exists outside the active ledger. Reconcile ledger epochs before assessing replay readiness.'
-FROM dbo.StockLedgerEpoch e
-WHERE e.Status = N'ACTIVE'
-  AND EXISTS
-      (SELECT 1
-       FROM dbo.StockValuationFact f
-       JOIN dbo.StockPosting p ON p.Id = f.StockPostingId
-       WHERE f.CompanyCode = e.CompanyCode AND f.BranchCode = e.BranchCode
-         AND f.LedgerEpochId <> e.Id AND p.SealedAtUtc IS NOT NULL);
+SELECT b.CompanyCode, b.BranchCode, NULL, NULL, N'UNRESOLVED_CROSS_EPOCH',
+       N'Sealed stock valuation history exists outside a single active ledger. Reconcile ledger epochs before assessing replay readiness.'
+FROM (
+    SELECT f.CompanyCode, f.BranchCode
+    FROM dbo.StockValuationFact f
+    JOIN dbo.StockPosting p ON p.Id = f.StockPostingId
+    LEFT JOIN dbo.StockLedgerEpoch e
+        ON e.CompanyCode = f.CompanyCode AND e.BranchCode = f.BranchCode
+       AND e.Id = f.LedgerEpochId AND e.Status = N'ACTIVE'
+    WHERE p.SealedAtUtc IS NOT NULL AND e.Id IS NULL
+    UNION
+    SELECT e.CompanyCode, e.BranchCode
+    FROM dbo.StockLedgerEpoch e
+    WHERE e.Status = N'ACTIVE'
+    GROUP BY e.CompanyCode, e.BranchCode
+    HAVING COUNT(*) > 1
+) b;
 
 INSERT INTO @Findings
 SELECT e.CompanyCode, e.BranchCode, NULL, NULL, N'UNSEALED_STOCK_POSTING',
