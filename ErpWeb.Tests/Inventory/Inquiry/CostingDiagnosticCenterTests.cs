@@ -908,6 +908,57 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Posting_repair_planner_refuses_ambiguous_or_inactive_ledger_epochs()
+    {
+        var postingId = await AddPostingAsync("MR", "41", isSealed: true);
+        var adapter = new RecordingAdapter();
+        var access = new Access(viewCost: true);
+        var planner = new CostingRepairPlanner(
+            _factory, new Tenant(), access, new CostingRepairOwnershipResolver(_factory, new Tenant()), [adapter]);
+
+        long retiredId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // Empty retired epoch must not block a healthy active-epoch reversal plan.
+            var retired = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 9, 1),
+                Version = 2, Status = StockLedgerEpochStatuses.Retired,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('B', 64)
+            };
+            db.StockLedgerEpochs.Add(retired);
+            await db.SaveChangesAsync();
+            retiredId = retired.Id;
+        }
+
+        var healthyPlan = await planner.PlanAsync(postingId);
+        Assert.True(healthyPlan.CanRepair);
+
+        // Sealed valuation fact in the retired epoch -> cross-epoch ambiguity blocks plan and execution.
+        var retiredPost = await AddPostingAsync("MR", "42", isSealed: true, epochId: retiredId, sequence: 42);
+        await AddFactAsync(retiredPost, direction: 1, qty: 1m, value: 5m, epochId: retiredId);
+
+        var crossPlan = await planner.PlanAsync(postingId);
+        Assert.False(crossPlan.CanRepair);
+        Assert.Contains("epoch", crossPlan.BlockingReason ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        var service = new CostingRepairService(_factory, new Tenant(), access, planner, [adapter]);
+        var exec = await service.ExecuteReverseAsync(postingId, healthyPlan.PreviewHash, "operator reason");
+        Assert.False(exec.Succeeded);
+        Assert.Equal(0, adapter.Calls);
+
+        // Retire the active epoch too (0 active epochs remain) -> still blocked.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.StockLedgerEpochs.Where(x => x.Id == _epochId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Retired));
+        }
+        var noActivePlan = await planner.PlanAsync(postingId);
+        Assert.False(noActivePlan.CanRepair);
+        Assert.Contains("epoch", noActivePlan.BlockingReason ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Production_preview_adapter_does_not_offer_execution()
     {
         await using (var db = await _factory.CreateDbContextAsync())

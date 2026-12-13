@@ -49,6 +49,16 @@ public sealed partial class ProductionFinishedGoodReceiptService
                     && x.SealedAtUtc != null, ct);
             if (originalPosting is null)
                 return Fail<FinishedGoodCostTrace>("The source generation has no matching sealed FG PRIMARY.");
+            if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                    db, scope.CompanyCode, scope.BranchCode, ct))
+                return Fail<FinishedGoodCostTrace>(StockValuationEpochGuard.UnresolvedMessage);
+            var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                    && x.Status == StockLedgerEpochStatuses.Active)
+                .Select(x => (long?)x.Id)
+                .SingleOrDefaultAsync(ct);
+            if (activeEpochId is null || originalPosting.LedgerEpochId != activeEpochId.Value)
+                return Fail<FinishedGoodCostTrace>(StockValuationEpochGuard.UnresolvedMessage);
             var reversalPostingId = await db.StockPostings.AsNoTracking()
                 .Where(x => x.ReversesPostingId == originalPostingId
                     && x.PostingRole == "REVERSAL" && x.SealedAtUtc != null)

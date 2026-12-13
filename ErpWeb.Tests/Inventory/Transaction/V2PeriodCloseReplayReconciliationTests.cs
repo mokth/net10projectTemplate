@@ -153,6 +153,18 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         var repair = await new CostingStateRepairService(_factory, tenant, access.Object, new BranchStockTransactionLock())
             .ExecuteAsync("WAC-PC", StockCostMethods.MovingAverage, plan.PreviewHash, "Verify inactive ledger refusal");
         Assert.False(repair.Succeeded);
+        long samplePostingId;
+        await using (var lookup = await _factory.CreateDbContextAsync())
+            samplePostingId = await lookup.StockPostings.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.PostingRole == "PRIMARY" && x.SealedAtUtc != null)
+                .OrderBy(x => x.Id)
+                .Select(x => x.Id)
+                .FirstAsync();
+        var postingPlanner = new CostingRepairPlanner(
+            _factory, tenant, access.Object, new CostingRepairOwnershipResolver(_factory, tenant), []);
+        var postingPlan = await postingPlanner.PlanAsync(samplePostingId);
+        Assert.False(postingPlan.CanRepair);
+        Assert.Contains("epoch", postingPlan.BlockingReason ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         var service = new IvStockSummaryService(new IvStockInquiryRepository(_factory),
             tenant, access.Object,
             new StockValuationReportService(_factory, new InventoryAsOfStockService()));
@@ -601,6 +613,18 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         var repair = await new CostingStateRepairService(_factory, tenant, access.Object, new BranchStockTransactionLock())
             .ExecuteAsync("WAC-PC", StockCostMethods.MovingAverage, plan.PreviewHash, "Verify inactive ledger refusal");
         Assert.False(repair.Succeeded);
+        long samplePostingId;
+        await using (var lookup = await _factory.CreateDbContextAsync())
+            samplePostingId = await lookup.StockPostings.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.PostingRole == "PRIMARY" && x.SealedAtUtc != null)
+                .OrderBy(x => x.Id)
+                .Select(x => x.Id)
+                .FirstAsync();
+        var postingPlanner = new CostingRepairPlanner(
+            _factory, tenant, access.Object, new CostingRepairOwnershipResolver(_factory, tenant), []);
+        var postingPlan = await postingPlanner.PlanAsync(samplePostingId);
+        Assert.False(postingPlan.CanRepair);
+        Assert.Contains("epoch", postingPlan.BlockingReason ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         var preparedResults = await Task.WhenAll(
             close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo }),
             close.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo }));

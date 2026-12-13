@@ -2,7 +2,9 @@ using System.Security.Cryptography;
 using System.Text;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
+using ErpWeb.Model.Entities.StockLedger;
 using Microsoft.EntityFrameworkCore;
 
 namespace ErpWeb.Core.Costing;
@@ -70,6 +72,19 @@ public sealed class CostingRepairPlanner : ICostingRepairPlanner
             && x.SealedAtUtc != null, cancellationToken);
         if (alreadyReversed)
             return Blocked("This posting already has a sealed reversal.");
+
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode, cancellationToken))
+            return Blocked(StockValuationEpochGuard.UnresolvedMessage);
+        var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => (long?)x.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (activeEpochId is null)
+            return Blocked("No active ledger epoch. Posting reversal repair stays blocked.");
+        if (posting.LedgerEpochId != activeEpochId.Value)
+            return Blocked("This posting belongs to an inactive ledger epoch. Reconcile ledger epochs before reversing it.");
 
         var node = new CostingRepairNode(posting.Id, posting.SourceDocumentType, posting.SourceDocumentId, posting.SourceDocumentNo);
         var ownership = await _ownership.ResolveAsync(node, cancellationToken);

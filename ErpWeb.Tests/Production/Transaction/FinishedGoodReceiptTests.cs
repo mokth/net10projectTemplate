@@ -87,6 +87,101 @@ public sealed class FinishedGoodReceiptSqliteReplayBoundaryTests
         Assert.Contains("production location", posted.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task Cost_trace_refuses_ambiguous_or_inactive_ledger_epochs()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var factory = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .AddInterceptors(new SqliteUnicodeLiteralInterceptor())
+            .Options);
+        var fixture = await FinishedGoodReceiptSqlServerTests.CreateFixtureAsync(factory, valueInventory: true);
+        var saved = await fixture.Service.SaveAsync(fixture.Draft(6m));
+        Assert.True(saved.Succeeded, saved.Message);
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE PrFinishedGoodReceipt SET RowVersion = X'01' WHERE BatchId = {saved.Data!.Id};");
+        var draft = await fixture.Service.GetAsync(saved.Data!.Id);
+        Assert.True(draft.Succeeded, draft.Message);
+        var posted = await fixture.Service.PostAsync(new(saved.Data!.Id, draft.Data!.RowVersion, Guid.NewGuid()));
+        Assert.True(posted.Succeeded, posted.Message);
+        var sourceId = Assert.Single(posted.Data!.Lines).SourceId;
+
+        long retiredEpochId;
+        long activeEpochId;
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+                .Where(x => x.CompanyCode == fixture.Company && x.BranchCode == "HQ"
+                    && x.Status == StockLedgerEpochStatuses.Active)
+                .Select(x => x.Id)
+                .SingleAsync();
+            // An empty retired epoch must not block a healthy active ledger trace.
+            var retired = new StockLedgerEpoch
+            {
+                CompanyCode = fixture.Company, BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 8, 1),
+                Version = 2, Status = StockLedgerEpochStatuses.Retired,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('E', 64)
+            };
+            db.StockLedgerEpochs.Add(retired);
+            await db.SaveChangesAsync();
+            retiredEpochId = retired.Id;
+        }
+
+        var healthy = await fixture.Service.GetCostTraceAsync(saved.Data.Id, sourceId);
+        Assert.True(healthy.Succeeded, healthy.Message);
+        Assert.Equal(72m, healthy.Data!.ExactPostedValue);
+
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            var seq = (await db.StockPostings.AsNoTracking()
+                .Where(x => x.CompanyCode == fixture.Company && x.BranchCode == "HQ")
+                .MaxAsync(x => (long?)x.PostingSequence) ?? 0L) + 1L;
+            var now = DateTime.UtcNow;
+            var day = new DateTime(2026, 9, 5);
+            var retiredPosting = new StockPosting
+            {
+                CompanyCode = fixture.Company, BranchCode = "HQ", LedgerEpochId = retiredEpochId,
+                PostingSequence = seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                RequestFingerprint = new string('A', 64), SourceModule = "INVENTORY",
+                SourceDocumentType = "MR", SourceDocumentId = "RET-FG", SourceDocumentNo = "RET-FG",
+                DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                SourceSnapshotHash = new string('B', 64), EffectiveAt = day, BusinessDate = day,
+                PeriodKey = "2026-09", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+            };
+            db.StockPostings.Add(retiredPosting);
+            await db.SaveChangesAsync();
+            db.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = fixture.Company, BranchCode = "HQ", LedgerEpochId = retiredEpochId,
+                StockPostingId = retiredPosting.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "MR", SourceDocumentId = "RET-FG", SourceDocumentNo = "RET-FG",
+                EffectiveAt = day, BusinessDate = day, PeriodKey = "2026-09",
+                ItemCode = "FG-1", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 10m, CostAmount = 10m, BaseCostAmount = 10m,
+                ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+                CreatedAtUtc = now, CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var crossEpoch = await fixture.Service.GetCostTraceAsync(saved.Data.Id, sourceId);
+        Assert.False(crossEpoch.Succeeded);
+        Assert.Null(crossEpoch.Data);
+        Assert.Contains("epoch", crossEpoch.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            await db.StockLedgerEpochs.Where(x => x.Id == activeEpochId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Retired));
+        }
+        var noActive = await fixture.Service.GetCostTraceAsync(saved.Data.Id, sourceId);
+        Assert.False(noActive.Succeeded);
+        Assert.Null(noActive.Data);
+        Assert.Contains("epoch", noActive.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
