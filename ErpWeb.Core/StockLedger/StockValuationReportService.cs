@@ -229,9 +229,19 @@ public sealed class StockValuationReportService : IStockValuationReportService
         DateTime asOf,
         CancellationToken cancellationToken)
     {
+        var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == company
+                        && x.BranchCode == branch
+                        && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => (long?)x.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (activeEpochId is null)
+            return null;
+
         var headers = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
             .Where(x => x.CompanyCode == company
                         && x.BranchCode == branch
+                        && x.LedgerEpochId == activeEpochId.Value
                         && x.ValuationStatus == "SEALED")
             .ToListAsync(cancellationToken);
 

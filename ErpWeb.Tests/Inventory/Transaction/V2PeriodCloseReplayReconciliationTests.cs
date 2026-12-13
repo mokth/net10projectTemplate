@@ -324,6 +324,19 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Null(header.TotalAdjustmentValue);
         Assert.Null(header.TotalClosingValue);
         Assert.Null(header.LastReopenClosingValue);
+        var docLine = Assert.Single(result.Document.Lines);
+        Assert.Equal(5m, docLine.ClosingQty);
+        Assert.Null(docLine.UnitPrice);
+        Assert.Null(docLine.ClosingValue);
+
+        var inquiry = await close.InquiryAsync(closed.Id);
+        Assert.True(inquiry.Succeeded, inquiry.ErrorMessage);
+        Assert.False(inquiry.InquiryPage!.Header.HasAuthoritativeValuation);
+        Assert.Null(inquiry.InquiryPage.Header.TotalClosingValue);
+        var inqLine = Assert.Single(inquiry.InquiryPage.Lines);
+        Assert.Equal(5m, inqLine.ClosingQty);
+        Assert.Null(inqLine.UnitPrice);
+        Assert.Null(inqLine.ClosingValue);
     }
 
     [Fact]
@@ -431,6 +444,132 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Null(header.TotalAdjustmentValue);
         Assert.Null(header.TotalClosingValue);
         Assert.Null(header.LastReopenClosingValue);
+        var docLine = Assert.Single(result.Document.Lines);
+        Assert.Equal(5m, docLine.ClosingQty);
+        Assert.Null(docLine.UnitPrice);
+        Assert.Null(docLine.ClosingValue);
+
+        var inquiry = await close.InquiryAsync(closed.Id);
+        Assert.True(inquiry.Succeeded, inquiry.ErrorMessage);
+        Assert.False(inquiry.InquiryPage!.Header.HasAuthoritativeValuation);
+        Assert.Null(inquiry.InquiryPage.Header.TotalClosingValue);
+        var inqLine = Assert.Single(inquiry.InquiryPage.Lines);
+        Assert.Equal(5m, inqLine.ClosingQty);
+        Assert.Null(inqLine.UnitPrice);
+        Assert.Null(inqLine.ClosingValue);
+    }
+
+    [Fact]
+    public async Task Valuation_report_ignores_sealed_snapshot_from_inactive_epoch()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedMovingAveragePolicyAsync(db);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "WAC-PC", new DateTime(2026, 9, 10), 5m, 10m);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var retired = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = SepFrom,
+                Version = 2, Status = StockLedgerEpochStatuses.Retired,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('R', 64),
+                ActivatedAtUtc = DateTime.UtcNow.AddDays(-2), ActivatedBy = "TEST"
+            };
+            db.StockLedgerEpochs.Add(retired);
+            await db.SaveChangesAsync();
+
+            var retiredSnapshot = new StockValuationPeriodSnapshotHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = retired.Id,
+                PeriodKey = "2026-09", Revision = 9, PostingSequenceWatermark = 999,
+                ValuationStatus = "SEALED", CreatedAtUtc = DateTime.UtcNow, CreatedBy = "TEST",
+                Lines =
+                [
+                    new StockValuationPeriodSnapshotLine
+                    {
+                        ItemCode = "WAC-PC", BaseUom = "EA", CostMethod = StockCostMethods.MovingAverage,
+                        OpeningQty = 0m, OpeningValue = 0m, InQty = 99m, InValue = 990m,
+                        OutQty = 0m, OutValue = 0m, AdjustmentQty = 0m, AdjustmentValue = 0m,
+                        ClosingQty = 99m, ClosingValue = 990m
+                    }
+                ]
+            };
+            retiredSnapshot.SourceDataHash = StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(
+                retiredSnapshot, SepFrom, SepTo);
+            db.StockValuationPeriodSnapshotHdrs.Add(retiredSnapshot);
+            await db.SaveChangesAsync();
+        }
+
+        var report = new StockValuationReportService(_factory, new InventoryAsOfStockService());
+        var query = new IvStockSummaryQuery { AsOfDate = SepTo, GroupBy = IvStockSummaryGroupBys.Item, Take = 50 };
+        var search = await report.SearchAsync("DEMO", "HQ", query);
+        var row = Assert.Single(search.Rows, x => x.ICode == "WAC-PC");
+        Assert.Equal(5m, row.TotalQty);
+        Assert.Equal(50m, row.InventoryValue);
+        Assert.Equal("RESOLVED", row.ValuationStatus);
+
+        var summary = await report.SummariseAsync("DEMO", "HQ", query);
+        Assert.Equal(5m, summary.TotalQty);
+        Assert.Equal(50m, summary.TotalValue);
+        Assert.Equal(0, summary.UnresolvedCount);
+
+        var exported = await report.ExportAsync("DEMO", "HQ", query);
+        var exportRow = Assert.Single(exported.Rows, x => x.ICode == "WAC-PC");
+        Assert.Equal(5m, exportRow.TotalQty);
+        Assert.Equal(50m, exportRow.InventoryValue);
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var summaryService = new IvStockSummaryService(
+            new Mock<IIvStockInquiryRepository>().Object,
+            InventoryTenantTestHelper.CreateTenantContext(),
+            access.Object,
+            report);
+        var uiSummary = await summaryService.GetSummaryAsync(MenuCodes.InventoryStockValue, query);
+        Assert.True(uiSummary.Succeeded);
+        Assert.Equal(50m, uiSummary.Data!.TotalValue);
+    }
+
+    [Fact]
+    public async Task Valuation_report_ignores_orphaned_retired_snapshot_without_active_epoch()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = await db.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Active);
+            epoch.Status = StockLedgerEpochStatuses.Retired;
+            await db.SaveChangesAsync();
+
+            var retiredSnapshot = new StockValuationPeriodSnapshotHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                PeriodKey = "2026-09", Revision = 1, PostingSequenceWatermark = 10,
+                ValuationStatus = "SEALED", CreatedAtUtc = DateTime.UtcNow, CreatedBy = "TEST",
+                Lines =
+                [
+                    new StockValuationPeriodSnapshotLine
+                    {
+                        ItemCode = "WAC-PC", BaseUom = "EA", CostMethod = StockCostMethods.MovingAverage,
+                        OpeningQty = 0m, OpeningValue = 0m, InQty = 99m, InValue = 990m,
+                        OutQty = 0m, OutValue = 0m, AdjustmentQty = 0m, AdjustmentValue = 0m,
+                        ClosingQty = 99m, ClosingValue = 990m
+                    }
+                ]
+            };
+            retiredSnapshot.SourceDataHash = StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(
+                retiredSnapshot, SepFrom, SepTo);
+            db.StockValuationPeriodSnapshotHdrs.Add(retiredSnapshot);
+            await db.SaveChangesAsync();
+        }
+
+        var report = new StockValuationReportService(_factory, new InventoryAsOfStockService());
+        var query = new IvStockSummaryQuery { AsOfDate = SepTo, GroupBy = IvStockSummaryGroupBys.Item, Take = 50 };
+        var search = await report.SearchAsync("DEMO", "HQ", query);
+        Assert.Empty(search.Rows);
+        var summary = await report.SummariseAsync("DEMO", "HQ", query);
+        Assert.Equal(0m, summary.TotalQty);
+        Assert.Equal(0m, summary.TotalValue);
     }
 
     [Fact]
@@ -2405,9 +2544,22 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Null(withoutActiveEpoch.TotalAdjustmentValue);
         Assert.Null(withoutActiveEpoch.TotalOpeningValue);
         Assert.Null(withoutActiveEpoch.TotalClosingValue);
+        var withoutActiveDoc = (await closeSvc.GetAsync(closeHeader.Id)).Document!;
+        var withoutActiveInquiry = (await closeSvc.InquiryAsync(closeHeader.Id)).InquiryPage!;
+        Assert.Null(withoutActiveDoc.Header.TotalClosingValue);
+        Assert.Null(withoutActiveInquiry.Header.TotalClosingValue);
+        Assert.All(withoutActiveDoc.Lines.Concat(withoutActiveInquiry.Lines), line =>
+        {
+            Assert.Equal(15m, line.ClosingQty);
+            Assert.Null(line.UnitPrice);
+            Assert.Null(line.ClosingValue);
+        });
         await db.StockLedgerEpochs.Where(e => e.Status == StockLedgerEpochStatuses.Retired)
             .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Active));
         AssertReported(Assert.Single((await closeSvc.ListAsync()).ListPage!.Headers, h => h.Id == closeHeader.Id));
+        var restoredInquiryLine = Assert.Single((await closeSvc.InquiryAsync(closeHeader.Id)).InquiryPage!.Lines);
+        Assert.NotNull(restoredInquiryLine.UnitPrice);
+        Assert.NotNull(restoredInquiryLine.ClosingValue);
 
         var st = await db.StockCostStates.SingleAsync(s => s.ItemCode == "WAC-PC" && s.CostMethod == StockCostMethods.MovingAverage);
         Assert.Equal(15m, st.OnHandBaseQty);
@@ -4195,6 +4347,45 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Equal((line.OpeningValue, line.InValue, line.OutValue, line.ClosingValue),
             (current.TotalOpeningValue, current.TotalInValue, current.TotalOutValue, current.TotalClosingValue));
         Assert.Equal(2, await db.StockValuationPeriodSnapshotHdrs.CountAsync(h => h.PeriodKey == "2026-09"));
+
+        // An empty retired epoch carrying a higher-revision sealed snapshot must not override
+        // the active epoch's valuation report totals on SQL Server.
+        var retired = new StockLedgerEpoch
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = SepFrom,
+            Version = 2, Status = StockLedgerEpochStatuses.Retired,
+            MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('Q', 64),
+            ActivatedAtUtc = DateTime.UtcNow.AddDays(-2), ActivatedBy = "TEST"
+        };
+        db.StockLedgerEpochs.Add(retired);
+        await db.SaveChangesAsync();
+        var retiredSnapshot = new StockValuationPeriodSnapshotHdr
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = retired.Id,
+            PeriodKey = "2026-09", Revision = 9, PostingSequenceWatermark = 999999,
+            ValuationStatus = "SEALED", CreatedAtUtc = DateTime.UtcNow, CreatedBy = "TEST",
+            Lines =
+            [
+                new StockValuationPeriodSnapshotLine
+                {
+                    ItemCode = "WAC-PC", BaseUom = "EA", CostMethod = StockCostMethods.MovingAverage,
+                    OpeningQty = 0m, OpeningValue = 0m, InQty = 99m, InValue = 990m,
+                    OutQty = 0m, OutValue = 0m, AdjustmentQty = 0m, AdjustmentValue = 0m,
+                    ClosingQty = 99m, ClosingValue = 990m
+                }
+            ]
+        };
+        retiredSnapshot.SourceDataHash = StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(
+            retiredSnapshot, SepFrom, SepTo);
+        db.StockValuationPeriodSnapshotHdrs.Add(retiredSnapshot);
+        await db.SaveChangesAsync();
+
+        var report = new StockValuationReportService(_factory, new InventoryAsOfStockService());
+        var reportSummary = await report.SummariseAsync(
+            "DEMO", "HQ", new IvStockSummaryQuery { AsOfDate = SepTo, GroupBy = IvStockSummaryGroupBys.Item, Take = 50 });
+        Assert.Equal(15m, reportSummary.TotalQty);
+        Assert.Equal(307.50m, reportSummary.TotalValue);
+        Assert.Equal(0, reportSummary.UnresolvedCount);
     }
 
     [MultiWacReceiptSqlFact]

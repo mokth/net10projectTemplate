@@ -64,7 +64,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .OrderByDescending(x => x.PeriodFrom)
             .ToListAsync(cancellationToken);
         var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
-        var mappedHeaders = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
+        var (mappedHeaders, _) = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
 
         return IvPeriodCloseResult.OkList(new IvPeriodCloseListPage
         {
@@ -602,12 +602,13 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .OrderBy(x => x.ICode).ThenBy(x => x.WhCode).ThenBy(x => x.LocCode).ThenBy(x => x.LotNo).ThenBy(x => x.IStatus)
             .ToListAsync(cancellationToken);
         var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
-        var mappedHeader = (await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken))[0];
+        var (mappedHeaders, showValues) = await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken);
+        var mappedHeader = mappedHeaders[0];
 
         return IvPeriodCloseResult.OkInquiry(new IvPeriodCloseInquiryPage
         {
             Header = mappedHeader,
-            Lines = lines.Select(x => MapBal(x, canViewPrice)).ToList()
+            Lines = lines.Select(x => MapBal(x, showValues)).ToList()
         });
     }
 
@@ -625,7 +626,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .OrderByDescending(x => x.PeriodFrom)
             .ToListAsync(cancellationToken);
         var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
-        var mappedHeaders = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
+        var (mappedHeaders, _) = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
 
         return IvPeriodCloseResult.OkList(new IvPeriodCloseListPage
         {
@@ -662,7 +663,8 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.PeriodCloseId == header.Id)
             .OrderBy(x => x.ICode).ThenBy(x => x.WhCode).ThenBy(x => x.LocCode).ThenBy(x => x.LotNo).ThenBy(x => x.IStatus)
             .ToListAsync(cancellationToken);
-        var mappedHeader = (await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken))[0];
+        var (mappedHeaders, showValues) = await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken);
+        var mappedHeader = mappedHeaders[0];
 
         return new IvPeriodCloseDocument
         {
@@ -671,18 +673,18 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             BlockingNewBatches = blockingBatches
                 .Select(x => new IvPeriodClosePrecondition { Code = "NEW_BATCH", Message = $"Batch {x} is unposted and dated inside the period." })
                 .ToList(),
-            Lines = lines.Select(x => MapBal(x, canViewPrice)).ToList()
+            Lines = lines.Select(x => MapBal(x, showValues)).ToList()
         };
     }
 
-    private static async Task<IReadOnlyList<IvPeriodCloseHeaderRow>> MapHeadersForUserAsync(
+    private static async Task<(IReadOnlyList<IvPeriodCloseHeaderRow> Headers, bool ShowValues)> MapHeadersForUserAsync(
         AppDbContext db, IReadOnlyList<IvPeriodCloseHdr> headers, bool canViewPrice, CancellationToken cancellationToken)
     {
         if (canViewPrice)
             return await MapHeadersWithValuationAsync(db, headers, cancellationToken);
         var rows = headers.Select(MapHeader).ToList();
         MaskHeaderValues(rows);
-        return rows;
+        return (rows, false);
     }
 
     private static void MaskHeaderValues(IEnumerable<IvPeriodCloseHeaderRow> rows)
@@ -698,19 +700,19 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         }
     }
 
-    private static async Task<IReadOnlyList<IvPeriodCloseHeaderRow>> MapHeadersWithValuationAsync(
+    private static async Task<(IReadOnlyList<IvPeriodCloseHeaderRow> Headers, bool ShowValues)> MapHeadersWithValuationAsync(
         AppDbContext db, IReadOnlyList<IvPeriodCloseHdr> headers, CancellationToken cancellationToken)
     {
         var rows = headers.Select(MapHeader).ToList();
         if (headers.Count == 0)
-            return rows;
+            return (rows, true);
 
         var company = headers[0].CompanyCode;
         var branch = headers[0].BranchCode;
         if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
         {
             MaskHeaderValues(rows);
-            return rows;
+            return (rows, false);
         }
 
         // A month key alone cannot prove the snapshot's date range; only a bound fingerprint can.
@@ -721,14 +723,14 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         var periods = headers.Where(IsClosedMonth).Select(h => h.PeriodFrom.ToString("yyyy-MM"))
             .Distinct(StringComparer.Ordinal).ToArray();
         if (periods.Length == 0)
-            return rows;
+            return (rows, true);
 
         var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                         && x.Status == StockLedgerEpochStatuses.Active)
             .Select(x => (long?)x.Id).SingleOrDefaultAsync(cancellationToken);
         if (activeEpochId is null)
-            return rows;
+            return (rows, true);
         var candidates = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                         && x.LedgerEpochId == activeEpochId.Value && x.ValuationStatus == "SEALED"
@@ -754,7 +756,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             rows[i].TotalClosingValue = snapshot.Lines.Sum(x => x.ClosingValue);
             rows[i].HasAuthoritativeValuation = true;
         }
-        return rows;
+        return (rows, true);
     }
 
     private static IvPeriodCloseHeaderRow MapHeader(IvPeriodCloseHdr h) =>
