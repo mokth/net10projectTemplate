@@ -159,6 +159,58 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
             && x.SourceDocumentNo == "88001");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Missing_source_is_found_after_many_valid_batches(bool productionLink)
+    {
+        const int missingBatch = 88050;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // These synthetic links test diagnostic filtering, not Production posting.
+            if (productionLink)
+                await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+            for (var i = 0; i <= 50; i++)
+            {
+                var batchNo = 88000 + i;
+                if (i < 50)
+                    db.IvTrxBatches.Add(new IvTrxBatch
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                        TrxType = "MR", BatchStatus = "POSTED", TrxDtTime = new DateTime(2026, 10, 1),
+                        DeletedAtUtc = i == 0 ? new DateTime(2026, 10, 2) : null
+                    });
+                if (productionLink)
+                    db.ProductionPostingLinks.Add(new ErpWeb.Model.Entities.Production.ProductionPostingLink
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", CommandType = "TEST",
+                        PostingRequestId = $"req-{batchNo}", WorkOrderId = 1,
+                        InventoryBatchNo = batchNo, Status = "SUCCEEDED", CreatedDate = DateTime.UtcNow, CreatedBy = "tester"
+                    });
+                else
+                    db.IvTrxHistories.Add(new IvTrxHistory
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                        TrxType = "MR", BatchStatus = "POSTED", ICode = "ITEM-1", TrxDtTime = new DateTime(2026, 10, 1)
+                    });
+            }
+            // A batch with the same number in another branch does not satisfy this source.
+            db.IvTrxBatches.Add(new IvTrxBatch
+            {
+                CompanyCode = "DEMO", BranchCode = "OTHER", BatchNo = missingBatch,
+                TrxType = "MR", BatchStatus = "POSTED", TrxDtTime = new DateTime(2026, 10, 1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var page = await new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true))
+            .SearchAsync(new CostingHealthQuery(FindingCode: CostingFindingCodes.SourceDocumentMissing));
+
+        var finding = Assert.Single(page.Findings);
+        Assert.Equal(missingBatch.ToString(), finding.SourceDocumentNo);
+        Assert.Equal(CostingFindingSeverity.Critical, finding.Severity);
+    }
+
     [Fact]
     public async Task Archived_batch_with_history_is_not_a_missing_source()
     {

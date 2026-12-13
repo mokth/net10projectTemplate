@@ -303,34 +303,35 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
         AppDbContext db, string company, string branch, CostingHealthQuery query,
         List<CostingFinding> findings, CancellationToken cancellationToken)
     {
+        // Limit missing sources, not arbitrary source rows. Otherwise a healthy first page
+        // can hide every orphan later in a branch's history.
         var historyBatchNos = await db.IvTrxHistories.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                && !db.IvTrxBatches.Any(batch => batch.CompanyCode == company
+                    && batch.BranchCode == branch && batch.BatchNo == x.BatchNo))
             .Select(x => x.BatchNo)
             .Distinct()
+            .OrderBy(x => x)
             .Take(50)
             .ToListAsync(cancellationToken);
         var linkedBatchNos = await db.ProductionPostingLinks.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                 && x.InventoryBatchNo != null
                 && x.Status != ProductionPostingLinkStatuses.Draft
-                && x.Status != ProductionPostingLinkStatuses.Cancelled)
+                && x.Status != ProductionPostingLinkStatuses.Cancelled
+                && !db.IvTrxBatches.Any(batch => batch.CompanyCode == company
+                    && batch.BranchCode == branch && batch.BatchNo == x.InventoryBatchNo))
             .Select(x => x.InventoryBatchNo!.Value)
             .Distinct()
+            .OrderBy(x => x)
             .Take(50)
             .ToListAsync(cancellationToken);
         var wanted = historyBatchNos.Concat(linkedBatchNos).Distinct().ToList();
         if (wanted.Count == 0)
             return;
 
-        var present = await db.IvTrxBatches.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && wanted.Contains(x.BatchNo))
-            .Select(x => x.BatchNo)
-            .ToListAsync(cancellationToken);
-        var presentSet = present.ToHashSet();
         foreach (var batchNo in wanted)
         {
-            if (presentSet.Contains(batchNo))
-                continue;
             findings.Add(new CostingFinding(
                 CostingFindingCodes.SourceDocumentMissing, CostingFindingSeverity.Critical, true,
                 query.ItemCode, null, null, null, null,

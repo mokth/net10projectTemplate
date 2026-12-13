@@ -523,6 +523,83 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Contains("closed", created.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("closed", updated.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         await ExerciseReceiptDraftReopenAsync(close, receipt, future.BatchNo, failure);
+        await AssertMissingSourcesAfterManyValidBatchesAsync();
+    }
+
+    private async Task AssertMissingSourcesAfterManyValidBatchesAsync()
+    {
+        // Synthetic history and Production links exercise only the read-only health check.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var bom = new ErpWeb.Model.Entities.Planning.PrBomHdr
+            {
+                CompanyCode = "DEMO", ProdCode = "FG-DIAG", DefinitionCode = "STD",
+                Status = ErpWeb.Model.Entities.Planning.PrBomStatuses.Active, Version = 1, IsDefaultDefinition = true
+            };
+            db.PrBomHdrs.Add(bom);
+            await db.SaveChangesAsync();
+            var wo = new ProductionWorkOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", WorkOrderNo = "WO-DIAG",
+                SourceBomHdrId = bom.Uid, ProductCode = "FG-DIAG", OutputUom = "EA",
+                Status = ProductionWorkOrderStatuses.InProgress, PlannedQty = 1m, RemainingQty = 1m,
+                SnapshotRevision = 1, SnapshotHash = new string('A', 64),
+                SnapshotHashVersion = ProductionSnapshotHashVersions.Current,
+                SnapshotFormatVersion = ProductionSnapshotFormatVersions.Current,
+                DefinitionEffectiveDate = SepFrom, PlannedStartDateTime = SepFrom, PlannedCompletionDateTime = SepTo
+            };
+            db.ProductionWorkOrders.Add(wo);
+            await db.SaveChangesAsync();
+            for (var i = 0; i < 50; i++)
+            {
+                var batchNo = 88000 + i;
+                db.IvTrxBatches.Add(new IvTrxBatch
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                    TrxType = "MR", BatchStatus = "POSTED", TrxDtTime = TodayOct,
+                    DeletedAtUtc = i == 0 ? DateTime.UtcNow : null
+                });
+                db.IvTrxHistories.Add(new IvTrxHistory
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                    TrxType = "MR", BatchStatus = "POSTED", ICode = "WAC-PC", TrxDtTime = TodayOct
+                });
+                db.ProductionPostingLinks.Add(new ProductionPostingLink
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", CommandType = "MATERIAL_ISSUE_POST",
+                    PostingRequestId = $"diag-{batchNo}", WorkOrderId = wo.Uid, InventoryBatchNo = batchNo,
+                    Status = ProductionPostingLinkStatuses.Succeeded, CreatedDate = DateTime.UtcNow, CreatedBy = "tester"
+                });
+            }
+            db.IvTrxHistories.Add(new IvTrxHistory
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = 88050,
+                TrxType = "MR", BatchStatus = "POSTED", ICode = "WAC-PC", TrxDtTime = TodayOct
+            });
+            db.ProductionPostingLinks.Add(new ProductionPostingLink
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CommandType = "MATERIAL_ISSUE_POST",
+                PostingRequestId = "diag-99050", WorkOrderId = wo.Uid, InventoryBatchNo = 99050,
+                Status = ProductionPostingLinkStatuses.Succeeded, CreatedDate = DateTime.UtcNow, CreatedBy = "tester"
+            });
+            foreach (var batchNo in new[] { 88050, 99050 })
+                db.IvTrxBatches.Add(new IvTrxBatch
+                {
+                    CompanyCode = "DEMO", BranchCode = "OTHER", BatchNo = batchNo,
+                    TrxType = "MR", BatchStatus = "POSTED", TrxDtTime = TodayOct
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var page = await new CostingDiagnosticService(_factory, InventoryTenantTestHelper.CreateTenantContext(), access.Object)
+            .SearchAsync(new CostingHealthQuery(FindingCode: CostingFindingCodes.SourceDocumentMissing));
+        Assert.Equal(new[] { "88050", "99050" }, page.Findings.Select(x => x.SourceDocumentNo).OrderBy(x => x).ToArray());
+        await using var verify = await _factory.CreateDbContextAsync();
+        var state = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
+        Assert.Equal((14m, 140m), (state.OnHandBaseQty, state.InventoryValue));
     }
 
     [Fact]
