@@ -48,7 +48,7 @@ public sealed class CostingTraceService : ICostingTraceService
                 EpochCoverage = coverage,
                 Error = coverage == CostingEpochCoverage.NoActiveEpoch
                     ? "No active ledger epoch. The item trace is not authoritative."
-                    : "Retired and active epochs both contain sealed facts. The item trace stays blocked until epoch coverage is proven."
+                    : "Ledger epoch coverage is unresolved. The item trace stays blocked until it is reconciled."
             };
         }
         var facts = await db.StockValuationFacts.AsNoTracking()
@@ -239,18 +239,7 @@ public sealed class CostingTraceService : ICostingTraceService
         if (active.Length == 0)
             return CostingEpochCoverage.NoActiveEpoch;
 
-        var activeIds = active.Select(x => x.Id).ToArray();
-        var retiredIds = epochs
-            .Where(x => string.Equals(x.Status, StockLedgerEpochStatuses.Retired, StringComparison.OrdinalIgnoreCase))
-            .Select(x => x.Id)
-            .ToArray();
-        var retiredFacts = retiredIds.Length > 0 && await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && retiredIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        var activeFacts = await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && activeIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        return retiredFacts && activeFacts
+        return await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken)
             ? CostingEpochCoverage.UnresolvedCrossEpoch
             : CostingEpochCoverage.V2;
     }

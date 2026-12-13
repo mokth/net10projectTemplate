@@ -266,22 +266,11 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
             return CostingEpochCoverage.NoActiveEpoch;
         }
 
-        var activeIds = active.Select(x => x.Id).ToArray();
-        var retiredIds = epochs
-            .Where(x => string.Equals(x.Status, StockLedgerEpochStatuses.Retired, StringComparison.OrdinalIgnoreCase))
-            .Select(x => x.Id)
-            .ToArray();
-        var retiredFacts = retiredIds.Length > 0 && await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && retiredIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        var activeFacts = await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && activeIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        if (retiredFacts && activeFacts)
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
         {
             findings.Add(Coverage(
                 CostingFindingSeverity.Warning,
-                "Retired and active epochs both contain sealed valuation facts.",
+                "Ledger epochs or their sealed valuation history are ambiguous.",
                 "Cross-epoch totals and cost-state rebuild stay blocked until the epoch model is proven. Coverage is shown, not guessed."));
             return CostingEpochCoverage.UnresolvedCrossEpoch;
         }
