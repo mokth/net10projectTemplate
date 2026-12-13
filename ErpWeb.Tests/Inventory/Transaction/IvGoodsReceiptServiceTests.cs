@@ -1494,12 +1494,205 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         Assert.Equal("MYR", sameCurrency.Totals.PoProvisionalCurrencyCode);
     }
 
+    [Fact]
+    public async Task Purchase_cost_inquiry_excludes_archived_invoices_unsealed_evidence_and_ambiguous_epochs() =>
+        await AssertPurchaseCostInquirySafeguardsAsync();
+
+    private async Task AssertPurchaseCostInquirySafeguardsAsync()
+    {
+        const string vendor = "SUP-SAFE";
+        const string poNo = "PO-SAFE";
+        long activeEpochId;
+        long retiredEpochId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ"
+                    && x.Status == StockLedgerEpochStatuses.Active)
+                .Select(x => x.Id)
+                .SingleAsync();
+            var order = new PoOrder
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = poNo, PoRelNo = 1,
+                VendCode = vendor, CurCode = "MYR", Status = "APPROVED"
+            };
+            order.Details.Add(new PoOrderDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PoNo = poNo, PoRelNo = 1, Line = 1,
+                ICode = "A100", PoQty = 15m, PoPurQty = 15m, PoUnitPrice = 10m,
+                PackSz = 1m, PurchaseUom = "EA", StdUom = "EA", CurCode = "MYR"
+            });
+            db.PoOrders.Add(order);
+
+            PoInvoice NewInvoice(string docNo, DateTime? deletedAtUtc = null)
+            {
+                var inv = new PoInvoice
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", DocNo = docNo, DocDate = FixedToday,
+                    Type = PoInvoiceTypes.Invoice, Status = PoInvoiceStatuses.Posted, VendorCode = vendor,
+                    Currency = "MYR", CurrRate = 1m, DeletedAtUtc = deletedAtUtc
+                };
+                inv.Details.Add(new PoInvoiceDetail
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", DocNo = docNo, Line = 1,
+                    ICode = "A100", Qty = 5m, StdQty = 5m, StdUom = "EA",
+                    PoNo = poNo, PoRelNo = 1, PoLineNo = 1
+                });
+                return inv;
+            }
+            db.PoInvoices.AddRange(
+                NewInvoice("PI-SAFE-ACT"),
+                NewInvoice("PI-SAFE-ARC", deletedAtUtc: DateTime.UtcNow),
+                NewInvoice("PI-SAFE-UNS"));
+
+            var seq = (await db.StockPostings.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ")
+                .MaxAsync(x => (long?)x.PostingSequence) ?? 0L) + 100L;
+            var now = DateTime.UtcNow;
+
+            StockPosting NewPosting(string docNo, long epochId, bool isSealed) => new()
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epochId,
+                PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "PO_INVOICE",
+                RequestFingerprint = new string('A', 64), SourceModule = "PROCUREMENT",
+                SourceDocumentType = "PO_INVOICE", SourceDocumentId = docNo, SourceDocumentNo = docNo,
+                DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                SourceSnapshotHash = new string('B', 64), EffectiveAt = FixedToday, BusinessDate = FixedToday,
+                PeriodKey = FixedToday.ToString("yyyy-MM"), PostedAtUtc = now, PostedBy = "tester",
+                SealedAtUtc = isSealed ? now : null
+            };
+
+            var grPost = NewPosting("GR-SAFE", activeEpochId, isSealed: true);
+            var sealedPiPost = NewPosting("PI-SAFE-ACT", activeEpochId, isSealed: true);
+            var unsealedPiPost = NewPosting("PI-SAFE-UNS", activeEpochId, isSealed: false);
+            db.StockPostings.AddRange(grPost, sealedPiPost, unsealedPiPost);
+            await db.SaveChangesAsync();
+
+            var grFact = new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = activeEpochId,
+                StockPostingId = grPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "GR", SourceDocumentId = "GR-SAFE", SourceDocumentNo = "GR-SAFE",
+                EffectiveAt = FixedToday, BusinessDate = FixedToday, PeriodKey = FixedToday.ToString("yyyy-MM"),
+                ItemCode = "A100", BaseUom = "EA", MovementCode = "GR", Direction = 1, BaseQty = 15m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 10m, CostAmount = 150m, BaseCostAmount = 150m,
+                ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+                CreatedAtUtc = now, CreatedBy = "tester"
+            };
+            db.StockValuationFacts.Add(grFact);
+            await db.SaveChangesAsync();
+
+            PurchaseReceiptCostSettlement NewSettlement(string docNo, long postId) => new()
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PiDocNo = docNo, PiLineNo = 1, PiCostingRevision = 1,
+                PoNo = poNo, PoRelNo = 1, PoLineNo = 1, ItemCode = "A100",
+                ReceiptValuationFactId = grFact.Id, SettledBaseQty = 5m,
+                ReceiptCommercialUnitCost = 10m, ReceiptCommercialBaseAmount = 50m,
+                ReceiptValuationUnitCost = 10m, ReceiptValuationBaseAmount = 50m,
+                AllocatedActualBaseAmount = 60m, CommercialVarianceAmount = 10m, ValuationVarianceAmount = 10m,
+                StockPostingId = postId, CreatedAtUtc = now, CreatedBy = "tester"
+            };
+            PurchaseCostAdjustment NewAdjustment(string docNo, long postId) => new()
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", AdjustmentType = "PRICE_VARIANCE",
+                SourceDocumentType = "PO_INVOICE", SourceDocumentNo = docNo, SourceDocumentLine = 1,
+                SourceCostingRevision = 1, PoNo = poNo, PoRelNo = 1, PoLineNo = 1, ItemCode = "A100",
+                CostMethod = StockCostMethods.MovingAverage, BaseQty = 5m,
+                ActualBaseAmount = 60m, ReferenceBaseAmount = 50m,
+                TotalAdjustmentAmount = 10m, InventoryAdjustmentAmount = 10m, ConsumedVarianceAmount = 0m,
+                StockPostingId = postId, CreatedAtUtc = now, CreatedBy = "tester"
+            };
+            db.PurchaseReceiptCostSettlements.AddRange(
+                NewSettlement("PI-SAFE-ACT", sealedPiPost.Id),
+                NewSettlement("PI-SAFE-UNS", unsealedPiPost.Id));
+            db.PurchaseCostAdjustments.AddRange(
+                NewAdjustment("PI-SAFE-ACT", sealedPiPost.Id),
+                NewAdjustment("PI-SAFE-UNS", unsealedPiPost.Id));
+
+            // Empty retired epoch must NOT block healthy active valuation.
+            var retired = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = FixedToday.AddMonths(-1),
+                Version = 2, Status = StockLedgerEpochStatuses.Retired,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('E', 64)
+            };
+            db.StockLedgerEpochs.Add(retired);
+            await db.SaveChangesAsync();
+            retiredEpochId = retired.Id;
+        }
+
+        var inquiry = new PurchaseCostInquiryService(_factory, InventoryTenantTestHelper.CreateTenantContext());
+        var baseline = await inquiry.SearchAsync(new PurchaseCostInquiryQuery { VendorCode = vendor });
+        Assert.Equal(2, baseline.Rows.Count);
+        Assert.DoesNotContain(baseline.Rows, x => x.PiDocNo == "PI-SAFE-ARC");
+        var activeRow = Assert.Single(baseline.Rows, x => x.PiDocNo == "PI-SAFE-ACT");
+        Assert.Equal(("VALUED", 5m, 50m, 60m, 10m, 10m, StockCostMethods.MovingAverage),
+            (activeRow.ValuationStatus, activeRow.SettledBaseQty, activeRow.GrReceiptCost,
+                activeRow.PiActualCost, activeRow.PiVariance, activeRow.InventoryCapitalizedVariance, activeRow.CostMethod));
+        var unsealedRow = Assert.Single(baseline.Rows, x => x.PiDocNo == "PI-SAFE-UNS");
+        Assert.Equal(("UNRESOLVED", 0m, 0m, 0m, 0m, 0m, string.Empty),
+            (unsealedRow.ValuationStatus, unsealedRow.SettledBaseQty, unsealedRow.GrReceiptCost,
+                unsealedRow.PiActualCost, unsealedRow.PiVariance, unsealedRow.InventoryCapitalizedVariance, unsealedRow.CostMethod));
+
+        // Seed a sealed valuation fact in the retired epoch -> cross-epoch ambiguity must make lines UNRESOLVED.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var seq = (await db.StockPostings.AsNoTracking()
+                .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ")
+                .MaxAsync(x => (long?)x.PostingSequence) ?? 0L) + 1L;
+            var now = DateTime.UtcNow;
+            var retiredPost = new StockPosting
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = retiredEpochId,
+                PostingSequence = seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                SourceDocumentType = "MR", SourceDocumentId = "RET-1", SourceDocumentNo = "RET-1",
+                DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                SourceSnapshotHash = new string('D', 64), EffectiveAt = FixedToday, BusinessDate = FixedToday,
+                PeriodKey = FixedToday.ToString("yyyy-MM"), PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+            };
+            db.StockPostings.Add(retiredPost);
+            await db.SaveChangesAsync();
+            db.StockValuationFacts.Add(new StockValuationFact
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = retiredEpochId,
+                StockPostingId = retiredPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                SourceDocumentType = "MR", SourceDocumentId = "RET-1", SourceDocumentNo = "RET-1",
+                EffectiveAt = FixedToday, BusinessDate = FixedToday, PeriodKey = FixedToday.ToString("yyyy-MM"),
+                ItemCode = "A100", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                CostMethod = StockCostMethods.MovingAverage, UnitCost = 10m, CostAmount = 10m, BaseCostAmount = 10m,
+                ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+                CreatedAtUtc = now, CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var crossEpoch = await inquiry.SearchAsync(new PurchaseCostInquiryQuery { VendorCode = vendor });
+        Assert.Equal(2, crossEpoch.Rows.Count);
+        Assert.All(crossEpoch.Rows, r => Assert.Equal(("UNRESOLVED", 0m, 0m, 0m, 0m, 0m, string.Empty),
+            (r.ValuationStatus, r.SettledBaseQty, r.GrReceiptCost, r.PiActualCost, r.PiVariance, r.InventoryCapitalizedVariance, r.CostMethod)));
+        Assert.Equal((0, 2), (crossEpoch.Totals.ResolvedLineCount, crossEpoch.Totals.UnresolvedLineCount));
+        Assert.Empty((await inquiry.SearchAsync(new PurchaseCostInquiryQuery { VendorCode = vendor, IncludeUnresolvedRows = false })).Rows);
+
+        // Retire the active epoch too (0 active epochs remain while sealed facts exist) -> still UNRESOLVED.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.StockLedgerEpochs.Where(x => x.Id == activeEpochId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Retired));
+        }
+        var noActive = await inquiry.SearchAsync(new PurchaseCostInquiryQuery { VendorCode = vendor });
+        Assert.Equal((0, 2), (noActive.Totals.ResolvedLineCount, noActive.Totals.UnresolvedLineCount));
+        Assert.All(noActive.Rows, r => Assert.Equal("UNRESOLVED", r.ValuationStatus));
+    }
+
     [MultiWacReceiptSqlFact]
     [Trait(TestCategories.Name, TestCategories.SqlServer)]
     public async Task SqlServer_purchase_cost_estimate_respects_pack_and_currency()
     {
         await PreparePurchaseReplaySqlFixtureAsync();
         await Purchase_cost_inquiry_provisional_estimate_respects_pack_and_currency();
+        await AssertPurchaseCostInquirySafeguardsAsync();
     }
 
     [Fact]

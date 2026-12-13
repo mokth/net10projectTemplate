@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.StockLedger;
@@ -51,6 +52,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         var invoiceQuery = db.PoInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode
                         && x.BranchCode == scope.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoInvoiceTypes.Invoice
                         && x.Status == PoInvoiceStatuses.Posted);
         if (from is DateTime fromDate)
@@ -102,21 +104,35 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
                 .Where(x => string.Equals(x.PoNo, poNo, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
-        var settlements = await db.PurchaseReceiptCostSettlements.AsNoTracking()
-            .Where(x => x.CompanyCode == scope.CompanyCode
-                        && x.BranchCode == scope.BranchCode
-                        && invoiceNos.Contains(x.PiDocNo))
-            .OrderBy(x => x.Id)
-            .ToListAsync(cancellationToken);
+        // Do not attribute sealed valuation evidence while branch ledger epochs are ambiguous.
+        var unresolvedEpoch = detailRows.Count > 0
+            && await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+
+        var settlements = unresolvedEpoch
+            ? []
+            : await db.PurchaseReceiptCostSettlements.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                            && x.BranchCode == scope.BranchCode
+                            && invoiceNos.Contains(x.PiDocNo)
+                            && x.StockPosting!.SealedAtUtc != null
+                            && x.ReceiptValuationFact!.CompanyCode == scope.CompanyCode
+                            && x.ReceiptValuationFact.BranchCode == scope.BranchCode
+                            && x.ReceiptValuationFact.StockPosting!.SealedAtUtc != null)
+                .OrderBy(x => x.Id)
+                .ToListAsync(cancellationToken);
         var activeSettlements = CollapseSettlementChains(settlements);
 
-        var adjustmentRows = await db.PurchaseCostAdjustments.AsNoTracking()
-            .Where(x => x.CompanyCode == scope.CompanyCode
-                        && x.BranchCode == scope.BranchCode
-                        && x.SourceDocumentType == "PO_INVOICE"
-                        && invoiceNos.Contains(x.SourceDocumentNo))
-            .OrderBy(x => x.Id)
-            .ToListAsync(cancellationToken);
+        var adjustmentRows = unresolvedEpoch
+            ? []
+            : await db.PurchaseCostAdjustments.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                            && x.BranchCode == scope.BranchCode
+                            && x.SourceDocumentType == "PO_INVOICE"
+                            && invoiceNos.Contains(x.SourceDocumentNo)
+                            && x.StockPosting!.SealedAtUtc != null)
+                .OrderBy(x => x.Id)
+                .ToListAsync(cancellationToken);
         var activeAdjustments = CollapseAdjustmentChains(adjustmentRows);
 
         var poKeys = detailRows
@@ -161,7 +177,10 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         var facts = factIds.Length == 0
             ? []
             : await db.StockValuationFacts.AsNoTracking()
-                .Where(x => factIds.Contains(x.Id))
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                            && x.BranchCode == scope.BranchCode
+                            && x.StockPosting!.SealedAtUtc != null
+                            && factIds.Contains(x.Id))
                 .Select(x => new FactProjection(x.Id, x.CostMethod))
                 .ToListAsync(cancellationToken);
         var methodByFact = facts.ToDictionary(x => x.Id, x => x.CostMethod);
