@@ -649,8 +649,25 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         var noScopeError = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(
             () => ReadStagingHealthPreflightAsync(includeScope: false));
         Assert.Equal(51622, noScopeError.Number);
-        var before = await ReadStagingHealthPreflightAsync();
+        var schemaChecks = new List<(string Code, string Name, string Status)>();
+        var before = await ReadStagingHealthPreflightAsync(schemaChecks: schemaChecks);
         Assert.DoesNotContain(before, x => x.Code == "STAGING_EPOCH_REVIEW");
+        Assert.Equal(13, schemaChecks.Count);
+        Assert.Contains(("STAGING_SCHEMA_INDEX", "IX_SaCurrRate_CurrCode_Dates", "METADATA_MATCH"), schemaChecks);
+        Assert.Contains(("STAGING_SCHEMA_INDEX", "UQ_StockLedgerEpoch_ActiveBranch", "METADATA_MATCH"), schemaChecks);
+        Assert.Contains(("STAGING_SCHEMA_INDEX", "UQ_AdSmParam_Key", "METADATA_MATCH"), schemaChecks);
+        // EnsureCreated has the key but not the INCLUDE columns from the deployment script.
+        Assert.Contains(("STAGING_SCHEMA_INDEX", "UQ_SaDocApplication_TargetLine", "REVIEW"), schemaChecks);
+        Assert.Contains(("STAGING_SCHEMA_TRIGGER", "TR_StockValuationFact_Immutable", "MISSING_OR_NOT_VISIBLE"), schemaChecks);
+        Assert.Contains(("STAGING_SCHEMA_CONSTRAINT", "CK_PrWorkOrder_SnapshotFormat", "COMPARE_DEFINITION"), schemaChecks);
+
+        // Alter only the expected metadata in the in-memory SQL text; no schema is changed.
+        var wrongKeys = new List<(string Code, string Name, string Status)>();
+        await ReadStagingHealthPreflightAsync(schemaChecks: wrongKeys, schemaSimulation: "wrong-keys");
+        Assert.Contains(("STAGING_SCHEMA_INDEX", "IX_IvTrxBatch_Company_Branch_TrxType_RefNo", "REVIEW"), wrongKeys);
+        var missingIndex = new List<(string Code, string Name, string Status)>();
+        await ReadStagingHealthPreflightAsync(schemaChecks: missingIndex, schemaSimulation: "missing-index");
+        Assert.Contains(("STAGING_SCHEMA_INDEX", "IX_TEST_MISSING_HINT", "MISSING_OR_NOT_VISIBLE"), missingIndex);
         var otherBranch = await ReadStagingHealthPreflightAsync(branch: "OTHER");
         Assert.Contains(("STAGING_EPOCH_REVIEW", "DEMO/OTHER"), otherBranch);
         await using (var db = await _factory.CreateDbContextAsync())
@@ -715,7 +732,8 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     }
 
     private async Task<IReadOnlyList<(string Code, string Reference)>> ReadStagingHealthPreflightAsync(
-        string company = "DEMO", string branch = "HQ", bool includeScope = true)
+        string company = "DEMO", string branch = "HQ", bool includeScope = true,
+        List<(string Code, string Name, string Status)>? schemaChecks = null, string? schemaSimulation = null)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         string? path = null;
@@ -739,6 +757,18 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             script = script.Replace(companyDeclaration, $"DECLARE @Company nvarchar(5) = N'{company.Replace("'", "''")}';", StringComparison.Ordinal)
                 .Replace(branchDeclaration, $"DECLARE @Branch  nvarchar(5) = N'{branch.Replace("'", "''")}';", StringComparison.Ordinal);
         }
+        if (schemaSimulation == "wrong-keys")
+        {
+            const string correct = "N'CompanyCode,BranchCode,TrxType,RefNo', 0, N'', N'NONE'";
+            Assert.Contains(correct, script);
+            script = script.Replace(correct, "N'CompanyCode,TrxType,BranchCode,RefNo', 0, N'', N'NONE'", StringComparison.Ordinal);
+        }
+        else if (schemaSimulation == "missing-index")
+        {
+            const string name = "N'IX_IvTrxBatch_Company_Branch_TrxType_RefNo'";
+            Assert.Contains(name, script);
+            script = script.Replace(name, "N'IX_TEST_MISSING_HINT'", StringComparison.Ordinal);
+        }
         command.CommandText = script;
         await using var reader = await command.ExecuteReaderAsync();
         var findings = new List<(string Code, string Reference)>();
@@ -750,7 +780,11 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             {
                 var code = reader.GetString(0);
                 if (code.StartsWith("STAGING_", StringComparison.Ordinal))
+                {
                     findings.Add((code, reader.GetString(1)));
+                    if (schemaChecks is not null && code.StartsWith("STAGING_SCHEMA_", StringComparison.Ordinal))
+                        schemaChecks.Add((code, reader.GetString(1), reader.GetString(2)));
+                }
             }
         } while (await reader.NextResultAsync());
         return findings;

@@ -14,6 +14,109 @@ SET @Company = LTRIM(RTRIM(@Company));
 SET @Branch = LTRIM(RTRIM(@Branch));
 
 PRINT N'Database: ' + DB_NAME() + N'; company: ' + @Company + N'; branch: ' + @Branch;
+
+/* Posting code names these indexes explicitly. METADATA_MATCH covers only the
+   properties compared here, not column types, plans, permissions, or readiness.
+   A missing object may also be invisible to the executing principal. */
+PRINT '=== Posting schema metadata (review differences and definitions) ===';
+;WITH ExpectedIndexes AS
+(
+    SELECT * FROM (VALUES
+        (N'IvTrxBatch', N'IX_IvTrxBatch_Company_Branch_TrxType_RefNo', N'CompanyCode,BranchCode,TrxType,RefNo', 0, N'', N'NONE'),
+        (N'PoCdn', N'IX_PoCdn_Company_Branch_InvNo', N'CompanyCode,BranchCode,InvNo', 0, N'', N'NONE'),
+        (N'POInvoice', N'IX_POInvoice_Company_Branch_InvNo', N'CompanyCode,BranchCode,InvNo', 0, N'', N'NONE'),
+        (N'POVendorByItem', N'IX_POVendorByItem_Company_ICode_Vendor', N'CompanyCode,ICode,Vendor', 0, N'', N'NONE'),
+        (N'SaCurrRate', N'IX_SaCurrRate_CurrCode_Dates', N'CurrCode,SDate,EDate', 0, N'', N'NONE'),
+        (N'SaDocApplication', N'IX_SaDocApplication_RelatedSO', N'CompanyCode,BranchCode,TargetDocType,RelatedSONo,RelatedCustRel,RelatedSOLine', 0, N'AppliedQty', N'NONE'),
+        (N'SaDocApplication', N'IX_SaDocApplication_Source', N'CompanyCode,BranchCode,SourceDocType,SourceDocId,SourceCustRel,SourceLineId', 0, N'AppliedQty,TargetDocId,TargetDocType,TargetLineId', N'NONE'),
+        (N'SaDocApplication', N'UQ_SaDocApplication_SourceTarget', N'CompanyCode,BranchCode,SourceDocType,SourceDocId,SourceCustRel,SourceLineId,TargetDocType,TargetDocId,TargetLineId', 1, N'', N'NONE'),
+        (N'SaDocApplication', N'UQ_SaDocApplication_TargetLine', N'CompanyCode,BranchCode,TargetDocType,TargetDocId,TargetLineId', 1, N'AppliedQty,RelatedCustRel,RelatedSOLine,RelatedSONo,SourceDocId,SourceDocType,SourceLineId,TargetCustRel', N'NONE'),
+        (N'StockLedgerEpoch', N'UQ_StockLedgerEpoch_ActiveBranch', N'CompanyCode,BranchCode,Status', 1, N'', N'ACTIVE'),
+        (N'AdSmParam', N'UQ_AdSmParam_Key', N'ModuleCode,ParamKey,ScopeCode,CompanyCode,BranchCode', 1, N'', N'NONE')
+    ) AS e(TableName, IndexName, ExpectedKeys, ExpectedUnique, ExpectedIncludes, ExpectedFilter)
+)
+SELECT N'STAGING_SCHEMA_INDEX' AS Finding, e.IndexName AS [Reference],
+       CASE
+         WHEN i.index_id IS NULL THEN N'MISSING_OR_NOT_VISIBLE'
+         WHEN i.type <> 2 OR i.is_disabled = 1 OR i.is_hypothetical = 1 OR i.ignore_dup_key = 1
+           OR i.is_unique <> e.ExpectedUnique
+           OR UPPER(COALESCE(k.KeyColumns, N'')) <> UPPER(e.ExpectedKeys)
+           OR UPPER(COALESCE(inc.IncludeColumns, N'')) <> UPPER(e.ExpectedIncludes)
+           OR EXISTS (SELECT 1 FROM sys.index_columns d
+                      WHERE d.object_id = i.object_id AND d.index_id = i.index_id
+                        AND d.key_ordinal > 0 AND d.is_descending_key = 1)
+           OR (e.ExpectedFilter = N'NONE' AND i.has_filter <> 0)
+           OR (e.ExpectedFilter = N'ACTIVE' AND
+               (i.has_filter <> 1 OR f.NormalizedFilter IS NULL OR
+                CHARINDEX(N'[STATUS]', UPPER(i.filter_definition)) = 0 OR
+                CHARINDEX(N'''ACTIVE''', UPPER(i.filter_definition)) = 0 OR
+                f.NormalizedFilter NOT IN (N'STATUS=N''ACTIVE''', N'STATUS=''ACTIVE''')))
+           THEN N'REVIEW'
+         ELSE N'METADATA_MATCH'
+       END AS [Status],
+       e.TableName, e.ExpectedKeys, k.KeyColumns AS ActualKeys,
+       e.ExpectedUnique, i.is_unique AS ActualUnique,
+       e.ExpectedIncludes, inc.IncludeColumns AS ActualIncludes,
+       e.ExpectedFilter, i.has_filter, i.filter_definition, i.type_desc,
+       i.is_disabled, i.is_hypothetical, i.ignore_dup_key
+FROM ExpectedIndexes e
+LEFT JOIN sys.schemas s ON s.name = N'dbo'
+LEFT JOIN sys.tables t ON t.schema_id = s.schema_id AND t.name = e.TableName
+LEFT JOIN sys.indexes i ON i.object_id = t.object_id AND i.name = e.IndexName
+OUTER APPLY
+(
+    SELECT STUFF((SELECT N',' + c.name
+                  FROM sys.index_columns ic
+                  JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                  WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0
+                  ORDER BY ic.key_ordinal FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'') AS KeyColumns
+) k
+OUTER APPLY
+(
+    SELECT STUFF((SELECT N',' + c.name
+                  FROM sys.index_columns ic
+                  JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                  WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 1
+                  ORDER BY c.name FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'') AS IncludeColumns
+) inc
+OUTER APPLY
+(
+    SELECT UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+        i.filter_definition, N' ', N''), N'[', N''), N']', N''), N'(', N''), N')', N''),
+        NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N'')) AS NormalizedFilter
+) f
+ORDER BY e.IndexName;
+
+/* Metadata can describe the trigger, but only a definition review can confirm
+   that it rejects both mutations. Compare with create-stock-valuation-ledger.sql. */
+SELECT N'STAGING_SCHEMA_TRIGGER' AS Finding, N'TR_StockValuationFact_Immutable' AS [Reference],
+       CASE WHEN tr.object_id IS NULL THEN N'MISSING_OR_NOT_VISIBLE'
+            WHEN tr.is_disabled = 1 OR tr.is_instead_of_trigger <> 1 OR OBJECT_DEFINITION(tr.object_id) IS NULL
+              OR NOT EXISTS (SELECT 1 FROM sys.trigger_events te WHERE te.object_id = tr.object_id AND te.type_desc = N'UPDATE')
+              OR NOT EXISTS (SELECT 1 FROM sys.trigger_events te WHERE te.object_id = tr.object_id AND te.type_desc = N'DELETE')
+              THEN N'REVIEW'
+            ELSE N'COMPARE_DEFINITION' END AS [Status],
+       tr.is_disabled, tr.is_instead_of_trigger,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.trigger_events te WHERE te.object_id = tr.object_id AND te.type_desc = N'UPDATE') THEN 1 ELSE 0 END AS HandlesUpdate,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.trigger_events te WHERE te.object_id = tr.object_id AND te.type_desc = N'DELETE') THEN 1 ELSE 0 END AS HandlesDelete,
+       OBJECT_DEFINITION(tr.object_id) AS ActualDefinition,
+       N'scripts/create-stock-valuation-ledger.sql' AS ExpectedDefinitionSource
+FROM (VALUES (1)) AS expected(n)
+LEFT JOIN sys.triggers tr ON tr.parent_id = OBJECT_ID(N'dbo.StockValuationFact', N'U')
+                         AND tr.name = N'TR_StockValuationFact_Immutable';
+
+/* SQL Server can normalize CHECK expressions. Review the actual definition
+   against the expected allowed snapshot versions (1, 2, 3). */
+SELECT N'STAGING_SCHEMA_CONSTRAINT' AS Finding, N'CK_PrWorkOrder_SnapshotFormat' AS [Reference],
+       CASE WHEN ck.object_id IS NULL THEN N'MISSING_OR_NOT_VISIBLE'
+            WHEN ck.is_disabled = 1 OR ck.is_not_trusted = 1 OR ck.definition IS NULL THEN N'REVIEW'
+            ELSE N'COMPARE_DEFINITION' END AS [Status],
+       ck.is_disabled, ck.is_not_trusted, ck.definition AS ActualDefinition,
+       N'CHECK ([SnapshotFormatVersion] IN (1,2,3))' AS ExpectedDefinition
+FROM (VALUES (1)) AS expected(n)
+LEFT JOIN sys.check_constraints ck ON ck.parent_object_id = OBJECT_ID(N'dbo.PrWorkOrder', N'U')
+                                  AND ck.name = N'CK_PrWorkOrder_SnapshotFormat';
+
 PRINT '=== Gate A: structural / data corruption (must be zero before strict cutover) ===';
 
 -- Positive stock with null TransDate
