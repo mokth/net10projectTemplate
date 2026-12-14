@@ -11,6 +11,7 @@ using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
+using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -318,14 +319,39 @@ public sealed partial class ProductionFinishedGoodReceiptService(
         catch (FgException e) { return Fail<FinishedGoodReceiptDocument>(e.Message, e.Code); }
     }
 
+    private static async Task<bool> PostedCostEvidenceUnresolvedAsync(
+        AppDbContext db, ProductionFinishedGoodReceipt receipt, CancellationToken ct)
+    {
+        if (receipt.PostingId is not long postingId
+            || await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, receipt.CompanyCode, receipt.BranchCode, ct))
+            return true;
+        var activeEpochs = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == receipt.CompanyCode && x.BranchCode == receipt.BranchCode
+                && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => x.Id).Take(2).ToArrayAsync(ct);
+        if (activeEpochs.Length != 1) return true;
+
+        var sourceId = receipt.BatchId.ToString(CultureInfo.InvariantCulture);
+        return !await db.StockPostings.AsNoTracking().AnyAsync(x => x.Id == postingId
+            && x.CompanyCode == receipt.CompanyCode && x.BranchCode == receipt.BranchCode
+            && x.LedgerEpochId == activeEpochs[0] && x.SealedAtUtc != null
+            && x.SourceModule == "PRODUCTION" && x.SourceDocumentType == ProductionDocumentTypes.FinishedGoodReceipt
+            && x.SourceDocumentId == sourceId && x.DocumentRevision == receipt.DocumentRevision
+            && x.PostingRole == "PRIMARY", ct);
+    }
+
     private async Task<FinishedGoodReceiptDocument> MapAsync(AppDbContext db, ProductionFinishedGoodReceipt r, CancellationToken ct)
     {
         var costs = await access.CanAsync(Menu, PermissionCodes.ViewCost, ct);
+        var suppressPostedCost = costs && r.Batch.BatchStatus == IvBatchStatuses.Posted
+            && await PostedCostEvidenceUnresolvedAsync(db, r, ct);
         var order = await db.ProductionWorkOrders.SingleAsync(x => x.Uid == r.WorkOrderId, ct);
         var result = new FinishedGoodReceiptDocument { Id = r.BatchId, BatchNo = r.Batch.BatchNo, WorkOrderId = r.WorkOrderId,
             WorkOrderNo = order.WorkOrderNo, Status = r.Batch.BatchStatus, EffectiveDate = r.Batch.TrxDtTime, RefNo = r.Batch.RefNo,
             Remarks = r.Batch.Remarks, Revision = r.DocumentRevision, RowVersion = r.RowVersion, PostingId = r.PostingId,
             ReversalPostingId = r.ReversalPostingId, CorrectedBatchId = r.CorrectedBatchId, CanViewCost = costs };
+        if (costs && suppressPostedCost)
+            result.Warnings.Add("Posted cost is unavailable because the stock ledger evidence is inconsistent. Reconcile the ledger before using this amount.");
         var postedFacts = new Dictionary<long, ProductionFinishedGoodFact>();
         var postedCosts = new Dictionary<long, ProductionEffectiveCost>();
         if (costs && r.Batch.BatchStatus == IvBatchStatuses.Posted)
@@ -351,9 +377,10 @@ public sealed partial class ProductionFinishedGoodReceiptService(
                     || movement.BaseQty != x.BaseQty || movement.TotalCost != x.TotalValue))
                 throw new FgException("The posted FG receipt movement does not match its original fact.");
             postedFacts = facts.ToDictionary(x => x.SourceId);
-            postedCosts = (await ProductionEffectiveCostResolver.ResolveAsync(db,
-                r.CompanyCode, r.BranchCode, movementIds, ct))
-                .ToDictionary(x => x.Key, x => x.Value);
+            if (!suppressPostedCost)
+                postedCosts = (await ProductionEffectiveCostResolver.ResolveAsync(db,
+                    r.CompanyCode, r.BranchCode, movementIds, ct))
+                    .ToDictionary(x => x.Key, x => x.Value);
         }
         foreach (var s in r.Sources.Where(x => x.DocumentRevision == r.DocumentRevision).OrderBy(x => x.Id))
         {
@@ -363,10 +390,13 @@ public sealed partial class ProductionFinishedGoodReceiptService(
             decimal? value = null;
             if (costs && r.Batch.BatchStatus == IvBatchStatuses.Posted)
             {
-                if (!postedFacts.TryGetValue(s.Id, out var fact)
-                    || !postedCosts.TryGetValue(fact.ProductionMovementId, out var effective))
-                    throw new FgException("The posted FG receipt has incomplete effective cost evidence.");
-                value = effective.TotalCost;
+                if (!suppressPostedCost)
+                {
+                    if (!postedFacts.TryGetValue(s.Id, out var fact)
+                        || !postedCosts.TryGetValue(fact.ProductionMovementId, out var effective))
+                        throw new FgException("The posted FG receipt has incomplete effective cost evidence.");
+                    value = effective.TotalCost;
+                }
             }
             else if (costs && error is null && lot.BaseQty > 0) value = StockLedgerPrecision.Money(lot.TotalCost * s.BaseQty / lot.BaseQty);
             var item = await db.IvStockMasters.AsNoTracking()

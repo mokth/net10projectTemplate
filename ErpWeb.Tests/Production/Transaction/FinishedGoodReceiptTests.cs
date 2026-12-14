@@ -96,15 +96,22 @@ public sealed class FinishedGoodReceiptSqliteReplayBoundaryTests
             .UseSqlite(connection)
             .AddInterceptors(new SqliteUnicodeLiteralInterceptor())
             .Options);
+        await VerifyReceiptEpochVisibilityAsync(factory);
+    }
+
+    internal static async Task VerifyReceiptEpochVisibilityAsync(TestDbContextFactory factory)
+    {
         var fixture = await FinishedGoodReceiptSqlServerTests.CreateFixtureAsync(factory, valueInventory: true);
         var saved = await fixture.Service.SaveAsync(fixture.Draft(6m));
         Assert.True(saved.Succeeded, saved.Message);
         await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"UPDATE PrFinishedGoodReceipt SET RowVersion = X'01' WHERE BatchId = {saved.Data!.Id};");
+            if (db.Database.IsSqlite())
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE PrFinishedGoodReceipt SET RowVersion = X'01' WHERE BatchId = {saved.Data!.Id};");
         var draft = await fixture.Service.GetAsync(saved.Data!.Id);
         Assert.True(draft.Succeeded, draft.Message);
-        var posted = await fixture.Service.PostAsync(new(saved.Data!.Id, draft.Data!.RowVersion, Guid.NewGuid()));
+        var postRequest = new FinishedGoodReceiptCommand(saved.Data!.Id, draft.Data!.RowVersion, Guid.NewGuid());
+        var posted = await fixture.Service.PostAsync(postRequest);
         Assert.True(posted.Succeeded, posted.Message);
         var sourceId = Assert.Single(posted.Data!.Lines).SourceId;
 
@@ -132,6 +139,48 @@ public sealed class FinishedGoodReceiptSqliteReplayBoundaryTests
         var healthy = await fixture.Service.GetCostTraceAsync(saved.Data.Id, sourceId);
         Assert.True(healthy.Succeeded, healthy.Message);
         Assert.Equal(72m, healthy.Data!.ExactPostedValue);
+        var healthyDetail = await fixture.Service.GetAsync(saved.Data.Id);
+        Assert.True(healthyDetail.Succeeded, healthyDetail.Message);
+        Assert.Equal(72m, Assert.Single(healthyDetail.Data!.Lines).TotalValue);
+        fixture.CanViewCost = false;
+        var restricted = await fixture.Service.GetAsync(saved.Data.Id);
+        Assert.True(restricted.Succeeded, restricted.Message);
+        Assert.False(restricted.Data!.CanViewCost);
+        Assert.Null(Assert.Single(restricted.Data.Lines).TotalValue);
+        fixture.CanViewCost = true;
+
+        // A masked amount must not turn a document with missing posting identity into a successful retry.
+        var postingId = posted.Data.PostingId;
+        Assert.NotNull(postingId);
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+            await db.ProductionFinishedGoodReceiptRows.Where(x => x.BatchId == saved.Data.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.PostingId, (long?)null));
+        var missingOwner = await fixture.Service.GetAsync(saved.Data.Id);
+        Assert.False(missingOwner.Succeeded);
+        Assert.Contains("posting identity", missingOwner.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var missingOwnerRetry = await fixture.Service.PostAsync(postRequest);
+        Assert.False(missingOwnerRetry.Succeeded);
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+            await db.ProductionFinishedGoodReceiptRows.Where(x => x.BatchId == saved.Data.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.PostingId, postingId));
+
+        DateTime? originalSeal;
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            var owner = await db.StockPostings.SingleAsync(x => x.Id == posted.Data.PostingId);
+            originalSeal = owner.SealedAtUtc;
+            owner.SealedAtUtc = null;
+            await db.SaveChangesAsync();
+        }
+        var unsealedDetail = await fixture.Service.GetAsync(saved.Data.Id);
+        Assert.True(unsealedDetail.Succeeded, unsealedDetail.Message);
+        Assert.Null(Assert.Single(unsealedDetail.Data!.Lines).TotalValue);
+        Assert.Contains(unsealedDetail.Data.Warnings, x => x.Contains("ledger", StringComparison.OrdinalIgnoreCase));
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            (await db.StockPostings.SingleAsync(x => x.Id == posted.Data.PostingId)).SealedAtUtc = originalSeal;
+            await db.SaveChangesAsync();
+        }
 
         await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
         {
@@ -170,6 +219,30 @@ public sealed class FinishedGoodReceiptSqliteReplayBoundaryTests
         Assert.False(crossEpoch.Succeeded);
         Assert.Null(crossEpoch.Data);
         Assert.Contains("epoch", crossEpoch.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var crossEpochDetail = await fixture.Service.GetAsync(saved.Data.Id);
+        Assert.True(crossEpochDetail.Succeeded, crossEpochDetail.Message);
+        Assert.Null(Assert.Single(crossEpochDetail.Data!.Lines).TotalValue);
+        Assert.Contains(crossEpochDetail.Data.Warnings, x => x.Contains("ledger", StringComparison.OrdinalIgnoreCase));
+        int postingsBeforeRetry;
+        decimal poolQuantityBeforeRetry;
+        decimal poolValueBeforeRetry;
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            postingsBeforeRetry = await db.StockPostings.CountAsync(x => x.CompanyCode == fixture.Company);
+            var pool = await db.ProductionBalLots.SingleAsync(x => x.Uid == fixture.PoolId);
+            poolQuantityBeforeRetry = pool.BaseQty;
+            poolValueBeforeRetry = pool.TotalCost;
+        }
+        var replay = await fixture.Service.PostAsync(postRequest);
+        Assert.True(replay.Succeeded, replay.Message);
+        Assert.Equal(posted.Data.PostingId, replay.Data!.PostingId);
+        Assert.Null(Assert.Single(replay.Data.Lines).TotalValue);
+        await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
+        {
+            Assert.Equal(postingsBeforeRetry, await db.StockPostings.CountAsync(x => x.CompanyCode == fixture.Company));
+            var pool = await db.ProductionBalLots.SingleAsync(x => x.Uid == fixture.PoolId);
+            Assert.Equal((poolQuantityBeforeRetry, poolValueBeforeRetry), (pool.BaseQty, pool.TotalCost));
+        }
 
         await using (var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync())
         {
@@ -180,6 +253,14 @@ public sealed class FinishedGoodReceiptSqliteReplayBoundaryTests
         Assert.False(noActive.Succeeded);
         Assert.Null(noActive.Data);
         Assert.Contains("epoch", noActive.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var noActiveDetail = await fixture.Service.GetAsync(saved.Data.Id);
+        Assert.True(noActiveDetail.Succeeded, noActiveDetail.Message);
+        Assert.Null(Assert.Single(noActiveDetail.Data!.Lines).TotalValue);
+        Assert.Contains(noActiveDetail.Data.Warnings, x => x.Contains("ledger", StringComparison.OrdinalIgnoreCase));
+        var noActiveReplay = await fixture.Service.PostAsync(postRequest);
+        Assert.True(noActiveReplay.Succeeded, noActiveReplay.Message);
+        Assert.Equal(posted.Data.PostingId, noActiveReplay.Data!.PostingId);
+        Assert.Null(Assert.Single(noActiveReplay.Data.Lines).TotalValue);
     }
 
     [Theory]

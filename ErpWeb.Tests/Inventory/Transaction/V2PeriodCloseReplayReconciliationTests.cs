@@ -821,6 +821,9 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.Empty(await db.CostingRepairCases.ToArrayAsync());
         var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == "WAC-PC");
         Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+
+        await ErpWeb.Tests.Production.Transaction.FinishedGoodReceiptSqliteReplayBoundaryTests
+            .VerifyReceiptEpochVisibilityAsync((TestDbContextFactory)_factory);
     }
 
     private async Task<IReadOnlyList<(string Company, string Branch, string Code)>> ReadSqlReplayPreflightFindingsAsync()
