@@ -10,7 +10,6 @@ using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -18,7 +17,7 @@ using Moq;
 namespace ErpWeb.Tests.Procurement.Transaction;
 /// <summary>
 /// SQL Server concurrency tests for the purchase invoice / 3-way match (plan v2 §6).
-/// Skipped unless ConnectionStrings:DefaultConnection points at SQL Server with DEMO masters.
+/// Skipped unless ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with DEMO masters.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Purchase)]
 [Trait(TestCategories.Name, TestCategories.PurchaseInvoice)]
@@ -27,27 +26,7 @@ public class PoInvoiceSqlServerConcurrencyTests
 {
     private static readonly DateTime FixedToday = new(2026, 9, 12);
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -81,13 +60,11 @@ public class PoInvoiceSqlServerConcurrencyTests
     /// Two invoices raised against the same PO line cannot both commit. Whichever loses must
     /// leave InvoicedQty at or below net received — never above it.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_invoices_same_po_line_only_one_commits()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -127,13 +104,11 @@ public class PoInvoiceSqlServerConcurrencyTests
     /// Invoice posting and PO header locking must follow the same lock order as the GR path so
     /// the two modules cannot deadlock against each other.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_invoice_vs_gr_posting_no_deadlock()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         // Requires a fully seeded PR→PO→GR fixture (batches, balances, posting history) on live
         // SQL Server masters. Kept as an explicit placeholder so the lock-order contract stays

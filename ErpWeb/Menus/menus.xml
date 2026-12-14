@@ -21,6 +21,8 @@
             Icon="fa-solid fa-tags" />
       <Menu Code="INV_CLASS" Name="Item Class" Route="/inventory/classes" SortOrder="7"
             Icon="fa-solid fa-layer-group" />
+      <Menu Code="INV_WAREHOUSE_TYPE" Name="Warehouse Types" Route="/inventory/lookups/WAREHOUSE_TYPE" SortOrder="8"
+            Icon="fa-solid fa-list-check" />
     </Menu>
     <Menu Code="INV_TRANSACTIONS" Name="Transactions" SortOrder="2" Icon="fa-solid fa-arrows-rotate">
       <Menu Code="INV_MISC_RECEIPT" Name="Miscellaneous Receipt" Route="/inventory/misc-receipt" SortOrder="1"
@@ -55,17 +57,19 @@
             Icon="fa-solid fa-triangle-exclamation" />
       <Menu Code="INV_LOT_INQUIRY" Name="Lot / Batch Inquiry" Route="/inventory/lots" SortOrder="5"
             Icon="fa-solid fa-barcode" />
-      <Menu Code="INV_STOCK_SUMMARY" Name="Stock Summary" Route="/inventory/stock-summary" SortOrder="6"
+      <Menu Code="INV_LOT_TRACE" Name="Lot Traceability" Route="/inventory/lot-traceability" SortOrder="6"
+            Icon="fa-solid fa-diagram-project" />
+      <Menu Code="INV_STOCK_SUMMARY" Name="Stock Summary" Route="/inventory/stock-summary" SortOrder="7"
             Icon="fa-solid fa-layer-group" />
-      <Menu Code="INV_STOCK_COUNT_VAR" Name="Stock Count Variance" Route="/inventory/stock-count-variance" SortOrder="7"
+      <Menu Code="INV_STOCK_COUNT_VAR" Name="Stock Count Variance" Route="/inventory/stock-count-variance" SortOrder="8"
             Icon="fa-solid fa-scale-unbalanced" />
-      <Menu Code="INV_STOCK_VALUE" Name="Est. Inventory Value" Route="/inventory/valuation" SortOrder="8"
+      <Menu Code="INV_STOCK_VALUE" Name="Est. Inventory Value" Route="/inventory/valuation" SortOrder="9"
             Icon="fa-solid fa-sack-dollar" />
-      <Menu Code="INV_RECONCILIATION" Name="Reconciliation" Route="/inventory/reconciliation" SortOrder="9"
+      <Menu Code="INV_RECONCILIATION" Name="Reconciliation" Route="/inventory/reconciliation" SortOrder="10"
             Icon="fa-solid fa-stethoscope" />
-      <Menu Code="INV_PERIOD_CLOSE_INQ" Name="Period Close Balances" Route="/inventory/period-close-inquiry" SortOrder="10"
+      <Menu Code="INV_PERIOD_CLOSE_INQ" Name="Period Close Balances" Route="/inventory/period-close-inquiry" SortOrder="11"
             Icon="fa-solid fa-lock-open" />
-      <Menu Code="INV_COSTING_CENTER" Name="Costing Diagnostic &amp; Repair Center" Route="/inventory/costing-center" SortOrder="11"
+      <Menu Code="INV_COSTING_CENTER" Name="Costing Diagnostic &amp; Repair Center" Route="/inventory/costing-center" SortOrder="12"
             Icon="fa-solid fa-stethoscope" />
     </Menu>
   </Menu>
@@ -117,23 +121,27 @@
             Icon="fa-solid fa-tags" />
       <Menu Code="SA_PRICE_INQUIRY" Name="Price Inquiry" Route="/sales/price-inquiry" SortOrder="21"
             Icon="fa-solid fa-magnifying-glass-dollar" />
+      <Menu Code="SA_PRICE_MAINTENANCE" Name="Price Review &amp; Update" Route="/sales/pricing/review" SortOrder="22"
+            Icon="fa-solid fa-sliders" />
     </Menu>
     <Menu Code="SA_TRANSACTIONS" Name="Transactions" SortOrder="2" Icon="fa-solid fa-arrows-rotate">
       <Menu Code="SA_QT" Name="Sales Quotation" Route="/sales/quotations" SortOrder="1"
             Icon="fa-solid fa-file-circle-check" />
       <Menu Code="SA_SO" Name="Sales Order" Route="/sales/sales-orders" SortOrder="2"
             Icon="fa-solid fa-file-lines" />
-      <Menu Code="SA_INVOICE" Name="Invoice" Route="/sales/invoices" SortOrder="3"
+      <Menu Code="SA_DR" Name="Delivery Request" Route="/sales/delivery-requests" SortOrder="3"
+            Icon="fa-solid fa-boxes-packing" />
+      <Menu Code="SA_INVOICE" Name="Invoice" Route="/sales/invoices" SortOrder="4"
             Icon="fa-solid fa-file-invoice-dollar" />
-      <Menu Code="SA_DO" Name="Delivery Order" Route="/sales/delivery-orders" SortOrder="4"
+      <Menu Code="SA_DO" Name="Delivery Order" Route="/sales/delivery-orders" SortOrder="5"
             Icon="fa-solid fa-truck" />
-      <Menu Code="SA_CN" Name="Credit Note" Route="/sales/credit-notes" SortOrder="5"
+      <Menu Code="SA_CN" Name="Credit Note" Route="/sales/credit-notes" SortOrder="6"
             Icon="fa-solid fa-file-minus" />
-      <Menu Code="SA_DN" Name="Debit Note" Route="/sales/debit-notes" SortOrder="6"
+      <Menu Code="SA_DN" Name="Debit Note" Route="/sales/debit-notes" SortOrder="7"
             Icon="fa-solid fa-file-plus" />
-      <Menu Code="SA_CN_RESERVATIONS" Name="CN Reservations" Route="/sales/cn-reservations" SortOrder="7"
+      <Menu Code="SA_CN_RESERVATIONS" Name="CN Reservations" Route="/sales/cn-reservations" SortOrder="8"
             Icon="fa-solid fa-file-shield" />
-      <Menu Code="SA_EINVOICE_TIN" Name="e-Invoice TIN Tools" Route="/sales/einvoice/tin" SortOrder="8"
+      <Menu Code="SA_EINVOICE_TIN" Name="e-Invoice TIN Tools" Route="/sales/einvoice/tin" SortOrder="9"
             Icon="fa-solid fa-id-card" />
     </Menu>
     <Menu Code="SA_ANALYSIS" Name="Analysis" SortOrder="3" Icon="fa-solid fa-chart-line">
@@ -171,6 +179,8 @@
             Icon="fa-solid fa-tags" />
       <Menu Code="SA_EINV_INQUIRY" Name="e-Invoice Status" Route="/sales/inquiry/einvoice" SortOrder="10"
             Icon="fa-solid fa-file-signature" />
+      <Menu Code="SA_PRICE_CHANGE_HISTORY" Name="Price Change History" Route="/sales/inquiry/price-change-history" SortOrder="11"
+            Icon="fa-solid fa-clock-rotate-left" />
     </Menu>
     <!-- Sales Monitor (plan-salesDecisionSupport.prompt.md): read-only decision-support views. The
          Inquiry group above stays the raw row-level detail; these screens answer "what needs doing". -->
@@ -184,6 +194,10 @@
             Icon="fa-solid fa-calendar-xmark" />
       <Menu Code="SA_EINV_ACTION" Name="e-Invoice Action Queue" Route="/sales/monitor/einvoice-action" SortOrder="4"
             Icon="fa-solid fa-list-check" />
+    </Menu>
+    <Menu Code="SA_DELIVERY_MGMT" Name="Delivery Management" SortOrder="6" Icon="fa-solid fa-truck-fast">
+      <Menu Code="SA_DELIVERY_BOARD" Name="Daily Delivery Board" Route="/sales/delivery/board" SortOrder="1"
+            Icon="fa-solid fa-route" />
     </Menu>
   </Menu>
 
@@ -202,6 +216,10 @@
             Icon="fa-solid fa-user-shield" />
       <Menu Code="PO_PUR_ITEM" Name="Purchase Items" Route="/purchase/items" SortOrder="6"
             Icon="fa-solid fa-cubes" />
+      <Menu Code="PO_SUPPLIER_TYPE" Name="Supplier Types" Route="/purchase/lookups/SUPPLIER_TYPE" SortOrder="7"
+            Icon="fa-solid fa-list-check" />
+      <Menu Code="PO_SUPPLIER_SUBGROUP" Name="Supplier Subgroups" Route="/purchase/lookups/SUPPLIER_SUBGROUP" SortOrder="8"
+            Icon="fa-solid fa-list-check" />
     </Menu>
     <Menu Code="PO_TRANSACTIONS" Name="Transactions" SortOrder="2" Icon="fa-solid fa-arrows-rotate">
       <Menu Code="PO_PR" Name="Purchase Requisition" Route="/purchase/requisitions" SortOrder="1"
@@ -222,8 +240,20 @@
             Icon="fa-solid fa-file-circle-xmark" />
       <Menu Code="PO_SB_DN" Name="Self-billed Debit Note" Route="/purchase/self-billed-debit-notes" SortOrder="9"
             Icon="fa-solid fa-file-circle-question" />
+      <Menu Code="PO_SOURCING" Name="Purchase Sourcing (RFQ)" Route="/purchase/sourcing" SortOrder="10"
+            Icon="fa-solid fa-scale-balanced" />
     </Menu>
-    <Menu Code="PO_INQUIRY" Name="Inquiry" SortOrder="3" Icon="fa-solid fa-magnifying-glass-chart">
+    <Menu Code="PO_APPROVAL" Name="Approval" SortOrder="3" Icon="fa-solid fa-stamp">
+      <Menu Code="PO_APPROVAL_SETTINGS" Name="Purchase Approval" Route="/purchase/approval/settings" SortOrder="1"
+            Icon="fa-solid fa-sliders" />
+      <Menu Code="PO_APPROVAL_INBOX" Name="My Approvals" Route="/purchase/approval/inbox" SortOrder="2"
+            Icon="fa-solid fa-inbox" />
+      <Menu Code="PO_APPROVAL_ALL" Name="All Pending Approvals" Route="/purchase/approval/inbox?all=1" SortOrder="3"
+            Icon="fa-solid fa-list-check" />
+    </Menu>
+    <Menu Code="PO_INQUIRY" Name="Inquiry" SortOrder="4" Icon="fa-solid fa-magnifying-glass-chart">
+      <Menu Code="PO_WORKBENCH" Name="Procurement Workbench" Route="/purchase/inquiry/workbench" SortOrder="0"
+            IsActive="false" Icon="fa-solid fa-list-check" />
       <Menu Code="PO_ORDER_OUTSTANDING" Name="PO Outstanding" Route="/purchase/inquiry/po-outstanding" SortOrder="1"
             Icon="fa-solid fa-boxes-stacked" />
       <Menu Code="PO_PR_STATUS" Name="PR Status / Outstanding" Route="/purchase/inquiry/pr-status" SortOrder="2"
@@ -244,13 +274,31 @@
             Icon="fa-solid fa-scale-balanced" />
       <Menu Code="PO_DELIVERY_PERF" Name="Supplier Delivery Performance" Route="/purchase/inquiry/delivery-performance" SortOrder="10"
             Icon="fa-solid fa-truck-fast" />
+      <Menu Code="PO_DELIVERY_FOLLOWUP" Name="Supplier Delivery Follow-up" Route="/purchase/inquiry/delivery-follow-up" SortOrder="12"
+              IsActive="false" Icon="fa-solid fa-phone" />
+      <Menu Code="PO_PROC_KPI" Name="Procurement KPI" Route="/purchase/inquiry/kpi" SortOrder="11"
+            IsActive="false" Icon="fa-solid fa-chart-column" />
     </Menu>
   </Menu>
 
+  <!-- ─── Subcontracting ────────────────────────────────────────── -->
+  <Menu Code="SUBCONTRACTING" Name="Subcontracting" SortOrder="5" Icon="fa-solid fa-handshake">
+    <Menu Code="SUBCON_WORKBENCH" Name="Workbench" Route="/subcon" SortOrder="1"
+          Icon="fa-solid fa-list-check" />
+    <Menu Code="SUBCON_SEND_OUT" Name="Send Out" Route="/subcon/send-out" SortOrder="2"
+          Icon="fa-solid fa-truck-ramp-box" />
+    <Menu Code="SUBCON_RECEIVE_BACK" Name="Receive Back" Route="/subcon/receive-back" SortOrder="3"
+          Icon="fa-solid fa-boxes-packing" />
+    <Menu Code="SUBCON_INQUIRY" Name="Inquiry / Statement" Route="/subcon/inquiry" SortOrder="4"
+          Icon="fa-solid fa-magnifying-glass-chart" />
+    <Menu Code="SUBCON_SETTINGS" Name="Settings" Route="/subcon/settings" SortOrder="5"
+          Icon="fa-solid fa-sliders" />
+  </Menu>
+
   <!-- ─── Planning ──────────────────────────────────────────────── -->
-  <Menu Code="PLANNING" Name="Planning" SortOrder="5" Icon="fa-solid fa-calendar-days">
+  <Menu Code="PLANNING" Name="Planning" SortOrder="6" Icon="fa-solid fa-calendar-days">
     <Menu Code="PLN_MASTER" Name="Master" SortOrder="1" Icon="fa-solid fa-folder-tree">
-      <Menu Code="PLN_PRODUCT_DEF" Name="Product Definition" Route="/planning/product-definitions" SortOrder="1"
+      <Menu Code="PLN_PRODUCT_DEF" Name="Production Setup" Route="/planning/product-definitions" SortOrder="1"
             Icon="fa-solid fa-diagram-project" />
       <Menu Code="PLN_WC_HIERARCHY" Name="WC / Process / Machine" Route="/planning/hierarchy" SortOrder="2"
             Icon="fa-solid fa-sitemap" />
@@ -280,16 +328,26 @@
             Icon="fa-solid fa-list-check" />
       <Menu Code="PLN_IMPORT_PRDDEF" Name="Import Product Definition" Route="/planning/import-product-def" SortOrder="15"
             Icon="fa-solid fa-file-excel" />
+      <Menu Code="PLN_MACHINE_TYPE" Name="Machine Types" Route="/planning/lookups/MACHINE_TYPE" SortOrder="16"
+            Icon="fa-solid fa-list-check" />
+      <Menu Code="PLN_WORK_CENTRE_CLASS" Name="Work Centre Classes" Route="/planning/lookups/WORK_CENTRE_CLASS" SortOrder="17"
+            Icon="fa-solid fa-list-check" />
     </Menu>
     <Menu Code="PLN_TRANSACTIONS" Name="Transactions" SortOrder="2" Icon="fa-solid fa-industry">
       <Menu Code="PLN_WORK_ORDER" Name="Work Orders" Route="/planning/work-orders" SortOrder="1"
             Icon="fa-solid fa-clipboard-list" />
+      <Menu Code="PLN_MACHINE_SCHEDULE" Name="Machine Schedule Planner" Route="/planning/work-orders/machine-schedule" SortOrder="2"
+            Icon="fa-solid fa-calendar-week" />
         <Menu Code="PLN_MATERIAL_ISSUE" Name="Issue to Production" Route="/planning/material-issues" SortOrder="2"
               Icon="fa-solid fa-dolly" />
         <Menu Code="PLN_DAILY_PRODUCTION" Name="Daily Production" Route="/planning/daily-production" SortOrder="3"
               Icon="fa-solid fa-industry" />
         <Menu Code="PLN_FINISHED_GOOD_RECEIPT" Name="Finished Good Receipt" Route="/planning/finished-good-receipts" SortOrder="4" Icon="fa-solid fa-boxes-stacked" />
-        <Menu Code="PLN_MAC_MAINT" Name="Machine Maintenance" Route="/planning/machine-maintenance" SortOrder="5"
+        <Menu Code="PLN_STOCK_RETURN" Name="Production Stock Return" Route="/planning/stock-returns" SortOrder="5" Icon="fa-solid fa-arrow-rotate-left" />
+        <Menu Code="PLN_STOCK_ADJUSTMENT" Name="Production Stock Adjustment" Route="/planning/stock-adjustments" SortOrder="6" Icon="fa-solid fa-scale-balanced" />
+        <Menu Code="PLN_WO_TRANSFER" Name="Work Order Transfer" Route="/planning/work-order-transfer" SortOrder="7"
+              Icon="fa-solid fa-right-left" />
+        <Menu Code="PLN_MAC_MAINT" Name="Machine Maintenance" Route="/planning/machine-maintenance" SortOrder="8"
             Icon="fa-solid fa-screwdriver-wrench" />
     </Menu>
     <Menu Code="PLN_INQUIRY" Name="Inquiry" SortOrder="3" Icon="fa-solid fa-magnifying-glass-chart">
@@ -310,8 +368,18 @@
     </Menu>
   </Menu>
 
+  <!-- ─── Quality ───────────────────────────────────────────────── -->
+  <Menu Code="QUALITY" Name="Quality" SortOrder="7" Icon="fa-solid fa-clipboard-check">
+    <Menu Code="QA_WORKBENCH" Name="Quality Workbench" Route="/quality/cases" SortOrder="1"
+          Icon="fa-solid fa-list-check" />
+    <Menu Code="QA_INQUIRY" Name="Quality Inquiry" Route="/quality/inquiry" SortOrder="2"
+          Icon="fa-solid fa-magnifying-glass-chart" />
+    <Menu Code="QA_SETTINGS" Name="Quality Settings" Route="/quality/settings" SortOrder="3"
+          Icon="fa-solid fa-sliders" />
+  </Menu>
+
   <!-- ─── Security / Administration ─────────────────────────────── -->
-  <Menu Code="SECURITY" Name="Administration" SortOrder="6" Icon="fa-solid fa-shield-halved">
+  <Menu Code="SECURITY" Name="Administration" SortOrder="8" Icon="fa-solid fa-shield-halved">
     <Menu Code="ADMIN" Name="Administration" SortOrder="1" Icon="fa-solid fa-gears">
       <!-- Demos kept in XML for dev/test; gated out of production navigation elsewhere -->
       <Menu Code="ADMIN_DEMO" Name="Admin Demo" Route="/admin-demo" SortOrder="0"
@@ -337,6 +405,8 @@
               Icon="fa-solid fa-building-user" />
         <Menu Code="ADMIN_PROJECT" Name="Projects" Route="/admin/projects" SortOrder="4"
               Icon="fa-solid fa-folder-open" />
+        <Menu Code="ADMIN_LOOKUPS" Name="Lookup Values" Route="/admin/lookups" SortOrder="5"
+              Icon="fa-solid fa-list-check" />
       </Menu>
     </Menu>
   </Menu>

@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Menus;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -6,6 +7,7 @@ using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Entities.StockLedger;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Moq;
 
 namespace ErpWeb.Tests.Inventory.Transaction;
 
@@ -90,6 +92,27 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Standard_final_issue_records_the_rounding_remainder_in_its_valuation_fact()
+    {
+        await SetCostMethodAsync(StockCostMethods.Standard);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "ITEM-1", 0.333333m);
+
+        await PostReceiptAsync(0.3m, 0.333333m, new DateTime(2026, 10, 1, 8, 0, 0));
+        await PostIssueAsync(0.1m, new DateTime(2026, 10, 2, 8, 0, 0));
+        await PostIssueAsync(0.1m, new DateTime(2026, 10, 3, 8, 0, 0));
+        await PostIssueAsync(0.1m, new DateTime(2026, 10, 4, 8, 0, 0));
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var state = await verify.StockCostStates.SingleAsync();
+        var facts = await verify.StockValuationFacts.OrderBy(x => x.Id).ToListAsync();
+        Assert.Equal((0m, 0m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal(0m, facts.Sum(x => x.Direction * x.BaseQty));
+        Assert.Equal(0m, facts.Sum(x => x.Direction * x.CostAmount));
+        Assert.Equal(0.033334m, facts[^1].CostAmount);
+    }
+
+    [Fact]
     public async Task Moving_average_preserves_six_decimal_cost_after_reload()
     {
         await using (var db = await _factory.CreateDbContextAsync())
@@ -120,6 +143,414 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Count_fallback_evidence_recomputes_original_six_decimal_WAC_from_sealed_facts()
+    {
+        await PostReceiptAsync(2m, 1m, new DateTime(2026, 10, 1, 8, 0, 0));
+        await PostReceiptAsync(1m, 2m, new DateTime(2026, 10, 2, 8, 0, 0));
+        await using var db = await _factory.CreateDbContextAsync();
+        var countAt = StockReplayEventKey.CountEndOfDay(new DateTime(2026, 10, 3));
+
+        var frozen = await StockCountLedgerCostEvidence.CaptureWacAsync(
+            db, "DEMO", "HQ", 101, "ITEM-1", countAt, 2);
+        var earlier = await StockCountLedgerCostEvidence.CaptureWacAsync(
+            db, "DEMO", "HQ", 101, "ITEM-1", countAt, 1);
+
+        Assert.Equal(1.333333m, frozen.UnitCost);
+        Assert.Equal(1m, earlier.UnitCost);
+        Assert.NotEqual(earlier.Hash, frozen.Hash);
+        Assert.Equal(64, frozen.Hash.Length);
+
+        await PostReceiptAsync(1m, 9m, new DateTime(2026, 10, 3, 9, 0, 0));
+        await using var laterDb = await _factory.CreateDbContextAsync();
+        var unchanged = await StockCountLedgerCostEvidence.CaptureWacAsync(
+            laterDb, "DEMO", "HQ", 101, "ITEM-1", countAt, 2);
+        Assert.Equal(frozen, unchanged);
+    }
+
+    [Theory]
+    [InlineData(StockCountCostBasisKinds.LedgerWac, false, false)]
+    [InlineData(StockCountCostBasisKinds.LedgerWac, true, false)]
+    [InlineData(StockCountCostBasisKinds.ManualApproved, false, false)]
+    [InlineData(StockCountCostBasisKinds.ManualApproved, true, false)]
+    [InlineData(StockCountCostBasisKinds.ZeroCostApproved, false, false)]
+    [InlineData(StockCountCostBasisKinds.ZeroCostApproved, true, false)]
+    [InlineData(StockCountCostBasisKinds.ManualApproved, false, true)]
+    [InlineData(StockCountCostBasisKinds.ManualApproved, true, true)]
+    [InlineData(StockCountCostBasisKinds.ZeroCostApproved, false, true)]
+    [InlineData(StockCountCostBasisKinds.ZeroCostApproved, true, true)]
+    [InlineData(StockCountCostBasisKinds.LedgerFifo, false, true)]
+    [InlineData(StockCountCostBasisKinds.LedgerFifo, true, true)]
+    public async Task Count_fallback_requires_verified_six_decimal_basis_when_pool_is_empty(
+        string basisKind, bool corruptEvidence, bool fifo)
+    {
+        var ledgerBasis = basisKind is StockCountCostBasisKinds.LedgerWac
+            or StockCountCostBasisKinds.LedgerFifo;
+        if (fifo)
+            await SetCostMethodAsync(StockCostMethods.Fifo);
+        if (ledgerBasis)
+        {
+            await PostReceiptAsync(2m, 1m, new DateTime(2026, 10, 1, 8, 0, 0));
+            await PostReceiptAsync(1m, 2m, new DateTime(2026, 10, 2, 8, 0, 0));
+        }
+        var countDate = new DateTime(2026, 10, 3);
+        var effectiveAt = StockReplayEventKey.CountEndOfDay(countDate);
+        var balanceId = (await BalanceIdsAsync())[0];
+        var approvedAt = DateTime.UtcNow;
+        var frozenUnit = ledgerBasis ? 1.333333m
+            : basisKind == StockCountCostBasisKinds.ManualApproved ? 3.123457m : 0m;
+        var evidenceType = ledgerBasis
+            ? InventoryCostEvidenceTypes.CountFrozenV2 : basisKind;
+        var approvalReason = ledgerBasis ? null : "Count fallback approved";
+        var approvalUser = ledgerBasis ? null : "tester";
+        int lineId;
+        int headerId;
+        long basisId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // SQLite compares its decimal text to the SQL Server decimal CHECK incorrectly.
+            await db.Database.ExecuteSqlRawAsync("PRAGMA ignore_check_constraints=ON;");
+            var header = new IvStockCountHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CountNo = "CC-WAC-1",
+                CountDate = countDate, Status = IvStockCountStatuses.Posted
+            };
+            var line = new IvStockCountLine
+            {
+                Header = header, LineNumber = 1, BalLocId = balanceId,
+                ICode = "ITEM-1", IStatus = "ACTIVE", PhysicalQty = 1m
+            };
+            db.IvStockCountLines.Add(line);
+            await db.SaveChangesAsync();
+            var frozen = ledgerBasis
+                ? fifo
+                    ? await StockCountLedgerCostEvidence.CaptureFifoAsync(
+                        db, "DEMO", "HQ", line.Id, line.ICode, effectiveAt, 2)
+                    : await StockCountLedgerCostEvidence.CaptureWacAsync(
+                        db, "DEMO", "HQ", line.Id, line.ICode, effectiveAt, 2)
+                : null;
+            var basis = new StockCountCostBasis
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", StockCountLineId = line.Id,
+                CostBasisKind = basisKind,
+                FrozenFallbackUnitCost = frozenUnit,
+                CostBasisWatermark = ledgerBasis ? 2 : null,
+                CostBasisHash = ledgerBasis
+                    ? corruptEvidence ? new string('0', 64) : frozen!.Hash : null,
+                CostEvidenceType = ledgerBasis ? null : basisKind,
+                CostOverrideReason = approvalReason,
+                CostApprovedBy = approvalUser,
+                CostApprovedAtUtc = ledgerBasis ? null : approvedAt,
+                CreatedAtUtc = DateTime.UtcNow
+            };
+            db.StockCountCostBases.Add(basis);
+            // This represents the pool after the financial replay has rewound its later
+            // events to an empty pre-count state. The original count evidence remains sealed.
+            if (ledgerBasis)
+            {
+                var state = await db.StockCostStates.SingleAsync();
+                state.OnHandBaseQty = 0m;
+                state.InventoryValue = 0m;
+                state.AverageUnitCost = 0m;
+                state.CurrentUnitCost = 0m;
+                if (fifo)
+                    db.StockFifoLayers.RemoveRange(db.StockFifoLayers);
+            }
+            await db.SaveChangesAsync();
+            lineId = line.Id;
+            headerId = header.Id;
+            basisId = basis.Id;
+        }
+
+        var result = await ExecuteResultAsync(effectiveAt, "IV_STOCK_COUNT", async (context, writer) =>
+        {
+            var batchNo = ++_batchNo;
+            var batch = new IvTrxBatch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                TrxType = IvTrxTypes.StockAdjustment, TrxDtTime = countDate,
+                BatchStatus = IvBatchStatuses.Posted, RefNo = "CC-WAC-1"
+            };
+            batch.Details.Add(new IvTrxBatchDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                TrxLineNo = 1, DocumentRevision = 2,
+                TrxType = IvTrxTypes.StockAdjustment,
+                ICode = "ITEM-1", IStatus = "ACTIVE", ToBalLocId = balanceId,
+                ToStdQty = 1m, ToStdUom = "EA", UnitPrice = decimal.Round(frozenUnit, 4),
+                CostEvidenceType = evidenceType,
+                CostOverrideReason = corruptEvidence && !ledgerBasis
+                    ? "Changed approval" : approvalReason,
+                CostApprovedBy = approvalUser,
+                CostApprovedAtUtc = ledgerBasis ? null : approvedAt,
+                StockCountCostBasisId = basisId
+            });
+            context.Db.IvTrxBatches.Add(batch);
+            var history = History(IvTrxTypes.StockAdjustment);
+            history.BatchNo = batchNo;
+            history.TrxDtTime = countDate;
+            history.ToBalLocId = balanceId;
+            history.ToStdQty = 1m;
+            history.ToStdUom = "EA";
+            history.UnitPrice = decimal.Round(frozenUnit, 4);
+            history.CostEvidenceType = evidenceType;
+            history.CostOverrideReason = approvalReason;
+            history.CostApprovedBy = approvalUser;
+            history.CostApprovedAtUtc = ledgerBasis ? null : approvedAt;
+            history.StockCountCostBasisId = basisId;
+            context.Db.IvTrxHistories.Add(history);
+            writer.StampCountGeneration(context, [history], 2, countDate);
+            await context.Db.SaveChangesAsync();
+            context.Db.StockCountReplayGenerations.Add(new StockCountReplayGeneration
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", StockCountLineId = lineId,
+                AnchorPostingId = context.Posting.Id, WritePostingId = context.Posting.Id,
+                AnchorPostingSequence = context.Posting.PostingSequence,
+                EffectiveAt = effectiveAt, SignedAdjustmentQty = 1m,
+                AdjustmentBatchNo = batchNo, AdjustmentHistoryId = history.Id,
+                CreatedAtUtc = DateTime.UtcNow
+            });
+            await context.Db.SaveChangesAsync();
+        }, sourceDocumentId: headerId.ToString(), sourceDocumentNo: "CC-WAC-1");
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        if (corruptEvidence)
+        {
+            Assert.False(result.Succeeded);
+            Assert.Equal(StockLedgerErrorCodes.ValuationRequired, result.Error?.Code);
+            Assert.False(await verify.StockValuationFacts
+                .AnyAsync(f => f.SourceDocumentType == "IV_STOCK_COUNT"));
+            Assert.False(await verify.StockCountReplayGenerations.AnyAsync());
+            return;
+        }
+        Assert.True(result.Succeeded, result.Error?.Message);
+        var countFact = await verify.StockValuationFacts
+            .SingleAsync(f => f.SourceDocumentType == "IV_STOCK_COUNT");
+        Assert.Equal(frozenUnit, countFact.UnitCost);
+        Assert.Equal(ledgerBasis ? StockValuationSources.CountFrozenV2
+            : StockValuationSources.ManualApproved, countFact.ValuationSource);
+        Assert.Equal(frozenUnit, countFact.CostAmount);
+        var countHistory = await verify.IvTrxHistories
+            .SingleAsync(h => h.StockPostingId == result.StockPostingId);
+        Assert.Equal(countDate, countHistory.TrxDtTime);
+        var countPosting = await verify.StockPostings.SingleAsync(p => p.Id == result.StockPostingId);
+        Assert.Equal(effectiveAt, countPosting.EffectiveAt);
+        if (fifo)
+        {
+            var state = await verify.StockCostStates.SingleAsync();
+            var pile = await verify.IvBalLocs.SingleAsync(b => b.Id == balanceId);
+            pile.StdQty = state.OnHandBaseQty;
+            await verify.SaveChangesAsync();
+            var snapshot = await StockReplayFifoActiveLayerReader.ReadAsync(
+                verify, "DEMO", "HQ", "ITEM-1");
+            var layer = Assert.Single(snapshot.Layers);
+            Assert.Equal(StockReplayEventKey.CountClass,
+                layer.ReceiptKey?.ClassPriority);
+            Assert.Equal($"C{lineId:D10}", layer.ReceiptKey?.LineIdentity);
+            Assert.Equal(effectiveAt, layer.ReceiptKey?.EffectiveAt);
+            Assert.Equal(0m, StockReplayFifoLayerRewinder.RewindBefore(
+                snapshot, layer.ReceiptKey!.Value).Quantity);
+        }
+    }
+
+    [Fact]
+    public async Task Fifo_outbound_count_history_uses_its_generation_key_and_can_be_projected_out()
+    {
+        await SetCostMethodAsync(StockCostMethods.Fifo);
+        await PostReceiptAsync(2m, 3m, new DateTime(2026, 10, 1, 8, 0, 0));
+        var countDate = new DateTime(2026, 10, 2);
+        var effectiveAt = StockReplayEventKey.CountEndOfDay(countDate);
+        var balanceId = (await BalanceIdsAsync())[0];
+        int headerId;
+        int lineId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA ignore_check_constraints=ON;");
+            var line = new IvStockCountLine
+            {
+                Header = new IvStockCountHdr
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ",
+                    CountNo = "CC-FIFO-OUT", CountDate = countDate,
+                    Status = IvStockCountStatuses.Posted
+                },
+                LineNumber = 1, BalLocId = balanceId,
+                ICode = "ITEM-1", IStatus = "ACTIVE", PhysicalQty = 1m
+            };
+            db.IvStockCountLines.Add(line);
+            await db.SaveChangesAsync();
+            var basis = new StockCountCostBasis
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ",
+                StockCountLineId = line.Id,
+                CostBasisKind = StockCountCostBasisKinds.ManualApproved,
+                CostEvidenceType = InventoryCostEvidenceTypes.ManualApproved,
+                FrozenFallbackUnitCost = 3m,
+                CostOverrideReason = "Approved count fallback",
+                CostApprovedBy = "tester",
+                CostApprovedAtUtc = DateTime.UtcNow,
+                CreatedAtUtc = DateTime.UtcNow
+            };
+            db.StockCountCostBases.Add(basis);
+            await db.SaveChangesAsync();
+            headerId = line.StockCountId;
+            lineId = line.Id;
+        }
+
+        var result = await ExecuteResultAsync(effectiveAt, "IV_STOCK_COUNT",
+            async (context, writer) =>
+            {
+                var batchNo = ++_batchNo;
+                var batch = new IvTrxBatch
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ",
+                    BatchNo = batchNo, TrxType = IvTrxTypes.StockAdjustment,
+                    TrxDtTime = countDate, BatchStatus = IvBatchStatuses.Posted,
+                    RefNo = "CC-FIFO-OUT"
+                };
+                batch.Details.Add(new IvTrxBatchDetail
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ",
+                    BatchNo = batchNo, TrxLineNo = 1, DocumentRevision = 1,
+                    TrxType = IvTrxTypes.StockAdjustment,
+                    ICode = "ITEM-1", IStatus = "ACTIVE",
+                    FromBalLocId = balanceId, FrStdQty = 1m,
+                    FrStdUom = "EA"
+                });
+                context.Db.IvTrxBatches.Add(batch);
+                var history = History(IvTrxTypes.StockAdjustment);
+                history.BatchNo = batchNo;
+                history.TrxDtTime = countDate;
+                history.FromBalLocId = balanceId;
+                history.FrStdQty = 1m;
+                history.FrStdUom = "EA";
+                context.Db.IvTrxHistories.Add(history);
+                writer.StampCountGeneration(context, [history], 1, countDate);
+                await context.Db.SaveChangesAsync();
+                context.Db.StockCountReplayGenerations.Add(
+                    new StockCountReplayGeneration
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ",
+                        StockCountLineId = lineId,
+                        AnchorPostingId = context.Posting.Id,
+                        WritePostingId = context.Posting.Id,
+                        AnchorPostingSequence = context.Posting.PostingSequence,
+                        EffectiveAt = effectiveAt,
+                        SignedAdjustmentQty = -1m,
+                        AdjustmentBatchNo = batchNo,
+                        AdjustmentHistoryId = history.Id,
+                        CreatedAtUtc = DateTime.UtcNow
+                    });
+                await context.Db.SaveChangesAsync();
+            }, sourceDocumentId: headerId.ToString(),
+            sourceDocumentNo: "CC-FIFO-OUT");
+        Assert.True(result.Succeeded, result.Error?.Message);
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var state = await verify.StockCostStates.SingleAsync();
+        var pile = await verify.IvBalLocs.SingleAsync(b => b.Id == balanceId);
+        pile.StdQty = state.OnHandBaseQty;
+        await verify.SaveChangesAsync();
+        var snapshot = await StockReplayFifoActiveLayerReader.ReadAsync(
+            verify, "DEMO", "HQ", "ITEM-1");
+        var countIssue = Assert.Single(snapshot.ActiveConsumptions);
+        Assert.Equal(StockReplayEventKey.CountClass,
+            countIssue.IssueKey.ClassPriority);
+        Assert.Equal($"C{lineId:D10}", countIssue.IssueKey.LineIdentity);
+        Assert.Equal(effectiveAt, countIssue.IssueKey.EffectiveAt);
+        var removal = StockReplayFifoTailProjector.RemoveIssue(
+            snapshot, countIssue.IssueKey);
+        Assert.Equal(2m, removal.FinalQuantity);
+        Assert.Equal(6m, removal.FinalValue);
+        var historyId = (await verify.StockCountReplayGenerations.SingleAsync())
+            .AdjustmentHistoryId!.Value;
+        await verify.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE StockCountReplayGeneration SET AnchorPostingSequence = AnchorPostingSequence + 1 WHERE AdjustmentHistoryId = {historyId}");
+        var stale = await Assert.ThrowsAsync<StockLedgerException>(() =>
+            StockReplayFifoActiveLayerReader.ReadAsync(
+                verify, "DEMO", "HQ", "ITEM-1"));
+        Assert.Equal(StockLedgerErrorCodes.LedgerMismatch, stale.Error.Code);
+    }
+
+    [Fact]
+    public async Task Count_anchor_rejects_a_forged_original_wac_basis_before_the_root()
+    {
+        await PostReceiptAsync(2m, 1m, new DateTime(2026, 10, 1, 8, 0, 0));
+        await PostReceiptAsync(1m, 2m, new DateTime(2026, 10, 2, 8, 0, 0));
+        await using var db = await _factory.CreateDbContextAsync();
+        await db.Database.ExecuteSqlRawAsync("PRAGMA ignore_check_constraints=ON;");
+        var countDate = new DateTime(2026, 10, 3);
+        var line = new IvStockCountLine
+        {
+            Header = new IvStockCountHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CountNo = "CC-WAC-ANCHOR",
+                CountDate = countDate, Status = IvStockCountStatuses.Counted
+            },
+            LineNumber = 1, BalLocId = (await BalanceIdsAsync())[0],
+            ICode = "ITEM-1", IStatus = "ACTIVE", PhysicalQty = 3m
+        };
+        db.IvStockCountLines.Add(line);
+        await db.SaveChangesAsync();
+        var captured = await StockCountLedgerCostEvidence.CaptureWacAsync(
+            db, "DEMO", "HQ", line.Id, line.ICode,
+            StockReplayEventKey.CountEndOfDay(countDate), 2);
+        var basis = new StockCountCostBasis
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ",
+            StockCountLineId = line.Id,
+            CostBasisKind = StockCountCostBasisKinds.LedgerWac,
+            FrozenFallbackUnitCost = captured.UnitCost,
+            CostBasisWatermark = 2,
+            CostBasisHash = captured.Hash
+        };
+        var command = await StockCountAnchorCommandFactory.CreateAsync(
+            db, "DEMO", "HQ", line.StockCountId, [basis]);
+        Assert.Equal(StockReplayEventKey.CountEndOfDay(countDate), command.EffectiveAt);
+
+        basis.CostBasisHash = new string('0', 64);
+        var forged = await Assert.ThrowsAsync<StockLedgerException>(() =>
+            StockCountAnchorCommandFactory.CreateAsync(
+                db, "DEMO", "HQ", line.StockCountId, [basis]));
+        Assert.Equal(StockLedgerErrorCodes.LedgerMismatch, forged.Error.Code);
+    }
+
+    [Fact]
+    public async Task Count_basis_proposal_captures_sealed_WAC_at_original_watermark()
+    {
+        await PostReceiptAsync(2m, 1m, new DateTime(2026, 10, 1, 8, 0, 0));
+        await PostReceiptAsync(1m, 2m, new DateTime(2026, 10, 2, 8, 0, 0));
+        await using var db = await _factory.CreateDbContextAsync();
+        var countDate = new DateTime(2026, 10, 3);
+        var line = new IvStockCountLine
+        {
+            Header = new IvStockCountHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CountNo = "CC-WAC-PROPOSAL",
+                CountDate = countDate, Status = IvStockCountStatuses.Counted
+            },
+            LineNumber = 1, BalLocId = (await BalanceIdsAsync())[0],
+            ICode = "ITEM-1", IStatus = "ACTIVE", PhysicalQty = 3m
+        };
+        db.IvStockCountLines.Add(line);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var access = new Mock<IAccessRightService>(MockBehavior.Strict);
+        var bases = await StockCountCostBasisProposalFactory.CreateAsync(db,
+            access.Object, "DEMO", "HQ", line.StockCountId, [], "unused", DateTime.UtcNow);
+        var basis = Assert.Single(bases);
+        Assert.Equal(StockCountCostBasisKinds.LedgerWac, basis.CostBasisKind);
+        Assert.Equal(1.333333m, basis.FrozenFallbackUnitCost);
+        Assert.Equal(2, basis.CostBasisWatermark);
+        Assert.Equal(64, basis.CostBasisHash!.Length);
+        Assert.Null(basis.CostApprovedBy);
+        Assert.Empty(db.ChangeTracker.Entries<StockCountCostBasis>());
+        var command = await StockCountAnchorCommandFactory.CreateAsync(
+            db, "DEMO", "HQ", line.StockCountId, bases);
+        Assert.Equal("IV_STOCK_COUNT", command.SourceDocumentType);
+    }
+
+    [Fact]
     public async Task Fifo_issue_splits_layers_and_aggregates_the_production_grain()
     {
         await SetCostMethodAsync(StockCostMethods.Fifo);
@@ -147,6 +578,72 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
         Assert.Equal(0m, layers[0].RemainingQty);
         Assert.Equal(3m, layers[1].RemainingQty);
         Assert.Equal(9m, layers[1].RemainingValue);
+        // This valuation-only fixture does not apply physical movements.
+        var livePile = await verify.IvBalLocs.OrderBy(b => b.Id).FirstAsync();
+        livePile.StdQty = state.OnHandBaseQty;
+        await verify.SaveChangesAsync();
+        var snapshot = await StockReplayFifoActiveLayerReader.ReadAsync(
+            verify, "DEMO", "HQ", "ITEM-1");
+        Assert.Equal(3m, snapshot.CurrentQuantity);
+        Assert.Equal(9m, snapshot.CurrentValue);
+        Assert.Equal(2, snapshot.Layers.Count);
+        Assert.Equal(2, snapshot.ActiveConsumptions.Count);
+        Assert.Equal(snapshot.SnapshotHash,
+            (await StockReplayFifoActiveLayerReader.ReadAsync(
+                verify, "DEMO", "HQ", "ITEM-1")).SnapshotHash);
+        var beforeIssue = StockReplayFifoLayerRewinder.RewindBefore(
+            snapshot, snapshot.ActiveConsumptions[0].IssueKey);
+        Assert.Equal(7m, beforeIssue.Quantity);
+        Assert.Equal(19m, beforeIssue.Value);
+        Assert.Equal(new[] { 2m, 5m },
+            beforeIssue.Layers.Select(l => l.RemainingQuantity));
+        var beforeSecondReceipt = StockReplayFifoLayerRewinder.RewindBefore(
+            snapshot, snapshot.Layers[1].ReceiptKey!.Value);
+        Assert.Equal(2m, beforeSecondReceipt.Quantity);
+        Assert.Equal(4m, beforeSecondReceipt.Value);
+        Assert.Single(beforeSecondReceipt.LaterReceipts);
+        var inserted = StockReplayFifoTailProjector.InsertIssue(
+            snapshot, new StockReplayEventKey(
+                new DateTime(2026, 10, 1, 12, 0, 0),
+                StockReplayEventKey.OrdinaryClass,
+                snapshot.Layers.Max(l => l.OriginPostingSequence) + 1,
+                "H9999999999", 0), 1m);
+        Assert.Equal(2m, inserted.FinalQuantity);
+        Assert.Equal(6m, inserted.FinalValue);
+        Assert.Equal(new[] { 2m, 11m },
+            inserted.Issues.Select(i => i.Value));
+        var insertedReceipt = StockReplayFifoTailProjector.InsertReceipt(
+            snapshot, new StockReplayEventKey(
+                new DateTime(2026, 10, 1, 12, 0, 0),
+                StockReplayEventKey.OrdinaryClass,
+                snapshot.Layers.Max(l => l.OriginPostingSequence) + 1,
+                "H9999999998", 0), 1m, 1m, "EA");
+        Assert.Equal(4m, insertedReceipt.FinalQuantity);
+        Assert.Equal(12m, insertedReceipt.FinalValue);
+        Assert.Equal(8m, Assert.Single(insertedReceipt.Issues).Value);
+        var removedReceipt = StockReplayFifoTailProjector.RemoveReceipt(
+            snapshot, snapshot.Layers[0].LayerId);
+        Assert.True(removedReceipt.IsRemoval);
+        Assert.Equal(1m, removedReceipt.FinalQuantity);
+        Assert.Equal(3m, removedReceipt.FinalValue);
+        Assert.Equal(12m, Assert.Single(removedReceipt.Issues).Value);
+        var removedIssue = StockReplayFifoTailProjector.RemoveIssue(
+            snapshot, snapshot.ActiveConsumptions[0].IssueKey);
+        Assert.True(removedIssue.IsRemoval);
+        Assert.Equal(7m, removedIssue.FinalQuantity);
+        Assert.Equal(19m, removedIssue.FinalValue);
+        Assert.Empty(removedIssue.Issues);
+
+        var damagedId = await verify.StockFifoLayerConsumptions
+            .OrderBy(c => c.Id).Select(c => c.Id).FirstAsync();
+        // Simulate persisted corruption; normal EF writes forbid mutation.
+        await verify.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE StockFifoLayerConsumption SET ConsumedValue = ConsumedValue + 1 WHERE Id = {damagedId}");
+        var refusal = await Assert.ThrowsAsync<StockLedgerException>(() =>
+            StockReplayFifoActiveLayerReader.ReadAsync(
+                verify, "DEMO", "HQ", "ITEM-1"));
+        Assert.Equal(StockLedgerErrorCodes.LedgerMismatch,
+            refusal.Error.Code);
     }
 
     [Fact]
@@ -158,6 +655,14 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
         await using var verify = await _factory.CreateDbContextAsync();
         var fact = await verify.StockValuationFacts.SingleAsync(x => x.Direction == 1);
         var layer = await verify.StockFifoLayers.SingleAsync();
+        // This valuation-only fixture does not apply physical movements.
+        var livePile = await verify.IvBalLocs.OrderBy(b => b.Id).FirstAsync();
+        livePile.StdQty = (await verify.StockCostStates.SingleAsync()).OnHandBaseQty;
+        await verify.SaveChangesAsync();
+        var snapshot = await StockReplayFifoActiveLayerReader.ReadAsync(
+            verify, "DEMO", "HQ", "ITEM-1");
+        Assert.Single(snapshot.Layers);
+        Assert.Empty(snapshot.ActiveConsumptions);
         Assert.Equal(1.000001m, fact.CostAmount);
         Assert.Equal(StockValuationSources.ProductionActual, fact.ValuationSource);
         Assert.Equal(1.000001m, layer.OriginalValue);
@@ -165,7 +670,7 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Preseal_valuation_then_complete_is_idempotent()
+    public async Task Preseal_valuation_then_replay_completion_does_not_revalue()
     {
         var balanceId = (await BalanceIdsAsync())[0];
         var effectiveAt = new DateTime(2026, 10, 2, 8, 0, 0);
@@ -206,8 +711,12 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
             new IvInventoryHistoryWriter().StampGeneration(context, [history], 1);
             await db.SaveChangesAsync();
 
+            var incomplete = await Assert.ThrowsAsync<StockLedgerException>(() =>
+                coordinator.CompleteReplayInTransactionAsync(context, [history.Id]));
+            Assert.Equal(StockLedgerErrorCodes.ValuationRequired, incomplete.Error.Code);
+            Assert.Null(context.Posting.SealedAtUtc);
             await coordinator.ValuePendingInTransactionAsync(context);
-            await coordinator.CompleteInTransactionAsync(context);
+            await coordinator.CompleteReplayInTransactionAsync(context, [history.Id]);
             await transaction.CommitAsync();
         }
 
@@ -262,14 +771,38 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
             historyId = await db.IvTrxHistories.Select(x => x.Id).SingleAsync();
 
-        await ExecuteAsync(
-            new DateTime(2026, 10, 2, 8, 0, 0), "MR_REVERSAL",
-            async (context, writer) =>
-            {
-                var original = await context.Db.IvTrxHistories.SingleAsync(x => x.Id == historyId);
-                writer.AppendReversal(context, [original], 1);
-            },
-            postingId);
+        var reversalAt = new DateTime(2026, 10, 2, 8, 0, 0);
+        var sourceId = (++_batchNo).ToString();
+        var command = new StockPostingCommand
+        {
+            RequestId = Guid.NewGuid(), CommandType = "MR_REVERSAL_TEST",
+            SourceModule = "INVENTORY", SourceDocumentType = "MR_REVERSAL",
+            SourceDocumentId = sourceId, SourceDocumentNo = sourceId,
+            DocumentRevision = 1, PostingRole = "REVERSAL",
+            EffectiveAt = reversalAt, ReversesPostingId = postingId,
+            Evidence = StockPostingFingerprint.Create(new { sourceId }, new { reversalAt })
+        };
+        var coordinator = new StockPostingCoordinator(
+            _factory, new Tenant(), new BranchStockTransactionLock(),
+            new StockPeriodGuard(), new NoActiveStockFreezeGuard(),
+            new InventoryValuationService());
+        await using (var db = await _factory.CreateDbContextAsync())
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            var begin = await coordinator.BeginInTransactionAsync(db, command);
+            Assert.True(begin.LedgerEnabled, begin.Error?.Message);
+            var context = begin.Context!;
+            var original = await db.IvTrxHistories.SingleAsync(x => x.Id == historyId);
+            new IvInventoryHistoryWriter().AppendReversal(context, [original], 1);
+            await db.SaveChangesAsync();
+            var missing = await Assert.ThrowsAsync<StockLedgerException>(() =>
+                coordinator.CompleteReplayInTransactionAsync(context, []));
+            Assert.Equal(StockLedgerErrorCodes.ValuationRequired, missing.Error.Code);
+            Assert.Null(context.Posting.SealedAtUtc);
+            await coordinator.ValuePendingInTransactionAsync(context);
+            await coordinator.CompleteReplayInTransactionAsync(context, []);
+            await transaction.CommitAsync();
+        }
 
         await using var verify = await _factory.CreateDbContextAsync();
         var facts = await verify.StockValuationFacts.OrderBy(x => x.Id).ToListAsync();
@@ -360,6 +893,84 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Financial_snapshot_includes_earlier_period_fact_written_by_later_posting()
+    {
+        await PostReceiptAsync(10m, 3m, new DateTime(2026, 10, 1, 8, 0, 0));
+        var correctionPostingId = await ExecuteAsync(new DateTime(2026, 11, 1, 8, 0, 0),
+            "REPLAY_CORRECTION", async (context, _) =>
+            {
+                var origin = await context.Db.StockValuationFacts.SingleAsync();
+                context.Db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = origin.CompanyCode, BranchCode = origin.BranchCode,
+                    LedgerEpochId = origin.LedgerEpochId, StockPostingId = context.Posting.Id,
+                    PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = origin.SourceLineId,
+                    SourceDocumentType = origin.SourceDocumentType,
+                    SourceDocumentId = origin.SourceDocumentId, SourceDocumentNo = origin.SourceDocumentNo,
+                    SourceDocumentLine = origin.SourceDocumentLine, EffectiveAt = origin.EffectiveAt,
+                    BusinessDate = origin.BusinessDate, PeriodKey = origin.PeriodKey,
+                    ItemCode = origin.ItemCode, BaseUom = origin.BaseUom,
+                    MovementCode = "ADJUST_IN", Direction = 1, BaseQty = 0m,
+                    CostMethod = origin.CostMethod, UnitCost = 0.7m,
+                    CostAmount = 7m, BaseCostAmount = 7m, BaseCurrency = origin.BaseCurrency,
+                    ValuationSource = "REPLAY_TEST", ValuationStatus = StockValuationStatuses.Valued,
+                    OriginalValuationFactId = origin.Id, CreatedAtUtc = DateTime.UtcNow,
+                    CreatedBy = context.UserId
+                });
+                var state = await context.Db.StockCostStates.SingleAsync();
+                state.InventoryValue = 37m;
+                state.AverageUnitCost = 3.7m;
+                state.CurrentUnitCost = 3.7m;
+            });
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var error = await StockValuationSnapshotBuilder.AppendAsync(
+            db, "DEMO", "HQ", new DateTime(2026, 10, 1), new DateTime(2026, 10, 31),
+            "tester", CancellationToken.None);
+        Assert.Null(error);
+        var header = Assert.Single(db.ChangeTracker.Entries<StockValuationPeriodSnapshotHdr>()).Entity;
+        var correctionSequence = await db.StockPostings.Where(p => p.Id == correctionPostingId)
+            .Select(p => p.PostingSequence).SingleAsync();
+        Assert.Equal(correctionSequence, header.PostingSequenceWatermark);
+        var line = Assert.Single(header.Lines);
+        Assert.Equal(30m, line.InValue);
+        Assert.Equal(7m, line.AdjustmentValue);
+        Assert.Equal(37m, line.ClosingValue);
+    }
+
+    [Fact]
+    public async Task Fifo_snapshot_does_not_require_issue_consumption_for_receipt_reversal()
+    {
+        await SetCostMethodAsync(StockCostMethods.Fifo);
+        var receiptPostingId = await PostReceiptAsync(10m, 3m, new DateTime(2026, 10, 1, 8, 0, 0));
+        int receiptHistoryId;
+        await using (var db = await _factory.CreateDbContextAsync())
+            receiptHistoryId = await db.IvTrxHistories
+                .Where(x => x.StockPostingId == receiptPostingId)
+                .Select(x => x.Id).SingleAsync();
+
+        await ExecuteAsync(new DateTime(2026, 10, 2, 8, 0, 0), "MR_REVERSAL",
+            async (context, writer) =>
+            {
+                var original = await context.Db.IvTrxHistories.SingleAsync(x => x.Id == receiptHistoryId);
+                writer.AppendReversal(context, [original], 1);
+            }, receiptPostingId);
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var reversal = await verify.StockValuationFacts.SingleAsync(x => x.ReversesValuationFactId != null);
+        Assert.Equal(-1, reversal.Direction);
+        Assert.Empty(await verify.StockFifoLayerConsumptions.ToListAsync());
+
+        var error = await StockValuationSnapshotBuilder.AppendAsync(
+            verify, "DEMO", "HQ", new DateTime(2026, 10, 1), new DateTime(2026, 10, 31),
+            "tester", CancellationToken.None);
+        Assert.Null(error);
+        var line = Assert.Single(Assert.Single(verify.ChangeTracker.Entries<StockValuationPeriodSnapshotHdr>()).Entity.Lines);
+        Assert.Equal(0m, line.ClosingQty);
+        Assert.Equal(0m, line.ClosingValue);
+    }
+
+    [Fact]
     public async Task Mixed_invoice_resolves_linked_do_and_direct_invoice_cogs_without_duplication()
     {
         await PostReceiptAsync(10m, 5m, new DateTime(2026, 10, 1, 8, 0, 0));
@@ -417,12 +1028,59 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
-        var cogs = await new StockValuationQueryService(_factory, new Tenant())
-            .GetInvoiceCogsAsync("INV-1");
+        var query = new StockValuationQueryService(_factory, new Tenant());
+        var missingDelivery = await query.GetInvoiceCogsAsync("INV-1");
+        Assert.False(missingDelivery.IsFullyResolved);
+        Assert.False(Assert.Single(missingDelivery.Lines, x => x.LinkDo).IsResolved);
+        Assert.Equal(15m, missingDelivery.TotalCogs);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var delivery = new SaDo
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-1",
+                DoDate = new DateTime(2026, 10, 2), Status = "POSTED", CustCode = "CUST-1"
+            };
+            delivery.Details.Add(new SaDoDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-1", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StockControl = true
+            });
+            db.SaDos.Add(delivery);
+            await db.SaveChangesAsync();
+        }
+        var cogs = await query.GetInvoiceCogsAsync("INV-1");
         Assert.True(cogs.IsFullyResolved);
         Assert.Equal(25m, cogs.TotalCogs);
         Assert.Equal(10m, Assert.Single(cogs.Lines, x => x.LinkDo).Cogs);
         Assert.Equal(15m, Assert.Single(cogs.Lines, x => !x.LinkDo).Cogs);
+
+        // Reverting or archiving the invoice must immediately mark its COGS unresolved (0)
+        // even though the linked delivery order still carries active outbound valuation facts.
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaInvoices.Where(x => x.InvNo == "INV-1")
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "NEW"));
+        var draftCogs = await query.GetInvoiceCogsAsync("INV-1");
+        Assert.False(draftCogs.IsFullyResolved, "A NEW/rolled-back invoice must not report resolved COGS.");
+        Assert.Equal(0m, draftCogs.TotalCogs);
+        Assert.All(draftCogs.Lines, l =>
+        {
+            Assert.False(l.IsResolved);
+            Assert.Equal(0m, l.Cogs);
+        });
+
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaInvoices.Where(x => x.InvNo == "INV-1")
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "POSTED")
+                    .SetProperty(x => x.DeletedAtUtc, new DateTime(2026, 10, 4, 0, 0, 0, DateTimeKind.Utc)));
+        var archivedCogs = await query.GetInvoiceCogsAsync("INV-1");
+        Assert.False(archivedCogs.IsFullyResolved, "An archived invoice must not report resolved COGS.");
+        Assert.Equal(0m, archivedCogs.TotalCogs);
+        Assert.All(archivedCogs.Lines, l =>
+        {
+            Assert.False(l.IsResolved);
+            Assert.Equal(0m, l.Cogs);
+        });
     }
 
     [Fact]
@@ -455,6 +1113,59 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
         await using var db = await _factory.CreateDbContextAsync();
         Assert.Single(await db.StockValuationFacts.ToListAsync());
         Assert.Equal(5m, (await db.StockCostStates.SingleAsync()).OnHandBaseQty);
+    }
+
+    [Fact]
+    public async Task Backdated_movement_ignores_a_later_posting_that_was_rolled_back()
+    {
+        await PostReceiptAsync(10m, 2m, new DateTime(2026, 10, 1, 8, 0, 0));
+        var balanceId = (await BalanceIdsAsync())[0];
+        var returnPostingId = await ExecuteAsync(
+            new DateTime(2026, 10, 13, 8, 30, 0), "PRODUCTION_STOCK_RETURN", (context, writer) =>
+            {
+                var history = History(IvTrxTypes.ProductionStockReturn);
+                history.ToBalLocId = balanceId;
+                history.ToWarehouse = "MAIN";
+                history.ToLocation = "A";
+                history.ToStdQty = 5m;
+                history.ToStdUom = "EA";
+                history.UnitPrice = 2m;
+                history.PriceEvidence = InventoryCostEvidenceTypes.ManualApproved;
+                context.Db.IvTrxHistories.Add(history);
+                writer.StampGeneration(context, [history], 1);
+                return Task.CompletedTask;
+            });
+
+        IvTrxHistory originalHistory;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            originalHistory = await db.IvTrxHistories.AsNoTracking()
+                .SingleAsync(x => x.StockPostingId == returnPostingId);
+        }
+
+        var rollback = await ExecuteResultAsync(
+            new DateTime(2026, 10, 13, 9, 0, 0), "PRODUCTION_STOCK_RETURN", (context, writer) =>
+            {
+                writer.AppendReversal(context, [originalHistory], 1);
+                return Task.CompletedTask;
+            }, returnPostingId);
+        Assert.True(rollback.Succeeded, rollback.Error?.Message);
+
+        var backdatedIssue = await ExecuteResultAsync(
+            new DateTime(2026, 10, 12, 8, 0, 0), "MI", (context, writer) =>
+            {
+                var history = History(IvTrxTypes.MiscellaneousIssue);
+                history.FromBalLocId = balanceId;
+                history.FrWarehouse = "MAIN";
+                history.FrLocation = "A";
+                history.FrStdQty = 1m;
+                history.FrStdUom = "EA";
+                context.Db.IvTrxHistories.Add(history);
+                writer.StampGeneration(context, [history], 1);
+                return Task.CompletedTask;
+            });
+
+        Assert.True(backdatedIssue.Succeeded, backdatedIssue.Error?.Message);
     }
 
     [Fact]
@@ -561,9 +1272,11 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
         DateTime effectiveAt,
         string documentType,
         Func<StockPostingContext, IvInventoryHistoryWriter, Task> handler,
-        long? reversesPostingId = null)
+        long? reversesPostingId = null,
+        string? sourceDocumentId = null)
     {
-        var result = await ExecuteResultAsync(effectiveAt, documentType, handler, reversesPostingId);
+        var result = await ExecuteResultAsync(
+            effectiveAt, documentType, handler, reversesPostingId, sourceDocumentId);
         Assert.True(result.Succeeded, result.Error?.Message);
         return result.StockPostingId!.Value;
     }
@@ -572,16 +1285,20 @@ public sealed class InventoryValuationServiceTests : IAsyncLifetime
         DateTime effectiveAt,
         string documentType,
         Func<StockPostingContext, IvInventoryHistoryWriter, Task> handler,
-        long? reversesPostingId = null)
+        long? reversesPostingId = null,
+        string? sourceDocumentId = null,
+        string? sourceDocumentNo = null)
     {
+        var commandNumber = (++_batchNo).ToString();
+        var documentId = sourceDocumentId ?? commandNumber;
         var command = new StockPostingCommand
         {
             RequestId = Guid.NewGuid(),
             CommandType = documentType + "_TEST",
             SourceModule = "INVENTORY",
             SourceDocumentType = documentType,
-            SourceDocumentId = (++_batchNo).ToString(),
-            SourceDocumentNo = _batchNo.ToString(),
+            SourceDocumentId = documentId,
+            SourceDocumentNo = sourceDocumentNo ?? documentId,
             DocumentRevision = 1,
             PostingRole = reversesPostingId is null ? "PRIMARY" : "REVERSAL",
             EffectiveAt = effectiveAt,

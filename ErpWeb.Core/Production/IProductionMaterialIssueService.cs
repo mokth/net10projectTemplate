@@ -92,6 +92,9 @@ public sealed class ProductionMaterialIssueBatchActionItem
     public int BatchNo { get; init; }
     public bool Succeeded { get; init; }
     public string? Message { get; init; }
+
+    /// <summary>Operator-facing explanation when the boundary could prove one. Null keeps the old text.</summary>
+    public ErpWeb.Core.Services.ErpOperatorError? OperatorError { get; init; }
 }
 
 public sealed class ProductionMaterialIssueListQuery
@@ -236,6 +239,8 @@ public sealed class ProductionMaterialIssueMaterial
     public decimal IssuedQty { get; init; }
     public decimal ReturnedQty { get; init; }
     public decimal NetIssuedQty { get; init; }
+    public decimal NetActiveAdjustmentQty { get; init; }
+    public decimal EffectiveSupplyQty { get; init; }
     public decimal ConsumedQty { get; init; }
     public decimal OutstandingQty { get; init; }
     public decimal TolerancePercent { get; init; }
@@ -403,6 +408,8 @@ public sealed class ProductionMaterialIssuePostedMaterial
     public decimal IssuedQty { get; init; }
     public decimal ReturnedQty { get; init; }
     public decimal NetIssuedQty { get; init; }
+    public decimal NetActiveAdjustmentQty { get; init; }
+    public decimal EffectiveSupplyQty { get; init; }
     public decimal OutstandingQty { get; init; }
 }
 

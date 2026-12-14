@@ -50,13 +50,14 @@
         <section class="iv-card">
             <div class="iv-toolbar-row">
                 <div class="iv-toolbar-row__search">
-                    <label class="iv-field-label">Closed period</label>
-                    <DxComboBox Data="@Periods"
+                    <label class="iv-field-label" for="iv-period-close-period">Closed period</label>
+<DxComboBox InputId="iv-period-close-period"
+                            Data="@Periods"
                                 TextFieldName="@nameof(IvPeriodCloseHeaderRow.PeriodFrom)"
                                 ValueFieldName="@nameof(IvPeriodCloseHeaderRow.Id)"
                                 Value="@SelectedPeriodId"
                                 ValueChanged="@((int id) => OnPeriodChangedAsync(id))"
-                                CssClass="iv-card-group-combo" />
+                                CssClass="iv-card-group-combo" ValueExpression="@(() => SelectedPeriodId)" />
                 </div>
             </div>
 
@@ -73,7 +74,8 @@
                 <p class="iv-subtitle">
                     Zero-closing slices are intentionally excluded. Historical movement remains available
                     through Transaction Inquiry / Stock Card. This screen represents <strong>ending
-                    stock, not a complete movement ledger</strong>.
+                    stock, not a complete movement ledger</strong>. Values by location are estimates
+                    based on the branch valuation and can differ from financial totals.
                 </p>
                 @if (Page.Header is { CurrentBalanceCheckApplies: false })
                 {
@@ -83,7 +85,7 @@
                     </p>
                 }
                 <div class="iv-list-desktop">
-                    <DxGrid Data="@lines" PageSize="20" ShowPager="true" AllowSelectRowByClick="false">
+                    <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@lines" PageSize="20" ShowPager="true" AllowSelectRowByClick="false" TextWrapEnabled="false">
                         <Columns>
                             <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.ICode)" Caption="Item" Width="110px" />
                             <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.WhCode)" Caption="Warehouse" Width="90px" />
@@ -107,8 +109,8 @@
                             </DxGridDataColumn>
                             @if (CanViewPrice)
                             {
-                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.UnitPrice)" Caption="Unit price" Width="90px" DisplayFormat="N4" />
-                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.ClosingValue)" Caption="Closing value" Width="110px" DisplayFormat="N2" />
+                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.UnitPrice)" Caption="Est. unit cost" Width="100px" DisplayFormat="N4" />
+                                <DxGridDataColumn FieldName="@nameof(IvPeriodCloseBalRow.ClosingValue)" Caption="Est. closing value" Width="130px" DisplayFormat="N2" />
                             }
                         </Columns>
                     </DxGrid>

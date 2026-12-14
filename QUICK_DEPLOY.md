@@ -34,30 +34,24 @@ cd C:\wincom\net10projects\ErpWeb
 dotnet publish -c Release -o ./publish
 
 # 2. Upload ./publish folder to server
-# 3. Update appsettings.Production.json on server with your database details
+# 3. Supply the database connection through the server's protected configuration
 # 4. Configure IIS (see DEPLOYMENT_GUIDE.md)
 ```
 
 ## Required Configuration
 
-Update `appsettings.Production.json` on your server:
-
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Server=YOUR_SERVER;Database=ERPWeb;User Id=YOUR_USER;Password=YOUR_PASSWORD;TrustServerCertificate=True;MultipleActiveResultSets=true;Encrypt=True"
-  }
-}
-```
-
-## Environment Variables (Alternative)
-
-Instead of editing config files, you can set environment variables:
+Set the production connection string in your deployment's protected environment or secret store;
+do not add credentials to committed configuration or published artifacts. For example, the required
+environment variable name is:
 
 ```
-ConnectionStrings__DefaultConnection=Server=...;Database=...
+ConnectionStrings__DefaultConnection=<connection string from secret store>
 ASPNETCORE_ENVIRONMENT=Production
 ```
+
+Supply SMTP and e-invoice credentials separately if those integrations are enabled; see
+`DEPLOYMENT_GUIDE.md`. A local `appsettings.local.json`, if present, overrides matching environment
+variables and must not be included in deployment packages.
 
 ## Verify Deployment
 

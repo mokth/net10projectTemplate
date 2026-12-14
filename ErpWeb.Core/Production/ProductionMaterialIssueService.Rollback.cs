@@ -1,5 +1,7 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Production;
@@ -29,6 +31,8 @@ public sealed partial class ProductionMaterialIssueService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        ErpWeb.Core.StockLedger.StockPostingContext? activePosting = null;
+        var postingCompleted = false;
         try
         {
             await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
@@ -46,26 +50,36 @@ public sealed partial class ProductionMaterialIssueService
                 return RollbackFail(IvMasterErrorCode.Concurrency, "This rollback request is already being processed.");
             }
 
-            var originalLink = await LockOriginalIssueLinkAsync(
-                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo, cancellationToken);
-            if (originalLink is null)
-                return RollbackFail(IvMasterErrorCode.NotFound, "Issue to Production was not found.");
-            if (originalLink.Status != ProductionPostingLinkStatuses.Succeeded)
-                return RollbackFail(IvMasterErrorCode.Validation, "Only a successfully posted Issue to Production can be rolled back.");
-
             var batch = await _stockPosting.LockBatchForUpdateAsync(
                 db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo, cancellationToken);
             if (batch is null || batch.TrxType != IvTrxTypes.IssueToProduction)
                 return RollbackFail(IvMasterErrorCode.NotFound, "Issue to Production was not found.");
             if (batch.BatchStatus != IvBatchStatuses.Posted)
                 return RollbackFail(IvMasterErrorCode.Validation, "Only POSTED Issue to Production documents can be rolled back.");
-            var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                db, scope.CompanyCode, cancellationToken);
-            var ledger = await _inventoryPosting.BeginPostingInTransactionAsync(
-                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
-                true, effectiveAt, cancellationToken);
-            if (ledger.Error is not null)
-                return RollbackFail(IvMasterErrorCode.Validation, ledger.Error.Message);
+            var currentRevision = await db.IvTrxBatchDetails
+                .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                    && x.BatchId == batch.Id && x.TrxType == IvTrxTypes.IssueToProduction)
+                .Select(x => (int?)x.DocumentRevision).MaxAsync(cancellationToken);
+            if (currentRevision is null or <= 0)
+                return RollbackFail(IvMasterErrorCode.Validation, "The current inventory issue revision was not found.");
+            var originalLink = await LockOriginalIssueLinkAsync(
+                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo, currentRevision.Value, cancellationToken);
+            if (originalLink is null || originalLink.Status != ProductionPostingLinkStatuses.Succeeded)
+                return RollbackFail(IvMasterErrorCode.Validation, "The current Issue to Production generation has no successful POST link.");
+            var originalPostingId = await db.StockPostings.AsNoTracking()
+                .Where(x => x.ProductionPostingLinkId == originalLink.Uid
+                    && x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                    && x.SourceModule == "INVENTORY" && x.SourceDocumentType == batch.TrxType
+                    && x.SourceDocumentId == batch.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    && x.DocumentRevision == currentRevision.Value && x.PostingRole == "PRIMARY")
+                .Select(x => (long?)x.Id).SingleOrDefaultAsync(cancellationToken);
+            if (originalPostingId is null)
+                return RollbackFail(IvMasterErrorCode.Validation, "The sealed V2 PRIMARY for this Issue to Production generation was not found.");
+            if (await ProductionPostingGenerationGuard.ValidateRollbackTargetAsync(
+                    db, originalPostingId.Value, scope.CompanyCode, scope.BranchCode!, "INVENTORY", batch.TrxType,
+                    batch.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), currentRevision.Value, cancellationToken)
+                is string generationError)
+                return RollbackFail(IvMasterErrorCode.Validation, generationError);
 
             var order = await LockWorkOrderByIdAsync(db, originalLink.WorkOrderId, cancellationToken);
             if (order is null)
@@ -100,6 +114,25 @@ public sealed partial class ProductionMaterialIssueService
             if (await ProductionPoolValuationService.HasActiveDependentsAsync(db, originalBalanceMovements, cancellationToken))
                 return RollbackFail(IvMasterErrorCode.InUse, "Rollback is blocked by an active pooled-value dependency.");
 
+            // Inventory replay can change an issue's effective value without
+            // changing its sealed Production material movement. Reverse the
+            // current value, and verify it still matches the active Inventory
+            // generation before changing either ledger.
+            var effectiveCosts = await ProductionEffectiveCostResolver.ResolveAsync(
+                db, scope.CompanyCode, scope.BranchCode!, originalBalanceMovements, cancellationToken);
+            var activeIssues = await ProductionIssueEffectiveCostReader.ReadAsync(
+                db, scope.CompanyCode, scope.BranchCode!, originalBalanceMovements, cancellationToken);
+            if (originalBalanceMovements.Any(id => activeIssues[id].TotalCost != effectiveCosts[id].TotalCost
+                || activeIssues[id].UnitCost != effectiveCosts[id].UnitCost))
+                return RollbackFail(IvMasterErrorCode.Validation,
+                    "Production issue cost does not match its active Inventory valuation.");
+
+            // Reversing a corrected issue first would hide its historical values
+            // from later receipt replay, even when it has no Production output.
+            if (effectiveCosts.Values.Any(cost => cost.RestatementFactId is not null))
+                return RollbackFail(IvMasterErrorCode.InUse,
+                    "Reverse the backdated source receipt or reconcile the replayed cost before rolling back this Production issue.");
+
             // MATERIAL_IN piles must still hold the full original issue base qty.
             foreach (var original in originalMovements)
             {
@@ -111,7 +144,51 @@ public sealed partial class ProductionMaterialIssueService
                     return RollbackFail(IvMasterErrorCode.InUse,
                         $"Production balance lot for {original.ItemCode} no longer holds the full issued quantity.");
                 }
+                if (pile is not null
+                    && await new ErpWeb.Core.Quality.QaLogicalHoldAuthorizationService()
+                        .AssertRemainingCoversHoldsAsync(
+                            db, scope.CompanyCode, scope.BranchCode!, pile.Uid, 0m,
+                            cancellationToken) is string holdError)
+                {
+                    return RollbackFail(IvMasterErrorCode.InUse, holdError);
+                }
+                if (pile is not null && original.ProductionBalLotMovementId is long movementId
+                    && effectiveCosts.TryGetValue(movementId, out var cost)
+                    && cost.RestatementFactId is not null)
+                {
+                    var pool = await db.ProductionPoolValuationRows.AsNoTracking()
+                        .SingleOrDefaultAsync(p => p.ProductionBalLotId == pile.Uid, cancellationToken);
+                    if (pool is null || pool.Status != ProductionPoolValuationService.Verified
+                        || pool.TrackedBaseQty != pile.BaseQty || pool.TrackedValue != cost.TotalCost
+                        || pile.TotalCost != cost.TotalCost || pile.AverageUnitCost != cost.UnitCost)
+                        return RollbackFail(IvMasterErrorCode.Validation,
+                            "The corrected Production material pool does not match the issue cost.");
+                }
             }
+
+            var (replayPlan, originalEffectiveAt, replayError) = await _inventoryPosting.PrepareStockReturnCdnReplayInTransactionAsync(
+                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
+                reversal: true, cancellationToken, IvTrxTypes.IssueToProduction);
+            if (replayError is not null)
+                return RollbackFail(IvMasterErrorCode.Validation, replayError);
+            var effectiveAt = originalEffectiveAt
+                ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                    db, scope.CompanyCode, cancellationToken);
+            var ledger = await _inventoryPosting.BeginPostingInTransactionAsync(
+                db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
+                true, effectiveAt, cancellationToken);
+            if (ledger.Error is not null)
+                return RollbackFail(IvMasterErrorCode.Validation, ledger.Error.Message,
+                    ProductionOperatorErrorLog.Ledger(_logger, null, ledger.Error, ErpDocumentKind.MaterialIssue,
+                        request.InventoryBatchNo.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        ErpErrorAction.Rollback, "Material Issue rollback begin"));
+            if (!ledger.LedgerEnabled || ledger.Context is null)
+                return RollbackFail(IvMasterErrorCode.Validation, "Issue to Production rollback requires an active V2 stock ledger for this company/branch.");
+            if (ledger.WasReplay)
+                return RollbackFail(IvMasterErrorCode.Concurrency, "A sealed V2 rollback already exists for this generation, but the document is still POSTED. Run posting reconciliation.");
+            var ledgerContext = ledger.Context;
+            activePosting = ledgerContext;
+
             var now = _clock.Now;
             var user = scope.UserId.Length > 10 ? scope.UserId[..10] : scope.UserId;
             var rollbackLink = new ProductionPostingLink
@@ -124,6 +201,7 @@ public sealed partial class ProductionMaterialIssueService
                 ProductionDocumentType = ProductionDocumentTypes.MaterialIssue,
                 ProductionDocumentNo = request.InventoryBatchNo.ToString(),
                 InventoryBatchNo = request.InventoryBatchNo,
+                DocumentRevision = currentRevision.Value,
                 OriginalPostingLinkId = originalLink.Uid,
                 Status = ProductionPostingLinkStatuses.Pending,
                 CreatedDate = now,
@@ -142,14 +220,21 @@ public sealed partial class ProductionMaterialIssueService
                 materials[materialId] = material;
             }
 
-            var rolledBack = await _inventoryPosting.RollBackStockOutInTransactionAsync(
-                ledger.Context,
-                db, scope.CompanyCode, scope.BranchCode!, user, request.InventoryBatchNo,
-                IvTrxTypes.IssueToProduction, cancellationToken);
+            var rolledBack = replayPlan is not null
+                ? await _inventoryPosting.RollBackStockReturnCdnReplayInTransactionAsync(
+                    ledgerContext,
+                    db, scope.CompanyCode, scope.BranchCode!, user, request.InventoryBatchNo,
+                    replayPlan, cancellationToken)
+                : await _inventoryPosting.RollBackStockOutInTransactionAsync(
+                    ledgerContext,
+                    db, scope.CompanyCode, scope.BranchCode!, user, request.InventoryBatchNo,
+                    IvTrxTypes.IssueToProduction, cancellationToken);
             if (!rolledBack.Succeeded)
-                return RollbackFail(IvMasterErrorCode.Validation, rolledBack.ErrorMessage ?? "Inventory rollback failed.");
+                return RollbackFail(IvMasterErrorCode.Validation,
+                    rolledBack.ErrorMessage ?? "Inventory rollback failed.",
+                    rolledBack.OperatorError);
 
-            // Inventory MI rollback restores BalLoc and returns the batch to NEW for correction/re-post.
+            // Inventory MI rollback restores BalLoc and returns the batch to NEW for editing and reposting.
             // Keep that status (do not cancel) so users can adjust qty/lot and post again.
             batch.BatchStatus = IvBatchStatuses.New;
 
@@ -177,6 +262,8 @@ public sealed partial class ProductionMaterialIssueService
 
             foreach (var original in originalMovements)
             {
+                var effective = original.ProductionBalLotMovementId is long movementId
+                    && effectiveCosts.TryGetValue(movementId, out var cost) ? cost : null;
                 db.ProductionMaterialMovements.Add(new ProductionMaterialMovement
                 {
                     CompanyCode = original.CompanyCode,
@@ -185,7 +272,7 @@ public sealed partial class ProductionMaterialIssueService
                     WorkOrderMaterialId = original.WorkOrderMaterialId,
                     WorkOrderOperationId = original.WorkOrderOperationId,
                     MovementType = ProductionMaterialMovementTypes.IssueReversal,
-                    MovementDate = ledger.Context?.Posting.EffectiveAt ?? now,
+                    MovementDate = ledgerContext.Posting.EffectiveAt,
                     ItemCode = original.ItemCode,
                     Qty = original.Qty,
                     Uom = original.Uom,
@@ -204,10 +291,10 @@ public sealed partial class ProductionMaterialIssueService
                     InventoryTrxLineNo = original.InventoryTrxLineNo,
                     InventoryHistoryId = null,
                     InventoryPostingOperationId = rolledBack.OperationId?.ToString("N"),
-                    UnitCost = original.UnitCost,
-                    TotalCost = original.TotalCost,
+                    UnitCost = effective?.UnitCost ?? original.UnitCost,
+                    TotalCost = effective?.TotalCost ?? original.TotalCost,
                     PostingLinkId = rollbackLink.Uid,
-                    StockPostingId = ledger.Context?.Posting.Id,
+                    StockPostingId = ledgerContext.Posting.Id,
                     OriginalMovementId = original.Uid,
                     Reason = "ROLLBACK",
                     Remarks = Truncate(request.Reason, 250),
@@ -215,32 +302,17 @@ public sealed partial class ProductionMaterialIssueService
                     CreatedBy = user
                 });
 
-                // Archive the reversed ISSUE under the rollback link so the post link can accept a new
-                // ISSUE row on the same InventoryBatchDetailId after the draft is corrected and re-posted.
-                if (ledger.Context is null)
-                {
-                    original.PostingLinkId = rollbackLink.Uid;
-                    original.InventoryHistoryId = null;
-                }
             }
 
-            var facts = await db.ProductionMaterialMovements.AsNoTracking()
-                .Where(x => materialIds.Contains(x.WorkOrderMaterialId))
-                .Select(x => new { x.WorkOrderMaterialId, x.MovementType, x.Qty })
-                .ToListAsync(cancellationToken);
+            var facts = await ProductionMaterialExecutionFacts.ReadAsync(db, scope.CompanyCode, scope.BranchCode!, materialIds, cancellationToken);
             var reversedByMaterial = originalMovements.GroupBy(x => x.WorkOrderMaterialId)
                 .ToDictionary(x => x.Key, x => IvQty.Round(x.Sum(y => y.Qty)));
             foreach (var material in materials.Values)
             {
-                var materialFacts = facts.Where(x => x.WorkOrderMaterialId == material.Uid);
-                material.IssuedQty = IvQty.Round(
-                    materialFacts.Where(x => x.MovementType == ProductionMaterialMovementTypes.Issue).Sum(x => x.Qty)
-                    - materialFacts.Where(x => x.MovementType == ProductionMaterialMovementTypes.IssueReversal).Sum(x => x.Qty)
-                    - reversedByMaterial.GetValueOrDefault(material.Uid));
-                material.ReturnedQty = IvQty.Round(materialFacts.Where(x => x.MovementType == ProductionMaterialMovementTypes.Return).Sum(x => x.Qty));
-                material.ConsumedQty = ProductionMaterialMovementTotals.EffectiveConsumed(
-                    materialFacts.Where(x => x.MovementType == ProductionMaterialMovementTypes.Consume).Sum(x => x.Qty),
-                    materialFacts.Where(x => x.MovementType == ProductionMaterialMovementTypes.ConsumeReversal).Sum(x => x.Qty));
+                var execution = facts.GetValueOrDefault(material.Uid, ProductionMaterialExecutionTotals.Empty);
+                material.IssuedQty = IvQty.Round(execution.EffectiveIssuedQty - reversedByMaterial.GetValueOrDefault(material.Uid));
+                material.ReturnedQty = execution.EffectiveReturnedQty;
+                material.ConsumedQty = execution.EffectiveConsumedQty;
                 material.ModifiedDate = now;
                 material.ModifiedBy = user;
             }
@@ -251,6 +323,8 @@ public sealed partial class ProductionMaterialIssueService
                     .FirstOrDefaultAsync(x => x.OriginalIssueMovementId == original.Uid, cancellationToken);
                 if (pile is null)
                     continue;
+                var effective = original.ProductionBalLotMovementId is long movementId
+                    && effectiveCosts.TryGetValue(movementId, out var cost) ? cost : null;
                 db.ProductionBalLotMovements.Add(new ProductionBalLotMovement
                 {
                     ProductionBalLotId = pile.Uid,
@@ -259,8 +333,8 @@ public sealed partial class ProductionMaterialIssueService
                     Uom = original.Uom,
                     BaseQty = original.BaseQty,
                     BaseUom = original.BaseUom,
-                    UnitCost = original.UnitCost,
-                    TotalCost = original.TotalCost,
+                    UnitCost = effective?.UnitCost ?? original.UnitCost,
+                    TotalCost = effective?.TotalCost ?? original.TotalCost,
                     WorkOrderId = original.WorkOrderId,
                     WorkOrderMaterialId = original.WorkOrderMaterialId,
                     WorkOrderOperationId = original.WorkOrderOperationId,
@@ -268,30 +342,27 @@ public sealed partial class ProductionMaterialIssueService
                     OriginalMovementId = original.ProductionBalLotMovementId,
                     DocumentType = ProductionDocumentTypes.MaterialIssue,
                     DocumentNo = request.InventoryBatchNo.ToString(),
-                    MovementDate = ledger.Context?.Posting.EffectiveAt ?? original.MovementDate,
+                    MovementDate = ledgerContext.Posting.EffectiveAt,
                     CreatedDate = now,
                     CreatedBy = user,
                 });
-                if (ledger.Context is not null)
-                {
-                    var reversal = db.ChangeTracker.Entries<ProductionBalLotMovement>()
-                        .Where(x => x.State == EntityState.Added)
-                        .Select(x => x.Entity)
-                        .Last();
-                    reversal.LedgerVersion = 2;
-                    reversal.LedgerEpochId = ledger.Context.Epoch.Id;
-                    reversal.StockPostingId = ledger.Context.Posting.Id;
-                    reversal.PostingLineNo = db.ChangeTracker.Entries<ProductionBalLotMovement>()
-                        .Count(x => x.State == EntityState.Added && x.Entity.StockPostingId == ledger.Context.Posting.Id);
-                    reversal.CompanyCode = original.CompanyCode;
-                    reversal.BranchCode = original.BranchCode;
-                    reversal.ItemCode = original.ItemCode;
-                    reversal.WorkOrderNo = order.WorkOrderNo;
-                    reversal.ConversionFactorToBase = original.ConversionFactorToBase;
-                    reversal.SourceLineId = original.InventoryTrxLineNo?.ToString() ?? original.Uid.ToString();
-                    reversal.SplitOrdinal = 0;
-                    reversal.ValuationStatus = "UNVALUED";
-                }
+                var reversal = db.ChangeTracker.Entries<ProductionBalLotMovement>()
+                    .Where(x => x.State == EntityState.Added)
+                    .Select(x => x.Entity)
+                    .Last();
+                reversal.LedgerVersion = 2;
+                reversal.LedgerEpochId = ledgerContext.Epoch.Id;
+                reversal.StockPostingId = ledgerContext.Posting.Id;
+                reversal.PostingLineNo = db.ChangeTracker.Entries<ProductionBalLotMovement>()
+                    .Count(x => x.State == EntityState.Added && x.Entity.StockPostingId == ledgerContext.Posting.Id);
+                reversal.CompanyCode = original.CompanyCode;
+                reversal.BranchCode = original.BranchCode;
+                reversal.ItemCode = original.ItemCode;
+                reversal.WorkOrderNo = order.WorkOrderNo;
+                reversal.ConversionFactorToBase = original.ConversionFactorToBase;
+                reversal.SourceLineId = original.InventoryTrxLineNo?.ToString() ?? original.Uid.ToString();
+                reversal.SplitOrdinal = 0;
+                reversal.ValuationStatus = "UNVALUED";
                 pile.Qty = 0m;
                 pile.BaseQty = 0m;
                 pile.TotalCost = 0m;
@@ -299,16 +370,55 @@ public sealed partial class ProductionMaterialIssueService
                 pile.LastMovementDate = original.MovementDate;
             }
 
-            // Reopen the same post link as a NEW draft so the user can edit qty/lot and re-post.
-            originalLink.Status = ProductionPostingLinkStatuses.Draft;
-            originalLink.PostingOperationId = null;
-            originalLink.ResultCode = null;
-            originalLink.ResultMessage = $"Reopened after rollback {request.PostingRequestId}.";
-            originalLink.CompletedDate = null;
+            // Inventory rollback advances detail revisions on tracked entities. Persist them
+            // inside this root transaction before querying the next generation; an EF SQL
+            // aggregate otherwise reads the old database revision and falsely rejects rollback.
+            await db.SaveChangesAsync(cancellationToken);
+            var nextRevision = await db.IvTrxBatchDetails
+                .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                    && x.BatchId == batch.Id && x.TrxType == IvTrxTypes.IssueToProduction)
+                .Select(x => (int?)x.DocumentRevision).MaxAsync(cancellationToken);
+            if (nextRevision != checked(currentRevision.Value + 1))
+                return RollbackFail(IvMasterErrorCode.Validation, "Inventory rollback did not advance the issue detail generation exactly once.");
+            var activeMaps = await db.ProductionMaterialIssueLines
+                .Where(x => x.PostingLinkId == originalLink.Uid && x.DocumentRevision == currentRevision.Value)
+                .ToListAsync(cancellationToken);
+            if (activeMaps.Count == 0 || activeMaps.Any(x => x.DocumentRevision != currentRevision.Value))
+                return RollbackFail(IvMasterErrorCode.Validation, "The current production issue allocation map is incomplete.");
+            var nextPostLink = new ProductionPostingLink
+            {
+                CompanyCode = originalLink.CompanyCode,
+                BranchCode = originalLink.BranchCode,
+                CommandType = ProductionPostingCommandTypes.MaterialIssuePost,
+                PostingRequestId = Guid.NewGuid().ToString("N"),
+                DocumentRevision = nextRevision.Value,
+                WorkOrderId = originalLink.WorkOrderId,
+                ProductionDocumentType = originalLink.ProductionDocumentType,
+                ProductionDocumentNo = originalLink.ProductionDocumentNo,
+                InventoryBatchNo = originalLink.InventoryBatchNo,
+                SnapshotRevision = originalLink.SnapshotRevision,
+                SnapshotHash = originalLink.SnapshotHash,
+                ProductionQtyThisIssue = originalLink.ProductionQtyThisIssue,
+                Status = ProductionPostingLinkStatuses.Draft,
+                CreatedDate = now,
+                CreatedBy = user
+            };
+            db.ProductionPostingLinks.Add(nextPostLink);
+            await db.SaveChangesAsync(cancellationToken);
+            foreach (var map in activeMaps)
+            {
+                var detailRevision = await db.IvTrxBatchDetails.AsNoTracking()
+                    .Where(x => x.Id == map.InventoryBatchDetailId)
+                    .Select(x => (int?)x.DocumentRevision).SingleOrDefaultAsync(cancellationToken);
+                if (detailRevision != nextRevision)
+                    return RollbackFail(IvMasterErrorCode.Validation, "An inventory detail does not match the new issue generation.");
+                map.PostingLinkId = nextPostLink.Uid;
+                map.DocumentRevision = nextRevision.Value;
+            }
             rollbackLink.PostingOperationId = rolledBack.OperationId?.ToString("N");
             rollbackLink.Status = ProductionPostingLinkStatuses.Succeeded;
             rollbackLink.ResultCode = "OK";
-            rollbackLink.ResultMessage = $"Rolled back IP batch {request.InventoryBatchNo}; draft reopened for correction.";
+            rollbackLink.ResultMessage = $"Rolled back IP batch {request.InventoryBatchNo}; generation {nextRevision.Value} is ready for editing and reposting.";
             rollbackLink.CompletedDate = now;
             db.ProductionAuditEvents.Add(new ProductionAuditEvent
             {
@@ -323,21 +433,30 @@ public sealed partial class ProductionMaterialIssueService
             });
 
             await db.SaveChangesAsync(cancellationToken);
-            if (ledger.Context is not null)
-            {
-                var balanceReversals = await db.ProductionBalLotMovements.Where(x => x.StockPostingId == ledger.Context.Posting.Id).ToListAsync(cancellationToken);
-                await ProductionPoolValuationService.RecordAsync(ledger.Context, balanceReversals, cancellationToken);
-                ledger.Context.Posting.ProductionPostingLinkId = rollbackLink.Uid;
-                await _inventoryPosting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
-            }
+            var balanceReversals = await db.ProductionBalLotMovements.Where(x => x.StockPostingId == ledgerContext.Posting.Id).ToListAsync(cancellationToken);
+            await ProductionPoolValuationService.RecordAsync(ledgerContext, balanceReversals, cancellationToken);
+            ledgerContext.Posting.ProductionPostingLinkId = rollbackLink.Uid;
+            await _inventoryPosting.CompleteStockOutInTransactionAsync(ledgerContext, rolledBack, cancellationToken);
+            postingCompleted = true;
             await tx.CommitAsync(cancellationToken);
             return IvMasterOperationResult<ProductionMaterialIssueRollbackResult>.Ok(
                 await BuildRollbackResultAsync(db, rollbackLink, cancellationToken));
         }
+        catch (StockLedgerException ex)
+        {
+            return RollbackFail(IvMasterErrorCode.Validation, ex.Error.Message,
+                ProductionOperatorErrorLog.Ledger(_logger, ex, ex.Error, ErpDocumentKind.MaterialIssue,
+                    request.InventoryBatchNo.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ErpErrorAction.Rollback, "Material Issue rollback"));
+        }
         catch (DbUpdateException)
         {
-            await tx.RollbackAsync(cancellationToken);
             return RollbackFail(IvMasterErrorCode.Concurrency, "The rollback conflicted with another request; retry with the same PostingRequestId.");
+        }
+        finally
+        {
+            if (!postingCompleted)
+                await _inventoryPosting.AbortPostingInTransactionAsync(activePosting, CancellationToken.None);
         }
     }
 
@@ -388,10 +507,10 @@ public sealed partial class ProductionMaterialIssueService
     }
 
     private static async Task<ProductionPostingLink?> LockOriginalIssueLinkAsync(
-        AppDbContext db, string company, string branch, int batchNo, CancellationToken ct) =>
+        AppDbContext db, string company, string branch, int batchNo, int documentRevision, CancellationToken ct) =>
         db.Database.IsSqlServer()
-            ? await db.ProductionPostingLinks.FromSqlInterpolated($@"SELECT * FROM dbo.PrProductionPostingLink WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode={company} AND BranchCode={branch} AND CommandType={ProductionPostingCommandTypes.MaterialIssuePost} AND InventoryBatchNo={batchNo}").SingleOrDefaultAsync(ct)
-            : await db.ProductionPostingLinks.SingleOrDefaultAsync(x => x.CompanyCode == company && x.BranchCode == branch && x.CommandType == ProductionPostingCommandTypes.MaterialIssuePost && x.InventoryBatchNo == batchNo, ct);
+            ? await db.ProductionPostingLinks.FromSqlInterpolated($@"SELECT * FROM dbo.PrProductionPostingLink WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode={company} AND BranchCode={branch} AND CommandType={ProductionPostingCommandTypes.MaterialIssuePost} AND InventoryBatchNo={batchNo} AND DocumentRevision={documentRevision}").SingleOrDefaultAsync(ct)
+            : await db.ProductionPostingLinks.SingleOrDefaultAsync(x => x.CompanyCode == company && x.BranchCode == branch && x.CommandType == ProductionPostingCommandTypes.MaterialIssuePost && x.InventoryBatchNo == batchNo && x.DocumentRevision == documentRevision, ct);
 
     private static async Task<ProductionWorkOrder?> LockWorkOrderByIdAsync(
         AppDbContext db, long id, CancellationToken ct) =>
@@ -408,6 +527,7 @@ public sealed partial class ProductionMaterialIssueService
             .Select(x => x.WorkOrderMaterialId).Distinct().ToListAsync(ct);
         var materials = await db.ProductionWorkOrderMaterials.AsNoTracking()
             .Where(x => materialIds.Contains(x.Uid)).OrderBy(x => x.Uid).ToListAsync(ct);
+        var totals = await ProductionMaterialExecutionFacts.ReadAsync(db, link.CompanyCode, link.BranchCode, materialIds, ct);
         return new ProductionMaterialIssueRollbackResult
         {
             PostingRequestId = link.PostingRequestId,
@@ -422,12 +542,16 @@ public sealed partial class ProductionMaterialIssueService
                 IssuedQty = x.IssuedQty,
                 ReturnedQty = x.ReturnedQty,
                 NetIssuedQty = ProductionWorkOrderCalc.NetIssuedQty(x.IssuedQty, x.ReturnedQty),
-                OutstandingQty = ProductionWorkOrderCalc.OpenRequirementQty(x.RequiredQty, x.IssuedQty, x.ReturnedQty)
+                NetActiveAdjustmentQty = totals.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).NetActiveAdjustmentQty,
+                EffectiveSupplyQty = totals.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).EffectiveSupplyQty,
+                OutstandingQty = totals.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).OutstandingQty(x.RequiredQty)
             }).ToList()
         };
     }
 
     private static IvMasterOperationResult<ProductionMaterialIssueRollbackResult> RollbackFail(
-        IvMasterErrorCode code, string message) =>
-        IvMasterOperationResult<ProductionMaterialIssueRollbackResult>.Fail(code, message);
+        IvMasterErrorCode code, string message,
+        ErpWeb.Core.Services.ErpOperatorError? operatorError = null) =>
+        IvMasterOperationResult<ProductionMaterialIssueRollbackResult>.Fail(
+            code, message, operatorError: operatorError);
 }

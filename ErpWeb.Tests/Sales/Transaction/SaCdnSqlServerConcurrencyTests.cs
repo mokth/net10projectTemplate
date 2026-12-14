@@ -13,10 +13,10 @@ using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
+using ErpWeb.Tests.Procurement.Transaction;
 namespace ErpWeb.Tests.Sales.Transaction;
 // ─────────────────────────── Decorator for test #4 ───────────────────────────
 
@@ -113,7 +113,7 @@ internal sealed class FailRollbackInventoryPostingService : IIvInventoryPostingS
 
 /// <summary>
 /// SQL Server concurrency / atomicity tests for Credit and Debit Notes (SaCdn).
-/// Skipped silently unless ConnectionStrings:DefaultConnection points at SQL Server
+/// Skipped unless ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at the approved scratch SQL Server
 /// with DEMO masters and the SaCdns table is present.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Sales)]
@@ -125,20 +125,7 @@ public class SaCdnSqlServerConcurrencyTests
 
     // ── Connection helpers ──────────────────────────────────────────
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs)) return null;
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-            return null;
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -202,6 +189,9 @@ public class SaCdnSqlServerConcurrencyTests
         if (!await db.IvMsCodes.AnyAsync(x => x.CodeType == IvMsCodeTypes.PayCode && x.Code == payCode))
             db.IvMsCodes.Add(new IvMsCode { Code = payCode, Name = "Test pay", CodeType = IvMsCodeTypes.PayCode });
 
+        if (!await db.SaSalesReps.AnyAsync(x => x.CompanyCode == "DEMO" && x.SrepCode == "SM1"))
+            db.SaSalesReps.Add(new SaSalesRep { CompanyCode = "DEMO", SrepCode = "SM1", SrepName = "Sales One", IsActive = true });
+
         // Unique customer
         var custCode = "C" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
         db.SaCusts.Add(new SaCust
@@ -211,6 +201,21 @@ public class SaCdnSqlServerConcurrencyTests
             CustName = "CDN concurrency",
             Currency = "MYR",
             PayCode = payCode,
+            SalesmanCode = "SM1",
+            GlCode = "GLAR01",
+            TinNo = "TIN01",
+            CustBrn = "BRN01",
+            Address1 = "1 Test St",
+            City = "KL",
+            PostalCode = "50000",
+            Country = "MYS",
+            Tel = "0312345678",
+            Email = "cdn-test@example.com",
+            InvName = "CDN concurrency",
+            InvAddress1 = "1 Test St",
+            InvCity = "KL",
+            InvPostalCode = "50000",
+            InvCountry = "MYS",
             IsActive = true
         });
 
@@ -222,7 +227,10 @@ public class SaCdnSqlServerConcurrencyTests
             ICode = serviceICode,
             IDesc = "CDN service",
             IClassCode = classCode,
+            Classification = "022",
             StdUom = "EA",
+            SellingUom = "EA",
+            StdPackSize = 1m,
             StockControl = false,
             IsActive = true,
             SellingPrice = 10m,
@@ -237,7 +245,10 @@ public class SaCdnSqlServerConcurrencyTests
             ICode = stockICode,
             IDesc = "CDN stock item",
             IClassCode = classCode,
+            Classification = "022",
             StdUom = "EA",
+            SellingUom = "EA",
+            StdPackSize = 1m,
             StockControl = true,
             IsActive = true,
             SellingPrice = 10m,
@@ -318,7 +329,8 @@ public class SaCdnSqlServerConcurrencyTests
             postingRepo,
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
         return new SaCdnService(
             factory,
             tenant,
@@ -349,7 +361,8 @@ public class SaCdnSqlServerConcurrencyTests
             postingRepo,
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
         return new SaInvoiceService(
             factory,
             tenant,
@@ -393,6 +406,7 @@ public class SaCdnSqlServerConcurrencyTests
             DocDate = FixedToday,
             CustCode = fixture.CustCode,
             Currency = "MYR",
+            SalesmanCode = "SM1",
             InvNo = invNo,
             RowVersion = rowVersion,
             Lines = [new SaCdnLineRequest { ICode = fixture.ServiceICode, Qty = qty, UnitPrice = price }]
@@ -406,6 +420,7 @@ public class SaCdnSqlServerConcurrencyTests
             DocDate = FixedToday,
             CustCode = fixture.CustCode,
             Currency = "MYR",
+            SalesmanCode = "SM1",
             InvNo = invNo,
             ReturnStock = true,
             Lines =
@@ -434,6 +449,7 @@ public class SaCdnSqlServerConcurrencyTests
             BranchCode = "HQ",
             InvNo = invNo,
             CustCode = fixture.CustCode,
+            Currency = "MYR",
             InvDate = FixedToday,
             Status = SaInvoiceStatuses.Posted,
             TotAmnt = 1_000_000m,
@@ -475,6 +491,7 @@ public class SaCdnSqlServerConcurrencyTests
             CustCode = fixture.CustCode,
             Currency = "MYR",
             PayCode = fixture.PayCode,
+            SalesmanCode = "SM1",
             Lines =
             [
                 new SaInvoiceLineRequest
@@ -504,10 +521,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Two parallel SaveNewAsync CNs each for ~80 against the same invoice of ~100.
     /// Exactly one must succeed; the committed CN total must not exceed the invoice total.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_remaining_overcredit_one_winner()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -541,10 +559,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Save a NEW CN, then fire two parallel PostAsync with the same RowVersion.
     /// Exactly one posting succeeds; the other returns Concurrency or StatusConflict.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_duplicate_Post_one_success_one_status_conflict()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -575,10 +594,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Post a CN to POSTED, then fire two parallel RollbackAsync with the same
     /// RowVersion.  Exactly one rollback succeeds; the CN ends up NEW exactly once.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_Post_vs_Rollback_one_winner()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -618,10 +638,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// RollBackStockInInTransactionAsync returns Succeeded=false.
     /// RollbackAsync must fail, and both the CN and the CR batch must remain POSTED.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_rollback_inventory_fail_both_stay_POSTED()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -657,7 +678,8 @@ public class SaCdnSqlServerConcurrencyTests
                 new IvStockPostingRepository(),
                 new IvStockCommonRepository(factory),
                 new PoOrderRepository(),
-                NullLogger<IvInventoryPostingService>.Instance));
+                NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance));
 
         var failSut = CreateCdnSut(factory, failPosting);
         var curr = await failSut.GetAsync(save.DocNo!);
@@ -685,10 +707,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// The post must fail and the whole transaction must roll back:
     /// CN stays NEW and no POSTED IvTrxBatch exists for that CN.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_CR_stock_in_then_CN_fail_full_rollback()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);
@@ -736,10 +759,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// Classic stale RowVersion: update once to bump the version, then update again
     /// with the original token — must fail with Concurrency.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_stale_RowVersion_Update_fails()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -769,10 +793,11 @@ public class SaCdnSqlServerConcurrencyTests
     /// After a successful ReturnStock post the database must contain exactly one
     /// CR batch with <c>RefNo == CN/{docNo}</c>. Verifies no duplicates can arise.
     /// </summary>
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_unique_CR_RefNo_after_ReturnStock_post()
     {
-        if (!IsSqlServerAvailable()) return;
+        if (!IsSqlServerAvailable())
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory, withStock: true);

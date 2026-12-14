@@ -1,8 +1,11 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Production;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Security;
+using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
@@ -17,13 +20,22 @@ public partial class PrDailyProductionEntry : PageBase
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public long? OutputId { get; set; }
     [Parameter] public long? WorkOrderOperationId { get; set; }
+    [SupplyParameterFromQuery(Name = "qaCase")] public string? QueryQaCase { get; set; }
 
     protected bool IsBootstrapping = true;
     protected bool IsSubmitting;
     protected bool MoreFiltersVisible;
     protected bool PostConfirmationVisible;
     protected bool DeleteConfirmationVisible;
+    protected bool SharedWipSourceVisible;
+    protected bool IsLoadingSharedWipSources;
     protected string? StatusMessage;
+    protected string? SharedWipSourceError;
+    protected ProductionSharedWipSourceInquiry? SharedWipSourceInquiry;
+
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
 
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase)
         || (string.IsNullOrWhiteSpace(Mode) && OutputId is null);
@@ -31,6 +43,10 @@ public partial class PrDailyProductionEntry : PageBase
     protected bool IsViewMode => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
     protected string ModeChip => IsViewMode ? "VIEW" : IsEditMode ? "EDIT" : "NEW";
     protected string PageHeading => IsNewMode ? "New Daily Production" : IsEditMode ? "Edit Daily Production" : "View Daily Production";
+    protected string CurrentWipConsumptionPolicy => ProductionWipConsumptionPolicies.NormalizeOrStrict(
+        Document?.WipConsumptionPolicy ?? Workspace?.WipConsumptionPolicy);
+    protected bool IsSharedBomWipEnabled =>
+        CurrentWipConsumptionPolicy == ProductionWipConsumptionPolicies.SharedBomWip;
 
     protected ProductionOutputDetail? Document;
     protected ProductionOutputWorkspace? Workspace;
@@ -54,7 +70,7 @@ public partial class PrDailyProductionEntry : PageBase
     protected string OutputItemCode = string.Empty;
     protected string OutputUom = string.Empty;
     protected string OutputType = string.Empty;
-    protected string PostingRequestId = string.Empty;
+    protected string CreateRequestId = string.Empty;
     protected byte[] RowVersion = [];
 
     protected DateTime ProductionDate = DateTime.Now;
@@ -89,6 +105,9 @@ public partial class PrDailyProductionEntry : PageBase
     protected bool CanPost => CurrentOutputId is > 0
         && HeaderStatus == ProductionOutputStatuses.New
         && CanAccessPost;
+    protected bool CanRequestQa => !string.IsNullOrWhiteSpace(WorkOrderNo);
+    protected bool CanRequestQaNonGood => CurrentOutputId is > 0
+        && ScrapQty + RejectQty + HoldQty > 0m;
     protected bool CanRollback => CurrentOutputId is > 0
         && HeaderStatus == ProductionOutputStatuses.Posted
         && CanAccessRollback;
@@ -134,6 +153,10 @@ public partial class PrDailyProductionEntry : PageBase
         IsBootstrapping = true;
         ErrorMessage = null;
         StatusMessage = null;
+        SharedWipSourceVisible = false;
+        IsLoadingSharedWipSources = false;
+        SharedWipSourceError = null;
+        SharedWipSourceInquiry = null;
 
         CanAccessAdd = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Add);
         CanAccessEdit = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Edit);
@@ -164,6 +187,11 @@ public partial class PrDailyProductionEntry : PageBase
         {
             await LoadFilterOptionsAsync();
             await SearchEligibleAsync();
+        }
+
+        if (string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            StatusMessage = QaOpenedFromCase.Banner(QueryQaCase);
         }
 
         IsBootstrapping = false;
@@ -257,7 +285,7 @@ public partial class PrDailyProductionEntry : PageBase
         Document = null;
         CurrentOutputId = null;
         DocumentNo = string.Empty;
-        PostingRequestId = Guid.NewGuid().ToString("N");
+        CreateRequestId = Guid.NewGuid().ToString("N");
         WorkOrderNo = workspace.Data.Operation.WorkOrderNo;
         OutputItemCode = workspace.Data.Operation.OutputItemCode;
         OutputUom = workspace.Data.Operation.OutputUom ?? string.Empty;
@@ -321,7 +349,7 @@ public partial class PrDailyProductionEntry : PageBase
         OutputItemCode = d.OutputItemCode;
         OutputUom = d.OutputUom;
         OutputType = d.OutputType ?? string.Empty;
-        PostingRequestId = d.PostingRequestId;
+        CreateRequestId = d.CreateRequestId;
         RowVersion = d.RowVersion;
 
         var workspace = await Outputs.GetDocumentWorkspaceAsync(outputId);
@@ -346,6 +374,48 @@ public partial class PrDailyProductionEntry : PageBase
             Machines = AddHistoricalChoice(Lookups.Machines, ActualMachineCode),
             Operators = AddHistoricalChoice(Lookups.Operators, OperatorCode),
         };
+    }
+
+    protected bool ShowSharedWipSourceAction(MaterialLineEdit line) =>
+        IsSharedBomWipEnabled
+        && !line.IsHandoff
+        && string.Equals(line.SupplySource, PrMaterialSupplySources.InternalRouteWip, StringComparison.OrdinalIgnoreCase);
+
+    protected async Task OpenSharedWipSourceAsync(MaterialLineEdit line)
+    {
+        if (!ShowSharedWipSourceAction(line) || IsLoadingSharedWipSources)
+            return;
+
+        IsLoadingSharedWipSources = true;
+        SharedWipSourceVisible = true;
+        SharedWipSourceError = null;
+        SharedWipSourceInquiry = null;
+        try
+        {
+            var result = await Outputs.GetSharedWipSourceInquiryAsync(new ProductionSharedWipSourceInquiryRequest
+            {
+                WorkOrderMaterialId = line.WorkOrderMaterialId,
+                ProductionOutputId = CurrentOutputId,
+                ProductionDate = ProductionDate,
+                ConsumeQty = line.ConsumeQty,
+            });
+            if (!result.Succeeded || result.Data is null)
+            {
+                SharedWipSourceError = result.Message ?? "Unable to load WIP source information.";
+            }
+            else
+            {
+                SharedWipSourceInquiry = result.Data;
+            }
+        }
+        catch
+        {
+            SharedWipSourceError = "Unable to load WIP source information. Refresh the page and try again.";
+        }
+        finally
+        {
+            IsLoadingSharedWipSources = false;
+        }
     }
 
     private static IReadOnlyList<ProductionOutputChoice> AddHistoricalChoice(
@@ -375,7 +445,7 @@ public partial class PrDailyProductionEntry : PageBase
                 var created = await Outputs.CreateAsync(new ProductionOutputCreateRequest
                 {
                     WorkOrderOperationId = SelectedOperationId.Value,
-                    PostingRequestId = PostingRequestId,
+                    CreateRequestId = CreateRequestId,
                     ProductionDate = ProductionDate,
                     ShiftCode = ShiftCode,
                     ActualMachineCode = ActualMachineCode,
@@ -402,7 +472,7 @@ public partial class PrDailyProductionEntry : PageBase
             {
                 OutputId = CurrentOutputId.Value,
                 WorkOrderOperationId = SelectedOperationId.Value,
-                PostingRequestId = PostingRequestId,
+                CreateRequestId = CreateRequestId,
                 ProductionDate = ProductionDate,
                 ShiftCode = ShiftCode,
                 ActualMachineCode = ActualMachineCode,
@@ -442,12 +512,14 @@ public partial class PrDailyProductionEntry : PageBase
 
         IsSubmitting = true;
         ErrorMessage = null;
+        OperatorFailure = null;
         try
         {
             var result = await Outputs.PostAsync(CurrentOutputId!.Value);
             if (!result.Succeeded || result.Data is null)
             {
                 ErrorMessage = result.Message ?? "Unable to post Daily Production.";
+                OperatorFailure = ErpOperatorFailureView.FromError(result.OperatorError);
                 return;
             }
 
@@ -512,6 +584,7 @@ public partial class PrDailyProductionEntry : PageBase
 
         IsSubmitting = true;
         ErrorMessage = null;
+        OperatorFailure = null;
         try
         {
             var result = await Outputs.RollbackAsync(new ProductionOutputRollbackRequest
@@ -523,12 +596,13 @@ public partial class PrDailyProductionEntry : PageBase
             if (!result.Succeeded || result.Data is null)
             {
                 ErrorMessage = result.Message ?? "Unable to roll back Daily Production.";
+                OperatorFailure = ErpOperatorFailureView.FromError(result.OperatorError);
                 return;
             }
 
             RollbackConfirmVisible = false;
             await LoadDocumentAsync(result.Data.Uid);
-            StatusMessage = $"Rolled back {DocumentNo}.";
+            StatusMessage = $"{DocumentNo} was reopened as NEW after rollback.";
         }
         finally
         {
@@ -551,16 +625,46 @@ public partial class PrDailyProductionEntry : PageBase
         await SearchEligibleAsync();
     }
 
+    protected void OnRequestQa()
+    {
+        var returnUrl = CurrentOutputId is > 0
+            ? $"/planning/daily-production/{(IsViewMode ? "view" : IsEditMode ? "edit" : "view")}/{CurrentOutputId.Value}"
+            : "/planning/daily-production/new";
+        var href =
+            $"/quality/cases/new?source={Uri.EscapeDataString(QaSourceTypes.ProductionOutputGood)}"
+            + $"&workOrderNo={Uri.EscapeDataString(WorkOrderNo ?? string.Empty)}"
+            + (CurrentOutputId is > 0 ? $"&outputId={CurrentOutputId.Value}" : string.Empty)
+            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
+        Navigation.NavigateTo(href);
+    }
+
+    protected void OnRequestQaNonGood()
+    {
+        var returnUrl = CurrentOutputId is > 0
+            ? $"/planning/daily-production/{(IsViewMode ? "view" : IsEditMode ? "edit" : "view")}/{CurrentOutputId.Value}"
+            : "/planning/daily-production/new";
+        var href =
+            $"/quality/cases/new?source={Uri.EscapeDataString(QaSourceTypes.ProductionOutputNonGood)}"
+            + $"&workOrderNo={Uri.EscapeDataString(WorkOrderNo ?? string.Empty)}"
+            + $"&outputId={CurrentOutputId}"
+            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
+        Navigation.NavigateTo(href);
+    }
+
     protected void BackToList() => DocumentReturnNavigation.NavigateBack(Navigation, "/planning/daily-production");
     protected void OpenEdit() => Navigation.NavigateTo(
         DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, $"/planning/daily-production/edit/{CurrentOutputId}"));
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     private void ResetFormFields()
     {
         DocumentNo = WorkOrderNo = OutputItemCode = OutputUom = OutputType = string.Empty;
-        PostingRequestId = Guid.NewGuid().ToString("N");
+        CreateRequestId = Guid.NewGuid().ToString("N");
         ShiftCode = ActualMachineCode = OperatorCode = null;
         OutputLotNo = string.Empty;
         GoodQty = ScrapQty = RejectQty = HoldQty = 0m;

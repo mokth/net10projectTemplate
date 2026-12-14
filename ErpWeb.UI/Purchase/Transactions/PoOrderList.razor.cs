@@ -19,6 +19,7 @@ public partial class PoOrderList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<PoOrderListRow> _selectedRows = [];
 
     protected bool IsBootstrapping = true;
@@ -80,16 +81,16 @@ public partial class PoOrderList : PageBase, IDisposable
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Date", FieldName = nameof(PoOrderListRow.PoDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", Width = "110px", VisibleIndex = 1 },
-        new() { Caption = "PO No", FieldName = nameof(PoOrderListRow.PoNo), Width = "140px", SortIndex = 0, VisibleIndex = 2 },
-        new() { Caption = "Rev", FieldName = nameof(PoOrderListRow.PoRelNo), Width = "70px", VisibleIndex = 3 },
-        new() { Caption = "Vendor", FieldName = nameof(PoOrderListRow.VendCode), Width = "120px", VisibleIndex = 4 },
-        new() { Caption = "Name", FieldName = nameof(PoOrderListRow.VendName), VisibleIndex = 5 },
-        new() { Caption = "Amount", FieldName = nameof(PoOrderListRow.Total), Width = "120px", DisplayFormat = "n2", VisibleIndex = 6 },
-        new() { Caption = "Buyer", FieldName = nameof(PoOrderListRow.Buyer), Width = "120px", VisibleIndex = 7 },
-        new() { Caption = "Status", FieldName = nameof(PoOrderListRow.Status), Width = "110px", VisibleIndex = 8 },
-        new() { Caption = "ETA", FieldName = nameof(PoOrderListRow.EtaDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", Width = "110px", VisibleIndex = 9 },
-        new() { Caption = "Currency", FieldName = nameof(PoOrderListRow.CurCode), Width = "90px", VisibleIndex = 10 },
+        new() { Caption = "Date", FieldName = nameof(PoOrderListRow.PoDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 1, Size = GridColumnSize.Date },
+        new() { Caption = "PO No", FieldName = nameof(PoOrderListRow.PoNo), SortIndex = 0, VisibleIndex = 2, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Rev", FieldName = nameof(PoOrderListRow.PoRelNo), VisibleIndex = 3, Size = GridColumnSize.Tiny },
+        new() { Caption = "Vendor", FieldName = nameof(PoOrderListRow.VendCode), VisibleIndex = 4, Size = GridColumnSize.Code },
+        new() { Caption = "Name", FieldName = nameof(PoOrderListRow.VendName), VisibleIndex = 5, Size = GridColumnSize.Name },
+        new() { Caption = "Amount", FieldName = nameof(PoOrderListRow.Total), DisplayFormat = "n2", VisibleIndex = 6, Size = GridColumnSize.Amount },
+        new() { Caption = "Buyer", FieldName = nameof(PoOrderListRow.Buyer), VisibleIndex = 7, Size = GridColumnSize.Name },
+        new() { Caption = "Status", FieldName = nameof(PoOrderListRow.Status), VisibleIndex = 8, Size = GridColumnSize.Status },
+        new() { Caption = "ETA", FieldName = nameof(PoOrderListRow.EtaDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 9, Size = GridColumnSize.Date },
+        new() { Caption = "Currency", FieldName = nameof(PoOrderListRow.CurCode), VisibleIndex = 10, Size = GridColumnSize.Code },
         ..AuditColumns.For(startVisibleIndex: 11)
     ];
 
@@ -217,22 +218,45 @@ public partial class PoOrderList : PageBase, IDisposable
     protected void NavigateView(string poNo) =>
         Navigation.NavigateTo($"/purchase/orders/view/{poNo}");
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
+    }
+
     protected async Task OnSearchTextChanged(string text)
     {
         SearchText = text ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version != _searchVersion)
+            if (version != Volatile.Read(ref _searchVersion))
             {
                 return;
             }
 
             await InvokeAsync(async () =>
             {
+                if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -251,6 +275,7 @@ public partial class PoOrderList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
@@ -261,6 +286,7 @@ public partial class PoOrderList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -346,8 +372,11 @@ public partial class PoOrderList : PageBase, IDisposable
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected static string StatusChipClass(string? status) =>
@@ -457,6 +486,7 @@ public partial class PoOrderList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;

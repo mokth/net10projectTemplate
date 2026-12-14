@@ -10,14 +10,14 @@ using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
+using ErpWeb.Tests.Procurement.Transaction;
 namespace ErpWeb.Tests.Inventory.Transaction;
 /// <summary>
 /// SQL Server REQUIRED concurrency/integrity tests. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server.
 /// SQLite cannot validate UPDLOCK/HOLDLOCK/key-range behavior.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Inventory)]
@@ -25,27 +25,7 @@ namespace ErpWeb.Tests.Inventory.Transaction;
 [Trait(TestCategories.Name, TestCategories.SqlServer)]
 public class IvInventoryPostingSqlServerConcurrencyTests
 {
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -69,13 +49,11 @@ public class IvInventoryPostingSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_post_then_rollback_roundtrip()
     {
         if (!IsSqlServerAvailable())
-        {
-            return; // skip without failing CI when SQL Server is unavailable
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -116,7 +94,8 @@ public class IvInventoryPostingSqlServerConcurrencyTests
             factory, tenant, access.Object, postingRepo,
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
         var mr = new IvMiscReceiptService(
             factory, tenant, access.Object, new RunningNumberService(),
             new FixedCurrentDateService(DateTime.Today),
@@ -162,13 +141,11 @@ public class IvInventoryPostingSqlServerConcurrencyTests
         Assert.True(rb.Succeeded, rb.ErrorMessage);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_mi_post_rollback_repost_roundtrip()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -211,7 +188,8 @@ public class IvInventoryPostingSqlServerConcurrencyTests
             factory, tenant, access.Object, postingRepo,
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
         var mr = new IvMiscReceiptService(
             factory, tenant, access.Object, new RunningNumberService(),
             new FixedCurrentDateService(DateTime.Today),
@@ -303,13 +281,11 @@ public class IvInventoryPostingSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_cr_concurrent_post_only_one_succeeds()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -378,7 +354,8 @@ public class IvInventoryPostingSqlServerConcurrencyTests
             factory, tenant, access.Object, postingRepo,
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
         var cr = new IvStockReturnService(
             factory, tenant, access.Object, new RunningNumberService(),
             new FixedCurrentDateService(DateTime.Today),
@@ -432,13 +409,11 @@ public class IvInventoryPostingSqlServerConcurrencyTests
         Assert.Equal(18m, qty);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_adj_concurrent_decrease_only_one_succeeds()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -481,7 +456,8 @@ public class IvInventoryPostingSqlServerConcurrencyTests
             factory, tenant, access.Object, postingRepo,
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
         var mr = new IvMiscReceiptService(
             factory, tenant, access.Object, new RunningNumberService(),
             new FixedCurrentDateService(DateTime.Today),

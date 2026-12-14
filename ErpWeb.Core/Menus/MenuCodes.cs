@@ -51,6 +51,9 @@ public static class MenuCodes
     /// </summary>
     public const string InventoryLotInquiry = "INV_LOT_INQUIRY";
 
+    /// <summary>Read-only end-to-end inventory and production lot genealogy inquiry.</summary>
+    public const string InventoryLotTrace = "INV_LOT_TRACE";
+
     /// <summary>
     /// Stock summary — server-side GROUP BY over the balance slice with an Item / Warehouse /
     /// Item×Warehouse / Class selector (plan-inventoryInquirySuite Phase 2, D16).
@@ -142,6 +145,8 @@ public static class MenuCodes
     /// other levels did not apply, so it needs ACCESS and nothing else.
     /// </summary>
     public const string SalesPriceInquiry = "SA_PRICE_INQUIRY";
+    public const string SalesPriceMaintenance = "SA_PRICE_MAINTENANCE";
+    public const string SalesPriceChangeHistory = "SA_PRICE_CHANGE_HISTORY";
 
     // Sales-analysis Phase 1 (docs/sales-analysis-phase1). Read-only aggregate inquiries over posted
     // invoices, company-wide sales-rep targets and quotation conversion. The parent carries no route.
@@ -182,7 +187,10 @@ public static class MenuCodes
 
     public const string SalesInvoice = "SA_INVOICE";
     public const string SalesDeliveryOrder = "SA_DO";
+    public const string SalesDeliveryManagement = "SA_DELIVERY_MGMT";
+    public const string SalesDeliveryBoard = "SA_DELIVERY_BOARD";
     public const string SalesOrder = "SA_SO";
+    public const string SalesDeliveryRequest = "SA_DR";
     /// <summary>Sales Quotation — the commercial offer that precedes a Sales Order.</summary>
     public const string SalesQuotation = "SA_QT";
     public const string SalesCreditNote = "SA_CN";
@@ -203,6 +211,7 @@ public static class MenuCodes
     public const string PurchaseAuthorised = "PO_AUTHORISED";
     public const string PurchasePurItem = "PO_PUR_ITEM";
     public const string PurchaseTransactions = "PO_TRANSACTIONS";
+    public const string PurchaseSourcing = "PO_SOURCING";
     public const string PurchaseRequisition = "PO_PR";
     public const string PurchaseOrder = "PO_ORDER";
     public const string PurchaseInvoice = "PO_INVOICE";
@@ -233,6 +242,15 @@ public static class MenuCodes
     public const string PurchasePriceHistory = "PO_PRICE_HISTORY";
     public const string PurchaseMatching = "PO_MATCHING";
     public const string PurchaseDeliveryPerformance = "PO_DELIVERY_PERF";
+    public const string PurchaseWorkbench = "PO_WORKBENCH";
+    public const string PurchaseKpi = "PO_PROC_KPI";
+    public const string PurchaseDeliveryFollowUp = "PO_DELIVERY_FOLLOWUP";
+
+    // Purchase Approval — policy + inbox queues (parent has no route).
+    public const string PurchaseApproval = "PO_APPROVAL";
+    public const string PurchaseApprovalSettings = "PO_APPROVAL_SETTINGS";
+    public const string PurchaseApprovalInbox = "PO_APPROVAL_INBOX";
+    public const string PurchaseApprovalAll = "PO_APPROVAL_ALL";
 
     public const string Planning = "PLANNING";
     public const string PlanningMaster = "PLN_MASTER";
@@ -253,10 +271,14 @@ public static class MenuCodes
     public const string PlanningImportPrdDef = "PLN_IMPORT_PRDDEF";
     public const string PlanningTransactions = "PLN_TRANSACTIONS";
     public const string PlanningWorkOrder = "PLN_WORK_ORDER";
+    public const string PlanningMachineSchedulePlanner = "PLN_MACHINE_SCHEDULE";
     public const string PlanningMaterialIssue = "PLN_MATERIAL_ISSUE";
     public const string PlanningDailyProduction = "PLN_DAILY_PRODUCTION";
     public const string PlanningProductionBalance = "PLN_PRODUCTION_BALANCE";
     public const string PlanningFinishedGoodReceipt = "PLN_FINISHED_GOOD_RECEIPT";
+    public const string PlanningStockReturn = "PLN_STOCK_RETURN";
+    public const string PlanningStockAdjustment = "PLN_STOCK_ADJUSTMENT";
+    public const string PlanningWorkOrderTransfer = "PLN_WO_TRANSFER";
     public const string PlanningStockCard = "PLN_STOCK_CARD";
     public const string PlanningStockMovement = "PLN_STOCK_MOVEMENT";
     public const string PlanningStockAsOf = "PLN_STOCK_ASOF";
@@ -266,6 +288,20 @@ public static class MenuCodes
     public const string PlanningMachineSummary = "PLN_MAC_SUMMARY";
     public const string PlanningMaterialConsumeVariance = "PLN_MAT_CONSUME_VAR";
 
+
+    /// <summary>Subcontracting parent. Phase 1 draft shell; posting stays blocked.</summary>
+    public const string Subcontracting = "SUBCONTRACTING";
+    public const string SubconWorkbench = "SUBCON_WORKBENCH";
+    public const string SubconSendOut = "SUBCON_SEND_OUT";
+    public const string SubconReceiveBack = "SUBCON_RECEIVE_BACK";
+    public const string SubconInquiry = "SUBCON_INQUIRY";
+    public const string SubconSettings = "SUBCON_SETTINGS";
+
+    /// <summary>Quality Assurance parent. Record-only workbench and settings; no POST permission.</summary>
+    public const string Quality = "QUALITY";
+    public const string QualityWorkbench = "QA_WORKBENCH";
+    public const string QualityInquiry = "QA_INQUIRY";
+    public const string QualitySettings = "QA_SETTINGS";
 
     public const string Security = "SECURITY";
     public const string Admin = "ADMIN";
@@ -280,6 +316,34 @@ public static class MenuCodes
     public const string AdminSmNumDate = "SA_SM_NUM_DATE";
     public const string AdminDept = "ADMIN_DEPT";
     public const string AdminProject = "ADMIN_PROJECT";
+
+    /// <summary>
+    /// Generic configurable lookup master (<c>/admin/lookups</c>). This grant covers MAINTENANCE only:
+    /// business screens that merely populate a dropdown from a lookup family are NOT gated by it
+    /// (plan §7 and §23).
+    /// </summary>
+    public const string AdminLookups = "ADMIN_LOOKUPS";
+
+    // ── Per-family lookup maintenance ───────────────────────────────────────────────────────────
+    // One grant per approved lookup family, so a user allowed to maintain Warehouse Types cannot
+    // reach Machine Types or Supplier Types. These are WRITE grants for that family's values; they
+    // are not needed to merely assign a value on a business screen (assignment reads stay ungated).
+    // ADMIN_LOOKUPS remains the all-family superuser grant.
+
+    /// <summary>Warehouse Type values (<c>/inventory/lookups/WAREHOUSE_TYPE</c>).</summary>
+    public const string InventoryWarehouseType = "INV_WAREHOUSE_TYPE";
+
+    /// <summary>Machine Type values (<c>/planning/lookups/MACHINE_TYPE</c>).</summary>
+    public const string PlanningMachineType = "PLN_MACHINE_TYPE";
+
+    /// <summary>Work Centre Class values (<c>/planning/lookups/WORK_CENTRE_CLASS</c>).</summary>
+    public const string PlanningWorkCentreClass = "PLN_WORK_CENTRE_CLASS";
+
+    /// <summary>Supplier Type values (<c>/purchase/lookups/SUPPLIER_TYPE</c>).</summary>
+    public const string PurchaseSupplierType = "PO_SUPPLIER_TYPE";
+
+    /// <summary>Supplier Subgroup values (<c>/purchase/lookups/SUPPLIER_SUBGROUP</c>).</summary>
+    public const string PurchaseSupplierSubGroup = "PO_SUPPLIER_SUBGROUP";
 
     /// <summary>
     /// The dynamic application settings screen (<c>/admin/settings</c>). Reads of a setting are NOT gated

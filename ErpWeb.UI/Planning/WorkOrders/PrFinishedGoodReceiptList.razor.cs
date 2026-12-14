@@ -4,6 +4,7 @@ using DevExpress.Blazor;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Production;
 using ErpWeb.UI.Components.Common.DataGrid;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 using Timer = System.Timers.Timer;
@@ -18,6 +19,7 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<FinishedGoodReceiptSummary> _selectedRows = [];
     private readonly Dictionary<(int, string), FinishedGoodReceiptCommand> _requests = [];
 
@@ -25,7 +27,6 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
     protected bool FilterPopupVisible;
     protected bool ConfirmVisible;
     protected bool IsApplyingAction;
-    protected bool PostingEnabled;
     protected string ConfirmAction = string.Empty;
     protected string ConfirmMessage = string.Empty;
     protected string ConfirmReason = string.Empty;
@@ -45,6 +46,9 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
     };
 
     protected string? StatusMessage;
+
+    /// <summary>Operator-language view of the refused documents from the last batch post/rollback.</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
     protected string SearchText = string.Empty;
     protected int TotalCount;
     protected bool CanAdd;
@@ -67,20 +71,19 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
     [
         new(string.Empty, "All statuses"),
         new("NEW", "New"),
-        new("POSTED", "Posted"),
-        new("REVERSED", "Reversed")
+        new("POSTED", "Posted")
     ];
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Receipt", FieldName = nameof(FinishedGoodReceiptSummary.BatchNo), Width = "110px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Date", FieldName = nameof(FinishedGoodReceiptSummary.EffectiveDate), DataType = "date", DisplayFormat = "dd MMM yyyy", Width = "120px", VisibleIndex = 2 },
-        new() { Caption = "Work Order", FieldName = nameof(FinishedGoodReceiptSummary.WorkOrderNo), Width = "140px", VisibleIndex = 3 },
-        new() { Caption = "Item", FieldName = nameof(FinishedGoodReceiptSummary.ItemSummary), Width = "120px", VisibleIndex = 4 },
-        new() { Caption = "Lot", FieldName = nameof(FinishedGoodReceiptSummary.LotSummary), Width = "120px", VisibleIndex = 5 },
-        new() { Caption = "Qty", FieldName = nameof(FinishedGoodReceiptSummary.QtySummary), Width = "130px", VisibleIndex = 6 },
-        new() { Caption = "Warehouse", FieldName = nameof(FinishedGoodReceiptSummary.WarehouseSummary), Width = "120px", VisibleIndex = 7 },
-        new() { Caption = "Status", FieldName = nameof(FinishedGoodReceiptSummary.Status), Width = "100px", VisibleIndex = 8 }
+        new() { Caption = "Receipt", FieldName = nameof(FinishedGoodReceiptSummary.BatchNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Date", FieldName = nameof(FinishedGoodReceiptSummary.EffectiveDate), DataType = "date", DisplayFormat = "dd MMM yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Work Order", FieldName = nameof(FinishedGoodReceiptSummary.WorkOrderNo), VisibleIndex = 3, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Item", FieldName = nameof(FinishedGoodReceiptSummary.ItemSummary), VisibleIndex = 4, Size = GridColumnSize.Code },
+        new() { Caption = "Lot", FieldName = nameof(FinishedGoodReceiptSummary.LotSummary), VisibleIndex = 5, Size = GridColumnSize.Reference },
+        new() { Caption = "Qty", FieldName = nameof(FinishedGoodReceiptSummary.QtySummary), Width = "130px", VisibleIndex = 6, Size = GridColumnSize.Quantity },
+        new() { Caption = "Warehouse", FieldName = nameof(FinishedGoodReceiptSummary.WarehouseSummary), VisibleIndex = 7, Size = GridColumnSize.Code },
+        new() { Caption = "Status", FieldName = nameof(FinishedGoodReceiptSummary.Status), VisibleIndex = 8, Size = GridColumnSize.Status }
     ];
 
     protected List<ButtonInfo> Buttons { get; private set; } = [];
@@ -110,7 +113,7 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
         Buttons =
         [
             new() { Text = "NEW", IConClass = "fas fa-plus", Style = "primary", Enabled = CanAdd },
-            new() { Text = "POST", IConClass = "fas fa-check", Style = "success", Enabled = CanPost && PostingEnabled },
+            new() { Text = "POST", IConClass = "fas fa-check", Style = "success", Enabled = CanPost },
             new() { Text = "ROLLBACK", IConClass = "fas fa-rotate-left", Style = "warning", Enabled = CanRollback }
         ];
     }
@@ -208,11 +211,13 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
         IsApplyingAction = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
 
         try
         {
             var succeeded = 0;
             string? firstError = null;
+            var failures = new List<ErpOperatorFailureRecord>();
 
             foreach (var row in _selectedRows.ToArray())
             {
@@ -232,14 +237,17 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
                     _requests.Remove(key);
                 }
                 else
+                {
                     firstError ??= result.Message ?? $"Unable to {ConfirmAction.ToLowerInvariant()} FG {row.BatchNo}.";
+                    failures.Add(new ErpOperatorFailureRecord(row.BatchNo.ToString(), result.Message, result.OperatorError));
+                }
             }
 
             if (succeeded == _selectedRows.Count)
             {
                 StatusMessage = ConfirmAction == "POST"
                     ? $"Posted {succeeded} document(s)."
-                    : $"Rolled back {succeeded} document(s).";
+                    : $"Rolled back {succeeded} document(s); each is open as NEW for editing and reposting.";
                 ConfirmVisible = false;
                 ConfirmReason = string.Empty;
                 _selectedRows.Clear();
@@ -248,6 +256,7 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
             else
             {
                 ErrorMessage = firstError ?? $"Unable to {ConfirmAction.ToLowerInvariant()} document(s).";
+                OperatorFailure = ErpOperatorFailureView.FromRecords(failures, _selectedRows.Count);
                 ConfirmVisible = false;
                 if (succeeded > 0)
                     await ReloadAsync();
@@ -275,6 +284,7 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedWorkOrderNo = NullIfEmpty(DraftWorkOrderNo);
         AppliedStatus = NullIfEmpty(DraftStatus);
         FilterPopupVisible = false;
@@ -283,40 +293,82 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftWorkOrderNo = DraftStatus = string.Empty;
         await ApplyFiltersAsync();
+    }
+
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncFilters();
+        await ReloadAsync();
     }
 
     protected Task OnSearchTextChanged(string value)
     {
         SearchText = value ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version == _searchVersion)
-                await InvokeAsync(ReloadAsync);
+            try
+            {
+                if (version != Volatile.Read(ref _searchVersion)) return;
+                await InvokeAsync(async () =>
+                {
+                    if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                    await ReloadAsync();
+                });
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                await InvokeAsync(() =>
+                {
+                    if (_disposed) return;
+                    ErrorMessage = "Search could not be completed.";
+                });
+            }
         };
         _searchDebounce.Start();
         return Task.CompletedTask;
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     private Task BeginPostAsync()
     {
-        if (!CanPost || !PostingEnabled)
+        if (!CanPost)
         {
-            StatusMessage = PostingEnabled ? "Access Denied!!" : "FG posting is disabled pending release acceptance.";
+            StatusMessage = "Access Denied!!";
             return Task.CompletedTask;
         }
 
         if (_selectedRows.Count == 0)
         {
-            StatusMessage = "No Record Selected!";
+            StatusMessage = "Select at least one finished good receipt.";
             return Task.CompletedTask;
         }
 
@@ -396,7 +448,6 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
         await InvokeAsync(() =>
         {
             TotalCount = result.Data.TotalCount;
-            PostingEnabled = result.Data.PostingEnabled;
         });
         return (result.Data.Rows, result.Data.TotalCount);
     }
@@ -409,7 +460,6 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
         var result = await Receipts.SearchAsync(query);
         CompactRows = result.Data?.Rows.ToList() ?? [];
         TotalCount = result.Data?.TotalCount ?? 0;
-        PostingEnabled = result.Data?.PostingEnabled ?? false;
         RebuildButtons();
         if (!result.Succeeded)
             ErrorMessage = result.Message ?? "Unable to load finished good receipts.";
@@ -420,8 +470,11 @@ public partial class PrFinishedGoodReceiptList : PageBase, IDisposable
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected sealed record FilterOption(string Key, string Name);

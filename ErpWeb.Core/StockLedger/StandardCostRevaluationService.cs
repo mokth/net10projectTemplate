@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Costing;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.StockLedger;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +13,16 @@ public sealed class StandardCostRevaluationRequest
     public IReadOnlyCollection<string> ItemCodes { get; init; } = [];
     public int DocumentRevision { get; init; } = 1;
     public string? Reason { get; init; }
+    /// <summary>Required by the operator workflow; legacy internal callers may omit it.</summary>
+    public string? ExpectedPreviewHash { get; init; }
+    public StandardCostRevaluationExpectedValues? ExpectedValues { get; init; }
+    /// <summary>Trusted company-local clock captured by the operator workflow on execution.</summary>
+    public DateTime? OperatorExecutionNow { get; init; }
 }
+
+public sealed record StandardCostRevaluationExpectedValues(
+    decimal Quantity, decimal CurrentValue, decimal ApprovedUnitCost,
+    decimal TargetValue, decimal Adjustment, int Revision);
 
 public sealed record StandardCostRevaluationLine(
     string ItemCode,
@@ -71,6 +81,20 @@ public sealed class StandardCostRevaluationService : IStandardCostRevaluationSer
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        if (request.ExpectedPreviewHash is not null
+            && (request.ExpectedPreviewHash.Length != 64 || items.Length != 1
+                || request.ExpectedValues is null || request.OperatorExecutionNow is null
+                || string.IsNullOrWhiteSpace(request.Reason)))
+            throw new ArgumentException("An operator revaluation requires one item, a preview and a reason.", nameof(request));
+
+        // Preserve the fingerprint of existing internal requests when no operator preview is supplied.
+        var evidence = request.ExpectedPreviewHash is null
+            ? StockPostingFingerprint.Create(
+                new { request.RequestId, request.EffectiveAt, request.DocumentRevision, items },
+                new { request.Reason, items })
+            : StockPostingFingerprint.Create(
+                new { request.RequestId, request.EffectiveAt, request.DocumentRevision, items, request.Reason, request.ExpectedPreviewHash, request.ExpectedValues },
+                new { request.Reason, items, request.ExpectedPreviewHash, request.ExpectedValues });
         var command = new StockPostingCommand
         {
             RequestId = request.RequestId,
@@ -84,14 +108,32 @@ public sealed class StandardCostRevaluationService : IStandardCostRevaluationSer
             EffectiveAt = request.EffectiveAt,
             ReasonCode = "STANDARD_COST_REVALUATION",
             ReasonText = request.Reason,
-            Evidence = StockPostingFingerprint.Create(
-                new { request.RequestId, request.EffectiveAt, request.DocumentRevision, items },
-                new { request.Reason, items })
+            Evidence = evidence
         };
 
         return _coordinator.ExecuteAsync(
             command,
-            (context, ct) => RevalueInTransactionAsync(context, items, ct),
+            async (context, ct) =>
+            {
+                if (request.ExpectedPreviewHash is not null)
+                {
+                    var now = request.OperatorExecutionNow!.Value;
+                    if (request.EffectiveAt.Date != now.Date || request.EffectiveAt > now)
+                        throw new StockLedgerException(new(StockLedgerErrorCodes.StaleDocument,
+                            "The preview is no longer for the current business day. Create a new preview."));
+                    var current = await StandardCostRevaluationEvidenceReader.ReadAsync(
+                        context.Db, context.CompanyCode, context.BranchCode, items[0],
+                        request.EffectiveAt, lockSources: true, ct);
+                    var expected = request.ExpectedValues!;
+                    if (!string.Equals(current.PreviewHash, request.ExpectedPreviewHash, StringComparison.Ordinal)
+                        || current.Quantity != expected.Quantity || current.CurrentValue != expected.CurrentValue
+                        || current.ApprovedUnitCost != expected.ApprovedUnitCost || current.TargetValue != expected.TargetValue
+                        || current.Adjustment != expected.Adjustment || current.Revision != expected.Revision)
+                        throw new StockLedgerException(new(StockLedgerErrorCodes.StaleDocument,
+                            "Stock or approved Standard Cost changed after the preview. Create a new preview."));
+                }
+                return await RevalueInTransactionAsync(context, items, ct);
+            },
             cancellationToken);
     }
 

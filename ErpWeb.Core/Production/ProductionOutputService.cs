@@ -1,13 +1,16 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
+using Microsoft.Extensions.Logging;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
 using Microsoft.EntityFrameworkCore;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.Transactions;
+using ErpWeb.Core.Settings;
 
 namespace ErpWeb.Core.Production;
 
@@ -22,7 +25,11 @@ public sealed partial class ProductionOutputService : IProductionOutputService
     private readonly IRunningNumberService _runningNumbers;
     private readonly IStockPostingCoordinator _stockCoordinator;
     private readonly IProductionOperationEligibilityService _operationEligibility;
+    private readonly IAppSettingService? _settings;
     private readonly ProductionAbsorbedCostCalculator _absorbedCostCalculator = new();
+    private readonly ILogger? _logger;
+    private readonly IQaLogicalHoldAuthorization? _qaHold;
+    private readonly IQaNonGoodAuthorization _qaNonGood;
 
     public ProductionOutputService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -31,8 +38,15 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         ICurrentDateService clock,
         IRunningNumberService runningNumbers,
         IStockPostingCoordinator stockCoordinator,
-        IProductionOperationEligibilityService? operationEligibility = null)
+        IProductionOperationEligibilityService? operationEligibility = null,
+        IAppSettingService? settings = null,
+        ILogger<ProductionOutputService>? logger = null,
+        IQaLogicalHoldAuthorization? qaHold = null,
+        IQaNonGoodAuthorization? qaNonGood = null)
     {
+        _logger = logger;
+        _qaHold = qaHold;
+        _qaNonGood = qaNonGood ?? DisabledQaNonGoodAuthorization.Instance;
         _dbFactory = dbFactory;
         _tenant = tenant;
         _access = access;
@@ -40,6 +54,7 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         _runningNumbers = runningNumbers;
         _stockCoordinator = stockCoordinator ?? throw new ArgumentNullException(nameof(stockCoordinator));
         _operationEligibility = operationEligibility ?? new ProductionOperationEligibilityService();
+        _settings = settings;
     }
 
     public async Task<IvMasterOperationResult<ProductionOutputDetail>> CreateAsync(
@@ -48,8 +63,9 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         if (!await CanAccessAsync(PermissionCodes.Add, cancellationToken))
             return Fail("Access denied.", IvMasterErrorCode.AccessDenied);
 
-        if (!Guid.TryParseExact(request.PostingRequestId, "N", out _))
-            return Fail("PostingRequestId must be a GUID in N format.");
+        if (!Guid.TryParseExact(request.CreateRequestId, "N", out _))
+            return Fail("CreateRequestId must be a GUID in N format.");
+        var createFingerprint = CreateRequestFingerprint(request);
 
         var scope = WriteScope();
         if (scope is null) return Fail("A company, branch and user scope is required.", IvMasterErrorCode.InvalidScope);
@@ -58,23 +74,38 @@ public sealed partial class ProductionOutputService : IProductionOutputService
             return Fail("Output lot number is limited to 50 characters.");
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var executionWorkOrderId = await db.ProductionWorkOrderOperations.AsNoTracking()
+            .Where(x => x.Uid == request.WorkOrderOperationId
+                && x.WorkOrder != null
+                && x.WorkOrder.CompanyCode == scope.CompanyCode
+                && x.WorkOrder.BranchCode == scope.BranchCode)
+            .Select(x => (long?)x.WorkOrder!.Uid)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (executionWorkOrderId is null)
+            return Fail("Work Order operation was not found.", IvMasterErrorCode.NotFound);
+
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var replay = await db.ProductionOutputs
-                .Include(x => x.Materials)
-                .SingleOrDefaultAsync(x =>
+            await ProductionWorkOrderExecutionLock.AcquireAsync(
+                db, scope.CompanyCode, scope.BranchCode!, executionWorkOrderId.Value, cancellationToken);
+            var replay = await db.ProductionOutputs.SingleOrDefaultAsync(x =>
                 x.CompanyCode == scope.CompanyCode
                 && x.BranchCode == scope.BranchCode
-                && x.PostingRequestId == request.PostingRequestId, cancellationToken);
+                && x.CreateRequestId == request.CreateRequestId, cancellationToken);
             if (replay is not null)
             {
-                if (!ReplayPayloadMatches(replay, request))
-                    return Fail("PostingRequestId was already used with a different Daily Production payload.", IvMasterErrorCode.Concurrency);
+                if (!string.Equals(replay.CreateRequestFingerprint, createFingerprint, StringComparison.Ordinal))
+                    return Fail("CreateRequestId was already used with a different Daily Production payload.", IvMasterErrorCode.Concurrency);
 
                 await tx.CommitAsync(cancellationToken);
                 return Ok(await MapDetailAsync(db, scope, replay.Uid, cancellationToken));
             }
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(db, scope.CompanyCode, scope.BranchCode!,
+                    request.ProductionDate, cancellationToken) is string periodError)
+                return Fail(periodError);
+
+        var wipConsumptionPolicy = await ResolveWipConsumptionPolicyAsync(scope.CompanyCode, cancellationToken);
 
         var operation = await LoadOperationGraphAsync(db, scope, request.WorkOrderOperationId, cancellationToken);
         if (operation is null)
@@ -124,6 +155,7 @@ public sealed partial class ProductionOutputService : IProductionOutputService
             BranchCode = scope.BranchCode!,
             DocumentNo = documentNo,
             Status = ProductionOutputStatuses.New,
+            WipConsumptionPolicy = wipConsumptionPolicy,
             WorkOrderId = order.Uid,
             RouteStepId = routeStep.Uid,
             WorkOrderOperationId = operation.Uid,
@@ -142,7 +174,8 @@ public sealed partial class ProductionOutputService : IProductionOutputService
             OutputLotNo = outputLotNo,
             SnapshotRevision = order.SnapshotRevision,
             SnapshotHash = order.SnapshotHash ?? string.Empty,
-            PostingRequestId = request.PostingRequestId,
+            CreateRequestId = request.CreateRequestId,
+            CreateRequestFingerprint = createFingerprint,
             CreatedDate = now,
             CreatedBy = user,
         };
@@ -159,7 +192,8 @@ public sealed partial class ProductionOutputService : IProductionOutputService
             CompanyCode = scope.CompanyCode,
             BranchCode = scope.BranchCode!,
             CommandType = ProductionPostingCommandTypes.OutputPost,
-            PostingRequestId = request.PostingRequestId,
+            PostingRequestId = Guid.NewGuid().ToString("N"),
+            DocumentRevision = output.DocumentRevision,
             WorkOrderId = order.Uid,
             ProductionDocumentType = ProductionDocumentTypes.ProductionOutput,
             ProductionDocumentNo = documentNo,
@@ -179,17 +213,20 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         {
             await tx.RollbackAsync(cancellationToken);
             db.ChangeTracker.Clear();
-            var replay = await db.ProductionOutputs.AsNoTracking()
-                .Include(x => x.Materials)
-                .SingleOrDefaultAsync(x =>
+            var replay = await db.ProductionOutputs.AsNoTracking().SingleOrDefaultAsync(x =>
                 x.CompanyCode == scope.CompanyCode
                 && x.BranchCode == scope.BranchCode
-                && x.PostingRequestId == request.PostingRequestId, cancellationToken);
-            if (replay is not null && ReplayPayloadMatches(replay, request))
+                && x.CreateRequestId == request.CreateRequestId, cancellationToken);
+            if (replay is not null && string.Equals(replay.CreateRequestFingerprint, createFingerprint, StringComparison.Ordinal))
                 return Ok(await MapDetailAsync(db, scope, replay.Uid, cancellationToken));
 
-            return Fail("Daily Production creation conflicted with another request; retry with the same PostingRequestId.",
+            return Fail("Daily Production creation conflicted with another request; retry with the same CreateRequestId.",
                 IvMasterErrorCode.Concurrency);
+        }
+        catch (ProductionWorkOrderExecutionLockException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return Fail(ex.Message, IvMasterErrorCode.Concurrency);
         }
     }
 
@@ -221,6 +258,9 @@ public sealed partial class ProductionOutputService : IProductionOutputService
             return Fail("The document was changed by another user.", IvMasterErrorCode.Concurrency);
         if (request.WorkOrderOperationId != output.WorkOrderOperationId)
             return Fail("The Work Order operation cannot be changed after the draft is created.");
+        if (await IvPeriodCloseGuard.EnsureOpenAsync(db, scope.CompanyCode, scope.BranchCode!,
+                request.ProductionDate, cancellationToken) is string periodError)
+            return Fail(periodError);
 
         var operation = await LoadOperationGraphAsync(db, scope, output.WorkOrderOperationId, cancellationToken);
         if (operation is null)
@@ -289,7 +329,9 @@ public sealed partial class ProductionOutputService : IProductionOutputService
             x.CompanyCode == scope.CompanyCode
             && x.BranchCode == scope.BranchCode
             && x.CommandType == ProductionPostingCommandTypes.OutputPost
-            && x.PostingRequestId == output.PostingRequestId, cancellationToken);
+            && x.ProductionDocumentLineId == output.Uid
+            && x.DocumentRevision == output.DocumentRevision
+            && x.Status == ProductionPostingLinkStatuses.Draft, cancellationToken);
         if (link is not null
             && !string.Equals(link.Status, ProductionPostingLinkStatuses.Draft, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(link.Status, ProductionPostingLinkStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
@@ -353,6 +395,8 @@ public sealed partial class ProductionOutputService : IProductionOutputService
                 Uid = x.Uid,
                 DocumentNo = x.DocumentNo,
                 Status = x.Status,
+                DocumentRevision = x.DocumentRevision,
+                WipConsumptionPolicy = x.WipConsumptionPolicy,
                 WorkOrderNo = db.ProductionWorkOrders.Where(w => w.Uid == x.WorkOrderId).Select(w => w.WorkOrderNo).FirstOrDefault() ?? "",
                 OperationCode = db.ProductionWorkOrderOperations.Where(o => o.Uid == x.WorkOrderOperationId).Select(o => o.OperationCode).FirstOrDefault() ?? "",
                 ProductionDate = x.ProductionDate,
@@ -515,9 +559,27 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         return string.IsNullOrWhiteSpace(lot) ? documentNo : lot;
     }
 
+    private async Task<string?> AssertHoldAllowsRemainingAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        long productionBalLotId,
+        decimal remainingBaseQty,
+        CancellationToken cancellationToken)
+    {
+        if (_qaHold is null)
+        {
+            return null;
+        }
+
+        return await _qaHold.AssertRemainingCoversHoldsAsync(
+            db, companyCode, branchCode, productionBalLotId, remainingBaseQty, cancellationToken);
+    }
+
     private static IvMasterOperationResult<ProductionOutputDetail> Fail(
-        string message, IvMasterErrorCode code = IvMasterErrorCode.Validation) =>
-        IvMasterOperationResult<ProductionOutputDetail>.Fail(code, message);
+        string message, IvMasterErrorCode code = IvMasterErrorCode.Validation,
+        ErpWeb.Core.Services.ErpOperatorError? operatorError = null) =>
+        IvMasterOperationResult<ProductionOutputDetail>.Fail(code, message, operatorError: operatorError);
 
     private static IvMasterOperationResult<ProductionOutputDetail> Ok(ProductionOutputDetail? detail) =>
         detail is null
@@ -536,7 +598,9 @@ public sealed partial class ProductionOutputService : IProductionOutputService
                 Uid = x.Uid,
                 DocumentNo = x.DocumentNo,
                 Status = x.Status,
+                DocumentRevision = x.DocumentRevision,
                 WorkOrderId = x.WorkOrderId,
+                WipConsumptionPolicy = x.WipConsumptionPolicy,
                 ProductCode = db.ProductionWorkOrders
                     .Where(w => w.Uid == x.WorkOrderId && w.CompanyCode == scope.CompanyCode && w.BranchCode == scope.BranchCode)
                     .Select(w => w.ProductCode).FirstOrDefault() ?? "",
@@ -578,7 +642,10 @@ public sealed partial class ProductionOutputService : IProductionOutputService
                 OutputItemCode = x.OutputItemCode,
                 OutputType = x.OutputType,
                 OutputLotNo = x.OutputLotNo,
-                PostingRequestId = x.PostingRequestId,
+                CreateRequestId = x.CreateRequestId,
+                PostingId = x.PostingId,
+                ReversalPostingId = x.ReversalPostingId,
+                ReversalReason = x.ReversalReason,
                 PostedDate = x.PostedDate,
                 PostedBy = x.PostedBy,
                 ReversedDate = x.ReversedDate,
@@ -591,7 +658,8 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         var lines = await db.ProductionOutputMaterials.AsNoTracking()
             .Where(x => x.ProductionOutputId == uid
                 && x.CompanyCode == scope.CompanyCode
-                && x.BranchCode == scope.BranchCode)
+                && x.BranchCode == scope.BranchCode
+                && x.DocumentRevision == detail.DocumentRevision)
             .OrderBy(x => x.IsHandoff)
             .ThenBy(x => x.WorkOrderMaterialId)
             .ToListAsync(ct);

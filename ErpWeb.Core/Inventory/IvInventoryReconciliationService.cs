@@ -35,8 +35,8 @@ public sealed class IvInventoryReconcileResult
 }
 
 /// <summary>
-/// Diagnostic only. OpeningQty=0 is valid for empty test DBs — do not enable as production
-/// stock-audit until an opening-balance baseline exists.
+/// Diagnostic only. The inquiry uses a proven first-close opening baseline when available;
+/// otherwise it assumes zero opening stock and reports unavailable recorded evidence.
 ///
 /// <para>
 /// ACCESS-gated on <c>INV_RECONCILIATION</c>: the findings name piles and history rows, so reading them
@@ -118,6 +118,24 @@ public sealed class IvInventoryReconciliationService : IIvInventoryReconciliatio
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var findings = new List<IvInventoryReconcileFinding>();
+        var openingBaselineBySlice = new Dictionary<IvStockSliceKey, decimal>();
+        if (string.Equals(menuCode, MenuCodes.InventoryReconciliation, StringComparison.OrdinalIgnoreCase))
+        {
+            // Period close retains its existing independent baseline and blocking checks.
+            var baseline = await LoadOpeningBaselineAsync(db, company, branch, cancellationToken);
+            if (baseline is null)
+            {
+                findings.Add(new IvInventoryReconcileFinding
+                {
+                    Code = "OPENING_BASELINE_UNAVAILABLE",
+                    Message = "The first period's recorded opening balance is reopened or incomplete. Reconcile its evidence before relying on this result."
+                });
+            }
+            else
+            {
+                openingBaselineBySlice = baseline;
+            }
+        }
 
         // Keep the complete branch snapshot available for history-to-balance identity checks. The
         // filtered collection below remains the scope for quantity/duplicate/integrity findings.
@@ -265,16 +283,21 @@ public sealed class IvInventoryReconciliationService : IIvInventoryReconciliatio
             var net = netBySlice.GetValueOrDefault(slice);
             var std = IvQty.Round(balQty);
             var netRounded = IvQty.Round(net);
+            var opening = openingBaselineBySlice.GetValueOrDefault(slice);
+            var expected = IvQty.Round(opening + net);
             var balanceIds = balIdsBySlice[slice];
 
-            if (std != netRounded)
+            if (std != expected)
             {
+                var expectedDescription = opening == 0m
+                    ? $"history net {netRounded}"
+                    : $"opening {opening} + history net {netRounded} = {expected}";
                 findings.Add(new IvInventoryReconcileFinding
                 {
                     Code = "MISMATCH",
                     Message = balanceIds.Count == 1
-                        ? $"BalLoc {balanceIds[0]} StdQty {std} != history net {netRounded}."
-                        : $"Slice {slice} has {balanceIds.Count} balance rows totalling {std}, which != history net {netRounded}.",
+                        ? $"BalLoc {balanceIds[0]} StdQty {std} != {expectedDescription}."
+                        : $"Slice {slice} has {balanceIds.Count} balance rows totalling {std}, which != {expectedDescription}.",
                     BalLocId = balanceIds.Min(),
                     BalLocQty = std,
                     HistoryNetQty = netRounded,
@@ -282,7 +305,7 @@ public sealed class IvInventoryReconciliationService : IIvInventoryReconciliatio
                 });
             }
 
-            if (!netBySlice.ContainsKey(slice) && std != 0m)
+            if (!netBySlice.ContainsKey(slice) && std != 0m && opening == 0m)
             {
                 findings.Add(new IvInventoryReconcileFinding
                 {
@@ -456,6 +479,37 @@ public sealed class IvInventoryReconciliationService : IIvInventoryReconciliatio
             .ToList();
 
         return IvInventoryReconcileResult.Ok(orderedFindings);
+    }
+
+    private static async Task<Dictionary<IvStockSliceKey, decimal>?> LoadOpeningBaselineAsync(
+        AppDbContext db, string company, string branch, CancellationToken cancellationToken)
+    {
+        var first = await db.IvPeriodCloseHdrs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .OrderBy(x => x.PeriodFrom).ThenBy(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (first is null)
+            return new Dictionary<IvStockSliceKey, decimal>();
+        if (!string.Equals(first.Status, IvPeriodCloseStatuses.Closed, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var rows = await db.IvPeriodCloseBals.AsNoTracking()
+            .Where(x => x.PeriodCloseId == first.Id)
+            .ToListAsync(cancellationToken);
+        var adjusted = rows.Where(x => IvQty.Round(x.OpeningAdjustQty) != 0m).ToArray();
+        if (rows.Count != first.LineCount || adjusted.Length != first.OpeningAdjustSlices
+            || rows.Any(x => !SameStockCode(x.CompanyCode, company) || !SameStockCode(x.BranchCode, branch)))
+            return null;
+
+        var baseline = new Dictionary<IvStockSliceKey, decimal>();
+        foreach (var row in adjusted)
+        {
+            var slice = IvStockSliceKey.Create(row.CompanyCode, row.BranchCode, row.ICode,
+                row.WhCode, row.LocCode, row.LotNo, row.IStatus);
+            if (!baseline.TryAdd(slice, IvQty.Round(row.OpeningAdjustQty)))
+                return null;
+        }
+        return baseline;
     }
 
     private static void AddHistorySliceMismatch(

@@ -29,6 +29,7 @@ public partial class PoSbCdnList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<PoSbCdnListRow> _selectedRows = [];
     private CancellationTokenSource? _einvCts;
     private string _type = "CN"; // resolved from the route
@@ -142,18 +143,18 @@ public partial class PoSbCdnList : PageBase, IDisposable
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Doc No.", FieldName = nameof(PoSbCdnListRow.DocNo), Width = "140px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Date", FieldName = nameof(PoSbCdnListRow.DocDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", Width = "110px", VisibleIndex = 2 },
-        new() { Caption = "Status", FieldName = nameof(PoSbCdnListRow.Status), Width = "150px", VisibleIndex = 3 },
-        new() { Caption = "Vendor", FieldName = nameof(PoSbCdnListRow.VendorCode), Width = "120px", VisibleIndex = 4 },
-        new() { Caption = "Name", FieldName = nameof(PoSbCdnListRow.VendorName), VisibleIndex = 5 },
-        new() { Caption = "Origin invoice", FieldName = nameof(PoSbCdnListRow.OriginSbInvNo), Width = "140px", VisibleIndex = 6 },
-        new() { Caption = "Total (incl. tax)", FieldName = nameof(PoSbCdnListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", Width = "130px", VisibleIndex = 7 },
-        new() { Caption = "Lines", FieldName = nameof(PoSbCdnListRow.LineCount), Width = "80px", VisibleIndex = 8 },
+        new() { Caption = "Doc No.", FieldName = nameof(PoSbCdnListRow.DocNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Date", FieldName = nameof(PoSbCdnListRow.DocDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Status", FieldName = nameof(PoSbCdnListRow.Status), Width = "150px", VisibleIndex = 3, Size = GridColumnSize.Status },
+        new() { Caption = "Vendor", FieldName = nameof(PoSbCdnListRow.VendorCode), VisibleIndex = 4, Size = GridColumnSize.Code },
+        new() { Caption = "Name", FieldName = nameof(PoSbCdnListRow.VendorName), VisibleIndex = 5, Size = GridColumnSize.Name },
+        new() { Caption = "Origin invoice", FieldName = nameof(PoSbCdnListRow.OriginSbInvNo), VisibleIndex = 6, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Total (incl. tax)", FieldName = nameof(PoSbCdnListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 7, Size = GridColumnSize.Amount },
+        new() { Caption = "Lines", FieldName = nameof(PoSbCdnListRow.LineCount), Width = "80px", VisibleIndex = 8, Size = GridColumnSize.Tiny },
         // "E-Inv" and "E-Status" bind the SAME IrbmStatus property, exactly like the sales CN/DN list.
-        new() { Caption = "E-Inv", FieldName = nameof(PoSbCdnListRow.IrbmStatus), Width = "110px", VisibleIndex = 9 },
-        new() { Caption = "E-UUID", FieldName = nameof(PoSbCdnListRow.IrbmUuid), DataType = "link", VisibleIndex = 10 },
-        new() { Caption = "E-Status", FieldName = nameof(PoSbCdnListRow.IrbmStatus), DataType = "string", VisibleIndex = 11 },
+        new() { Caption = "E-Inv", FieldName = nameof(PoSbCdnListRow.IrbmStatus), VisibleIndex = 9, Size = GridColumnSize.Status },
+        new() { Caption = "E-UUID", FieldName = nameof(PoSbCdnListRow.IrbmUuid), DataType = "link", VisibleIndex = 10, Size = GridColumnSize.Reference },
+        new() { Caption = "E-Status", FieldName = nameof(PoSbCdnListRow.IrbmStatus), DataType = "string", VisibleIndex = 11, Size = GridColumnSize.Status },
         ..AuditColumns.For(startVisibleIndex: 12)
     ];
 
@@ -740,18 +741,41 @@ public partial class PoSbCdnList : PageBase, IDisposable
 
     // ── Standard list behaviour ─────────────────────────────────────────────
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
+    }
+
     protected async Task OnSearchTextChanged(string text)
     {
         SearchText = text ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version != _searchVersion) return;
+            if (version != Volatile.Read(ref _searchVersion)) return;
             await InvokeAsync(async () =>
             {
+                if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -770,6 +794,7 @@ public partial class PoSbCdnList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
@@ -780,6 +805,7 @@ public partial class PoSbCdnList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -857,8 +883,11 @@ public partial class PoSbCdnList : PageBase, IDisposable
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
 
         // A refresh-all run must not outlive the component: Cancel makes the service stop at the next
         // chunk boundary instead of continuing to call MyInvois for an unrendered page.
@@ -912,6 +941,7 @@ public partial class PoSbCdnList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;

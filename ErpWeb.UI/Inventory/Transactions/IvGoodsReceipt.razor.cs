@@ -2,6 +2,7 @@ using DevExpress.Blazor;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.UI.Components.Pages;
@@ -14,6 +15,8 @@ public partial class IvGoodsReceipt : PageBase
 {
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public int? BatchNo { get; set; }
+
+    [SupplyParameterFromQuery(Name = "qaCase")] public string? QueryQaCase { get; set; }
 
     [Inject] private IIvGoodsReceiptService GoodsReceipt { get; set; } = default!;
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
@@ -50,6 +53,7 @@ public partial class IvGoodsReceipt : PageBase
     private bool _lookupsLoaded;
     private string? _loadedKey;
     private bool _isDirty;
+    private int? _batchId;
 
     protected IvGoodsReceiptHeaderVm Header { get; set; } = CreateHeader();
     protected List<IvGoodsReceiptLineVm> Lines { get; set; } = [];
@@ -133,6 +137,7 @@ public partial class IvGoodsReceipt : PageBase
         {
             if (IsNewMode)
             {
+                _batchId = null;
                 Header = CreateHeader();
                 Lines = [];
                 BatchStatusDisplay = IvBatchStatuses.New;
@@ -166,12 +171,18 @@ public partial class IvGoodsReceipt : PageBase
         }
         finally
         {
+            if (string.IsNullOrWhiteSpace(StatusMessage) && string.IsNullOrWhiteSpace(ErrorMessage))
+            {
+                StatusMessage = QaOpenedFromCase.Banner(QueryQaCase);
+            }
+
             IsLoading = false;
         }
     }
 
     private void ApplyDocument(IvGoodsReceiptDocument doc)
     {
+        _batchId = doc.Id;
         BatchNoDisplay = doc.BatchNo.ToString();
         BatchStatusDisplay = doc.BatchStatus;
         TrxTypeDisplay = doc.TrxType;
@@ -297,6 +308,20 @@ public partial class IvGoodsReceipt : PageBase
         var version = Interlocked.Increment(ref _poSearchVersion);
         await Task.Delay(350);
         if (version != _poSearchVersion || !PoPickerVisible)
+        {
+            return;
+        }
+
+        await SearchPoLinesAsync();
+    }
+
+    /// <summary>
+    /// Magnifier action: cancels the pending debounce and searches the latest text exactly once.
+    /// </summary>
+    protected async Task ApplyPoPickerSearchAsync()
+    {
+        Interlocked.Increment(ref _poSearchVersion);
+        if (!PoPickerVisible)
         {
             return;
         }
@@ -722,6 +747,34 @@ public partial class IvGoodsReceipt : PageBase
 
         DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/goods-receipts");
         return Task.CompletedTask;
+    }
+
+    protected void OnRequestQa()
+    {
+        var line = Lines.FirstOrDefault();
+        var poNo = line?.PoNo ?? string.Empty;
+        var rel = line?.PoRelNo;
+        var returnUrl = IsNewMode
+            ? "/inventory/goods-receipts/new"
+            : $"/inventory/goods-receipts/{Mode}/{BatchNo}";
+        var posted = string.Equals(BatchStatusDisplay, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase);
+        var source = posted ? QaSourceTypes.PostedGrn : QaSourceTypes.IncomingPreGrn;
+        var href =
+            $"/quality/cases/new?source={Uri.EscapeDataString(source)}"
+            + $"&poNo={Uri.EscapeDataString(poNo)}"
+            + (rel is null ? string.Empty : $"&poRelNo={rel.Value}")
+            + $"&deliveryNote={Uri.EscapeDataString(Header.RefNo ?? string.Empty)}"
+            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
+        if (posted && _batchId is > 0)
+        {
+            href += $"&sourceHeaderId={_batchId.Value}";
+            if (BatchNo is > 0)
+            {
+                href += $"&sourceDocNo={Uri.EscapeDataString(BatchNo.Value.ToString())}";
+            }
+        }
+
+        Navigation.NavigateTo(href);
     }
 
     protected Task OnCloseAsync()

@@ -46,15 +46,22 @@
                     }
                     @if (CanViewValue)
                     {
-                        <span class="iv-chip">Inventory value: @(SummaryTotalValue?.ToString("N4") ?? "0.0000")</span>
+                        <span class="iv-chip">Inventory value: @(SummaryTotalValue?.ToString("N4") ?? "Unavailable")</span>
                     }
                 </div>
             </div>
             <div class="iv-hero__kpi">
                 <span>Inventory value</span>
-                <strong>@(CanViewValue ? SummaryTotalValue?.ToString("N2") ?? "0.00" : "—")</strong>
+                <strong>@(CanViewValue ? SummaryTotalValue?.ToString("N2") ?? "Unavailable" : "—")</strong>
             </div>
         </header>
+
+        @if (SummaryUnresolvedCount > 0)
+        {
+            <div class="iv-toast iv-toast--wait" role="status">
+                <span>Some stock values could not be verified. Review the affected rows before relying on the total.</span>
+            </div>
+        }
 
         @if (!CanViewValue)
         {
@@ -88,13 +95,14 @@
         <section class="iv-card">
             <div class="iv-toolbar-row">
                 <div class="iv-toolbar-row__search">
-                    <label class="iv-field-label">Group by</label>
-                    <DxComboBox Data="@GroupByOptions"
+                    <label class="iv-field-label" for="iv-stock-value-group-by">Group by</label>
+<DxComboBox InputId="iv-stock-value-group-by"
+                            Data="@GroupByOptions"
                                 TextFieldName="@nameof(GroupByOption.Name)"
                                 ValueFieldName="@nameof(GroupByOption.Token)"
                                 Value="@AppliedGroupBy"
                                 ValueChanged="@((string? groupBy) => OnGroupByChanged(groupBy))"
-                                CssClass="iv-card-group-combo" />
+                                CssClass="iv-card-group-combo" ValueExpression="@(() => AppliedGroupBy)" />
                 </div>
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                           Text="FILTER"

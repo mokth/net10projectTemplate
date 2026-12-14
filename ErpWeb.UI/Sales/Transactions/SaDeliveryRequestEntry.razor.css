@@ -1,0 +1,107 @@
+/* Document chrome is provided by SaDocPage.razor.css; these are DR-only deltas. */
+
+.dr-progress {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sdoc-group-gap, 8px);
+}
+
+.dr-progress__item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.dr-progress__item span {
+    color: var(--sdoc-muted-text, #667085);
+    font-size: .72rem;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+}
+
+.dr-progress__item strong {
+    color: var(--sdoc-ink, #1c2430);
+    font-size: 1.05rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.dr-progress__item small {
+    color: var(--sdoc-muted-text, #667085);
+    font-size: .75rem;
+    font-weight: 500;
+}
+
+.dr-fulfilment__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    align-items: center;
+    margin-top: 14px;
+    color: var(--sdoc-muted-text, #667085);
+    font-size: .82rem;
+}
+
+.dr-fulfilment__risk {
+    color: #b42318;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+}
+
+.dr-qty {
+    min-width: 8rem;
+    max-width: 10rem;
+}
+
+.dr-cell-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.dr-cell-stack__primary {
+    color: var(--sdoc-ink, #1c2430);
+    font-weight: 600;
+}
+
+.dr-cell-stack__secondary {
+    color: var(--sdoc-muted-text, #667085);
+    font-size: .78rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dr-picker-search {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 12px;
+}
+
+.dr-work-order-form {
+    margin-top: 8px;
+}
+
+.dr-work-order-grid {
+    margin-top: 12px;
+}
+
+@media (max-width: 767px) {
+    .dr-progress {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .dr-picker-search {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 480px) {
+    .dr-progress {
+        grid-template-columns: 1fr;
+    }
+}

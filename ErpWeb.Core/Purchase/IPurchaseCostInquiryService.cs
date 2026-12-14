@@ -38,7 +38,9 @@ public sealed class PurchaseCostInquiryTotals
     public int ResolvedLineCount { get; init; }
     public int UnresolvedLineCount { get; init; }
     public decimal SettledBaseQty { get; init; }
-    public decimal PoProvisionalCost { get; init; }
+    /// <summary>PO-currency estimate, or null when a selected row has no safe estimate or currencies differ.</summary>
+    public decimal? PoProvisionalCost { get; init; }
+    public string? PoProvisionalCurrencyCode { get; init; }
     public decimal GrReceiptCost { get; init; }
     public decimal PiActualCost { get; init; }
     public decimal PiVariance { get; init; }
@@ -50,7 +52,8 @@ public sealed class PurchaseCostInquiryTotals
 /// <summary>
 /// Minimum Stage 5 procurement costing grain: vendor + PO + PO line + item + PI + PI line.
 /// Amounts from settlement/adjustment evidence are in company base currency. PO provisional cost
-/// is nullable when the exact PO line or a safe provisional rate is unavailable.
+/// is an undiscounted estimate in the PO currency, based on the current PO line, and is nullable
+/// when the exact PO line or a safe purchase-to-base-unit conversion is unavailable.
 /// </summary>
 public sealed class PurchaseCostInquiryRow
 {

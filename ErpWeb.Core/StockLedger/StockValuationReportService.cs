@@ -11,8 +11,9 @@ namespace ErpWeb.Core.StockLedger;
 /// Builds the authoritative Inventory Valuation read model.
 ///
 /// <para>
-/// Closed periods start from the latest sealed valuation snapshot and only facts after its posting
-/// watermark are replayed. Open/current periods replay sealed valuation facts directly. Warehouse rows
+/// Reports start from the latest sealed valuation snapshot and include later-dated facts plus
+/// earlier facts posted after its watermark. Without a snapshot, they read sealed facts directly.
+/// Warehouse rows
 /// are deterministic allocations of the branch/item financial pool; they are never treated as separate
 /// FIFO accounting pools.
 /// </para>
@@ -52,6 +53,25 @@ public sealed class StockValuationReportService : IStockValuationReportService
         };
     }
 
+    public async Task<StockValuationReportPage> ExportAsync(
+        string companyCode,
+        string branchCode,
+        IvStockSummaryQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var built = await BuildAsync(companyCode, branchCode, query, cancellationToken);
+        var rows = Sort(built.Rows, query).ToList();
+        // The export endpoint applies its own 50,000-row limit. Match the operational
+        // summary's bounded repository contract instead of the grid's 500-row page cap.
+        var take = Math.Clamp(query.Take <= 0 ? 50 : query.Take, 1, 1_000_000);
+        return new StockValuationReportPage
+        {
+            Rows = rows.Take(take).ToArray(),
+            TotalCount = rows.Count
+        };
+    }
+
     public async Task<StockValuationReportSummary> SummariseAsync(
         string companyCode,
         string branchCode,
@@ -86,6 +106,10 @@ public sealed class StockValuationReportService : IStockValuationReportService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
 
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+            throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
+                StockValuationEpochGuard.UnresolvedMessage));
+
         var snapshot = await FindSnapshotAsync(db, company, branch, asOf, cancellationToken);
         var pools = new Dictionary<PoolKey, PoolValue>();
         if (snapshot is not null)
@@ -104,12 +128,24 @@ public sealed class StockValuationReportService : IStockValuationReportService
 
         var watermark = snapshot?.PostingSequenceWatermark ?? 0L;
         var exclusiveEnd = asOf.AddDays(1);
-        var facts = await db.StockValuationFacts.AsNoTracking()
+        var factQuery = db.StockValuationFacts.AsNoTracking()
             .Where(x => x.CompanyCode == company
                         && x.BranchCode == branch
                         && x.EffectiveAt < exclusiveEnd
-                        && x.StockPosting!.SealedAtUtc != null
-                        && x.StockPosting.PostingSequence > watermark)
+                        && x.StockPosting!.SealedAtUtc != null);
+        if (snapshot is null)
+        {
+            factQuery = factQuery.Where(x => x.StockPosting!.PostingSequence > watermark);
+        }
+        else
+        {
+            // A snapshot includes only facts effective through its period end, even
+            // when its watermark is higher than a later-dated posting's sequence.
+            var snapshotEndExclusive = TryPeriodEnd(snapshot.PeriodKey)!.Value.AddDays(1);
+            factQuery = factQuery.Where(x => x.EffectiveAt >= snapshotEndExclusive
+                || x.StockPosting!.PostingSequence > watermark);
+        }
+        var facts = await factQuery
             .Select(x => new FactValue(
                 x.ItemCode,
                 x.BaseUom,
@@ -133,19 +169,6 @@ public sealed class StockValuationReportService : IStockValuationReportService
                 unresolved: fact.ValuationStatus is not (StockValuationStatuses.Valued or StockValuationStatuses.Reversed));
         }
 
-        var itemCodes = pools.Keys.Select(x => x.ItemCode).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var masters = await db.IvStockMasters.AsNoTracking()
-            .Where(x => x.CompanyCode == company && itemCodes.Contains(x.ICode))
-            .Select(x => new ItemMeta(
-                x.ICode,
-                x.IDesc,
-                x.IClassCode,
-                x.StdUom,
-                x.IsActive,
-                x.StockControl))
-            .ToListAsync(cancellationToken);
-        var masterByItem = masters.ToDictionary(x => NormalizeCode(x.ItemCode), StringComparer.OrdinalIgnoreCase);
-
         var physical = await db.IvBalLocs.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch)
             .Select(x => new PhysicalSlice(
@@ -161,39 +184,42 @@ public sealed class StockValuationReportService : IStockValuationReportService
                 x.StockMaster.StockControl,
                 x.Warehouse.WarehouseDesc))
             .ToListAsync(cancellationToken);
+        var itemCodes = pools.Keys.Select(x => x.ItemCode).Concat(physical.Select(x => x.ItemCode))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var masters = await db.IvStockMasters.AsNoTracking()
+            .Where(x => x.CompanyCode == company && itemCodes.Contains(x.ICode))
+            .Select(x => new ItemMeta(
+                x.ICode,
+                x.IDesc,
+                x.IClassCode,
+                x.StdUom,
+                x.IsActive,
+                x.StockControl))
+            .ToListAsync(cancellationToken);
+        var masterByItem = masters.ToDictionary(x => NormalizeCode(x.ItemCode), StringComparer.OrdinalIgnoreCase);
+
         var asOfByBalance = await _asOfStock.GetAsync(
             db,
             company,
             branch,
             physical.Select(x => x.BalanceId).ToArray(),
-            asOf,
+            // The report includes valuation facts for the entire selected date.
+            exclusiveEnd.AddTicks(-1),
             cancellationToken);
 
-        var filteredPhysical = physical
+        // Keep the whole branch population when allocating its financial pool. A warehouse or
+        // status filter is applied only after allocation, so it cannot inherit another pile's value.
+        var physicalValues = physical
             .Select(x => new PhysicalValue(
                 x,
                 asOfByBalance.GetValueOrDefault(x.BalanceId)?.AsOfBaseQty ?? 0m))
-            .Where(x => MatchesFilter(x.Slice, query, masterByItem))
             .Where(x => query.IncludeZeroQty || x.Quantity != 0m)
             .ToList();
 
-        var itemBuckets = BuildItemBuckets(pools, filteredPhysical, masterByItem, query.IncludeZeroQty);
-        var rows = BuildRows(itemBuckets, groupBy);
-
-        var totalQty = itemBuckets
-            .Where(x => x.HasSingleUom)
-            .Sum(x => x.AuthoritativeQty);
-        var totalValue = itemBuckets.Sum(x => Round(x.AuthoritativeValue));
-        var pileCount = itemBuckets.Sum(x => x.PileCount);
-        var zeroQtyPileCount = itemBuckets.Sum(x => x.ZeroQtyPileCount);
-
-        return new BuildResult(
-            rows,
-            itemBuckets.Count,
-            pileCount,
-            zeroQtyPileCount,
-            totalQty,
-            totalValue);
+        var itemBuckets = BuildItemBuckets(pools, physicalValues, masterByItem, query.IncludeZeroQty)
+            .Where(x => MatchesItemFilter(x, query, masterByItem))
+            .ToArray();
+        return BuildRows(itemBuckets, groupBy, query);
     }
 
     private static async Task<StockValuationPeriodSnapshotHdr?> FindSnapshotAsync(
@@ -203,20 +229,39 @@ public sealed class StockValuationReportService : IStockValuationReportService
         DateTime asOf,
         CancellationToken cancellationToken)
     {
+        var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == company
+                        && x.BranchCode == branch
+                        && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => (long?)x.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (activeEpochId is null)
+            return null;
+
         var headers = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
             .Where(x => x.CompanyCode == company
                         && x.BranchCode == branch
+                        && x.LedgerEpochId == activeEpochId.Value
                         && x.ValuationStatus == "SEALED")
             .ToListAsync(cancellationToken);
 
-        return headers
+        var latest = headers
             .Select(x => (Header: x, PeriodEnd: TryPeriodEnd(x.PeriodKey)))
             .Where(x => x.PeriodEnd is not null && x.PeriodEnd.Value <= asOf)
             .GroupBy(x => x.Header.PeriodKey, StringComparer.OrdinalIgnoreCase)
             .Select(x => x.OrderByDescending(y => y.Header.Revision).First())
             .OrderByDescending(x => x.PeriodEnd)
-            .Select(x => x.Header)
             .FirstOrDefault();
+        if (latest.Header is null || latest.PeriodEnd is null)
+            return null;
+
+        var snapshot = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
+            .Include(x => x.Lines).SingleAsync(x => x.Id == latest.Header.Id, cancellationToken);
+        var periodEnd = latest.PeriodEnd.Value;
+        var periodStart = new DateTime(periodEnd.Year, periodEnd.Month, 1);
+        return string.Equals(snapshot.SourceDataHash,
+            StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(snapshot, periodStart, periodEnd),
+            StringComparison.Ordinal) ? snapshot : null;
     }
 
     private static IReadOnlyList<ItemBucket> BuildItemBuckets(
@@ -291,20 +336,21 @@ public sealed class StockValuationReportService : IStockValuationReportService
         return result;
     }
 
-    private static IReadOnlyList<StockValuationReportRow> BuildRows(
+    private static BuildResult BuildRows(
         IReadOnlyList<ItemBucket> buckets,
-        string groupBy)
+        string groupBy,
+        IvStockSummaryQuery query)
     {
+        var statuses = query.IStatuses.Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var search = string.IsNullOrWhiteSpace(query.SearchText) ? null : query.SearchText.Trim();
+        var hasPhysicalFilter = !string.IsNullOrWhiteSpace(query.WhCode) || statuses.Count > 0 || search is not null;
         var itemRows = new List<StockValuationReportRow>();
+        var allocations = new List<StockValuationReportRow>();
+
         foreach (var bucket in buckets)
         {
-            var physicalQty = bucket.Physical.Sum(x => x.Quantity);
-            var status = bucket.Status(physicalQty);
-            var method = bucket.Method;
-            var unitCost = bucket.AuthoritativeQty == 0m
-                ? 0m
-                : Round(bucket.AuthoritativeValue / bucket.AuthoritativeQty);
-
+            var totalPhysicalQty = bucket.Physical.Sum(x => x.Quantity);
             itemRows.Add(new StockValuationReportRow
             {
                 ICode = bucket.ItemCode,
@@ -316,94 +362,130 @@ public sealed class StockValuationReportService : IStockValuationReportService
                 PileCount = bucket.PileCount,
                 ZeroQtyPileCount = bucket.ZeroQtyPileCount,
                 InventoryValue = Round(bucket.AuthoritativeValue),
-                UnitCost = unitCost,
-                CostMethod = method,
-                ValuationStatus = status,
+                UnitCost = bucket.AuthoritativeQty == 0m ? 0m : Round(bucket.AuthoritativeValue / bucket.AuthoritativeQty),
+                CostMethod = bucket.Method,
+                ValuationStatus = bucket.Status(totalPhysicalQty),
                 IsAllocatedWarehouseValue = false
             });
-        }
 
-        if (groupBy == IvStockSummaryGroupBys.Item)
-            return itemRows;
-
-        var allocations = new List<StockValuationReportRow>();
-        foreach (var bucket in buckets)
-        {
-            var physicalGroups = bucket.Physical
-                .GroupBy(x => x.Slice.WarehouseCode, StringComparer.OrdinalIgnoreCase)
+            // Allocate the branch pool to warehouses first, then each warehouse to its statuses.
+            // Applying filters last keeps both the denominator and rounding stable.
+            var warehouses = bucket.Physical
+                .GroupBy(x => NormalizeCode(x.Slice.WarehouseCode))
                 .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            if (physicalGroups.Length == 0)
+            if (warehouses.Length == 0)
             {
-                allocations.Add(CreateAllocationRow(bucket, "(unallocated)", null, 0m, Round(bucket.AuthoritativeValue), []));
+                // With no physical evidence, a warehouse/status filter cannot prove this pool
+                // absent. Retain it as unallocated so the caller can report it as unresolved.
+                if (search is null || MatchesSearch(bucket, null, search))
+                    allocations.Add(CreateAllocationRow(bucket, "(unallocated)", null, 0m, Round(bucket.AuthoritativeValue), []));
+                continue;
+            }
+            if (Math.Abs(totalPhysicalQty) <= QuantityTolerance
+                && Math.Abs(bucket.AuthoritativeValue) > QuantityTolerance)
+            {
+                if (!hasPhysicalFilter)
+                    allocations.Add(CreateAllocationRow(bucket, "(unallocated)", null, 0m, Round(bucket.AuthoritativeValue), []));
+                else
+                {
+                    // There is no valid denominator. Keep selected physical slices visibly
+                    // unresolved instead of silently reporting an empty, apparently complete total.
+                    foreach (var group in bucket.Physical.GroupBy(x =>
+                                 (Warehouse: NormalizeCode(x.Slice.WarehouseCode), Status: NormalizeCode(x.Slice.ItemStatus))))
+                    {
+                        var slice = group.First().Slice;
+                        if (MatchesPhysicalFilter(slice, bucket, query, statuses, search))
+                            allocations.Add(CreateAllocationRow(bucket, slice.WarehouseCode, slice.WarehouseDescription,
+                                Round(group.Sum(x => x.Quantity)), 0m, group.ToArray()));
+                    }
+                }
                 continue;
             }
 
-            var totalPhysicalQty = physicalGroups.Sum(x => x.Sum(y => y.Quantity));
-            var roundedTarget = Round(bucket.AuthoritativeValue);
+            var warehouseQty = warehouses.Select(x => x.Sum(y => y.Quantity)).ToArray();
+            var warehouseResidual = Array.FindLastIndex(warehouseQty, x => Math.Abs(x) > QuantityTolerance);
+            var target = Round(bucket.AuthoritativeValue);
             var assigned = 0m;
-            for (var index = 0; index < physicalGroups.Length; index++)
+            for (var index = 0; index < warehouses.Length; index++)
             {
-                var group = physicalGroups[index];
-                var quantity = Round(group.Sum(x => x.Quantity));
-                var value = index == physicalGroups.Length - 1
-                    ? Round(roundedTarget - assigned)
-                    : totalPhysicalQty == 0m
-                        ? 0m
-                        : Round(roundedTarget * group.Sum(x => x.Quantity) / totalPhysicalQty);
-                assigned += value;
-                allocations.Add(CreateAllocationRow(
-                    bucket,
-                    group.Key,
-                    group.Select(x => x.Slice.WarehouseDescription).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
-                    quantity,
-                    value,
-                    group.ToArray()));
+                var warehouse = warehouses[index];
+                var warehouseValue = warehouseResidual < 0 || Math.Abs(totalPhysicalQty) <= QuantityTolerance ? 0m
+                    : index == warehouseResidual ? Round(target - assigned)
+                    : Round(target * warehouseQty[index] / totalPhysicalQty);
+                assigned += warehouseValue;
+                var groups = warehouse.GroupBy(x => NormalizeCode(x.Slice.ItemStatus))
+                    .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase).ToArray();
+                var quantities = groups.Select(x => x.Sum(y => y.Quantity)).ToArray();
+                var residualIndex = Array.FindLastIndex(quantities, x => Math.Abs(x) > QuantityTolerance);
+                var assignedInWarehouse = 0m;
+                for (var groupIndex = 0; groupIndex < groups.Length; groupIndex++)
+                {
+                    var group = groups[groupIndex];
+                    var value = residualIndex < 0 || Math.Abs(warehouseQty[index]) <= QuantityTolerance ? 0m
+                        : groupIndex == residualIndex ? Round(warehouseValue - assignedInWarehouse)
+                        : Round(warehouseValue * quantities[groupIndex] / warehouseQty[index]);
+                    assignedInWarehouse += value;
+                    var slice = group.First().Slice;
+                    if (!MatchesPhysicalFilter(slice, bucket, query, statuses, search))
+                        continue;
+                    allocations.Add(CreateAllocationRow(bucket, slice.WarehouseCode,
+                        group.Select(x => x.Slice.WarehouseDescription).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
+                        Round(quantities[groupIndex]), value, group.ToArray()));
+                }
             }
         }
 
-        return groupBy switch
+        IReadOnlyList<StockValuationReportRow> rows = groupBy switch
         {
-            IvStockSummaryGroupBys.ItemWarehouse => allocations,
-            IvStockSummaryGroupBys.Warehouse => GroupRows(
-                allocations,
+            IvStockSummaryGroupBys.Item when !hasPhysicalFilter => itemRows,
+            IvStockSummaryGroupBys.Item => GroupRows(allocations,
+                x => $"{NormalizeCode(x.ICode)}\u001f{NormalizeCode(x.StdUom)}",
+                (_, grouped) => MergeRows(grouped, IvStockSummaryGroupBys.Item)),
+            IvStockSummaryGroupBys.ItemWarehouse => GroupRows(allocations,
+                x => $"{NormalizeCode(x.ICode)}\u001f{NormalizeCode(x.StdUom)}\u001f{NormalizeCode(x.WhCode)}",
+                (_, grouped) => MergeRows(grouped, IvStockSummaryGroupBys.ItemWarehouse)),
+            IvStockSummaryGroupBys.Warehouse => GroupRows(allocations,
                 x => x.WhCode ?? string.Empty,
-                (key, rows) => new StockValuationReportRow
-                {
-                    WhCode = key,
-                    WhDesc = rows.Select(x => x.WhDesc).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
-                    TotalQty = Round(rows.Sum(x => x.TotalQty)),
-                    ItemCount = rows.Select(x => x.ICode).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
-                    PileCount = rows.Sum(x => x.PileCount),
-                    ZeroQtyPileCount = rows.Sum(x => x.ZeroQtyPileCount),
-                    InventoryValue = Round(rows.Sum(x => x.InventoryValue)),
-                    UnitCost = rows.Sum(x => x.TotalQty) == 0m
-                        ? 0m
-                        : Round(rows.Sum(x => x.InventoryValue) / rows.Sum(x => x.TotalQty)),
-                    CostMethod = Collapse(rows.Select(x => x.CostMethod)),
-                    ValuationStatus = CollapseStatus(rows.Select(x => x.ValuationStatus)),
-                    IsAllocatedWarehouseValue = true
-                }),
-            IvStockSummaryGroupBys.Class => GroupRows(
-                allocations,
+                (_, grouped) => MergeRows(grouped, IvStockSummaryGroupBys.Warehouse)),
+            IvStockSummaryGroupBys.Class => GroupRows(allocations,
                 x => x.IClassCode ?? string.Empty,
-                (key, rows) => new StockValuationReportRow
-                {
-                    IClassCode = key,
-                    IClassDesc = rows.Select(x => x.IClassDesc).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
-                    TotalQty = Round(rows.Sum(x => x.TotalQty)),
-                    ItemCount = rows.Select(x => x.ICode).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
-                    PileCount = rows.Sum(x => x.PileCount),
-                    ZeroQtyPileCount = rows.Sum(x => x.ZeroQtyPileCount),
-                    InventoryValue = Round(rows.Sum(x => x.InventoryValue)),
-                    UnitCost = rows.Sum(x => x.TotalQty) == 0m
-                        ? 0m
-                        : Round(rows.Sum(x => x.InventoryValue) / rows.Sum(x => x.TotalQty)),
-                    CostMethod = Collapse(rows.Select(x => x.CostMethod)),
-                    ValuationStatus = CollapseStatus(rows.Select(x => x.ValuationStatus)),
-                    IsAllocatedWarehouseValue = true
-                }),
+                (_, grouped) => MergeRows(grouped, IvStockSummaryGroupBys.Class)),
             _ => itemRows
+        };
+        var summary = hasPhysicalFilter ? allocations : itemRows;
+        return new BuildResult(rows,
+            summary.Select(x => NormalizeCode(x.ICode)).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            summary.Sum(x => x.PileCount), summary.Sum(x => x.ZeroQtyPileCount),
+            Round(summary.Sum(x => x.TotalQty)), Round(summary.Sum(x => x.InventoryValue)));
+    }
+
+    private static StockValuationReportRow MergeRows(
+        IReadOnlyList<StockValuationReportRow> rows, string groupBy)
+    {
+        var first = rows[0];
+        var byItem = groupBy is IvStockSummaryGroupBys.Item or IvStockSummaryGroupBys.ItemWarehouse;
+        var byWarehouse = groupBy is IvStockSummaryGroupBys.Warehouse or IvStockSummaryGroupBys.ItemWarehouse;
+        var qty = Round(rows.Sum(x => x.TotalQty));
+        var value = Round(rows.Sum(x => x.InventoryValue));
+        return new StockValuationReportRow
+        {
+            ICode = byItem ? first.ICode : null,
+            IDesc = byItem ? first.IDesc : null,
+            IClassCode = byItem || groupBy == IvStockSummaryGroupBys.Class ? first.IClassCode : null,
+            IClassDesc = rows.Select(x => x.IClassDesc).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
+            StdUom = byItem ? first.StdUom : null,
+            WhCode = byWarehouse ? first.WhCode : null,
+            WhDesc = byWarehouse ? rows.Select(x => x.WhDesc).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) : null,
+            TotalQty = qty,
+            ItemCount = rows.Select(x => x.ICode).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            PileCount = rows.Sum(x => x.PileCount),
+            ZeroQtyPileCount = rows.Sum(x => x.ZeroQtyPileCount),
+            InventoryValue = value,
+            UnitCost = qty == 0m ? 0m : Round(value / qty),
+            CostMethod = Collapse(rows.Select(x => x.CostMethod)),
+            ValuationStatus = CollapseStatus(rows.Select(x => x.ValuationStatus)),
+            IsAllocatedWarehouseValue = true
         };
     }
 
@@ -415,7 +497,6 @@ public sealed class StockValuationReportService : IStockValuationReportService
         decimal value,
         IReadOnlyCollection<PhysicalValue> physical)
     {
-        var physicalQty = physical.Sum(x => x.Quantity);
         return new StockValuationReportRow
         {
             ICode = bucket.ItemCode,
@@ -431,7 +512,7 @@ public sealed class StockValuationReportService : IStockValuationReportService
             InventoryValue = value,
             UnitCost = quantity == 0m ? 0m : Round(value / quantity),
             CostMethod = bucket.Method,
-            ValuationStatus = bucket.Status(physicalQty),
+            ValuationStatus = bucket.Status(bucket.Physical.Sum(x => x.Quantity)),
             IsAllocatedWarehouseValue = true
         };
     }
@@ -463,33 +544,43 @@ public sealed class StockValuationReportService : IStockValuationReportService
         return query.SortDescending ? ordered.Reverse() : ordered;
     }
 
-    private static bool MatchesFilter(
-        PhysicalSlice slice,
+    private static bool MatchesItemFilter(
+        ItemBucket bucket,
         IvStockSummaryQuery query,
         IReadOnlyDictionary<string, ItemMeta> masterByItem)
     {
-        var item = masterByItem.GetValueOrDefault(NormalizeCode(slice.ItemCode));
-        if (item is not null)
-        {
-            if (!query.IncludeInactive && !item.IsActive)
-                return false;
-            if (!query.IncludeNonStockControl && !item.StockControl)
-                return false;
-        }
-        if (!string.IsNullOrWhiteSpace(query.ICode)
-            && !string.Equals(slice.ItemCode, query.ICode.Trim(), StringComparison.OrdinalIgnoreCase))
+        var item = masterByItem.GetValueOrDefault(NormalizeCode(bucket.ItemCode));
+        if (!query.IncludeInactive && item?.IsActive != true)
             return false;
-        if (!string.IsNullOrWhiteSpace(query.WhCode)
-            && !string.Equals(slice.WarehouseCode, query.WhCode.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (!query.IncludeNonStockControl && item?.StockControl != true)
+            return false;
+        if (!string.IsNullOrWhiteSpace(query.ICode)
+            && !string.Equals(bucket.ItemCode, query.ICode.Trim(), StringComparison.OrdinalIgnoreCase))
             return false;
         if (!string.IsNullOrWhiteSpace(query.IClassCode)
-            && !string.Equals(slice.ClassCode, query.IClassCode.Trim(), StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (query.IStatuses.Count > 0
-            && !query.IStatuses.Contains(slice.ItemStatus, StringComparer.OrdinalIgnoreCase))
+            && !string.Equals(bucket.ClassCode, query.IClassCode.Trim(), StringComparison.OrdinalIgnoreCase))
             return false;
         return true;
     }
+
+    private static bool MatchesPhysicalFilter(
+        PhysicalSlice slice, ItemBucket bucket, IvStockSummaryQuery query,
+        IReadOnlySet<string> statuses, string? search)
+    {
+        if (!string.IsNullOrWhiteSpace(query.WhCode)
+            && !string.Equals(slice.WarehouseCode, query.WhCode.Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (statuses.Count > 0 && !statuses.Contains(slice.ItemStatus))
+            return false;
+        if (search is not null && !MatchesSearch(bucket, slice.WarehouseCode, search))
+            return false;
+        return true;
+    }
+
+    private static bool MatchesSearch(ItemBucket bucket, string? warehouse, string search) =>
+        bucket.ItemCode.Contains(search, StringComparison.OrdinalIgnoreCase)
+        || (bucket.Description?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (warehouse?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false);
 
     private static void AddPool(
         IDictionary<PoolKey, PoolValue> pools,

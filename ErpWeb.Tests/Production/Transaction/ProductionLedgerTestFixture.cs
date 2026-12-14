@@ -4,6 +4,7 @@ using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Production;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
+using ErpWeb.Tests.Procurement.Transaction;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.StockLedger;
@@ -107,8 +108,10 @@ internal static class ProductionLedgerTestFixture
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
             NullLogger<IvInventoryPostingService>.Instance,
-            new IvInventoryHistoryWriter(),
-            CreateCoordinator(factory, company, branch, valuation));
+            currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance,
+            historyWriter: new IvInventoryHistoryWriter(),
+            coordinator: CreateCoordinator(factory, company, branch, valuation));
     }
 
     public static ProductionOutputService CreateProductionOutputService(
@@ -116,13 +119,15 @@ internal static class ProductionLedgerTestFixture
         string company = "DEMO",
         string branch = "HQ",
         IAccessRightService? access = null,
-        IInventoryValuationService? valuation = null) =>
+        IInventoryValuationService? valuation = null,
+        int startingSequence = 2,
+        DateTime? businessDate = null) =>
         new(
             factory,
             InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch),
             access ?? Allow(MenuCodes.PlanningDailyProduction),
-            new FixedCurrentDateService(new DateTime(2026, 10, 1)),
-            new TestRunningNumberService(),
+            new FixedCurrentDateService(businessDate ?? new DateTime(2026, 10, 1)),
+            new TestRunningNumberService(startingSequence - 1),
             CreateCoordinator(factory, company, branch, valuation));
 
     public static async Task SeedVerifiedPoolAsync(AppDbContext db, ProductionBalLot lot)
@@ -159,7 +164,9 @@ internal static class ProductionLedgerTestFixture
 
     private sealed class TestRunningNumberService : IRunningNumberService
     {
-        private int _next = 1;
+        private int _next;
+
+        public TestRunningNumberService(int initialSequence = 1) => _next = initialSequence;
 
         public Task<int> PeekNextAsync(
             AppDbContext db, string companyCode, string docKey, CancellationToken cancellationToken = default) =>

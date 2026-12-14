@@ -27,6 +27,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
     private readonly IIvInventoryPostingService _posting;
     private readonly ILogger<IvGoodsReceiptService> _logger;
     private readonly ICompanyCurrencyRateResolver _currencyRates;
+    private readonly IProcurementApprovalGuard _approval;
 
     public IvGoodsReceiptService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -40,7 +41,8 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         IIvStockPostingRepository postingRepo,
         IIvInventoryPostingService posting,
         ILogger<IvGoodsReceiptService> logger,
-        ICompanyCurrencyRateResolver? currencyRates = null)
+        ICompanyCurrencyRateResolver? currencyRates = null,
+        IProcurementApprovalGuard? approval = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
@@ -54,6 +56,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         _posting = posting;
         _logger = logger;
         _currencyRates = currencyRates ?? new CompanyCurrencyRateResolver();
+        _approval = approval ?? throw new ArgumentNullException(nameof(approval));
     }
 
     public async Task<IvGoodsReceiptOperationResult> PeekNextBatchNoAsync(CancellationToken cancellationToken = default)
@@ -237,33 +240,78 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
                 || (x.d.IDesc != null && x.d.IDesc.Contains(term)));
         }
 
-        var rows = await q
+        var ordered = q
             .OrderByDescending(x => x.h.PoDate)
             .ThenByDescending(x => x.h.PoNo)
-            .ThenBy(x => x.d.Line)
-            .Take(50)
-            .Select(x => new IvGoodsReceiptPoLineLookupRow
+            .ThenBy(x => x.d.Line);
+        const int window = 50;
+        const int take = 50;
+        var rows = new List<IvGoodsReceiptPoLineLookupRow>();
+        var skip = 0;
+        while (rows.Count < take)
+        {
+            var chunk = await ordered
+                .Skip(skip)
+                .Take(window)
+                .Select(x => new IvGoodsReceiptPoLineLookupRow
+                {
+                    PoNo = x.h.PoNo,
+                    PoRelNo = x.h.PoRelNo,
+                    PoLineNo = x.d.Line,
+                    VendCode = x.h.VendCode,
+                    VendName = x.h.VendName,
+                    ICode = x.d.ICode ?? string.Empty,
+                    IDesc = x.d.IDesc,
+                    OrderedQty = x.d.PoPurQty,
+                    ReceivedQty = x.d.RecvQty,
+                    BalanceQty = x.d.BalanceQty,
+                    DraftQty = 0m,
+                    AvailableQty = x.d.BalanceQty,
+                    PurchaseUom = x.d.PurchaseUom,
+                    StdUom = x.d.StdUom,
+                    PackSz = x.d.PackSz,
+                    UnitPrice = x.d.PoUnitPrice,
+                    ToWarehouse = x.d.ToWarehouse,
+                    IsIndirect = indirect
+                })
+                .ToListAsync(cancellationToken);
+            if (chunk.Count == 0)
             {
-                PoNo = x.h.PoNo,
-                PoRelNo = x.h.PoRelNo,
-                PoLineNo = x.d.Line,
-                VendCode = x.h.VendCode,
-                VendName = x.h.VendName,
-                ICode = x.d.ICode ?? string.Empty,
-                IDesc = x.d.IDesc,
-                OrderedQty = x.d.PoPurQty,
-                ReceivedQty = x.d.RecvQty,
-                BalanceQty = x.d.BalanceQty,
-                DraftQty = 0m,
-                AvailableQty = x.d.BalanceQty,
-                PurchaseUom = x.d.PurchaseUom,
-                StdUom = x.d.StdUom,
-                PackSz = x.d.PackSz,
-                UnitPrice = x.d.PoUnitPrice,
-                ToWarehouse = x.d.ToWarehouse,
-                IsIndirect = indirect
-            })
-            .ToListAsync(cancellationToken);
+                break;
+            }
+
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in chunk
+                .Select(x => (x.PoNo, x.PoRelNo))
+                .Distinct())
+            {
+                if (await _approval.IsPoVisibleForGrAsync(
+                    db, company, branch, key.PoNo, key.PoRelNo, cancellationToken))
+                {
+                    allowed.Add($"{key.PoNo}|{key.PoRelNo}");
+                }
+            }
+
+            foreach (var row in chunk)
+            {
+                if (!allowed.Contains($"{row.PoNo}|{row.PoRelNo}"))
+                {
+                    continue;
+                }
+
+                rows.Add(row);
+                if (rows.Count == take)
+                {
+                    break;
+                }
+            }
+
+            skip += window;
+            if (chunk.Count < window)
+            {
+                break;
+            }
+        }
 
         if (rows.Count > 0)
         {
@@ -510,12 +558,16 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize draft save with posting and month close before reading the PO,
+        // quantity snapshot and period state. Month close checks for NEW batches
+        // under this same branch lock, so a create cannot slip a NEW batch dated
+        // inside a period that close has already validated.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+        if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken) is string lockError)
+            return IvGoodsReceiptOperationResult.Fail(lockError);
         var trxType = NormalizeTrxType(request.TrxType);
-        var (trxDate, movementDateError) = IvStockMovementRules.ResolveMovementDate(request.TrxDate, _dates.Today);
-        if (movementDateError is not null)
-        {
-            return IvGoodsReceiptOperationResult.Fail(movementDateError);
-        }
+        var trxDate = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!, trxDate, cancellationToken) is string periodGuard)
         {
             return IvGoodsReceiptOperationResult.Fail(periodGuard);
@@ -595,6 +647,11 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize edits with posting before it reads the PO and quantity snapshot.
+        // Match receipt posting's branch -> PO -> batch lock order.
+        await new BranchStockTransactionLock().AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+        if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken) is string lockError)
+            return IvGoodsReceiptOperationResult.Fail(lockError);
         var batch = await _postingRepo.LockBatchForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, batchNo, cancellationToken);
         if (batch is null || !IsGoodsReceiptType(batch.TrxType))
         {
@@ -613,17 +670,17 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         }
 
         var trxType = NormalizeTrxType(request.TrxType);
-        var (trxDate, movementDateError) = IvStockMovementRules.ResolveMovementDate(request.TrxDate, _dates.Today);
-        if (movementDateError is not null)
-        {
-            return IvGoodsReceiptOperationResult.Fail(movementDateError);
-        }
+        var trxDate = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!, trxDate, cancellationToken) is string periodGuard)
         {
             return IvGoodsReceiptOperationResult.Fail(periodGuard);
         }
 
         var existingDetails = await _postingRepo.LoadDetailsForBatchAsync(db, batch.Id, cancellationToken);
+        var revisions = existingDetails.Select(d => d.DocumentRevision).Distinct().ToArray();
+        if (revisions.Length > 1)
+            return IvGoodsReceiptOperationResult.Fail("Receipt lines have inconsistent posting revisions.");
+        var documentRevision = revisions.SingleOrDefault();
         var validated = await ValidateLinesAsync(
             db,
             request.Lines,
@@ -656,7 +713,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             return IvGoodsReceiptOperationResult.Fail(costError);
         }
 
-        AddDetails(batch, validated.Lines!, costEvidence!, context.CompanyCode!, context.BranchCode!, context.LocationCode, batch.BatchNo, trxType);
+        AddDetails(batch, validated.Lines!, costEvidence!, context.CompanyCode!, context.BranchCode!, context.LocationCode, batch.BatchNo, trxType, documentRevision);
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -731,6 +788,24 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         var posting = await _posting.RollbackAsync(firstType.TrxType!, batchNos, cancellationToken);
         return IvGoodsReceiptOperationResult.OkPosting(posting);
+    }
+
+    private static async Task<string?> LockRequestedPurchaseOrdersAsync(
+        AppDbContext db, string companyCode, string branchCode,
+        IReadOnlyList<IvGoodsReceiptLineRequest>? lines, CancellationToken cancellationToken)
+    {
+        var poNos = (lines ?? Array.Empty<IvGoodsReceiptLineRequest>())
+            .Select(x => (x.PoNo ?? string.Empty).Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        foreach (var poNo in poNos)
+        {
+            var error = await PurchaseOrderRevisionSetLock.AcquireAsync(db, companyCode, branchCode, poNo, cancellationToken);
+            if (error is not null)
+                return error;
+        }
+        return null;
     }
 
     private async Task<(string? ErrorMessage, List<ValidatedLine>? Lines)> ValidateLinesAsync(
@@ -1147,7 +1222,8 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         string branchCode,
         string? locationCode,
         int batchNo,
-        string trxType)
+        string trxType,
+        int documentRevision = 0)
     {
         short trxLineNo = 1;
         foreach (var row in validated)
@@ -1159,6 +1235,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
                 CompanyCode = companyCode,
                 BranchCode = branchCode,
                 BatchNo = batchNo,
+                DocumentRevision = documentRevision,
                 TrxLineNo = trxLineNo,
                 TrxType = trxType,
                 ICode = poLine.ICode,
@@ -1245,7 +1322,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
                 currency,
                 netPurchaseUnitCost,
                 baseStockUnitCost,
-                $"PO_PROVISIONAL|PO={row.Po.PoNo}/{row.Po.PoRelNo}/{row.PoLine.Line}|CUR={currency}|RATE={rate:0.########}");
+                $"PO_PROVISIONAL|PO={row.Po.PoNo}/{row.Po.PoRelNo}/{row.PoLine.Line}|CUR={currency}|RATE={rate.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture)}");
         }
 
         return (result, null);

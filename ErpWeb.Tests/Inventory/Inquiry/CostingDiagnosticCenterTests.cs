@@ -1,6 +1,8 @@
 using ErpWeb.Core.Costing;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Sales;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
@@ -157,6 +159,58 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
             && x.SourceDocumentNo == "88001");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Missing_source_is_found_after_many_valid_batches(bool productionLink)
+    {
+        const int missingBatch = 88050;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // These synthetic links test diagnostic filtering, not Production posting.
+            if (productionLink)
+                await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+            for (var i = 0; i <= 50; i++)
+            {
+                var batchNo = 88000 + i;
+                if (i < 50)
+                    db.IvTrxBatches.Add(new IvTrxBatch
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                        TrxType = "MR", BatchStatus = "POSTED", TrxDtTime = new DateTime(2026, 10, 1),
+                        DeletedAtUtc = i == 0 ? new DateTime(2026, 10, 2) : null
+                    });
+                if (productionLink)
+                    db.ProductionPostingLinks.Add(new ErpWeb.Model.Entities.Production.ProductionPostingLink
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", CommandType = "TEST",
+                        PostingRequestId = $"req-{batchNo}", WorkOrderId = 1,
+                        InventoryBatchNo = batchNo, Status = "SUCCEEDED", CreatedDate = DateTime.UtcNow, CreatedBy = "tester"
+                    });
+                else
+                    db.IvTrxHistories.Add(new IvTrxHistory
+                    {
+                        CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = batchNo,
+                        TrxType = "MR", BatchStatus = "POSTED", ICode = "ITEM-1", TrxDtTime = new DateTime(2026, 10, 1)
+                    });
+            }
+            // A batch with the same number in another branch does not satisfy this source.
+            db.IvTrxBatches.Add(new IvTrxBatch
+            {
+                CompanyCode = "DEMO", BranchCode = "OTHER", BatchNo = missingBatch,
+                TrxType = "MR", BatchStatus = "POSTED", TrxDtTime = new DateTime(2026, 10, 1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var page = await new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true))
+            .SearchAsync(new CostingHealthQuery(FindingCode: CostingFindingCodes.SourceDocumentMissing));
+
+        var finding = Assert.Single(page.Findings);
+        Assert.Equal(missingBatch.ToString(), finding.SourceDocumentNo);
+        Assert.Equal(CostingFindingSeverity.Critical, finding.Severity);
+    }
+
     [Fact]
     public async Task Archived_batch_with_history_is_not_a_missing_source()
     {
@@ -211,6 +265,194 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         Assert.Contains(page.Findings, x => x.Code == CostingFindingCodes.HistoryMissingValuation);
         Assert.Contains(page.Findings, x => x.Code == CostingFindingCodes.FactWithoutSealedPosting);
         Assert.Contains(page.Findings, x => x.Code == CostingFindingCodes.ReversalLineageBroken);
+    }
+
+    [Fact]
+    public async Task Broken_reversals_are_detected_past_initial_valid_reversals_and_for_mismatched_lineage()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var seq = 2000L;
+            var now = DateTime.UtcNow;
+            var day = new DateTime(2026, 10, 2);
+            for (var i = 0; i < 105; i++)
+            {
+                var origPost = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = day, BusinessDate = day,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                var revPost = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    DocumentRevision = 1, PostingRole = "REVERSAL", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = day, BusinessDate = day,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.AddRange(origPost, revPost);
+                await db.SaveChangesAsync();
+                revPost.ReversesPostingId = origPost.Id;
+
+                var origFact = new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = origPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    EffectiveAt = day, BusinessDate = day, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-1", BaseUom = i == 0 ? "ea" : "EA", MovementCode = "MR",
+                    Direction = 1, BaseQty = 2m, CostMethod = StockCostMethods.MovingAverage,
+                    UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                };
+                db.StockValuationFacts.Add(origFact);
+                await db.SaveChangesAsync();
+
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = revPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"V{i}", SourceDocumentNo = $"V{i}",
+                    EffectiveAt = day, BusinessDate = day, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-1", BaseUom = "EA", MovementCode = "MR",
+                    Direction = -1, BaseQty = 2m, CostMethod = StockCostMethods.MovingAverage,
+                    UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Reversed,
+                    ReversesValuationFactId = origFact.Id, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        // 1. Unsealed original after 105 valid reversals (dated later so chronological indexes cannot place it first).
+        var brokenDay = new DateTime(2026, 10, 3);
+        var unsealedHost = await AddPostingAsync("MR", "9001", isSealed: false, effective: brokenDay, sourceDocumentNo: "BROKEN-UNSEALED", sequence: 3001);
+        var unsealedRev = await AddPostingAsync("MR", "9002", isSealed: true, effective: brokenDay, sourceDocumentNo: "BROKEN-UNSEALED", sequence: 3002, postingRole: "REVERSAL");
+        var unsealedOrig = await AddFactAsync(unsealedHost, direction: 1, qty: 2m, value: 10m, effective: brokenDay, documentNo: "BROKEN-UNSEALED");
+        await AddFactAsync(unsealedRev, direction: -1, qty: 2m, value: 10m, reverses: unsealedOrig, effective: brokenDay, documentNo: "BROKEN-UNSEALED");
+
+        // 2. Mismatched CostAmount against a sealed original.
+        var amtHost = await AddPostingAsync("MR", "9003", isSealed: true, sourceDocumentNo: "BROKEN-AMT", sequence: 3003);
+        var amtRev = await AddPostingAsync("MR", "9004", isSealed: true, sourceDocumentNo: "BROKEN-AMT", sequence: 3004, postingRole: "REVERSAL");
+        var amtOrig = await AddFactAsync(amtHost, direction: 1, qty: 2m, value: 10m, documentNo: "BROKEN-AMT");
+        await AddFactAsync(amtRev, direction: -1, qty: 2m, value: 7m, reverses: amtOrig, documentNo: "BROKEN-AMT");
+
+        // 3. Same-direction reversal against a sealed original.
+        var signHost = await AddPostingAsync("MR", "9005", isSealed: true, sourceDocumentNo: "BROKEN-SIGN", sequence: 3005);
+        var signRev = await AddPostingAsync("MR", "9006", isSealed: true, sourceDocumentNo: "BROKEN-SIGN", sequence: 3006, postingRole: "REVERSAL");
+        var signOrig = await AddFactAsync(signHost, direction: 1, qty: 2m, value: 10m, documentNo: "BROKEN-SIGN");
+        await AddFactAsync(signRev, direction: 1, qty: 2m, value: 10m, reverses: signOrig, documentNo: "BROKEN-SIGN");
+
+        var page = await new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true))
+            .SearchAsync(new CostingHealthQuery(FindingCode: CostingFindingCodes.ReversalLineageBroken));
+
+        Assert.Equal(
+            new[] { "BROKEN-AMT", "BROKEN-SIGN", "BROKEN-UNSEALED" },
+            page.Findings.Select(x => x.SourceDocumentNo).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task Backdate_impact_finds_open_blocker_past_fifty_reversed_postings_and_signals_overflow()
+    {
+        var openPost = await AddPostingAsync("MR", "5000", isSealed: true,
+            effective: new DateTime(2026, 10, 2), sourceDocumentNo: "MR-OPEN", sequence: 5000);
+        await AddFactAsync(openPost, direction: 1, qty: 3m, value: 15m,
+            effective: new DateTime(2026, 10, 2), documentNo: "MR-OPEN");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var seq = 5100L;
+            var now = DateTime.UtcNow;
+            for (var i = 0; i < 50; i++)
+            {
+                var when = new DateTime(2026, 10, 3).AddMinutes(i);
+                var primary = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"REV-{i}", SourceDocumentNo = $"REV-{i}",
+                    DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = when, BusinessDate = when.Date,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.Add(primary);
+                await db.SaveChangesAsync();
+
+                db.StockPostings.Add(new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"REV-{i}", SourceDocumentNo = $"REV-{i}",
+                    DocumentRevision = 1, PostingRole = "REVERSAL", ReversesPostingId = primary.Id,
+                    SourceSnapshotJson = "{}", SourceSnapshotHash = new string('D', 64),
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                });
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = primary.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"REV-{i}", SourceDocumentNo = $"REV-{i}",
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-1", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                    CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 5m, BaseCostAmount = 5m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
+
+            // Second item with 51 open later PRIMARY postings to verify overflow guidance.
+            for (var i = 0; i < 51; i++)
+            {
+                var when = new DateTime(2026, 10, 3).AddMinutes(i);
+                var primary = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('C', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = $"MANY-{i}", SourceDocumentNo = $"MANY-{i}",
+                    DocumentRevision = 1, PostingRole = "PRIMARY", SourceSnapshotJson = "{}",
+                    SourceSnapshotHash = new string('D', 64), EffectiveAt = when, BusinessDate = when.Date,
+                    PeriodKey = "2026-10", PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.Add(primary);
+                await db.SaveChangesAsync();
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = _epochId,
+                    StockPostingId = primary.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = $"MANY-{i}", SourceDocumentNo = $"MANY-{i}",
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    ItemCode = "ITEM-MANY", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 1m,
+                    CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 5m, BaseCostAmount = 5m,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var trace = new CostingTraceService(_factory, new Tenant(), new Access(viewCost: true));
+        var impact = await trace.GetBackdateImpactAsync("ITEM-1", new DateTime(2026, 10, 1));
+        var openBlocker = Assert.Single(impact.Blockers, x => !x.AlreadyReversed);
+        Assert.Equal("MR-OPEN", openBlocker.SourceDocumentNo);
+        Assert.Contains("1 later document(s)", impact.Guidance, StringComparison.Ordinal);
+
+        var overflow = await trace.GetBackdateImpactAsync("ITEM-MANY", new DateTime(2026, 10, 1));
+        Assert.Equal(50, overflow.Blockers.Count);
+        Assert.All(overflow.Blockers, x => Assert.False(x.AlreadyReversed));
+        Assert.Contains("50+", overflow.Guidance, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -281,6 +523,78 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         Assert.DoesNotContain(page.Findings, x => x.Code == CostingFindingCodes.CostStateQuantityMismatch);
     }
 
+    [Theory]
+    [InlineData("invoice lookup")]
+    [InlineData("gross profit")]
+    [InlineData("cost proof")]
+    public async Task Sales_cost_readers_refuse_sealed_facts_from_an_inactive_epoch(string reader)
+    {
+        long preparedId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var prepared = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 10, 1),
+                Version = 2, Status = StockLedgerEpochStatuses.Prepared,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('B', 64)
+            };
+            db.StockLedgerEpochs.Add(prepared);
+            var invoice = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", DoNo = "INV-EPOCH",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "POSTED", CurrRate = 1m
+            };
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 20m, LocalAmount = 20m
+            });
+            invoice.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-EPOCH", Line = 2,
+                ICode = "SERVICE", Qty = 1m, StdQty = 1m, StdUom = "EA", StockControl = false,
+                LinkDo = false, DoNo = string.Empty, SoNo = string.Empty, NetAmount = 8m, LocalAmount = 8m
+            });
+            db.SaInvoices.Add(invoice);
+            await db.SaveChangesAsync();
+            preparedId = prepared.Id;
+        }
+        var posting = await AddPostingAsync("SA_INVOICE", "INV-EPOCH", isSealed: true,
+            epochId: preparedId, sourceDocumentNo: "INV-EPOCH", sequence: 201);
+        await AddFactAsync(posting, direction: -1, qty: 2m, value: 6m, epochId: preparedId,
+            documentType: "SA_INVOICE", documentNo: "INV-EPOCH", line: "1");
+
+        if (reader == "invoice lookup")
+        {
+            var result = await new StockValuationQueryService(_factory, new Tenant()).GetInvoiceCogsAsync("INV-EPOCH");
+            Assert.False(result.IsFullyResolved);
+            Assert.Equal(0m, result.TotalCogs);
+            Assert.False(Assert.Single(result.Lines).IsResolved);
+        }
+        else if (reader == "gross profit")
+        {
+            var page = await new SalesGrossProfitInquiryService(_factory, new Tenant())
+                .SearchAsync(new SalesGrossProfitInquiryQuery { InvoiceNo = "INV-EPOCH" });
+            var stockLine = Assert.Single(page.Rows, x => x.InvoiceLine == 1);
+            Assert.False(stockLine.CogsResolved);
+            Assert.Null(stockLine.Cogs);
+            Assert.Null(stockLine.GrossProfit);
+            var serviceLine = Assert.Single(page.Rows, x => x.InvoiceLine == 2);
+            Assert.True(serviceLine.CogsResolved);
+            Assert.Equal(0m, serviceLine.Cogs);
+            Assert.Equal((1, 1), (page.Totals.ResolvedLineCount, page.Totals.UnresolvedLineCount));
+        }
+        else
+        {
+            var proof = await new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true))
+                .ProveInvoiceCogsAsync("INV-EPOCH");
+            Assert.False(proof.IsFullyProven);
+            Assert.Contains("epoch", proof.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(proof.Lines);
+        }
+    }
+
     [Fact]
     public async Task Invoice_cogs_requires_exact_owner_line_and_quantity()
     {
@@ -326,6 +640,171 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Invoice_cogs_proof_pro_rates_partially_billed_linked_do_and_rejects_overbilled_do()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv1 = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-P1", DoNo = "DO-P1",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "POSTED"
+            };
+            inv1.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-P1", Line = 1,
+                ICode = "ITEM-1", Qty = 4m, StdQty = 4m, StdUom = "EA", StockControl = true,
+                LinkDo = true, DoNo = "DO-P1", DoLine = 1, SoNo = string.Empty
+            });
+            var inv2 = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-P2", DoNo = "DO-P1",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "POSTED"
+            };
+            inv2.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-P2", Line = 1,
+                ICode = "ITEM-1", Qty = 6m, StdQty = 6m, StdUom = "EA", StockControl = true,
+                LinkDo = true, DoNo = "DO-P1", DoLine = 1, SoNo = string.Empty
+            });
+            db.SaInvoices.AddRange(inv1, inv2);
+            await db.SaveChangesAsync();
+        }
+
+        var delivery = await AddPostingAsync("SP", "99", isSealed: true);
+        await AddFactAsync(delivery, direction: -1, qty: 10m, value: 30m, documentType: "SA_DO", documentNo: "DO-P1", line: "1", split: 0);
+
+        var service = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        var missingDelivery = await service.ProveInvoiceCogsAsync("INV-P1");
+        Assert.False(missingDelivery.IsFullyProven);
+        Assert.Contains(missingDelivery.Findings, x => x.Code == CostingFindingCodes.SalesCogsLineageIncomplete);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = new SaDo
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-P1",
+                DoDate = new DateTime(2026, 10, 3), Status = "POSTED", CustCode = "CUST-1"
+            };
+            order.Details.Add(new SaDoDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-P1", Line = 1,
+                ICode = "ITEM-1", Qty = 10m, StdQty = 10m, StockControl = true
+            });
+            db.SaDos.Add(order);
+            await db.SaveChangesAsync();
+        }
+        var p1 = await service.ProveInvoiceCogsAsync("INV-P1");
+        var p2 = await service.ProveInvoiceCogsAsync("INV-P2");
+        Assert.True(p1.IsFullyProven);
+        Assert.True(p2.IsFullyProven);
+        Assert.Equal("PROVEN_PARTIAL_DO", Assert.Single(p1.Lines).Lineage);
+        Assert.Equal(12m, Assert.Single(p1.Lines).Cogs);
+        Assert.Equal(18m, Assert.Single(p2.Lines).Cogs);
+        Assert.Empty(p1.Findings);
+        Assert.Empty(p2.Findings);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaDoDetails.Where(x => x.DoNo == "DO-P1" && x.Line == 1)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, 11m));
+        Assert.False((await service.ProveInvoiceCogsAsync("INV-P1")).IsFullyProven);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.SaDoDetails.Where(x => x.DoNo == "DO-P1" && x.Line == 1)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.StdQty, 10m));
+
+        // Over-billing the DO (4 + 6 + 2 = 12 > 10 shipped) must fail closed.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv3 = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-P3", DoNo = "DO-P1",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "POSTED"
+            };
+            inv3.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-P3", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = true, DoNo = "DO-P1", DoLine = 1, SoNo = string.Empty
+            });
+            db.SaInvoices.Add(inv3);
+            await db.SaveChangesAsync();
+        }
+
+        var overbilled = await service.ProveInvoiceCogsAsync("INV-P1");
+        Assert.False(overbilled.IsFullyProven);
+        Assert.Equal("LEGACY_OR_AMBIGUOUS_COGS_LINEAGE", Assert.Single(overbilled.Lines).Lineage);
+        Assert.Contains(overbilled.Findings, x => x.Code == CostingFindingCodes.SalesCogsLineageIncomplete);
+    }
+
+    [Fact]
+    public async Task Invoice_cogs_proof_rejects_draft_and_archived_invoices()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var delivery = new SaDo
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-ST1",
+                DoDate = new DateTime(2026, 10, 3), Status = "POSTED", CustCode = "CUST-1"
+            };
+            delivery.Details.Add(new SaDoDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", DoNo = "DO-ST1", Line = 1,
+                ICode = "ITEM-1", Qty = 6m, StdQty = 6m, StockControl = true
+            });
+            var draft = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-DRAFT", DoNo = "DO-ST1",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "NEW"
+            };
+            draft.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-DRAFT", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = true, DoNo = "DO-ST1", DoLine = 1, SoNo = string.Empty
+            });
+            var archived = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-ARCH", DoNo = "DO-ST1",
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "POSTED",
+                DeletedAtUtc = new DateTime(2026, 10, 4, 0, 0, 0, DateTimeKind.Utc)
+            };
+            archived.Details.Add(new SaInvoiceDetail
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-ARCH", Line = 1,
+                ICode = "ITEM-1", Qty = 2m, StdQty = 2m, StdUom = "EA", StockControl = true,
+                LinkDo = true, DoNo = "DO-ST1", DoLine = 1, SoNo = string.Empty
+            });
+            var nonStockDraft = new SaInvoice
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", InvNo = "INV-NS-DRAFT", DoNo = string.Empty,
+                CustCode = "CUST-1", InvDate = new DateTime(2026, 10, 3), Status = "NEW"
+            };
+            db.SaDos.Add(delivery);
+            db.SaInvoices.AddRange(draft, archived, nonStockDraft);
+            await db.SaveChangesAsync();
+        }
+
+        var posting = await AddPostingAsync("SP", "105", isSealed: true);
+        await AddFactAsync(posting, direction: -1, qty: 6m, value: 60m, documentType: "SA_DO", documentNo: "DO-ST1", line: "1", split: 0);
+
+        var service = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        foreach (var invNo in new[] { "INV-DRAFT", "INV-ARCH" })
+        {
+            var proof = await service.ProveInvoiceCogsAsync(invNo);
+            Assert.Null(proof.Error);
+            Assert.False(proof.IsFullyProven, $"Unposted or archived invoice {invNo} must not pass COGS proof.");
+            var line = Assert.Single(proof.Lines);
+            Assert.False(line.QuantityProven);
+            Assert.Equal(0m, line.Cogs);
+            Assert.Equal("INVOICE_NOT_POSTED", line.Lineage);
+            Assert.Contains(proof.Findings, x => x.Code == CostingFindingCodes.SalesCogsLineageIncomplete);
+        }
+
+        var nonStockProof = await service.ProveInvoiceCogsAsync("INV-NS-DRAFT");
+        Assert.Null(nonStockProof.Error);
+        Assert.False(nonStockProof.IsFullyProven, "A NEW invoice without stock lines must still fail active-invoice proof.");
+        Assert.Contains(nonStockProof.Findings, x => x.Code == CostingFindingCodes.SalesCogsLineageIncomplete);
+    }
+
+    [Fact]
     public async Task Trace_keeps_the_branch_item_pool_and_uses_an_opening_anchor()
     {
         var first = await AddPostingAsync("MR", "11", isSealed: true, effective: new DateTime(2026, 10, 1));
@@ -342,6 +821,62 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         Assert.Equal("OTHER", line.WarehouseCode);
         Assert.Equal(15m, line.QuantityAfter);
         Assert.Equal(30m, line.InventoryValueAfter);
+    }
+
+    [Fact]
+    public async Task Trace_orders_by_effective_date_so_out_of_sequence_facts_do_not_corrupt_anchor_or_window()
+    {
+        var oct20 = await AddPostingAsync("MR", "101", isSealed: true, effective: new DateTime(2026, 10, 20, 10, 0, 0));
+        var oct25 = await AddPostingAsync("MR", "102", isSealed: true, effective: new DateTime(2026, 10, 25, 10, 0, 0));
+        var oct05 = await AddPostingAsync("MR", "103", isSealed: true, effective: new DateTime(2026, 10, 5, 10, 0, 0));
+        var oct15 = await AddPostingAsync("MR", "104", isSealed: true, effective: new DateTime(2026, 10, 15, 10, 0, 0));
+        await AddFactAsync(oct20, direction: 1, qty: 10m, value: 100m, warehouse: "MAIN", effective: new DateTime(2026, 10, 20, 10, 0, 0));
+        await AddFactAsync(oct25, direction: 1, qty: 2m, value: 20m, warehouse: "MAIN", effective: new DateTime(2026, 10, 25, 10, 0, 0));
+        await AddFactAsync(oct05, direction: 1, qty: 5m, value: 50m, warehouse: "MAIN", effective: new DateTime(2026, 10, 5, 10, 0, 0));
+        await AddFactAsync(oct15, direction: 1, qty: 4m, value: 40m, warehouse: "MAIN", effective: new DateTime(2026, 10, 15, 10, 0, 0));
+
+        var service = new CostingTraceService(_factory, new Tenant(), new Access(viewCost: true));
+        // Date-only To (midnight from DxDateEdit) includes same-day timed postings and excludes post-window Oct 25.
+        var page = await service.GetItemTimelineAsync(new CostingTraceQuery(
+            "ITEM-1", From: new DateTime(2026, 10, 10), To: new DateTime(2026, 10, 20)));
+
+        Assert.Equal(5m, page.Anchor.OpeningQty);
+        Assert.Equal(50m, page.Anchor.OpeningValue);
+        Assert.Equal(10m, page.Anchor.OpeningAverage);
+        Assert.Equal(2, page.Lines.Count);
+        Assert.Equal(new DateTime(2026, 10, 15, 10, 0, 0), page.Lines[0].EffectiveAt);
+        Assert.Equal(9m, page.Lines[0].QuantityAfter);
+        Assert.Equal(90m, page.Lines[0].InventoryValueAfter);
+        Assert.Equal(new DateTime(2026, 10, 20, 10, 0, 0), page.Lines[1].EffectiveAt);
+        Assert.Equal(19m, page.Lines[1].QuantityAfter);
+        Assert.Equal(190m, page.Lines[1].InventoryValueAfter);
+
+        // An explicit non-midnight timestamp To remains an exact upper bound.
+        var exact = await service.GetItemTimelineAsync(new CostingTraceQuery(
+            "ITEM-1", From: new DateTime(2026, 10, 10), To: new DateTime(2026, 10, 20, 9, 0, 0)));
+        var onlyOct15 = Assert.Single(exact.Lines);
+        Assert.Equal(new DateTime(2026, 10, 15, 10, 0, 0), onlyOct15.EffectiveAt);
+        Assert.Equal(9m, onlyOct15.QuantityAfter);
+    }
+
+    [Fact]
+    public async Task Health_date_only_to_filter_includes_same_day_timed_postings_and_preserves_exact_timestamps()
+    {
+        await AddPostingAsync("MR", "201", isSealed: false, effective: new DateTime(2026, 10, 15, 14, 30, 0));
+        await AddPostingAsync("MR", "202", isSealed: false, effective: new DateTime(2026, 10, 16, 8, 0, 0));
+
+        var service = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        var sameDay = await service.SearchAsync(new CostingHealthQuery(
+            From: new DateTime(2026, 10, 15),
+            To: new DateTime(2026, 10, 15),
+            FindingCode: CostingFindingCodes.UnsealedPosting));
+        Assert.Equal("201", Assert.Single(sameDay.Findings).SourceDocumentNo);
+
+        var exactBefore = await service.SearchAsync(new CostingHealthQuery(
+            From: new DateTime(2026, 10, 15),
+            To: new DateTime(2026, 10, 15, 12, 0, 0),
+            FindingCode: CostingFindingCodes.UnsealedPosting));
+        Assert.Empty(exactBefore.Findings);
     }
 
     [Fact]
@@ -429,6 +964,57 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Posting_repair_planner_refuses_ambiguous_or_inactive_ledger_epochs()
+    {
+        var postingId = await AddPostingAsync("MR", "41", isSealed: true);
+        var adapter = new RecordingAdapter();
+        var access = new Access(viewCost: true);
+        var planner = new CostingRepairPlanner(
+            _factory, new Tenant(), access, new CostingRepairOwnershipResolver(_factory, new Tenant()), [adapter]);
+
+        long retiredId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // Empty retired epoch must not block a healthy active-epoch reversal plan.
+            var retired = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 9, 1),
+                Version = 2, Status = StockLedgerEpochStatuses.Retired,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('B', 64)
+            };
+            db.StockLedgerEpochs.Add(retired);
+            await db.SaveChangesAsync();
+            retiredId = retired.Id;
+        }
+
+        var healthyPlan = await planner.PlanAsync(postingId);
+        Assert.True(healthyPlan.CanRepair);
+
+        // Sealed valuation fact in the retired epoch -> cross-epoch ambiguity blocks plan and execution.
+        var retiredPost = await AddPostingAsync("MR", "42", isSealed: true, epochId: retiredId, sequence: 42);
+        await AddFactAsync(retiredPost, direction: 1, qty: 1m, value: 5m, epochId: retiredId);
+
+        var crossPlan = await planner.PlanAsync(postingId);
+        Assert.False(crossPlan.CanRepair);
+        Assert.Contains("epoch", crossPlan.BlockingReason ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        var service = new CostingRepairService(_factory, new Tenant(), access, planner, [adapter]);
+        var exec = await service.ExecuteReverseAsync(postingId, healthyPlan.PreviewHash, "operator reason");
+        Assert.False(exec.Succeeded);
+        Assert.Equal(0, adapter.Calls);
+
+        // Retire the active epoch too (0 active epochs remain) -> still blocked.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.StockLedgerEpochs.Where(x => x.Id == _epochId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, StockLedgerEpochStatuses.Retired));
+        }
+        var noActivePlan = await planner.PlanAsync(postingId);
+        Assert.False(noActivePlan.CanRepair);
+        Assert.Contains("epoch", noActivePlan.BlockingReason ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Production_preview_adapter_does_not_offer_execution()
     {
         await using (var db = await _factory.CreateDbContextAsync())
@@ -451,6 +1037,144 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         var plan = await planner.PlanAsync(postingId);
         Assert.False(plan.CanRepair);
         Assert.Contains("preview-only", plan.BlockingReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(StockLedgerEpochStatuses.Prepared)]
+    [InlineData(StockLedgerEpochStatuses.Retired)]
+    public async Task Replay_preflight_refuses_inactive_epoch_with_sealed_valuation_facts(string inactiveStatus)
+    {
+        var diagnostics = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        long inactiveId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inactive = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 10, 1),
+                Version = 2, Status = inactiveStatus, MigrationBatchId = Guid.NewGuid(),
+                ReconciliationManifestHash = new string('B', 64)
+            };
+            db.StockLedgerEpochs.Add(inactive);
+            await db.SaveChangesAsync();
+            inactiveId = inactive.Id;
+        }
+
+        Assert.True((await diagnostics.CheckReplayReadinessAsync()).IsReadyForReplay);
+        var posting = await AddPostingAsync("MR", "201", isSealed: true, epochId: inactiveId, sequence: 201);
+        await AddFactAsync(posting, direction: 1, qty: 2m, value: 6m, epochId: inactiveId);
+
+        var report = await diagnostics.CheckReplayReadinessAsync();
+        Assert.False(report.IsReadyForReplay);
+        Assert.Contains(report.Findings, finding => finding.Code == ReplayPreflightFindingCodes.UnresolvedCrossEpoch);
+    }
+
+    [Fact]
+    public async Task Replay_preflight_blocks_legacy_counts_unsealed_postings_and_invalid_bases_and_passes_clean_v2_branch()
+    {
+        var diagnostics = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        var clean = await diagnostics.CheckReplayReadinessAsync();
+        Assert.True(clean.IsReadyForReplay);
+        Assert.Empty(clean.Findings);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+            await db.Database.ExecuteSqlRawAsync("PRAGMA ignore_check_constraints = ON;");
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ",
+                PeriodFrom = new DateTime(2026, 9, 1), PeriodTo = new DateTime(2026, 9, 30),
+                Status = IvPeriodCloseStatuses.Closed, ClosedBy = "tester", ClosedOn = new DateTime(2026, 9, 30)
+            });
+            var closedLegacy = new IvStockCountHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CountNo = "SC-CLOSED",
+                CountDate = new DateTime(2026, 9, 15), Status = IvStockCountStatuses.Posted,
+                CreatedBy = "tester", CreatedDate = DateTime.UtcNow, RowVersion = [1]
+            };
+            closedLegacy.Lines.Add(new IvStockCountLine
+            {
+                LineNumber = 1, BalLocId = 1, ICode = "ITEM1", WHCode = "MAIN", LocCode = "BIN1",
+                IStatus = "ACTIVE", StdUom = "EA", SystemQty = 5m, PhysicalQty = 5m, RowVersion = [1]
+            });
+
+            var legacyZero = new IvStockCountHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CountNo = "SC-LEGACY-ZERO",
+                CountDate = new DateTime(2026, 10, 5), Status = IvStockCountStatuses.Posted,
+                PostedBatchNo = null, CreatedBy = "tester", CreatedDate = DateTime.UtcNow, RowVersion = [1]
+            };
+            legacyZero.Lines.Add(new IvStockCountLine
+            {
+                LineNumber = 1, BalLocId = 1, ICode = "ITEM1", WHCode = "MAIN", LocCode = "BIN1",
+                IStatus = "ACTIVE", StdUom = "EA", SystemQty = 5m, PhysicalQty = 5m, RowVersion = [1]
+            });
+
+            var legacyVar = new IvStockCountHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CountNo = "SC-LEGACY-VAR",
+                CountDate = new DateTime(2026, 10, 6), Status = IvStockCountStatuses.Posted,
+                PostedBatchNo = 9001, CreatedBy = "tester", CreatedDate = DateTime.UtcNow, RowVersion = [1]
+            };
+            legacyVar.Lines.Add(new IvStockCountLine
+            {
+                LineNumber = 1, BalLocId = 1, ICode = "ITEM1", WHCode = "MAIN", LocCode = "BIN1",
+                IStatus = "ACTIVE", StdUom = "EA", SystemQty = 5m, PhysicalQty = 6m, RowVersion = [1]
+            });
+
+            var expiredRev = new ItemStandardCostRevision
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", ItemCode = "ITEM1", Revision = 1,
+                EffectiveFrom = new DateTime(2026, 10, 1), EffectiveTo = new DateTime(2026, 10, 10),
+                TotalStandardCost = 4m, Status = ItemStandardCostRevisionStatuses.Approved,
+                CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester"
+            };
+            db.ItemStandardCostRevisions.Add(expiredRev);
+            var v2Bad = new IvStockCountHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", CountNo = "SC-V2-BAD",
+                CountDate = new DateTime(2026, 10, 10), Status = IvStockCountStatuses.RolledBack,
+                CreatedBy = "tester", CreatedDate = DateTime.UtcNow, RowVersion = [1]
+            };
+            var v2Line = new IvStockCountLine
+            {
+                LineNumber = 1, BalLocId = 1, ICode = "ITEM1", WHCode = "MAIN", LocCode = "BIN1",
+                IStatus = "ACTIVE", StdUom = "EA", SystemQty = 5m, PhysicalQty = 5m, RowVersion = [1]
+            };
+            v2Bad.Lines.Add(v2Line);
+            db.IvStockCountHdrs.AddRange(closedLegacy, legacyZero, legacyVar, v2Bad);
+            await db.SaveChangesAsync();
+
+            var unsealedId = await AddPostingAsync("MR", "1", isSealed: false, sequence: 101);
+            var anchorId = await AddPostingAsync("IV_STOCK_COUNT", "10", isSealed: true,
+                effective: ErpWeb.Core.StockLedger.StockReplayEventKey.CountEndOfDay(new DateTime(2026, 10, 10)),
+                sourceDocumentNo: "SC-V2-BAD", sequence: 102);
+            Assert.True(unsealedId > 0);
+            db.StockCountCostBases.Add(new StockCountCostBasis
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", StockCountLineId = v2Line.Id,
+                FrozenFallbackUnitCost = 4m, CostBasisKind = StockCountCostBasisKinds.StandardRevision,
+                StandardCostRevisionId = expiredRev.Id, CreatedAtUtc = DateTime.UtcNow
+            });
+            db.StockCountReplayGenerations.Add(new StockCountReplayGeneration
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", StockCountLineId = v2Line.Id,
+                AnchorPostingId = anchorId, WritePostingId = anchorId,
+                EffectiveAt = ErpWeb.Core.StockLedger.StockReplayEventKey.CountEndOfDay(new DateTime(2026, 10, 10)),
+                AnchorPostingSequence = 102, SignedAdjustmentQty = 0m,
+                IsRemoval = false, CreatedAtUtc = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var report = await diagnostics.CheckReplayReadinessAsync();
+        Assert.False(report.IsReadyForReplay);
+        Assert.DoesNotContain(report.Findings, f => f.CountNo == "SC-CLOSED");
+        Assert.Contains(report.Findings, f => f.Code == ReplayPreflightFindingCodes.LegacyZeroCountUnordered && f.CountNo == "SC-LEGACY-ZERO");
+        Assert.Contains(report.Findings, f => f.Code == ReplayPreflightFindingCodes.LegacyCountUnanchored && f.CountNo == "SC-LEGACY-VAR");
+        Assert.Contains(report.Findings, f => f.Code == ReplayPreflightFindingCodes.UnsealedStockPosting);
+        Assert.Contains(report.Findings, f => f.Code == ReplayPreflightFindingCodes.CountBasisInvalid && f.CountNo == "SC-V2-BAD");
+        Assert.Contains(report.Findings, f => f.Code == ReplayPreflightFindingCodes.CountActiveStatusMismatch && f.CountNo == "SC-V2-BAD");
     }
 
     private static Task<CostingRepairOwnershipResult> Resolve(ICostingRepairOwnershipResolver resolver, long postingId) =>
@@ -486,7 +1210,7 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
         string? company = null, long? reverses = null, long? epochId = null,
         string? documentType = null, string? documentNo = null, string? line = null,
         string? warehouse = null, DateTime? effective = null, int split = 0, string? costMethod = null,
-        int postingLineNo = 1, string item = "ITEM-1")
+        int postingLineNo = 1, string item = "ITEM-1", string? valuationStatus = null, string baseUom = "EA")
     {
         await using var db = await _factory.CreateDbContextAsync();
         var posting = await db.StockPostings.SingleAsync(x => x.Id == postingId);
@@ -499,11 +1223,12 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
             SourceDocumentId = documentNo ?? posting.SourceDocumentId,
             SourceDocumentNo = documentNo ?? posting.SourceDocumentNo, SourceDocumentLine = line,
             EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
-            ItemCode = item, WarehouseCode = warehouse, BaseUom = "EA",
+            ItemCode = item, WarehouseCode = warehouse, BaseUom = baseUom,
             MovementCode = posting.SourceDocumentType, Direction = direction, BaseQty = qty,
             CostMethod = costMethod ?? StockCostMethods.MovingAverage, UnitCost = qty == 0m ? 0m : value / qty,
             CostAmount = value, BaseCostAmount = value,
-            ValuationSource = StockValuationSources.MovingAverage, ValuationStatus = StockValuationStatuses.Valued,
+            ValuationSource = StockValuationSources.MovingAverage,
+            ValuationStatus = valuationStatus ?? (reverses.HasValue ? StockValuationStatuses.Reversed : StockValuationStatuses.Valued),
             ReversesValuationFactId = reverses, CreatedAtUtc = DateTime.UtcNow, CreatedBy = "tester"
         };
         db.StockValuationFacts.Add(fact);

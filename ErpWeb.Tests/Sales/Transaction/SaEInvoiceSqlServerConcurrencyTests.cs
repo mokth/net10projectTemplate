@@ -267,8 +267,9 @@ public class SaEInvoiceSqlServerConcurrencyTests : IAsyncLifetime
         Assert.Equal("C9876543210", inFlight.BuyerTin);
 
         host.Helper.Calls.Clear();
-        host.Helper.SubmissionHandler = _ =>
-            FakeSubmitDocumentHelper.SubmissionWith(EInvoiceTestHost.InvNo, "Valid", "UUID-RACE-1");
+        // Phase 3 lost the RowVersion check before writing IrbmSubmitId, so Recover reconciles via SearchDocument.
+        host.Helper.SearchHandler = _ =>
+            FakeSubmitDocumentHelper.SearchFound(EInvoiceTestHost.InvNo, "Valid", "UUID-RACE-1");
 
         var recovered = await service.RecoverAsync(EInvoiceTestHost.InvoiceKey(), operatorInitiated: true);
 

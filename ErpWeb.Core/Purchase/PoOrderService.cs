@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ErpWeb.Core.Admin;
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Inventory.Lifecycle;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Services;
@@ -67,6 +68,8 @@ public sealed class PoOrderService : IPoOrderService
 
 		public short? ExistingLineNo { get; init; }
 
+		public short AssignedLineNo { get; set; }
+
 		public string? PrNo { get; init; }
 
 		public short? PrLineNo { get; init; }
@@ -92,6 +95,8 @@ public sealed class PoOrderService : IPoOrderService
 		public decimal RecvQty { get; init; }
 
 		public decimal ReturnQty { get; init; }
+
+		public decimal ReturnQtyCn { get; init; }
 
 		public decimal BalanceQty { get; init; }
 
@@ -152,7 +157,7 @@ public sealed class PoOrderService : IPoOrderService
 		public string? Requester { get; init; }
 	}
 
-	private sealed record ResolvedItem(bool IsIndirect, string ICode, string? IDesc, string? IType, string? PurchaseUom, string? StdUom, decimal PackSz, decimal UnitPrice, string? TaxGroup, string? Category, string? VendorPartNo, string? Currency, string? DefWarehouse)
+	private sealed record ResolvedItem(bool IsIndirect, string ICode, string? IDesc, string? IType, string? PurchaseUom, string? StdUom, decimal PackSz, decimal UnitPrice, string? TaxGroup, string? Category, string? VendorPartNo, string? Currency, string? DefWarehouse, IvStockMaster? Stock = null)
 	{
 		public string? PoDesc => IDesc;
 	}
@@ -192,7 +197,11 @@ public sealed class PoOrderService : IPoOrderService
 
 	private readonly ILogger<PoOrderService> _logger;
 
-	public PoOrderService(IDbContextFactory<AppDbContext> dbFactory, IInventoryTenantContext tenant, IAccessRightService accessRights, IDocumentNumberingService documentNumbers, ICurrentDateService dates, IPoOrderRepository repository, IOptions<PoOrderOptions> options, IPoOrderAttachmentService attachments, ILogger<PoOrderService> logger)
+	private readonly IProcurementApprovalGuard _approval;
+
+	private readonly IPurchaseSourcingFeatureGuard? _sourcingGuard;
+
+	public PoOrderService(IDbContextFactory<AppDbContext> dbFactory, IInventoryTenantContext tenant, IAccessRightService accessRights, IDocumentNumberingService documentNumbers, ICurrentDateService dates, IPoOrderRepository repository, IOptions<PoOrderOptions> options, IPoOrderAttachmentService attachments, ILogger<PoOrderService> logger, IProcurementApprovalGuard approval, IPurchaseSourcingFeatureGuard? sourcingGuard = null)
 	{
 		_dbFactory = dbFactory;
 		_tenant = tenant;
@@ -203,6 +212,8 @@ public sealed class PoOrderService : IPoOrderService
 		_options = options.Value;
 		_attachments = attachments;
 		_logger = logger;
+		_approval = approval ?? throw new ArgumentNullException(nameof(approval));
+		_sourcingGuard = sourcingGuard;
 	}
 
 	public async Task<PoOrderOperationResult> CreateTempDocIdAsync(CancellationToken cancellationToken = default(CancellationToken))
@@ -486,18 +497,50 @@ public sealed class PoOrderService : IPoOrderService
 			{
 				query = query.Where((PoPr x) => x.PrNo.Contains(term) || (x.Requester != null && x.Requester.Contains(term)) || (x.Remarks != null && x.Remarks.Contains(term)) || x.Details.Any((PoPrDetail d) => (d.ICode != null && d.ICode.Contains(term)) || (d.IDesc != null && d.IDesc.Contains(term))));
 			}
-			result = PoOrderOperationResult.OkPrRows(await (from x in (from x in query
+			const int window = 100;
+			const int take = 100;
+			var eligible = new List<PoPrForPoRow>();
+			var skip = 0;
+			while (eligible.Count < take)
+			{
+				var chunk = await (from x in query
 					orderby x.CreateDt descending, x.PrNo descending
-					select x).Take(100)
-				select new PoPrForPoRow
+					select new PoPrForPoRow
+					{
+						PrNo = x.PrNo,
+						CreateDt = x.CreateDt,
+						Status = x.Status,
+						Requester = x.Requester,
+						ProjId = x.ProjId,
+						Remarks = x.Remarks
+					}).Skip(skip).Take(window).ToListAsync(cancellationToken);
+				if (chunk.Count == 0)
 				{
-					PrNo = x.PrNo,
-					CreateDt = x.CreateDt,
-					Status = x.Status,
-					Requester = x.Requester,
-					ProjId = x.ProjId,
-					Remarks = x.Remarks
-				}).ToListAsync(cancellationToken));
+					break;
+				}
+
+				var visibleNos = await _approval.FilterConvertiblePrNosReadOnlyAsync(
+					db, company, branch, chunk.Select(x => x.PrNo).ToList(), cancellationToken);
+				foreach (var row in chunk)
+				{
+					if (visibleNos.Contains(row.PrNo))
+					{
+						eligible.Add(row);
+						if (eligible.Count == take)
+						{
+							break;
+						}
+					}
+				}
+
+				skip += window;
+				if (chunk.Count < window)
+				{
+					break;
+				}
+			}
+
+			result = PoOrderOperationResult.OkPrRows(eligible);
 		}
 		return result;
 	}
@@ -530,6 +573,11 @@ public sealed class PoOrderService : IPoOrderService
 			{
 				result = PoOrderOperationResult.Fail("PR " + no + " is not available for PO.");
 			}
+			else if (await _approval.EvaluatePrConvertibleReadOnlyAsync(
+				db, context.CompanyCode, context.BranchCode, no, cancellationToken) is string prGate)
+			{
+				result = PoOrderOperationResult.Fail(prGate);
+			}
 			else
 			{
 				result = PoOrderOperationResult.OkPrRemainingLines((await BuildPrRemainingLinesAsync(db, context.CompanyCode, context.BranchCode, no, vendorCd, null, cancellationToken)).Where((PoPrRemainingLineDto x) => x.RemainingQty > 0m).ToList());
@@ -538,7 +586,24 @@ public sealed class PoOrderService : IPoOrderService
 		return result;
 	}
 
-	public async Task<PoOrderOperationResult> SaveNewAsync(PoOrderSaveRequest? request, CancellationToken cancellationToken = default(CancellationToken))
+	public Task<PoOrderOperationResult> SaveNewAsync(PoOrderSaveRequest? request, CancellationToken cancellationToken = default(CancellationToken))
+	{
+		return SaveNewCoreAsync(request, sourcingHook: null, cancellationToken);
+	}
+
+	internal Task<PoOrderOperationResult> SaveNewFromSourcingAsync(
+		PoOrderSaveRequest? request,
+		PoSourcingPoSaveHook sourcingHook,
+		CancellationToken cancellationToken = default(CancellationToken))
+	{
+		ArgumentNullException.ThrowIfNull(sourcingHook);
+		return SaveNewCoreAsync(request, sourcingHook, cancellationToken);
+	}
+
+	private async Task<PoOrderOperationResult> SaveNewCoreAsync(
+		PoOrderSaveRequest? request,
+		PoSourcingPoSaveHook? sourcingHook,
+		CancellationToken cancellationToken)
 	{
 		if (request == null)
 		{
@@ -562,6 +627,20 @@ public sealed class PoOrderService : IPoOrderService
 			{
 				try
 				{
+					if (sourcingHook is not null)
+					{
+						var beforeLockError = await sourcingHook.BeforeDocumentLocksAsync(
+							db,
+							cancellationToken);
+						if (beforeLockError is not null)
+						{
+							await tx.RollbackAsync(cancellationToken);
+							await DiscardDraftSafeAsync(tempDocId, cancellationToken);
+							poOrderOperationResult = PoOrderOperationResult.Fail(beforeLockError, PoOrderErrorKind.BusinessRule);
+							goto end_IL_05b5;
+						}
+					}
+
 					// Legacy-aware Department / Project validation (shared rule — see MsRefLookupRules).
 					Dictionary<string, string> refErrors = await ValidateDeptProjectAsync(
 						db, context.CompanyCode, context.BranchCode, priorDeptCode: null, priorProjId: null,
@@ -666,6 +745,21 @@ public sealed class PoOrderService : IPoOrderService
 								// Persist PO lines first so LivePoConsumedForPrAsync (and PR stamps) see this document.
 								await db.SaveChangesAsync(cancellationToken);
 								await StampPrConsumptionAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), header.PoNo, cancellationToken);
+								if (sourcingHook is not null)
+								{
+									var beforeCommitError = await sourcingHook.BeforeCommitAsync(
+										db,
+										header,
+										header.Details.OrderBy(x => x.Line).ToList(),
+										cancellationToken);
+									if (beforeCommitError is not null)
+									{
+										await tx.RollbackAsync(cancellationToken);
+										await DiscardDraftSafeAsync(tempDocId, cancellationToken);
+										poOrderOperationResult = PoOrderOperationResult.Fail(beforeCommitError, PoOrderErrorKind.BusinessRule);
+										goto end_IL_05b5;
+									}
+								}
 								await db.SaveChangesAsync(cancellationToken);
 								await tx.CommitAsync(cancellationToken);
 								if (tempDocId != null)
@@ -763,7 +857,10 @@ public sealed class PoOrderService : IPoOrderService
 					else
 					{
 						var (header, _) = locked;
-						if (IsTerminal(header.Status) || header.Details.Any((PoOrderDetail x) => x.RecvQty > 0m))
+						if (IsTerminal(header.Status)
+							|| HasAnyLineActivity(header)
+							|| await HasGoodsReceiptReferencesAsync(db, header, cancellationToken)
+							|| await HasDownstreamPurchaseReferencesAsync(db, header, cancellationToken))
 						{
 							await tx.RollbackAsync(cancellationToken);
 							poOrderOperationResult = PoOrderOperationResult.Fail("Purchase Order cannot be cancelled in its current state.");
@@ -779,10 +876,41 @@ public sealed class PoOrderService : IPoOrderService
 							}
 							else
 							{
+								if (_approval is not null)
+								{
+									await _approval.LockInstancesAsync(
+										db,
+										context.CompanyCode,
+										context.BranchCode,
+										ProcurementApprovalDocTypes.Po,
+										[(header.PoNo, header.PoRelNo)],
+										cancellationToken);
+									await _approval.ClosePendingOnDocumentCancelAsync(
+										db,
+										context.CompanyCode,
+										context.BranchCode,
+										ProcurementApprovalDocTypes.Po,
+										header.PoNo,
+										header.PoRelNo,
+										context.UserId ?? string.Empty,
+										cancellationToken);
+								}
+
 								PoStatusPolicy.Cancel(header);
 								header.ModifiedDate = _dates.Now;
 								header.ModifiedBy = Truncate(context.UserId, 20);
 								TouchRowVersion(db, header);
+								await PoSourcingTargetLifecycleSync.OnTargetCancelledOrDeletedAsync(
+									db,
+									context.CompanyCode,
+									context.BranchCode,
+									PoSourcingConversionTargetTypes.Po,
+									header.PoNo,
+									header.PoRelNo,
+									actionVerb: "cancelled",
+									actorUserId: context.UserId ?? string.Empty,
+									nowUtc: DateTime.UtcNow,
+									cancellationToken: cancellationToken);
 								await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), cancellationToken);
 								await db.SaveChangesAsync(cancellationToken);
 								await tx.CommitAsync(cancellationToken);
@@ -848,10 +976,40 @@ public sealed class PoOrderService : IPoOrderService
 							await tx.RollbackAsync(cancellationToken);
 							poOrderOperationResult = PoOrderOperationResult.Fail("Received Purchase Order lines cannot be deleted.");
 						}
+						else if (await HasGoodsReceiptReferencesAsync(db, header, cancellationToken))
+						{
+							await tx.RollbackAsync(cancellationToken);
+							poOrderOperationResult = PoOrderOperationResult.Fail("Purchase Order cannot be deleted because goods receipt records refer to it.");
+						}
+						else if (HasAnyLineActivity(header) || await HasDownstreamPurchaseReferencesAsync(db, header, cancellationToken))
+						{
+							await tx.RollbackAsync(cancellationToken);
+							poOrderOperationResult = PoOrderOperationResult.Fail("Purchase Order cannot be deleted because purchase invoice, credit/debit note, or vendor return records refer to it.");
+						}
 						else
 						{
 							await LockConsumptionAsync(db, context.CompanyCode, context.BranchCode, header.Details, Array.Empty<PreparedLine>(), cancellationToken);
 							ApplyCjConsumption(header.Details.Select(MapExistingLine).ToList(), Array.Empty<PreparedLine>(), 1, out string _);
+							if (_approval is not null)
+							{
+								await _approval.LockInstancesAsync(
+									db,
+									context.CompanyCode,
+									context.BranchCode,
+									ProcurementApprovalDocTypes.Po,
+									[(header.PoNo, header.PoRelNo)],
+									cancellationToken);
+								await _approval.ClosePendingOnDocumentCancelAsync(
+									db,
+									context.CompanyCode,
+									context.BranchCode,
+									ProcurementApprovalDocTypes.Po,
+									header.PoNo,
+									header.PoRelNo,
+									context.UserId ?? string.Empty,
+									cancellationToken);
+							}
+
 							IReadOnlyList<(string PrNo, short Line)> prKeys = CollectPrKeys(header.Details);
 							List<PoAttachFile> attachRows = await db.PoAttachFiles.Where((PoAttachFile x) => x.CompanyCode == ((UserContext)context).CompanyCode && x.BranchCode == ((UserContext)context).BranchCode && x.DocKey == "PO" && x.DocId == header.PoNo).ToListAsync(cancellationToken);
 							IReadOnlyList<(string DocName, string? DocName2)> attachFiles = attachRows.Select((PoAttachFile x) => (DocName: x.DocName, DocPath: x.DocPath)).ToList();
@@ -859,6 +1017,17 @@ public sealed class PoOrderService : IPoOrderService
 							{
 								db.PoAttachFiles.RemoveRange(attachRows);
 							}
+							await PoSourcingTargetLifecycleSync.OnTargetCancelledOrDeletedAsync(
+								db,
+								context.CompanyCode,
+								context.BranchCode,
+								PoSourcingConversionTargetTypes.Po,
+								header.PoNo,
+								header.PoRelNo,
+								actionVerb: "deleted",
+								actorUserId: context.UserId ?? string.Empty,
+								nowUtc: DateTime.UtcNow,
+								cancellationToken: cancellationToken);
 							db.PoOrders.Remove(header);
 							await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, prKeys, cancellationToken);
 							await db.SaveChangesAsync(cancellationToken);
@@ -956,6 +1125,15 @@ public sealed class PoOrderService : IPoOrderService
 			{
 				try
 				{
+					var revisionLock = await PurchaseOrderRevisionSetLock.AcquireAsync(
+						db, context.CompanyCode, context.BranchCode, no, cancellationToken);
+					if (revisionLock is not null)
+					{
+						await tx.RollbackAsync(cancellationToken);
+						poOrderOperationResult = PoOrderOperationResult.Fail(revisionLock);
+						goto end_IL_0604;
+					}
+
 					PoOrder header = await _repository.LockLatestForUpdateAsync(db, context.CompanyCode, context.BranchCode, no, cancellationToken);
 					IReadOnlyDictionary<string, string?> itemTypes;
 					if (header == null)
@@ -966,6 +1144,25 @@ public sealed class PoOrderService : IPoOrderService
 					else
 					{
 						await db.Entry(header).Collection((PoOrder x) => x.Details).LoadAsync(cancellationToken);
+						var latestRel = await _repository.GetMaxRelNoAsync(db, context.CompanyCode, context.BranchCode, no, cancellationToken);
+						if (latestRel is null || latestRel.Value != header.PoRelNo)
+						{
+							await tx.RollbackAsync(cancellationToken);
+							poOrderOperationResult = PoOrderOperationResult.Fail(PurchaseOrderRevisionSetLock.MessageFor(no));
+							goto end_IL_0604;
+						}
+
+						if (_approval is not null)
+						{
+							await _approval.LockInstancesAsync(
+								db,
+								context.CompanyCode,
+								context.BranchCode,
+								ProcurementApprovalDocTypes.Po,
+								[(header.PoNo, header.PoRelNo)],
+								cancellationToken);
+						}
+
 						if (!RowVersionsEqual(header.RowVersion, request.RowVersion))
 						{
 							await tx.RollbackAsync(cancellationToken);
@@ -1023,6 +1220,14 @@ public sealed class PoOrderService : IPoOrderService
 					{
 						await tx.RollbackAsync(cancellationToken);
 						poOrderOperationResult = PoOrderOperationResult.Fail("Supplier cannot be changed after receiving.");
+					}
+					else if (!string.Equals(header.VendCode?.Trim(), request.VendCode?.Trim(), StringComparison.OrdinalIgnoreCase)
+						&& (HasAnyLineActivity(header)
+							|| await HasGoodsReceiptReferencesAsync(db, header, cancellationToken)
+							|| await HasDownstreamPurchaseReferencesAsync(db, header, cancellationToken)))
+					{
+						await tx.RollbackAsync(cancellationToken);
+						poOrderOperationResult = PoOrderOperationResult.Fail("Supplier cannot be changed because downstream receipt, invoice, credit/debit note, or vendor return records refer to this Purchase Order.");
 					}
 					else
 					{
@@ -1085,8 +1290,72 @@ public sealed class PoOrderService : IPoOrderService
 										short lineNo = 1;
 										foreach (PreparedLine line in prepared.Lines)
 										{
-											newHeader.Details.Add(ToDetailEntity(newHeader, line, lineNo++));
+											short assigned = lineNo++;
+											line.AssignedLineNo = assigned;
+											newHeader.Details.Add(ToDetailEntity(newHeader, line, assigned));
 										}
+										var sourcingRemapsRevise = prepared.Lines
+											.OrderBy(x => x.RequestOrder)
+											.Select(x => new PoSourcingLineRemap(
+												x.ExistingLineNo,
+												x.AssignedLineNo,
+												x.ICode,
+												x.PurchaseUom,
+												x.PoPurQty,
+												x.PoQty,
+												x.PoUnitPrice,
+												newHeader.VendCode))
+											.ToList();
+										var sourcingReviseError = await PoSourcingTargetLifecycleSync.OnTargetUpdatedOrRevisedAsync(
+											db,
+											_sourcingGuard,
+											context.CompanyCode,
+											context.BranchCode,
+											PoSourcingConversionTargetTypes.Po,
+											header.PoNo,
+											oldRelNo: header.PoRelNo,
+											newRelNo: newHeader.PoRelNo,
+											newHeaderSupplierCode: newHeader.VendCode,
+											isRevise: true,
+											remappedLines: sourcingRemapsRevise,
+											actorUserId: context.UserId ?? string.Empty,
+											nowUtc: DateTime.UtcNow,
+											cancellationToken: cancellationToken);
+										if (sourcingReviseError is not null)
+										{
+											await tx.RollbackAsync(cancellationToken);
+											poOrderOperationResult = PoOrderOperationResult.Fail(sourcingReviseError, PoOrderErrorKind.BusinessRule);
+											goto end_IL_0604;
+										}
+										if (_approval is not null)
+										{
+											var approvalError = await _approval.AssertDocumentMaterialEditAsync(
+												db,
+												context.CompanyCode,
+												context.BranchCode,
+												ProcurementApprovalDocTypes.Po,
+												header.PoNo,
+												header.PoRelNo,
+												ProcurementApprovalFingerprint.ForPo(newHeader),
+												cancellationToken);
+											if (approvalError is not null)
+											{
+												await tx.RollbackAsync(cancellationToken);
+												poOrderOperationResult = PoOrderOperationResult.Fail(approvalError);
+												goto end_IL_0604;
+											}
+
+											await _approval.ClosePendingOnDocumentCancelAsync(
+												db,
+												context.CompanyCode,
+												context.BranchCode,
+												ProcurementApprovalDocTypes.Po,
+												header.PoNo,
+												header.PoRelNo,
+												context.UserId ?? string.Empty,
+												cancellationToken);
+										}
+
 										PoStatusPolicy.Cancel(header);
 										header.ModifiedDate = _dates.Now;
 										header.ModifiedBy = Truncate(context.UserId, 20);
@@ -1104,7 +1373,7 @@ public sealed class PoOrderService : IPoOrderService
 									}
 									else
 									{
-										PoOrderOperationResult syncError = SynchronizeDetails(db, header, prepared.Lines, existingByLine);
+										PoOrderOperationResult syncError = await SynchronizeDetailsAsync(db, header, prepared.Lines, existingByLine, cancellationToken);
 										if (syncError != null)
 										{
 											await tx.RollbackAsync(cancellationToken);
@@ -1113,9 +1382,60 @@ public sealed class PoOrderService : IPoOrderService
 										else
 										{
 											ApplyHeaderRequest(header, request, request.PoDate?.Date ?? header.PoDate ?? _dates.Today.Date);
+											var sourcingRemapsEdit = prepared.Lines
+												.OrderBy(x => x.RequestOrder)
+												.Select(x => new PoSourcingLineRemap(
+													x.ExistingLineNo,
+													x.AssignedLineNo,
+													x.ICode,
+													x.PurchaseUom,
+													x.PoPurQty,
+													x.PoQty,
+													x.PoUnitPrice,
+													header.VendCode))
+												.ToList();
+											var sourcingEditError = await PoSourcingTargetLifecycleSync.OnTargetUpdatedOrRevisedAsync(
+												db,
+												_sourcingGuard,
+												context.CompanyCode,
+												context.BranchCode,
+												PoSourcingConversionTargetTypes.Po,
+												header.PoNo,
+												oldRelNo: header.PoRelNo,
+												newRelNo: header.PoRelNo,
+												newHeaderSupplierCode: header.VendCode,
+												isRevise: false,
+												remappedLines: sourcingRemapsEdit,
+												actorUserId: context.UserId ?? string.Empty,
+												nowUtc: DateTime.UtcNow,
+												cancellationToken: cancellationToken);
+											if (sourcingEditError is not null)
+											{
+												await tx.RollbackAsync(cancellationToken);
+												poOrderOperationResult = PoOrderOperationResult.Fail(sourcingEditError, PoOrderErrorKind.BusinessRule);
+												goto end_IL_0604;
+											}
 											header.Status = PoStatusPolicy.CalculateOperationalStatus(header, (PoOrderDetail d) => IsServiceLine(d, itemTypes));
 											header.ModifiedDate = _dates.Now;
 											header.ModifiedBy = Truncate(context.UserId, 20);
+											if (_approval is not null)
+											{
+												var approvalError = await _approval.AssertDocumentMaterialEditAsync(
+													db,
+													context.CompanyCode,
+													context.BranchCode,
+													ProcurementApprovalDocTypes.Po,
+													header.PoNo,
+													header.PoRelNo,
+													ProcurementApprovalFingerprint.ForPo(header),
+													cancellationToken);
+												if (approvalError is not null)
+												{
+													await tx.RollbackAsync(cancellationToken);
+													poOrderOperationResult = PoOrderOperationResult.Fail(approvalError);
+													goto end_IL_0604;
+												}
+											}
 											if (tempDocId != null)
 											{
 												await StampAttachDocIdsInDbAsync(db, context.CompanyCode, context.BranchCode, tempDocId, header.PoNo, header.PoRelNo, Truncate(context.UserId, 20), cancellationToken);
@@ -1199,6 +1519,39 @@ public sealed class PoOrderService : IPoOrderService
 								}
 								else
 								{
+					if (_approval is not null)
+					{
+						var policyLock = await _approval.LockPublishedPolicyAsync(
+							db, context.CompanyCode, ProcurementApprovalDocTypes.Po, cancellationToken);
+						if (policyLock is not null)
+						{
+							await tx.RollbackAsync(cancellationToken);
+							poOrderOperationResult = PoOrderOperationResult.Fail(policyLock);
+							goto end_IL_0263;
+						}
+
+						await _approval.LockInstancesAsync(
+							db,
+							context.CompanyCode,
+							context.BranchCode,
+							ProcurementApprovalDocTypes.Po,
+							[(header.PoNo, header.PoRelNo)],
+							cancellationToken);
+						var closeGate = await _approval.AssertPoCloseableAsync(
+											db,
+											context.CompanyCode,
+											context.BranchCode,
+											header.PoNo,
+											header.PoRelNo,
+											cancellationToken);
+										if (closeGate is not null)
+										{
+											await tx.RollbackAsync(cancellationToken);
+											poOrderOperationResult = PoOrderOperationResult.Fail(closeGate);
+											goto end_IL_0263;
+										}
+									}
+
 									PoStatusPolicy.ForceClose(header, reason, context.UserId ?? string.Empty, _dates.Now);
 									goto IL_064d;
 								}
@@ -1258,6 +1611,13 @@ public sealed class PoOrderService : IPoOrderService
 		{
 			return (Header: null, Result: PoOrderOperationResult.Fail("This Purchase Order was changed by another user. Reload before " + verb + ".", PoOrderErrorKind.Concurrency));
 		}
+		var revisionLock = await PurchaseOrderRevisionSetLock.AcquireAsync(
+			db, context.CompanyCode, context.BranchCode, no, cancellationToken);
+		if (revisionLock is not null)
+		{
+			return (Header: null, Result: PoOrderOperationResult.Fail(revisionLock));
+		}
+
 		short? poRelNo = request.PoRelNo;
 		PoOrder poOrder;
 		if (poRelNo.HasValue)
@@ -1274,6 +1634,13 @@ public sealed class PoOrderService : IPoOrderService
 		{
 			return (Header: null, Result: PoOrderOperationResult.Fail("Purchase Order was not found.", PoOrderErrorKind.NotFound));
 		}
+
+		var latestRel = await _repository.GetMaxRelNoAsync(db, context.CompanyCode, context.BranchCode, no, cancellationToken);
+		if (latestRel is null || latestRel.Value != header.PoRelNo)
+		{
+			return (Header: null, Result: PoOrderOperationResult.Fail(PurchaseOrderRevisionSetLock.MessageFor(no)));
+		}
+
 		await db.Entry(header).Collection((PoOrder x) => x.Details).LoadAsync(cancellationToken);
 		if (!RowVersionsEqual(header.RowVersion, request.RowVersion))
 		{
@@ -1307,21 +1674,35 @@ public sealed class PoOrderService : IPoOrderService
 			{
 				result = PoOrderOperationResult.Fail("Purchase Order was not found.", PoOrderErrorKind.NotFound);
 			}
-			else if (_options.SelfViewEdit && !string.Equals(header.CreatedBy, Truncate(context.UserId, 20), StringComparison.OrdinalIgnoreCase))
-			{
-				result = PoOrderOperationResult.Fail("Purchase Order was not found.", PoOrderErrorKind.NotFound);
-			}
 			else
 			{
+				var approvalReadOnly = false;
+				if (_options.SelfViewEdit && !string.Equals(header.CreatedBy, Truncate(context.UserId, 20), StringComparison.OrdinalIgnoreCase))
+				{
+					approvalReadOnly = _approval is not null
+						&& await _approval.CanReadDocumentAsync(
+							db,
+							context.CompanyCode,
+							context.BranchCode,
+							ProcurementApprovalDocTypes.Po,
+							header.PoNo,
+							header.PoRelNo,
+							context.UserId ?? string.Empty,
+							cancellationToken);
+					if (!approvalReadOnly)
+					{
+						result = PoOrderOperationResult.Fail("Purchase Order was not found.", PoOrderErrorKind.NotFound);
+						goto end_get;
+					}
+				}
+
 				IReadOnlyDictionary<string, string?> itemTypes = await LoadItemTypesAsync(db, context.CompanyCode, header.Details.Select((PoOrderDetail x) => x.ICode), cancellationToken);
 				short? maxRel = await _repository.GetMaxRelNoAsync(db, context.CompanyCode, context.BranchCode, header.PoNo, cancellationToken);
 				IReadOnlyList<PoOrder> revisions = await _repository.ListRevisionsAsync(db, context.CompanyCode, context.BranchCode, header.PoNo, cancellationToken);
-				PoOrder header2 = header;
-				IReadOnlyDictionary<string, string?> itemTypes2 = itemTypes;
-				bool isLatest = maxRel == header.PoRelNo;
-				IReadOnlyList<PoOrder> revisions2 = revisions;
-				result = PoOrderOperationResult.OkDocument(MapDocument(header2, itemTypes2, isLatest, revisions2, await CanAsync("EDIT", cancellationToken), await CanAsync("DELETE", cancellationToken), await CanAsync("CANCEL", cancellationToken), await CanAsync("EDIT", cancellationToken), await CanAsync("CLOSE", cancellationToken), await CanAsync("REOPEN", cancellationToken)));
+				var canWrite = !approvalReadOnly;
+				result = PoOrderOperationResult.OkDocument(MapDocument(header, itemTypes, maxRel == header.PoRelNo, revisions, canWrite && await CanAsync("EDIT", cancellationToken), canWrite && await CanAsync("DELETE", cancellationToken), canWrite && await CanAsync("CANCEL", cancellationToken), canWrite && await CanAsync("EDIT", cancellationToken), canWrite && await CanAsync("CLOSE", cancellationToken), canWrite && await CanAsync("REOPEN", cancellationToken)));
 			}
+			end_get:;
 		}
 		return result;
 	}
@@ -1369,8 +1750,14 @@ public sealed class PoOrderService : IPoOrderService
 		Dictionary<string, decimal> taxGroups = await (from x in db.SaTaxGroups.AsNoTracking()
 			where x.CompanyCode == companyCode
 			select x).ToDictionaryAsync<SaTaxGroup, string, decimal>((SaTaxGroup x) => x.TaxGrCode, (SaTaxGroup x) => x.Percentage, StringComparer.OrdinalIgnoreCase, cancellationToken);
+
+		// Lifecycle lock protocol: lock every stock code the document may demand before evaluating
+		// the gate, in the shared deterministic order used by DISCONTINUE/INACTIVE commands.
+		_ = await ItemLifecyclePolicy.Default.LockDemandMastersAsync(
+			db, companyCode, sourceLines.Select(x => x.ICode), cancellationToken);
 		List<PreparedLine> prepared = new List<PreparedLine>(sourceLines.Count);
 		Dictionary<string, string> errors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		HashSet<short> seenExistingLines = new();
 		bool? documentInclusive = null;
 		bool? documentOneTime = null;
 		for (int i = 0; i < sourceLines.Count; i++)
@@ -1379,6 +1766,11 @@ public sealed class PoOrderService : IPoOrderService
 			string prefix = $"Lines[{i}]";
 			PoOrderDetail existingDetail;
 			PoOrderDetail existing = ((existingByLine != null && src.Line > 0 && existingByLine.TryGetValue(src.Line, out existingDetail)) ? existingDetail : null);
+			if (existing != null && !seenExistingLines.Add(existing.Line))
+			{
+				errors[prefix + ".Line"] = $"Purchase Order line {existing.Line} was supplied more than once.";
+				continue;
+			}
 			string iCode = (src.ICode ?? string.Empty).Trim();
 			if (iCode.Length == 0)
 			{
@@ -1400,6 +1792,23 @@ public sealed class PoOrderService : IPoOrderService
 				continue;
 			}
 			decimal purchaseQty = PoOrderCalc.RoundQty((src.PoPurQty != 0m) ? src.PoPurQty : src.PoQty);
+
+			// Lifecycle gate (stock items only): a new line, a changed item or a quantity increase is
+			// NEW demand and is refused for discontinued/inactive items. Repeating or reducing a
+			// persisted PO line stays existing fulfilment so receipts against it remain possible.
+			if (resolved.Stock is not null)
+			{
+				var demandIntent = ItemLifecyclePolicy.ClassifyLineIntent(
+					existing != null,
+					existing != null && string.Equals(existing.ICode?.Trim(), iCode, StringComparison.OrdinalIgnoreCase),
+					existing?.PoPurQty ?? 0m,
+					purchaseQty);
+				var demand = ItemLifecyclePolicy.Default.AuthorizeDemand(resolved.Stock, iCode, demandIntent);
+				if (!demand.Allowed)
+				{
+					errors[prefix + ".ICode"] = demand.ErrorMessage!;
+				}
+			}
 			decimal retainedRecv = existing?.RecvQty ?? 0m;
 			decimal retainedReturn = existing?.ReturnQty ?? 0m;
 			decimal retainedInvoiced = existing?.InvoicedQty ?? 0m;
@@ -1443,6 +1852,13 @@ public sealed class PoOrderService : IPoOrderService
 				errors[prefix + ".PoUnitPrice"] = "Unit price cannot be negative.";
 			}
 			decimal packSz = ((src.PackSz != 0m) ? src.PackSz : resolved.PackSz);
+			// §8.3 — a stock item whose purchase UOM differs from its standard UOM needs a real
+			// positive factor; never silently repair a missing/zero factor to 1.
+			string poStdUom = TruncateOptional(src.StdUom, 10) ?? TruncateOptional(resolved.StdUom, 10);
+			if (!resolved.IsIndirect && !IvItemPackPolicy.SameUom(purchaseUom, poStdUom) && packSz <= 0m)
+			{
+				errors[prefix + ".PackSz"] = $"1 {purchaseUom} = n {poStdUom}: the item has no valid purchase pack factor. Correct the Item Master purchase pack size before ordering this item.";
+			}
 			decimal stdQty = PoOrderCalc.ComputeStdQty(purchaseQty, packSz);
 			decimal amount = PoOrderCalc.ComputeAmount(purchaseQty, unitPrice);
 			decimal discounted = PoOrderCalc.ApplyTwoLevelDiscount(amount, src.ItemDiscount, src.DiscountType, src.ItemDiscount1, src.DiscountType1);
@@ -1476,6 +1892,7 @@ public sealed class PoOrderService : IPoOrderService
 				Amount = discounted,
 				RecvQty = retainedRecv,
 				ReturnQty = retainedReturn,
+				ReturnQtyCn = existing?.ReturnQtyCn ?? 0m,
 				BalanceQty = balance,
 				OverRecvQty = overRecv,
 				InvoicedQty = retainedInvoiced,
@@ -1524,6 +1941,17 @@ public sealed class PoOrderService : IPoOrderService
 			.Select(x => (PrNo: x.PrNo!, Line: x.PrLineNo!.Value))
 			.ToList();
 		await _repository.LockPrHeadersAsync(db, companyCode, branchCode, prKeys.Select(x => x.PrNo), cancellationToken);
+		if (_approval is not null)
+		{
+			await _approval.LockInstancesAsync(
+				db,
+				companyCode,
+				branchCode,
+				ProcurementApprovalDocTypes.Pr,
+				prKeys.Select(x => (x.PrNo, (short)0)),
+				cancellationToken);
+		}
+
 		await _repository.LockPrDetailsAsync(db, companyCode, branchCode, prKeys, cancellationToken);
 
 		var cjKeys = oldLines.Select(x => (CjNo: x.CjNo, CjRelNo: x.CjRelNo, Line: (int?)null))
@@ -1539,6 +1967,16 @@ public sealed class PoOrderService : IPoOrderService
 		Dictionary<(string, short Value), decimal> requestedByPr = (from x in requested
 			where !string.IsNullOrWhiteSpace(x.PrNo) && x.PrLineNo.HasValue
 			group x by (x.PrNo, Value: x.PrLineNo.Value)).ToDictionary((IGrouping<(string, short Value), PreparedLine> g) => g.Key, (IGrouping<(string, short Value), PreparedLine> g) => g.Sum((PreparedLine x) => x.PoPurQty));
+		if (requestedByPr.Count > 0)
+		{
+			var policyLock = await _approval.LockPublishedPolicyAsync(
+				db, companyCode, ProcurementApprovalDocTypes.Pr, cancellationToken);
+			if (policyLock is not null)
+			{
+				return PoOrderOperationResult.Fail(policyLock);
+			}
+		}
+
 		foreach (KeyValuePair<(string, short), decimal> group in requestedByPr)
 		{
 			PoPrDetail prDetail = await db.PoPrDetails.FirstOrDefaultAsync((PoPrDetail x) => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.PrNo == group.Key.Item1 && x.Line == group.Key.Item2, cancellationToken);
@@ -1561,6 +1999,14 @@ public sealed class PoOrderService : IPoOrderService
 			if (!PoPrCalc.IsAvailableForPo(headerStatus) && !fullyOrderedUpdate)
 			{
 				return PoOrderOperationResult.Fail("PR " + group.Key.Item1 + " is not available for PO.");
+			}
+			if (_approval is not null)
+			{
+				var gate = await _approval.AssertPrConvertibleAsync(db, companyCode, branchCode, group.Key.Item1, cancellationToken);
+				if (gate is not null)
+				{
+					return PoOrderOperationResult.Fail(gate);
+				}
 			}
 			decimal otherConsumed = await LivePoConsumedForPrAsync(db, companyCode, branchCode, group.Key.Item1, group.Key.Item2, excludePo, cancellationToken);
 			decimal remaining = PoOrderCalc.RoundQty(prDetail.PurchaseQty - otherConsumed);
@@ -1594,16 +2040,125 @@ public sealed class PoOrderService : IPoOrderService
 		}
 	}
 
-	private PoOrderOperationResult? SynchronizeDetails(AppDbContext db, PoOrder header, List<PreparedLine> prepared, IReadOnlyDictionary<short, PoOrderDetail> existingByLine)
+	private static bool HasAnyLineActivity(PoOrder header) =>
+		header.Details.Any(x => x.RecvQty > 0m || x.InvoicedQty > 0m || x.ReturnQty > 0m || x.ReturnQtyCn > 0m);
+
+	private static async Task<bool> HasGoodsReceiptReferencesAsync(AppDbContext db, PoOrder header, CancellationToken cancellationToken)
 	{
+		return await db.IvTrxBatchDetails.AsNoTracking().AnyAsync(x =>
+			x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+			(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+			(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.IvTrxHistories.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken);
+	}
+
+	private static async Task<bool> HasDownstreamPurchaseReferencesAsync(AppDbContext db, PoOrder header, CancellationToken cancellationToken)
+	{
+		return await db.PoInvoiceDetails.AsNoTracking().AnyAsync(x =>
+			x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+			(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.PoCdnDetails.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.IvTrxBatchDetails.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				x.TrxType == IvTrxTypes.VendorReturn &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken)
+			|| await db.IvTrxHistories.AsNoTracking().AnyAsync(x =>
+				x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+				x.TrxType == IvTrxTypes.VendorReturn &&
+				(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0), cancellationToken);
+	}
+
+	private async Task<PoOrderOperationResult?> SynchronizeDetailsAsync(AppDbContext db, PoOrder header, List<PreparedLine> prepared, IReadOnlyDictionary<short, PoOrderDetail> existingByLine, CancellationToken cancellationToken)
+	{
+		// PO line numbers are referenced by receipts, invoices and stock/cost history. Keep existing
+		// identities stable even when the request is reordered; new lines use fresh numbers.
+		int nextLineNo = header.Details.Select(x => (int)x.Line).DefaultIfEmpty(0).Max();
 		HashSet<short> requestedExisting = (from x in prepared
 			where x.ExistingLineNo.HasValue
 			select x.ExistingLineNo.Value).ToHashSet();
+		bool IdentityChanged(PoOrderDetail old, PreparedLine line) =>
+			!string.Equals(old.ICode?.Trim(), line.ICode.Trim(), StringComparison.OrdinalIgnoreCase) ||
+			!string.Equals(old.PurchaseUom?.Trim(), line.PurchaseUom?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+			!string.Equals(old.StdUom?.Trim(), line.StdUom?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+			old.PackSz != line.PackSz || (old.OneTime ?? header.OneTime ?? false) != (line.OneTime ?? false);
+		bool structuralEdit = prepared.Any(x => !x.ExistingLineNo.HasValue ||
+			IdentityChanged(existingByLine[x.ExistingLineNo.Value], x)) ||
+			header.Details.Any(x => !requestedExisting.Contains(x.Line));
+		if (structuralEdit)
+		{
+			// Include archived and reversed records: their document keys must remain meaningful.
+			var details = await db.IvTrxBatchDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var history = await db.IvTrxHistories.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.TrxType == IvTrxTypes.GoodsReceive || x.TrxType == IvTrxTypes.NonStockGoodsReceive) &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var references = details.Concat(history).ToList();
+			if (references.Any(x => !x.PoRelNo.HasValue || (x.PoRelNo <= 0 && x.PoRelNo != header.PoRelNo) || !x.PoLineNo.HasValue || x.PoLineNo <= 0))
+				return PoOrderOperationResult.Fail("A goods receipt has an incomplete Purchase Order reference. Correct the reference before changing order lines.");
+
+			HashSet<short> receiptLines = references.Select(x => x.PoLineNo!.Value).ToHashSet();
+			foreach (PoOrderDetail old in header.Details.Where(x => receiptLines.Contains(x.Line)))
+			{
+				PreparedLine? replacement = prepared.FirstOrDefault(x => x.ExistingLineNo == old.Line);
+				if (replacement is null || IdentityChanged(old, replacement))
+					return PoOrderOperationResult.Fail($"Line {old.Line} cannot be deleted or change item, UOM, pack size, or stock type because a goods receipt refers to it.");
+			}
+			nextLineNo = Math.Max(nextLineNo, receiptLines.Select(x => (int)x).DefaultIfEmpty(0).Max());
+
+			var invoiceRefs = await db.PoInvoiceDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var cdnRefs = await db.PoCdnDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var vrDetails = await db.IvTrxBatchDetails.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					x.TrxType == IvTrxTypes.VendorReturn &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var vrHistory = await db.IvTrxHistories.AsNoTracking()
+				.Where(x => x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo &&
+					x.TrxType == IvTrxTypes.VendorReturn &&
+					(x.PoRelNo == header.PoRelNo || x.PoRelNo == null || x.PoRelNo <= 0))
+				.Select(x => new { x.PoRelNo, x.PoLineNo }).Distinct().ToListAsync(cancellationToken);
+			var downstreamRefs = invoiceRefs.Concat(cdnRefs).Concat(vrDetails).Concat(vrHistory).ToList();
+			if (downstreamRefs.Any(x => !x.PoRelNo.HasValue || (x.PoRelNo <= 0 && x.PoRelNo != header.PoRelNo) || !x.PoLineNo.HasValue || x.PoLineNo <= 0))
+				return PoOrderOperationResult.Fail("A purchase invoice, credit/debit note, or vendor return has an incomplete Purchase Order reference. Correct the reference before changing order lines.");
+
+			HashSet<short> downstreamLines = downstreamRefs.Select(x => x.PoLineNo!.Value).ToHashSet();
+			foreach (PoOrderDetail old in header.Details.Where(x => downstreamLines.Contains(x.Line)))
+			{
+				PreparedLine? replacement = prepared.FirstOrDefault(x => x.ExistingLineNo == old.Line);
+				if (replacement is null || IdentityChanged(old, replacement))
+					return PoOrderOperationResult.Fail($"Line {old.Line} cannot be deleted or change item, UOM, pack size, or stock type because a purchase invoice, credit/debit note, or vendor return refers to it.");
+			}
+			nextLineNo = Math.Max(nextLineNo, downstreamLines.Select(x => (int)x).DefaultIfEmpty(0).Max());
+		}
+		if (nextLineNo + prepared.Count(x => !x.ExistingLineNo.HasValue) > short.MaxValue)
+		{
+			return PoOrderOperationResult.Fail("Purchase Order has no available line numbers.");
+		}
 		foreach (PoOrderDetail item in header.Details.Where((PoOrderDetail x) => !requestedExisting.Contains(x.Line)).ToList())
 		{
 			if (item.RecvQty > 0m)
 			{
 				return PoOrderOperationResult.Fail($"Line {item.Line} cannot be deleted because it has received quantity.");
+			}
+			if (item.InvoicedQty > 0m || item.ReturnQty > 0m || item.ReturnQtyCn > 0m)
+			{
+				return PoOrderOperationResult.Fail($"Line {item.Line} cannot be deleted because it has invoiced or returned quantity.");
 			}
 			db.PoOrderDetails.Remove(item);
 			header.Details.Remove(item);
@@ -1613,10 +2168,11 @@ public sealed class PoOrderService : IPoOrderService
 			db.PoOrderDetails.Remove(item2);
 			header.Details.Remove(item2);
 		}
-		short num = 1;
 		foreach (PreparedLine item3 in prepared.OrderBy((PreparedLine x) => x.RequestOrder))
 		{
-			header.Details.Add(ToDetailEntity(header, item3, num++));
+			short assigned = item3.ExistingLineNo ?? (short)++nextLineNo;
+			item3.AssignedLineNo = assigned;
+			header.Details.Add(ToDetailEntity(header, item3, assigned));
 		}
 		return null;
 	}
@@ -1784,6 +2340,7 @@ public sealed class PoOrderService : IPoOrderService
 			Amount = x.Amount,
 			RecvQty = x.RecvQty,
 			ReturnQty = x.ReturnQty,
+			ReturnQtyCn = x.ReturnQtyCn,
 			BalanceQty = x.BalanceQty,
 			OverRecvQty = x.OverRecvQty,
 			InvoicedQty = x.InvoicedQty,
@@ -1894,6 +2451,7 @@ public sealed class PoOrderService : IPoOrderService
 		detail.Amount = line.Amount;
 		detail.RecvQty = line.RecvQty;
 		detail.ReturnQty = line.ReturnQty;
+		detail.ReturnQtyCn = line.ReturnQtyCn;
 		detail.BalanceQty = line.BalanceQty;
 		detail.OverRecvQty = line.OverRecvQty;
 		detail.InvoicedQty = line.InvoicedQty;
@@ -2228,16 +2786,38 @@ public sealed class PoOrderService : IPoOrderService
 
 	private async Task<ResolvedItem?> ResolveItemAsync(AppDbContext db, string companyCode, string iCode, CancellationToken cancellationToken)
 	{
-		IvStockMaster stock = await db.IvStockMasters.AsNoTracking().FirstOrDefaultAsync((IvStockMaster x) => x.CompanyCode == companyCode && x.ICode == iCode && x.IsActive, cancellationToken);
+		// Exact-code stock master FIRST, regardless of lifecycle. An inactive/discontinued stock item
+		// must never fall through to PoPurItem and be re-classified as an indirect purchase item.
+		IvStockMaster stock = await db.IvStockMasters.AsNoTracking()
+			.FirstOrDefaultAsync((IvStockMaster x) => x.CompanyCode == companyCode && x.ICode == iCode, cancellationToken);
 		if (stock != null)
 		{
-			return new ResolvedItem(IsIndirect: false, stock.ICode, stock.IDesc, stock.IType, stock.PurUom, stock.StdUom, stock.PurStdPackSize ?? stock.StdPackSize ?? 1m, stock.PurchasePrice.GetValueOrDefault(), stock.PurchaseTaxGroup ?? stock.TaxGroup, null, null, null, stock.DefWarehouse);
+			return new ResolvedItem(IsIndirect: false, stock.ICode, stock.IDesc, stock.IType, stock.PurUom, stock.StdUom, ResolveStockPackSize(stock), stock.PurchasePrice.GetValueOrDefault(), stock.PurchaseTaxGroup ?? stock.TaxGroup, null, null, null, stock.DefWarehouse, stock);
 		}
 		PoPurItem pur = await (from x in db.PoPurItems.AsNoTracking()
 			where x.CompanyCode == companyCode && x.ICode == iCode
 			orderby x.ModifiedDate descending, x.Id descending
 			select x).FirstOrDefaultAsync(cancellationToken);
 		return (pur == null) ? null : new ResolvedItem(IsIndirect: true, pur.ICode, pur.IDesc, null, pur.PurUom, null, 1m, pur.UnitPrice.GetValueOrDefault(), null, pur.Category, pur.VendorPartNo, pur.Currency, null);
+	}
+
+	/// <summary>
+	/// Item Master primary purchase factor (plan §8.3). Identity purchase/standard UOM is exactly 1;
+	/// a different UOM with no positive factor returns 0 so the line fails validation instead of being
+	/// silently repaired to 1.
+	/// </summary>
+	private static decimal ResolveStockPackSize(IvStockMaster stock)
+	{
+		string stdUom = IvItemPackPolicy.NormalizeUomOrNull(stock.StdUom);
+		string purUom = IvItemPackPolicy.NormalizeUomOrNull(stock.PurUom);
+		if (stdUom == null || purUom == null || string.Equals(stdUom, purUom, StringComparison.Ordinal))
+		{
+			return 1m;
+		}
+		decimal factor = (stock.PurStdPackSize.HasValue && stock.PurStdPackSize.Value > 0m)
+			? stock.PurStdPackSize.Value
+			: (stock.StdPackSize.HasValue && stock.StdPackSize.Value > 0m) ? stock.StdPackSize.Value : 0m;
+		return (factor > 0m) ? IvItemPackPolicy.RoundFactor(factor) : 0m;
 	}
 
 	private async Task<decimal> ResolveUnitPriceAsync(AppDbContext db, string companyCode, string branchCode, string iCode, string? vendorCd, string? purchaseUom, ResolvedItem item, CancellationToken cancellationToken)

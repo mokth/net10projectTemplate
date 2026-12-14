@@ -22,6 +22,7 @@ public partial class IvPeriodClose : PageBase
 
     protected bool CanClose;
     protected bool CanReopen;
+    protected bool CanViewPrice;
 
     protected DateTime? PeriodFrom;
     protected DateTime? PeriodTo;
@@ -45,6 +46,7 @@ public partial class IvPeriodClose : PageBase
     {
         CanClose = await AccessRights.CanAsync(MenuCodes.InventoryPeriodClose, PermissionCodes.Close);
         CanReopen = await AccessRights.CanAsync(MenuCodes.InventoryPeriodClose, PermissionCodes.Reopen);
+        CanViewPrice = await AccessRights.CanAsync(MenuCodes.InventoryPeriodClose, PermissionCodes.ViewPrice);
         await LoadAsync();
     }
 

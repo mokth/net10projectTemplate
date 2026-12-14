@@ -41,6 +41,18 @@ public partial class CommonDataGrid<T>
         AllowMultipleSelection ? GridSelectionMode.Multiple : GridSelectionMode.Single;
 
     private string GetActionColumnWidth() => $"{Math.Max(RowActions.Count, 1) * 36}px";
+    private int GetActionColumnMinWidth() => Math.Max(RowActions.Count, 1) * 36;
+
+    private static string? GetEffectiveWidth(GridColumnDefinition column) =>
+        GridColumnSizing.GetEffectiveWidth(column);
+
+    private static int GetEffectiveMinWidth(GridColumnDefinition column) =>
+        GridColumnSizing.GetEffectiveMinWidth(column);
+
+    private string? VersionTwoLayoutKey =>
+        string.IsNullOrWhiteSpace(GridKey)
+            ? null
+            : GridLayoutPersistence.GetVersionTwoKey(GridKey);
 
     private async Task OnToolbarClickAsync(GridToolbarButton button)
     {
@@ -101,25 +113,63 @@ public partial class CommonDataGrid<T>
 
     private async Task OnLayoutLoadingAsync(GridPersistentLayoutEventArgs e)
     {
-        if (!PersistLayout || string.IsNullOrWhiteSpace(GridKey))
+        if (!PersistLayout || string.IsNullOrWhiteSpace(GridKey) || string.IsNullOrWhiteSpace(VersionTwoLayoutKey))
         {
             return;
         }
 
-        var layout = await LayoutStorage.LoadAsync(GridKey);
-        if (layout is not null)
+        var hasActions = RowActions.Count > 0;
+        var hasSelection = AllowSelection;
+
+        var activeLayout = await LayoutStorage.LoadAsync(VersionTwoLayoutKey);
+        if (activeLayout is not null)
         {
-            e.Layout = layout;
+            var normalized = GridLayoutPersistence.NormalizeLeftActionColumns(
+                activeLayout,
+                hasActions,
+                hasSelection);
+            if (normalized is not null)
+            {
+                e.Layout = normalized;
+            }
+            else
+            {
+                Logger.LogWarning(
+                    "Skipped restoring grid layout for {GridKey}: optional Command/Selection schema could not be reconciled.",
+                    GridKey);
+            }
+
+            return;
+        }
+
+        var legacyLayout = await LayoutStorage.LoadAsync(GridKey);
+        if (legacyLayout is not null)
+        {
+            var migratedLayout = GridLayoutPersistence.StripColumnWidths(legacyLayout);
+            var normalized = GridLayoutPersistence.NormalizeLeftActionColumns(
+                migratedLayout,
+                hasActions,
+                hasSelection);
+            if (normalized is null)
+            {
+                Logger.LogWarning(
+                    "Skipped migrating grid layout for {GridKey}: optional Command/Selection schema could not be reconciled.",
+                    GridKey);
+                return;
+            }
+
+            e.Layout = normalized;
+            await LayoutStorage.SaveAsync(VersionTwoLayoutKey, normalized);
         }
     }
 
     private async Task OnLayoutSavingAsync(GridPersistentLayoutEventArgs e)
     {
-        if (!PersistLayout || string.IsNullOrWhiteSpace(GridKey) || e.Layout is null)
+        if (!PersistLayout || string.IsNullOrWhiteSpace(VersionTwoLayoutKey) || e.Layout is null)
         {
             return;
         }
 
-        await LayoutStorage.SaveAsync(GridKey, e.Layout);
+        await LayoutStorage.SaveAsync(VersionTwoLayoutKey, e.Layout);
     }
 }

@@ -38,7 +38,7 @@ public sealed class ProductionProcessHandoffServiceTests : IAsyncDisposable
     {
         var graph = await SeedTwoProcessAsync("WO-H1");
         await SetPlannedOutputAsync(graph.Process1Id, 30m);
-        var sut = CreateService();
+        var sut = CreateService(new DateTime(2026, 10, 2));
 
         var p1 = await CreateAndPostAsync(sut, graph.Process1Id, 30m, date: new DateTime(2026, 10, 2, 8, 0, 0));
         Assert.True(p1.Succeeded, p1.Message);
@@ -199,14 +199,18 @@ public sealed class ProductionProcessHandoffServiceTests : IAsyncDisposable
 
         var blankProducer = await SeedTwoProcessAsync("WO-H5B", blankProducerUom: true);
         await SetPlannedOutputAsync(blankProducer.Process1Id, 5m);
-        Assert.True((await CreateAndPostAsync(CreateService(), blankProducer.Process1Id, 5m)).Succeeded);
+        var blankProducerPost = await CreateAndPostAsync(CreateService(),
+            blankProducer.Process1Id, 5m);
+        Assert.True(blankProducerPost.Succeeded, blankProducerPost.Message);
 
         var blankConsumer = await SeedTwoProcessAsync("WO-H5C", blankConsumerUom: true);
         await SetPlannedOutputAsync(blankConsumer.Process1Id, 5m);
         var blankSut = CreateService();
         Assert.True((await CreateAndPostAsync(blankSut, blankConsumer.Process1Id, 5m)).Succeeded);
-        Assert.True((await CreateAndPostAsync(blankSut, blankConsumer.Process2Id, 5m,
-            date: new DateTime(2026, 10, 1, 9, 0, 0))).Succeeded);
+        var blankConsumerPost = await CreateAndPostAsync(blankSut,
+            blankConsumer.Process2Id, 5m,
+            date: new DateTime(2026, 10, 1, 9, 0, 0));
+        Assert.True(blankConsumerPost.Succeeded, blankConsumerPost.Message);
 
         var mismatchProducer = await SeedTwoProcessAsync("WO-H5D", producerUom: "KG");
         await SetPlannedOutputAsync(mismatchProducer.Process1Id, 5m);
@@ -234,9 +238,10 @@ public sealed class ProductionProcessHandoffServiceTests : IAsyncDisposable
     {
         var graph = await SeedTwoProcessAsync("WO-H6");
         await SetPlannedOutputAsync(graph.Process1Id, 35m);
-        var sut = CreateService();
-        Assert.True((await CreateAndPostAsync(sut, graph.Process1Id, 20m,
-            date: new DateTime(2026, 10, 2, 12, 0, 0))).Succeeded);
+        var sut = CreateService(new DateTime(2026, 10, 4));
+        var firstPost = await CreateAndPostAsync(sut, graph.Process1Id, 20m,
+            date: new DateTime(2026, 10, 2, 12, 0, 0));
+        Assert.True(firstPost.Succeeded, firstPost.Message);
 
         var earlyConsume = await CreateAndPostAsync(sut, graph.Process2Id, 5m,
             date: new DateTime(2026, 10, 1, 8, 0, 0));
@@ -265,7 +270,7 @@ public sealed class ProductionProcessHandoffServiceTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Recovery_requires_new_draft_after_rollback()
+    public async Task Rollback_reopens_same_generation_id_and_repost_uses_new_posting_generation()
     {
         var graph = await SeedTwoProcessAsync("WO-H7");
         var sut = CreateService();
@@ -280,13 +285,27 @@ public sealed class ProductionProcessHandoffServiceTests : IAsyncDisposable
         });
         Assert.True(rollback.Succeeded, rollback.Message);
 
-        var repostSame = await sut.PostAsync(p1.Data.Uid);
-        Assert.False(repostSame.Succeeded);
-        Assert.Contains("Only NEW drafts", repostSame.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("NEW", rollback.Data!.Status);
+        Assert.Equal(2, rollback.Data.DocumentRevision);
+        Assert.Equal(p1.Data.PostingId, rollback.Data.PostingId);
+        Assert.NotNull(rollback.Data.ReversalPostingId);
 
-        var replacement = await CreateAndPostAsync(sut, graph.Process1Id, 10m);
-        Assert.True(replacement.Succeeded, replacement.Message);
-        Assert.NotEqual(p1.Data.PostingRequestId, replacement.Data!.PostingRequestId);
+        var reposted = await sut.PostAsync(p1.Data.Uid);
+        Assert.True(reposted.Succeeded, reposted.Message);
+        Assert.Equal("POSTED", reposted.Data!.Status);
+        Assert.Equal(2, reposted.Data.DocumentRevision);
+        Assert.NotEqual(p1.Data.PostingId, reposted.Data.PostingId);
+        Assert.Null(reposted.Data.ReversalPostingId);
+        Assert.Equal(p1.Data.CreateRequestId, reposted.Data.CreateRequestId);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var postLinks = await db.ProductionPostingLinks
+            .Where(x => x.ProductionDocumentLineId == p1.Data.Uid
+                && x.CommandType == ProductionPostingCommandTypes.OutputPost)
+            .OrderBy(x => x.DocumentRevision)
+            .ToListAsync();
+        Assert.Equal([1, 2], postLinks.Select(x => x.DocumentRevision));
+        Assert.All(postLinks, x => Assert.Equal(ProductionPostingLinkStatuses.Succeeded, x.Status));
     }
 
     [Fact]
@@ -461,8 +480,9 @@ public sealed class ProductionProcessHandoffServiceTests : IAsyncDisposable
         return await sut.PostAsync(created.Data.Uid);
     }
 
-    private ProductionOutputService CreateService() =>
-        ProductionLedgerTestFixture.CreateProductionOutputService(_factory);
+    private ProductionOutputService CreateService(DateTime? businessDate = null) =>
+        ProductionLedgerTestFixture.CreateProductionOutputService(
+            _factory, businessDate: businessDate);
 
     private static Mock<IAccessRightService> AllowDailyAccessOnly()
     {
@@ -482,7 +502,7 @@ public sealed class ProductionProcessHandoffServiceTests : IAsyncDisposable
         DateTime? date = null) => new()
     {
         WorkOrderOperationId = operationId,
-        PostingRequestId = token,
+        CreateRequestId = token,
         ProductionDate = date ?? new DateTime(2026, 10, 1, 8, 0, 0),
         GoodQty = good,
         ScrapQty = scrap,

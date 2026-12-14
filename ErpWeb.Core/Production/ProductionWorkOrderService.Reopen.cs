@@ -83,11 +83,61 @@ public sealed partial class ProductionWorkOrderService
                     IvMasterErrorCode.NotFound, "Work Order not found.");
             }
 
+            await LockDemandBridgeBeforeWorkOrderAsync(
+                db, scope, number, cancellationToken);
             var preflightBlocker = await GetReopenPostingLinkBlockerAsync(db, identity.Uid, cancellationToken);
             if (preflightBlocker is not null)
             {
                 return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
                     IvMasterErrorCode.InUse, preflightBlocker);
+            }
+
+            // Physical machine app locks follow the demand bridge and precede the Work Order
+            // aggregate, matching Release and planner commit. Holding them while the released
+            // Work Order returns to Draft makes removing its capacity allocations atomic with
+            // any concurrent placement on the same machine (plan §15.2).
+            var reopenMachineCodes = await db.ProductionWorkOrderMachines.AsNoTracking()
+                .Where(x => x.Operation != null
+                    && x.Operation.WorkOrderId == identity.Uid
+                    && x.IsSelected)
+                .Select(x => x.MachineCode)
+                .ToListAsync(cancellationToken);
+            var reopenOwnedAllocationCodes = await db.ProductionMachineScheduleAllocations.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.WorkOrderId == identity.Uid)
+                .Select(x => x.MachineCode)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            var reopenLockCodes = reopenMachineCodes
+                .Concat(reopenOwnedAllocationCodes)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(Normalize)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToList();
+            try
+            {
+                await ProductionMachineScheduleLock.AcquireManyAsync(
+                    db, scope.CompanyCode, reopenLockCodes, cancellationToken);
+            }
+            catch (ProductionMachineScheduleLockException ex)
+            {
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                    IvMasterErrorCode.Concurrency, ex.Message);
+            }
+
+            await WorkOrderSchedulingLock.AcquireAsync(
+                db, scope.CompanyCode, exclusive: false, cancellationToken);
+            try
+            {
+                await ProductionWorkOrderExecutionLock.AcquireAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, identity.Uid, cancellationToken);
+            }
+            catch (ProductionWorkOrderExecutionLockException ex)
+            {
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                    IvMasterErrorCode.Concurrency, ex.Message);
             }
 
             var order = await LockWorkOrderForLifecycleAsync(
@@ -123,13 +173,108 @@ public sealed partial class ProductionWorkOrderService
                     IvMasterErrorCode.InUse, blocker);
             }
 
-            // Lifecycle transition only — do not RequireCurrentSnapshot or rebuild/upgrade snapshot.
+            // Reopen needs the full manufacturing graph to verify the frozen released snapshot.
+            var aggregate = await LoadAggregateAsync(db, scope, order.WorkOrderNo, tracking: true, cancellationToken);
+            if (aggregate is not null)
+                order = aggregate;
+
+            var reopenSegments = await db.ProductionMachineScheduleSegments
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.WorkOrderId == order.Uid
+                    && x.SegmentStatus != ProductionMachineScheduleSegmentStatuses.Superseded)
+                .ToListAsync(cancellationToken);
+            var hasAdvancedSegments = reopenSegments
+                .GroupBy(x => x.WorkOrderMachineId)
+                .Any(group => group.Count() > 1)
+                || reopenSegments.Any(x => !string.Equals(
+                    x.SegmentKind, ProductionMachineScheduleSegmentKinds.Original, StringComparison.Ordinal));
+            var reopenSets = await db.ProductionMachineScheduleSegmentSets
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.WorkOrderId == order.Uid
+                    && x.IsCurrent)
+                .ToListAsync(cancellationToken);
+            if (hasAdvancedSegments || reopenSets.Any(x =>
+                    x.Mode != ProductionMachineScheduleSegmentSetModes.FullPlan
+                    || x.PlanningState != ProductionMachineSchedulePlanningStates.Scheduled))
+            {
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                    IvMasterErrorCode.InUse,
+                    "Advanced-scheduled Work Order cannot be reopened safely. "
+                    + "Resolve through the controlled scheduling lifecycle first.");
+            }
+
+            if (!string.Equals(order.SnapshotHash,
+                    WorkOrderSnapshotHasher.ComputeSnapshotHash(order), StringComparison.Ordinal))
+            {
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                    IvMasterErrorCode.InUse,
+                    "The released Work Order snapshot no longer matches its manufacturing facts. "
+                    + "Resolve the discrepancy before reopening.");
+            }
+
+            // Removing the released capacity reservation is part of the same transaction that
+            // returns the Work Order to Draft: a Draft must never keep active allocations that
+            // would block releases on the same physical machine (plan §17).
+            var lockedReopenCodes = reopenLockCodes.ToHashSet(StringComparer.Ordinal);
+            var allocationCodesNow = await db.ProductionMachineScheduleAllocations.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.WorkOrderId == order.Uid)
+                .Select(x => x.MachineCode)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            var unlockedReopenCode = allocationCodesNow
+                .Select(Normalize)
+                .FirstOrDefault(code => !lockedReopenCodes.Contains(code));
+            if (unlockedReopenCode is not null)
+            {
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                    IvMasterErrorCode.Concurrency,
+                    $"Work Order {order.WorkOrderNo} gained an allocation on unlocked machine {unlockedReopenCode}. "
+                    + "Retry the reopen.");
+            }
+
+            var reopenAllocations = await db.ProductionMachineScheduleAllocations
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.WorkOrderId == order.Uid)
+                .ToListAsync(cancellationToken);
+            if (reopenAllocations.Count > 0)
+            {
+                await MachineScheduleSegmentPersistence.RemoveAllocationLinksAsync(
+                    db, reopenAllocations, cancellationToken);
+                db.ProductionMachineScheduleAllocations.RemoveRange(reopenAllocations);
+            }
+
             var now = DateTime.UtcNow;
+            MachineScheduleSegmentPersistence.SupersedeSets(reopenSets, scope.UserId, now);
+
+            MachineScheduleSegmentPersistence.Supersede(
+                reopenSegments, scope.UserId, now,
+                "Reopen returned the Work Order to the standard Draft schedule.");
+
+            // The released snapshot was verified above. A simple Reopen changes only lifecycle
+            // fields and keeps the verified hash; Draft edits will calculate their own revision.
+            var oldHash = order.SnapshotHash;
+            var oldSnapshotRevision = order.SnapshotRevision;
+            order.SnapshotRevision += 1;
+
+            // Lifecycle transition only — do not RequireCurrentSnapshot or rebuild/upgrade snapshot.
             order.Status = ProductionWorkOrderStatuses.Draft;
             order.ReleasedDate = null;
             order.ReleasedBy = null;
             order.ModifiedDate = now;
             order.ModifiedBy = scope.UserId;
+
+            if (IsDeliveryRequestWorkOrder(order.SourceType))
+            {
+                var (deliveryRequest, _) = await LockRequiredDeliveryRequestAllocationAsync(
+                    db, order, scope, deliveryRequestId: null, cancellationToken);
+                await ReconcileDeliveryRequestStatusAsync(
+                    db, deliveryRequest, scope, cancellationToken);
+            }
 
             db.ProductionAuditEvents.Add(new ProductionAuditEvent
             {
@@ -139,6 +284,15 @@ public sealed partial class ProductionWorkOrderService
                 ToStatus = ProductionWorkOrderStatuses.Draft,
                 SnapshotRevision = order.SnapshotRevision,
                 Reason = cleanReason,
+                DetailsJson = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    OldSnapshotRevision = oldSnapshotRevision,
+                    NewSnapshotRevision = order.SnapshotRevision,
+                    OldSnapshotHash = oldHash,
+                    NewSnapshotHash = order.SnapshotHash,
+                    NormalizedFromSegments = hasAdvancedSegments,
+                    SupersededSegmentCount = reopenSegments.Count
+                }),
                 OccurredDate = now,
                 ActorUserId = scope.UserId
             });
@@ -153,6 +307,11 @@ public sealed partial class ProductionWorkOrderService
                     IvMasterErrorCode.NotFound,
                     "Work Order was not found after reopening.")
                 : IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(refreshed));
+        }
+        catch (WorkOrderCommandException ex)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(ex.Code, ex.Message);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -229,6 +388,12 @@ public sealed partial class ProductionWorkOrderService
         ProductionWorkOrder order,
         CancellationToken cancellationToken)
     {
+        var procurementBlocker = await GetLinkedProcurementBlockerAsync(db, order, cancellationToken);
+        if (procurementBlocker is not null)
+        {
+            return procurementBlocker;
+        }
+
         var postingBlocker = await GetReopenPostingLinkBlockerAsync(db, order.Uid, cancellationToken);
         if (postingBlocker is not null)
         {
@@ -251,7 +416,46 @@ public sealed partial class ProductionWorkOrderService
             return "An active or applied Change Order exists for this Work Order. Resolve it before reopening as Draft.";
         }
 
+        var hasActiveHold = await db.ProductionWorkOrderScheduleHolds
+            .AsNoTracking()
+            .AnyAsync(
+                x => x.WorkOrderId == order.Uid
+                    && x.Status == ProductionScheduleHoldStatuses.Active,
+                cancellationToken);
+        if (hasActiveHold)
+        {
+            return "An active schedule hold exists for this Work Order. Release or cancel the hold before reopening as Draft.";
+        }
+
         return null;
+    }
+
+    private static async Task<string?> GetLinkedProcurementBlockerAsync(
+        AppDbContext db,
+        ProductionWorkOrder order,
+        CancellationToken cancellationToken)
+    {
+        var materialIds = await db.ProductionWorkOrderMaterials.AsNoTracking()
+            .Where(x => x.WorkOrderId == order.Uid)
+            .Select(x => x.Uid)
+            .ToListAsync(cancellationToken);
+        if (materialIds.Count == 0)
+        {
+            return null;
+        }
+
+        var linked = await db.PoPrDetails.AsNoTracking()
+            .Where(x => x.CompanyCode == order.CompanyCode
+                && x.BranchCode == order.BranchCode
+                && x.WorkOrderMaterialId.HasValue
+                && materialIds.Contains(x.WorkOrderMaterialId.Value))
+            .OrderBy(x => x.PrNo)
+            .ThenBy(x => x.Line)
+            .Select(x => new { x.PrNo, x.Line, x.WorkOrderMaterialId })
+            .FirstOrDefaultAsync(cancellationToken);
+        return linked is null
+            ? null
+            : $"Work Order material {linked.WorkOrderMaterialId} is referenced by PR {linked.PrNo} line {linked.Line}. Resolve the linked procurement line before changing or deleting the Work Order material snapshot.";
     }
 
     private static async Task<bool> HasWorkOrderExecutionProjectionAsync(

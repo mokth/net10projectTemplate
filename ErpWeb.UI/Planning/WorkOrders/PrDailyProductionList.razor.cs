@@ -6,6 +6,7 @@ using ErpWeb.Core.Production;
 using ErpWeb.Core.Security;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.UI.Components.Common.DataGrid;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 using Timer = System.Timers.Timer;
@@ -20,6 +21,7 @@ public partial class PrDailyProductionList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<ProductionOutputListRow> _selectedRows = [];
 
     protected bool IsBootstrapping = true;
@@ -29,6 +31,10 @@ public partial class PrDailyProductionList : PageBase, IDisposable
     protected string ConfirmAction = string.Empty;
     protected string ConfirmMessage = string.Empty;
     protected string ConfirmReason = string.Empty;
+
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
     protected bool ConfirmNeedsReason =>
         string.Equals(ConfirmAction, "ROLLBACK", StringComparison.Ordinal);
     protected string ConfirmButtonText => ConfirmAction switch
@@ -67,22 +73,21 @@ public partial class PrDailyProductionList : PageBase, IDisposable
     [
         new(string.Empty, "All statuses"),
         new(ProductionOutputStatuses.New, "New"),
-        new(ProductionOutputStatuses.Posted, "Posted"),
-        new(ProductionOutputStatuses.Reversed, "Reversed")
+        new(ProductionOutputStatuses.Posted, "Posted")
     ];
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Document", FieldName = nameof(ProductionOutputListRow.DocumentNo), Width = "120px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Date", FieldName = nameof(ProductionOutputListRow.ProductionDate), DataType = "date", DisplayFormat = "dd MMM yyyy", Width = "115px", VisibleIndex = 2 },
-        new() { Caption = "Work Order", FieldName = nameof(ProductionOutputListRow.WorkOrderNo), Width = "135px", VisibleIndex = 3 },
-        new() { Caption = "Operation", FieldName = nameof(ProductionOutputListRow.OperationCode), Width = "110px", VisibleIndex = 4 },
-        new() { Caption = "Output item", FieldName = nameof(ProductionOutputListRow.OutputItemCode), Width = "120px", VisibleIndex = 5 },
-        new() { Caption = "Lot", FieldName = nameof(ProductionOutputListRow.OutputLotNo), Width = "120px", VisibleIndex = 6 },
-        new() { Caption = "Status", FieldName = nameof(ProductionOutputListRow.Status), Width = "100px", VisibleIndex = 7 },
-        new() { Caption = "Good", FieldName = nameof(ProductionOutputListRow.GoodQty), DataType = "decimal", DisplayFormat = "n4", Width = "100px", VisibleIndex = 8 },
-        new() { Caption = "Scrap", FieldName = nameof(ProductionOutputListRow.ScrapQty), DataType = "decimal", DisplayFormat = "n4", Width = "100px", VisibleIndex = 9 },
-        new() { Caption = "Reject", FieldName = nameof(ProductionOutputListRow.RejectQty), DataType = "decimal", DisplayFormat = "n4", Width = "100px", VisibleIndex = 10 }
+        new() { Caption = "Document", FieldName = nameof(ProductionOutputListRow.DocumentNo), Size = GridColumnSize.DocumentNo, SortIndex = 0, VisibleIndex = 1 },
+        new() { Caption = "Date", FieldName = nameof(ProductionOutputListRow.ProductionDate), DataType = "date", DisplayFormat = "dd MMM yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Work Order", FieldName = nameof(ProductionOutputListRow.WorkOrderNo), VisibleIndex = 3, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Operation", FieldName = nameof(ProductionOutputListRow.OperationCode), VisibleIndex = 4, Size = GridColumnSize.Code },
+        new() { Caption = "Output item", FieldName = nameof(ProductionOutputListRow.OutputItemCode), VisibleIndex = 5, Size = GridColumnSize.Code },
+        new() { Caption = "Lot", FieldName = nameof(ProductionOutputListRow.OutputLotNo), VisibleIndex = 6, Size = GridColumnSize.Reference },
+        new() { Caption = "Status", FieldName = nameof(ProductionOutputListRow.Status), VisibleIndex = 7, Size = GridColumnSize.Status },
+        new() { Caption = "Good", FieldName = nameof(ProductionOutputListRow.GoodQty), DataType = "decimal", DisplayFormat = "n4", VisibleIndex = 8, Size = GridColumnSize.Quantity },
+        new() { Caption = "Scrap", FieldName = nameof(ProductionOutputListRow.ScrapQty), DataType = "decimal", DisplayFormat = "n4", VisibleIndex = 9, Size = GridColumnSize.Quantity },
+        new() { Caption = "Reject", FieldName = nameof(ProductionOutputListRow.RejectQty), DataType = "decimal", DisplayFormat = "n4", VisibleIndex = 10, Size = GridColumnSize.Quantity }
     ];
 
     protected List<ButtonInfo> Buttons { get; private set; } = [];
@@ -208,11 +213,13 @@ public partial class PrDailyProductionList : PageBase, IDisposable
         IsApplyingAction = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
 
         try
         {
             var succeeded = 0;
             string? firstError = null;
+            var failures = new List<ErpOperatorFailureRecord>();
 
             foreach (var row in _selectedRows)
             {
@@ -222,7 +229,11 @@ public partial class PrDailyProductionList : PageBase, IDisposable
                     if (result.Succeeded)
                         succeeded++;
                     else
+                    {
                         firstError ??= result.Message ?? $"Unable to post {row.DocumentNo}.";
+                        failures.Add(new ErpOperatorFailureRecord(
+                            row.DocumentNo, result.Message, result.OperatorError));
+                    }
                 }
                 else if (action == "ROLLBACK")
                 {
@@ -235,7 +246,11 @@ public partial class PrDailyProductionList : PageBase, IDisposable
                     if (result.Succeeded)
                         succeeded++;
                     else
+                    {
                         firstError ??= result.Message ?? $"Unable to roll back {row.DocumentNo}.";
+                        failures.Add(new ErpOperatorFailureRecord(
+                            row.DocumentNo, result.Message, result.OperatorError));
+                    }
                 }
             }
 
@@ -243,7 +258,7 @@ public partial class PrDailyProductionList : PageBase, IDisposable
             {
                 StatusMessage = action == "POST"
                     ? $"Posted {succeeded} document(s)."
-                    : $"Rolled back {succeeded} document(s).";
+                    : $"Rolled back {succeeded} document(s); each is open as NEW for editing and reposting.";
                 ConfirmVisible = false;
                 ConfirmReason = string.Empty;
                 _selectedRows.Clear();
@@ -252,6 +267,7 @@ public partial class PrDailyProductionList : PageBase, IDisposable
             else
             {
                 ErrorMessage = firstError ?? $"Unable to {action.ToLowerInvariant()} document(s).";
+                OperatorFailure = ErpOperatorFailureView.FromRecords(failures, _selectedRows.Count);
                 ConfirmVisible = false;
                 if (succeeded > 0)
                     await ReloadAsync();
@@ -275,6 +291,7 @@ public partial class PrDailyProductionList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedWorkOrderNo = NullIfEmpty(DraftWorkOrderNo);
         AppliedStatus = NullIfEmpty(DraftStatus);
         FilterPopupVisible = false;
@@ -283,28 +300,70 @@ public partial class PrDailyProductionList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftWorkOrderNo = DraftStatus = string.Empty;
         await ApplyFiltersAsync();
+    }
+
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncFilters();
+        await ReloadAsync();
     }
 
     protected Task OnSearchTextChanged(string value)
     {
         SearchText = value ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version == _searchVersion)
-                await InvokeAsync(ReloadAsync);
+            try
+            {
+                if (version != Volatile.Read(ref _searchVersion)) return;
+                await InvokeAsync(async () =>
+                {
+                    if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                    await ReloadAsync();
+                });
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                await InvokeAsync(() =>
+                {
+                    if (_disposed) return;
+                    ErrorMessage = "Search could not be completed.";
+                });
+            }
         };
         _searchDebounce.Start();
         return Task.CompletedTask;
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     private Task BeginPostAsync()
     {
@@ -369,6 +428,7 @@ public partial class PrDailyProductionList : PageBase, IDisposable
 
     private async Task ReloadAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         SyncFilters();
         await RefreshCompactAsync();
         _grid?.Reload();
@@ -414,8 +474,11 @@ public partial class PrDailyProductionList : PageBase, IDisposable
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected sealed record FilterOption(string Key, string Name);

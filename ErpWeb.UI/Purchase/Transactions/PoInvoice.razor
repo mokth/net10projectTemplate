@@ -52,10 +52,10 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Doc no." ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@DocNoDisplay" ReadOnly="true" />
+                                    <DxTextBox Text="@DocNoDisplay" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Date" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Date *" ColSpanMd="12">
                                 <Template>
                                     <DxDateEdit @bind-Date="Model.DocDate"
                                                 DisplayFormat="dd/MM/yyyy"
@@ -65,17 +65,17 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Status" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@StatusDisplay" ReadOnly="true" />
+                                    <DxTextBox Text="@StatusDisplay" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Prefix" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@(Model.Prefix ?? string.Empty)" ReadOnly="true" NullText="From numbering" />
+                                    <DxTextBox Text="@(Model.Prefix ?? string.Empty)" ReadOnly="true" NullText="From numbering" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="@SupplierInvCaption" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="@($"{SupplierInvCaption} *")" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox @bind-Text="Model.InvNo" Enabled="@IsEditable" CssClass="w-100 required-field" />
+                                    <DxTextBox @bind-Text="Model.InvNo" Enabled="@IsEditable" InputCssClass="required-field" CssClass="w-100" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -84,7 +84,7 @@
                     <DxFormLayoutGroup ColSpanMd="4">
                         <HeaderContentTemplate>Vendor</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Vendor" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Vendor *" ColSpanMd="12">
                                 <Template>
                                     <PoSupplierPicker SuppCode="@Model.VendorCode"
                                                       Selected="@OnVendorSelectedAsync"
@@ -105,7 +105,7 @@
                     <DxFormLayoutGroup ColSpanMd="4">
                         <HeaderContentTemplate>Terms</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Currency" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Currency *" ColSpanMd="12">
                                 <Template>
                                     <DxComboBox Data="@Currencies"
                                                 TextFieldName="@nameof(IvCodeLookupRow.DisplayText)"
@@ -116,7 +116,8 @@
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@IsEditable"
                                                 NullText="Select currency"
-                                                CssClass="w-100 required-field" />
+                                                InputCssClass="required-field"
+                                                CssClass="w-100" ValueExpression="@(() => Model.Currency)" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Rate" ColSpanMd="12">
@@ -276,7 +277,7 @@
                     }
                 </div>
 
-                <DxGrid Data="@EditLines"
+                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@EditLines"
                         KeyFieldName="ClientKey"
                         ShowFilterRow="false"
                         ShowGroupPanel="false"
@@ -285,10 +286,10 @@
                         PageSize="20"
                         CssClass="sdoc-line-grid">
                     <Columns>
-                        <DxGridDataColumn FieldName="@nameof(LineEdit.PoNo)" Caption="PO" Width="120px" />
+                        <DxGridDataColumn FieldName="@nameof(LineEdit.PoNo)" Caption="PO" Width="120px" MinWidth="110" />
                         <DxGridDataColumn FieldName="@nameof(LineEdit.PoRelNo)" Caption="Rev" Width="60px" />
                         <DxGridDataColumn FieldName="@nameof(LineEdit.PoLineNo)" Caption="Line" Width="60px" />
-                        <DxGridDataColumn FieldName="@nameof(LineEdit.ICode)" Caption="Item" Width="170px">
+                        <DxGridDataColumn FieldName="@nameof(LineEdit.ICode)" Caption="Item" Width="170px" MinWidth="150">
                             <CellDisplayTemplate>
                                 @{
                                     var itemLine = (LineEdit)context.DataItem;
@@ -299,12 +300,12 @@
                                 </div>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(LineEdit.SellingUom)" Caption="UOM" Width="70px" />
-                        <DxGridDataColumn FieldName="@nameof(LineEdit.Qty)" Caption="Qty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(LineEdit.SellingUom)" Caption="UOM" Width="70px" MinWidth="65" />
+                        <DxGridDataColumn FieldName="@nameof(LineEdit.Qty)" Caption="Qty" Width="100px" MinWidth="95" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(LineEdit.UnitPrice)" Caption="Price" Width="110px" DisplayFormat="n6" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(LineEdit.NetAmount)" Caption="Net" Width="110px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(LineEdit.TaxAmt)" Caption="Tax" Width="90px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn Caption="Issues" Width="220px">
+                        <DxGridDataColumn Caption="Issues" Width="220px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @{
                                     var issuesRow = (LineEdit)context.DataItem;
@@ -354,7 +355,7 @@
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@GoBack" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@GoBack" Enabled="@(!IsSubmitting)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -375,6 +376,12 @@
                                   RenderStyle="ButtonRenderStyle.Secondary"
                                   Click="@CreateCreditNoteAsync" />
                     }
+                    @if (CanCreateDebitNote)
+                    {
+                        <DxButton Text="Create Purchase Debit Note"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Click="@CreateDebitNoteAsync" />
+                    }
                 </div>
             </footer>
         }
@@ -386,15 +393,23 @@
                  @bind-Visible="PoPickerVisible">
             <Content>
                 <div class="sdoc-popup-body">
-                    <div class="sdoc-field-row mb-2">
-                        <DxTextBox @bind-Text="@PoPickerSearchText"
-                                   NullText="Search PO / item…"
-                                   CssClass="w-100"
-                                   Enabled="@(!PoPickerLoading)" />
-                        <DxButton Text="Search"
-                                  RenderStyle="ButtonRenderStyle.Secondary"
+                    <div class="erp-inline-search erp-inline-search--popup">
+                        <label class="erp-inline-search__caption" for="po-invoice-po-picker-search">Search</label>
+                        <div class="erp-inline-search__editor">
+                            <DxTextBox InputId="po-invoice-po-picker-search"
+                                       @bind-Text="@PoPickerSearchText"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       NullText="Search PO / item…"
+                                       CssClass="w-100"
+                                       Enabled="@(!PoPickerLoading)" />
+                        </div>
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  IconCssClass="fa-solid fa-magnifying-glass"
+                                  CssClass="erp-inline-search__button"
                                   Click="@SearchPoPickerAsync"
-                                  Enabled="@(!PoPickerLoading)" />
+                                  Enabled="@(!PoPickerLoading)"
+                                  aria-label="Search invoiceable purchase order lines"
+                                  title="Search invoiceable purchase order lines" />
                     </div>
                     @if (PoPickerLoading && PoPickerRows.Count == 0)
                     {
@@ -406,7 +421,8 @@
                         {
                             <p class="sdoc-popup-hint mb-2">Showing @PoPickerRows.Count of @PoPickerTotalCount invoiceable line(s).</p>
                         }
-                        <DxGrid Data="@PoPickerRows"
+                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@PoPickerRows"
+                                TextWrapEnabled="false"
                                 KeyFieldName="@nameof(PoInvoicePoLinePickerRow.DisplayText)"
                                 PageSize="10"
                                 SelectionMode="GridSelectionMode.Multiple"

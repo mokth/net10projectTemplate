@@ -16,6 +16,8 @@ public partial class IvCostingCenter : PageBase
     [Inject] private ICostingRepairService RepairService { get; set; } = default!;
     [Inject] private ICostingRepairOwnershipResolver Ownership { get; set; } = default!;
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
+    [Inject] private IAuthorizedStandardCostRevaluationService StandardRevaluation { get; set; } = default!;
+    [Inject] private IAuthorizedStandardCostRevisionService StandardRevision { get; set; } = default!;
 
     protected string? ItemCode;
     protected string? WarehouseCode;
@@ -46,6 +48,21 @@ public partial class IvCostingCenter : PageBase
     protected bool ShowAdvanced;
     protected bool ShowPreviewTechnical;
     protected bool ConfirmVisible;
+    protected bool StandardConfirmVisible;
+    protected bool StandardRunning;
+    protected StandardCostRevaluationPreview? StandardPreview;
+    protected string? StandardReason;
+    protected bool RevisionEntryVisible;
+    protected bool RevisionRunning;
+    protected bool RevisionConfirmVisible;
+    protected decimal? RevisionMaterial;
+    protected decimal? RevisionLabour;
+    protected decimal? RevisionMachine;
+    protected decimal? RevisionOverhead;
+    protected decimal? RevisionSubcontract;
+    protected string? RevisionReason;
+    protected string? RevisionConfirmedReason;
+    protected StandardCostRevisionPreview? RevisionPreview;
     protected long? TechnicalTracePostingId;
     protected decimal OpeningQty;
     protected decimal OpeningValue;
@@ -105,8 +122,203 @@ public partial class IvCostingCenter : PageBase
 
     protected Task OnItemCodeChangedAsync(string? itemCode)
     {
-        ItemCode = string.IsNullOrWhiteSpace(itemCode) ? null : itemCode.Trim();
+        var selected = string.IsNullOrWhiteSpace(itemCode) ? null : itemCode.Trim();
+        if (!string.Equals(ItemCode, selected, StringComparison.OrdinalIgnoreCase))
+        {
+            StandardPreview = null;
+            StandardConfirmVisible = false;
+            RevisionPreview = null;
+            RevisionConfirmVisible = false;
+            ClearStandardRevisionInputs();
+        }
+        ItemCode = selected;
         return Task.CompletedTask;
+    }
+
+    protected async Task PreviewStandardRevaluationAsync()
+    {
+        ErrorMessage = null;
+        RepairOutcome = null;
+        StandardPreview = null;
+        StandardRunning = true;
+        try
+        {
+            var result = await StandardRevaluation.PreviewAsync(ItemCode ?? string.Empty);
+            if (!result.Succeeded)
+                ErrorMessage = result.Message ?? "Unable to preview Standard Cost revaluation.";
+            else
+                StandardPreview = result.Preview;
+        }
+        finally
+        {
+            StandardRunning = false;
+        }
+    }
+
+    protected void AskStandardRevaluation()
+    {
+        if (StandardPreview is null)
+            return;
+        if (!string.Equals(ItemCode?.Trim(), StandardPreview.ItemCode, StringComparison.OrdinalIgnoreCase))
+        {
+            StandardPreview = null;
+            ErrorMessage = "The selected item changed. Create a new revaluation preview.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(StandardReason) || StandardReason.Trim().Length > 250)
+        {
+            ErrorMessage = "Enter a reason of up to 250 characters before continuing.";
+            return;
+        }
+        StandardConfirmVisible = true;
+    }
+
+    protected void CancelStandardRevaluation() => StandardConfirmVisible = false;
+
+    protected async Task ConfirmStandardRevaluationAsync()
+    {
+        StandardConfirmVisible = false;
+        if (StandardPreview is null)
+            return;
+        if (!string.Equals(ItemCode?.Trim(), StandardPreview.ItemCode, StringComparison.OrdinalIgnoreCase))
+        {
+            StandardPreview = null;
+            ErrorMessage = "The selected item changed. Create a new revaluation preview.";
+            return;
+        }
+        StandardRunning = true;
+        ErrorMessage = null;
+        try
+        {
+            var result = await StandardRevaluation.ExecuteAsync(StandardPreview, StandardReason ?? string.Empty);
+            if (!result.Succeeded)
+            {
+                ErrorMessage = result.Message ?? "Standard Cost revaluation did not complete.";
+                return;
+            }
+
+            RepairOutcome = result.WasReplay
+                ? $"This revaluation was already completed. Stock posting {result.StockPostingId}."
+                : $"Standard Cost revaluation completed. Stock posting {result.StockPostingId}.";
+            StandardPreview = null;
+            StandardReason = null;
+        }
+        finally
+        {
+            StandardRunning = false;
+        }
+    }
+
+    protected void ToggleStandardRevision()
+    {
+        RevisionEntryVisible = !RevisionEntryVisible;
+        RevisionPreview = null;
+        RevisionConfirmVisible = false;
+        ErrorMessage = null;
+    }
+
+    private void ClearStandardRevisionInputs()
+    {
+        RevisionMaterial = null;
+        RevisionLabour = null;
+        RevisionMachine = null;
+        RevisionOverhead = null;
+        RevisionSubcontract = null;
+        RevisionReason = null;
+        RevisionConfirmedReason = null;
+    }
+
+    protected async Task PreviewStandardRevisionAsync()
+    {
+        ErrorMessage = null;
+        RepairOutcome = null;
+        RevisionPreview = null;
+        if (RevisionMaterial is null || RevisionLabour is null || RevisionMachine is null
+            || RevisionOverhead is null || RevisionSubcontract is null)
+        {
+            ErrorMessage = "Enter all five cost components; use zero where a component does not apply.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(RevisionReason) || RevisionReason.Trim().Length > 250)
+        {
+            ErrorMessage = "Enter a reason of up to 250 characters before continuing.";
+            return;
+        }
+        RevisionRunning = true;
+        try
+        {
+            var result = await StandardRevision.PreviewAsync(ItemCode ?? string.Empty,
+                new(RevisionMaterial.Value, RevisionLabour.Value, RevisionMachine.Value,
+                    RevisionOverhead.Value, RevisionSubcontract.Value));
+            if (!result.Succeeded) ErrorMessage = result.Message ?? "Unable to preview the Standard Cost change.";
+            else
+            {
+                RevisionPreview = result.Preview;
+                if (!RevisionInputsMatch())
+                {
+                    RevisionPreview = null;
+                    ErrorMessage = "The item or cost changed. Create a new preview.";
+                }
+            }
+        }
+        finally { RevisionRunning = false; }
+    }
+
+    private bool RevisionInputsMatch() => RevisionPreview is not null
+        && string.Equals(ItemCode?.Trim(), RevisionPreview.ItemCode, StringComparison.OrdinalIgnoreCase)
+        && RevisionMaterial == RevisionPreview.Components.Material
+        && RevisionLabour == RevisionPreview.Components.Labour
+        && RevisionMachine == RevisionPreview.Components.Machine
+        && RevisionOverhead == RevisionPreview.Components.Overhead
+        && RevisionSubcontract == RevisionPreview.Components.Subcontract;
+
+    protected void AskStandardRevision()
+    {
+        if (!RevisionInputsMatch())
+        {
+            RevisionPreview = null;
+            ErrorMessage = "The item or cost changed. Create a new preview.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(RevisionReason) || RevisionReason.Trim().Length > 250)
+        {
+            ErrorMessage = "Enter a reason of up to 250 characters before continuing.";
+            return;
+        }
+        RevisionConfirmedReason = RevisionReason.Trim();
+        RevisionConfirmVisible = true;
+    }
+
+    protected void CancelStandardRevision() => RevisionConfirmVisible = false;
+
+    protected async Task ConfirmStandardRevisionAsync()
+    {
+        RevisionConfirmVisible = false;
+        if (!RevisionInputsMatch() || string.IsNullOrWhiteSpace(RevisionConfirmedReason)
+            || RevisionReason?.Trim() != RevisionConfirmedReason)
+        {
+            RevisionPreview = null;
+            ErrorMessage = "The item, cost or reason changed. Create a new preview.";
+            return;
+        }
+        RevisionRunning = true;
+        ErrorMessage = null;
+        try
+        {
+            var result = await StandardRevision.ExecuteAsync(RevisionPreview!, RevisionConfirmedReason);
+            if (!result.Succeeded)
+            {
+                ErrorMessage = result.Message ?? "The Standard Cost change did not complete.";
+                return;
+            }
+            RepairOutcome = result.WasReplay
+                ? $"This Standard Cost change was already completed. Stock posting {result.StockPostingId}."
+                : $"Standard Cost change completed. Stock posting {result.StockPostingId}.";
+            RevisionPreview = null;
+            ClearStandardRevisionInputs();
+            RevisionEntryVisible = false;
+        }
+        finally { RevisionRunning = false; }
     }
 
     private async Task LoadWarehousesAsync()

@@ -39,7 +39,7 @@ public sealed partial class ProductionMaterialIssueService
         if (!await _access.CanAsync(MenuCodes.PlanningMaterialIssue, PermissionCodes.Access, ct)
             || !await _access.CanAsync(MenuCodes.PlanningMaterialIssue, permission, ct))
             return DraftFail(IvMasterErrorCode.AccessDenied, "Access denied.");
-        var errors = ValidateSaveRequest(request, _clock.Now);
+        var errors = ValidateSaveRequest(request);
         if (errors.Count > 0)
             return IvMasterOperationResult<ProductionMaterialIssueSaveResult>.Fail(IvMasterErrorCode.Validation, "The draft is invalid.", errors);
         var scope = _tenant.TryWriteScope();
@@ -48,6 +48,12 @@ public sealed partial class ProductionMaterialIssueService
 
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Serialize draft save/edit with posting and month close before reading the
+        // period state or locking the batch row. Close checks for NEW IvTrxBatch rows
+        // under this same branch lock, so a create cannot slip a NEW batch dated inside
+        // a period that close has already validated.
+        await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(
+            db, scope.CompanyCode, scope.BranchCode!, ct);
         IvTrxBatch? batch = null;
         ProductionPostingLink? link = null;
         List<ProductionMaterialIssueLine> oldMaps = [];
@@ -92,11 +98,11 @@ public sealed partial class ProductionMaterialIssueService
         var basis = await LoadActiveBasisByOperationAsync(db, scope.CompanyCode, scope.BranchCode!, order.Uid,
             existingBatchNo, ct);
         var basisForOperation = basis.GetValueOrDefault(request.WorkOrderOperationId, OperationBasisTotals.Empty);
-        if (IvQty.Round(basisForOperation.Posted + basisForOperation.OpenDraft + request.ProductionQtyThisIssue)
+        if (IvQty.Round(basisForOperation.SupplyAdjustedPosted + basisForOperation.OpenDraft + request.ProductionQtyThisIssue)
             > IvQty.Round(operation.PlannedOutputQty))
             return DraftFail(IvMasterErrorCode.Validation,
                 $"Material Requirement Basis Qty exceeds the remaining operation planning basis of "
-                + $"{Math.Max(operation.PlannedOutputQty - basisForOperation.Posted - basisForOperation.OpenDraft, 0m):n4}.");
+                + $"{Math.Max(operation.PlannedOutputQty - basisForOperation.SupplyAdjustedPosted - basisForOperation.OpenDraft, 0m):n4}.");
 
         var requestedIds = request.Lines.Select(x => x.WorkOrderMaterialId).OrderBy(x => x).ToArray();
         var allLockIds = requestedIds.Concat(oldMaps.Select(x => x.WorkOrderMaterialId)).Distinct().OrderBy(x => x);
@@ -116,9 +122,7 @@ public sealed partial class ProductionMaterialIssueService
                 return DraftFail(IvMasterErrorCode.Validation, policy);
         }
 
-        var facts = await db.ProductionMaterialMovements.AsNoTracking()
-            .Where(x => requestedIds.Contains(x.WorkOrderMaterialId))
-            .Select(x => new { x.WorkOrderMaterialId, x.MovementType, x.Qty }).ToListAsync(ct);
+        var facts = await ProductionMaterialExecutionFacts.ReadAsync(db, scope.CompanyCode, scope.BranchCode!, requestedIds, ct);
         var otherDrafts = await (from map in db.ProductionMaterialIssueLines.AsNoTracking()
             join draftLink in db.ProductionPostingLinks.AsNoTracking() on map.PostingLinkId equals draftLink.Uid
             join draftBatch in db.IvTrxBatches.AsNoTracking() on map.InventoryBatchId equals draftBatch.Id
@@ -130,11 +134,9 @@ public sealed partial class ProductionMaterialIssueService
         foreach (var line in request.Lines)
         {
             var material = materials[line.WorkOrderMaterialId];
-            var issued = facts.Where(x => x.WorkOrderMaterialId == material.Uid && x.MovementType == ProductionMaterialMovementTypes.Issue).Sum(x => x.Qty)
-                - facts.Where(x => x.WorkOrderMaterialId == material.Uid && x.MovementType == ProductionMaterialMovementTypes.IssueReversal).Sum(x => x.Qty);
-            var returned = facts.Where(x => x.WorkOrderMaterialId == material.Uid && x.MovementType == ProductionMaterialMovementTypes.Return).Sum(x => x.Qty);
+            var execution = facts.GetValueOrDefault(material.Uid, ProductionMaterialExecutionTotals.Empty);
             var other = otherDrafts.Where(x => x.WorkOrderMaterialId == material.Uid).Sum(x => x.IssueQty);
-            var remainingWo = IvQty.Round(Math.Max(ProductionMaterialExecutionCalc.MaxAllowedNetIssue(material.RequiredQty, material.Tolerance) - (issued - returned) - other, 0m));
+            var remainingWo = IvQty.Round(Math.Max(ProductionMaterialExecutionCalc.MaxAllowedNetIssue(material.RequiredQty, material.Tolerance) - execution.EffectiveSupplyQty - other, 0m));
             var standardForDesired = ProductionMaterialExecutionCalc.RequestedForProductionQty(
                 material.RequiredQty, operation.PlannedOutputQty, request.ProductionQtyThisIssue);
             var desiredMax = ProductionMaterialExecutionCalc.MaxForProductionQty(standardForDesired, material.Tolerance);
@@ -156,7 +158,9 @@ public sealed partial class ProductionMaterialIssueService
             .Include(x => x.StockMaster).Include(x => x.Lot).ToDictionaryAsync(x => x.Id, ct);
         if (balances.Count != allocationIds.Length)
             return DraftFail(IvMasterErrorCode.Validation, "A selected stock balance was not found.");
-        var asOf = await new InventoryAsOfStockService().GetAsync(db, scope.CompanyCode, scope.BranchCode!, allocationIds, request.TrxDateTime, ct);
+        var candidateDate = request.TrxDateTime > _clock.Now
+            ? _clock.Now : request.TrxDateTime;
+        var asOf = await new InventoryAsOfStockService().GetAsync(db, scope.CompanyCode, scope.BranchCode!, allocationIds, candidateDate, ct);
         foreach (var line in request.Lines)
         foreach (var allocation in line.Allocations)
         {
@@ -176,10 +180,12 @@ public sealed partial class ProductionMaterialIssueService
         foreach (var used in request.Lines.SelectMany(x => x.Allocations).GroupBy(x => x.FromBalLocId))
             if (!asOf.TryGetValue(used.Key, out var stock) || IvQty.Round(used.Sum(x => x.BaseQty)) > stock.UsableBaseQty)
                 return DraftFail(IvMasterErrorCode.Validation, $"Insufficient current/as-of stock on balance {used.Key}.");
+        // A future draft reserves against stock available now. POST rechecks the actual
+        // transaction date and all allocations under the branch lock.
         foreach (var used in request.Lines.SelectMany(x => x.Allocations).GroupBy(x => x.FromBalLocId))
         {
             var materialId = request.Lines.First(x => x.Allocations.Any(a => a.FromBalLocId == used.Key)).WorkOrderMaterialId;
-            var candidates = await _allocation.GetStockCandidatesAsync(materialId, request.TrxDateTime, ct,
+            var candidates = await _allocation.GetStockCandidatesAsync(materialId, candidateDate, ct,
                 excludeInventoryBatchNo: existingBatchNo);
             var available = candidates.Data?.SingleOrDefault(x => x.FromBalLocId == used.Key)?.AvailableToAllocateBaseQty ?? 0m;
             if (!candidates.Succeeded || IvQty.Round(used.Sum(x => x.BaseQty)) > available)
@@ -214,6 +220,7 @@ public sealed partial class ProductionMaterialIssueService
                 CreatedDate = now, CreatedBy = user };
             link = new ProductionPostingLink { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!,
                 CommandType = ProductionPostingCommandTypes.MaterialIssuePost, PostingRequestId = Guid.NewGuid().ToString("N"),
+                DocumentRevision = 1,
                 WorkOrderId = order.Uid, ProductionDocumentType = ProductionDocumentTypes.MaterialIssue, InventoryBatchNo = batchNo,
                 SnapshotRevision = order.SnapshotRevision, SnapshotHash = order.SnapshotHash,
                 ProductionQtyThisIssue = IvQty.Round(request.ProductionQtyThisIssue),
@@ -283,6 +290,7 @@ public sealed partial class ProductionMaterialIssueService
             link!.ProductionQtyThisIssue = IvQty.Round(request.ProductionQtyThisIssue);
         }
 
+        link!.DocumentRevision = pendingMaps.Max(x => x.Detail.DocumentRevision);
         await db.SaveChangesAsync(ct);
         foreach (var row in pendingMaps)
             db.ProductionMaterialIssueLines.Add(new ProductionMaterialIssueLine { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!,
@@ -307,6 +315,7 @@ public sealed partial class ProductionMaterialIssueService
             CompanyCode = company,
             BranchCode = branch,
             BatchNo = batchNo,
+            DocumentRevision = 1,
             TrxLineNo = trxLine,
             TrxType = IvTrxTypes.IssueToProduction
         };
@@ -335,7 +344,7 @@ public sealed partial class ProductionMaterialIssueService
         detail.LocationCode = locationCode;
     }
 
-    private static IReadOnlyDictionary<string, string> ValidateSaveRequest(ProductionMaterialIssueSaveRequest? request, DateTime now)
+    private static IReadOnlyDictionary<string, string> ValidateSaveRequest(ProductionMaterialIssueSaveRequest? request)
     {
         var errors = new Dictionary<string, string>();
         if (request is null) { errors["Request"] = "Save request is required."; return errors; }
@@ -343,7 +352,7 @@ public sealed partial class ProductionMaterialIssueService
         if (request.WorkOrderOperationId <= 0) errors[nameof(request.WorkOrderOperationId)] = "Operation is required.";
         if (request.SnapshotRevision <= 0 || string.IsNullOrWhiteSpace(request.SnapshotHash)) errors["Snapshot"] = "Snapshot fingerprint is required.";
         if (request.ProductionQtyThisIssue <= 0m) errors[nameof(request.ProductionQtyThisIssue)] = "Desired output quantity must be greater than zero.";
-        if (request.TrxDateTime == default || request.TrxDateTime > now) errors[nameof(request.TrxDateTime)] = "Transaction date/time is required and cannot be in the future.";
+        if (request.TrxDateTime == default) errors[nameof(request.TrxDateTime)] = "Transaction date/time is required.";
         if (request.Lines.Count == 0 || request.Lines.Count > ProductionMaterialIssuePostValidator.MaxMaterialLines) errors[nameof(request.Lines)] = "Provide at least one valid material line.";
         if (request.Lines.GroupBy(x => x.WorkOrderMaterialId).Any(x => x.Count() > 1)) errors[nameof(request.Lines)] = "A Work Order material may appear only once.";
         if (request.Lines.SelectMany(x => x.Allocations).Count() > short.MaxValue) errors["Allocations"] = "Too many allocation rows.";
@@ -370,6 +379,6 @@ public sealed partial class ProductionMaterialIssueService
             : await db.IvTrxBatches.SingleOrDefaultAsync(x => x.CompanyCode == company && x.BranchCode == branch && x.BatchNo == batchNo && x.TrxType == IvTrxTypes.IssueToProduction, ct);
     private static async Task<ProductionPostingLink?> LockIssueLinkByBatchAsync(AppDbContext db, string company, string branch, int batchNo, CancellationToken ct) =>
         db.Database.IsSqlServer()
-            ? await db.ProductionPostingLinks.FromSqlInterpolated($@"SELECT * FROM dbo.PrProductionPostingLink WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode={company} AND BranchCode={branch} AND CommandType={ProductionPostingCommandTypes.MaterialIssuePost} AND InventoryBatchNo={batchNo}").SingleOrDefaultAsync(ct)
-            : await db.ProductionPostingLinks.SingleOrDefaultAsync(x => x.CompanyCode == company && x.BranchCode == branch && x.CommandType == ProductionPostingCommandTypes.MaterialIssuePost && x.InventoryBatchNo == batchNo, ct);
+            ? await db.ProductionPostingLinks.FromSqlInterpolated($@"SELECT * FROM dbo.PrProductionPostingLink WITH (UPDLOCK, HOLDLOCK) WHERE CompanyCode={company} AND BranchCode={branch} AND CommandType={ProductionPostingCommandTypes.MaterialIssuePost} AND InventoryBatchNo={batchNo} AND Status={ProductionPostingLinkStatuses.Draft}").SingleOrDefaultAsync(ct)
+            : await db.ProductionPostingLinks.SingleOrDefaultAsync(x => x.CompanyCode == company && x.BranchCode == branch && x.CommandType == ProductionPostingCommandTypes.MaterialIssuePost && x.InventoryBatchNo == batchNo && x.Status == ProductionPostingLinkStatuses.Draft, ct);
 }

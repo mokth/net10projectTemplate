@@ -14,7 +14,11 @@
                 <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
             </div>
         }
-        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        @if (OperatorFailure is not null)
+        {
+            <ErpOperatorFailureBanner Failure="OperatorFailure" OnDismiss="DismissError" />
+        }
+        else if (!string.IsNullOrWhiteSpace(ErrorMessage))
         {
             <div class="iv-toast iv-toast--err" role="alert">
                 <span>@ErrorMessage</span>
@@ -83,6 +87,24 @@
                               Text="POST"
                               IconCssClass="fa-solid fa-check"
                               Click="@OpenPostConfirm"
+                              Enabled="@(!IsSubmitting)" />
+                }
+                @if (CanRequestQa)
+                {
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Request QA"
+                              IconCssClass="fa-solid fa-clipboard-check"
+                              title="Inspection record only — posting approval not active"
+                              Click="@OnRequestQa"
+                              Enabled="@(!IsSubmitting)" />
+                }
+                @if (CanRequestQaNonGood)
+                {
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Request QA (non-good)"
+                              IconCssClass="fa-solid fa-clipboard-check"
+                              title="Inspection record only — posting approval not active"
+                              Click="@OnRequestQaNonGood"
                               Enabled="@(!IsSubmitting)" />
                 }
                 @if (CanRollback)
@@ -170,9 +192,9 @@
                         <small>@(Document.PostedDate?.ToString("dd MMM yyyy HH:mm") ?? "—")</small>
                     </div>
                     <div class="pr-dp-meta__item">
-                        <span class="iv-field__label">Reversed</span>
+                        <span class="iv-field__label">Last Rollback By</span>
                         <strong>@(Document.ReversedBy ?? "—")</strong>
-                        <small>@(Document.ReversedDate?.ToString("dd MMM yyyy HH:mm") ?? "—")</small>
+                        <small>Last rollback: @(Document.ReversedDate?.ToString("dd MMM yyyy HH:mm") ?? "—")</small>
                     </div>
                 </div>
             </section>
@@ -195,9 +217,9 @@
                         ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
                         CssClass="pr-dp-grid">
                     <Columns>
-                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.ComponentCode)" Caption="Material" MinWidth="150" />
-                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.Description)" Caption="Description" MinWidth="160" />
-                        <DxGridDataColumn Caption="Supply / Issue" MinWidth="160">
+                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.ComponentCode)" Caption="Material" Width="190px" MinWidth="150" />
+                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.Description)" Caption="Description" Width="280px" MinWidth="210" />
+                        <DxGridDataColumn Caption="Supply / Issue" Width="190px" MinWidth="160">
                             <CellDisplayTemplate>
                                 @{
                                     var line = (MaterialLineEdit)context.DataItem;
@@ -211,7 +233,7 @@
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.ConsumeQty)" Caption="Consume" Width="120px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.VarianceQty)" Caption="Variance" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.VarianceReasonCode)" Caption="Reason" Width="140px" />
-                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.VarianceReasonText)" Caption="Reason detail" MinWidth="140" />
+                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.VarianceReasonText)" Caption="Reason detail" Width="280px" MinWidth="210" />
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.AvailableQty)" Caption="Current Available" Width="140px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.RemainingAfterConsume)" Caption="Remaining After" Width="130px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.RequiredUom)" Caption="UOM" Width="80px" />
@@ -219,6 +241,16 @@
                     </Columns>
                 </DxGrid>
             </section>
+
+            <footer class="pr-dp-footer">
+                <div class="pr-dp-footer__actions" style="margin-inline-start: auto;">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="CLOSE"
+                              IconCssClass="fa-solid fa-xmark"
+                              Click="@BackToList"
+                              Enabled="@(!IsSubmitting)" />
+                </div>
+            </footer>
         }
         else if (IsSelectingOperation)
         {
@@ -475,7 +507,7 @@
                         <small>Choose existing master values, then enter the production quantities.</small>
                     </div>
                 </div>
-                <DxFormLayout SizeMode="SizeMode.Small" CssClass="pr-dp-form">
+                <DxFormLayout SizeMode="SizeMode.Small" CssClass="pr-dp-form erp-form-scope">
                     <DxFormLayoutItem Caption="Production date &amp; time" ColSpanMd="3">
                         <Template>
                             <DxDateEdit Date="@ProductionDate"
@@ -483,7 +515,7 @@
                                         DisplayFormat="dd/MM/yyyy HH:mm"
                                         TimeSectionVisible="true"
                                         Enabled="@CanEditFields"
-                                        CssClass="w-100" />
+                                        CssClass="w-100 erp-form-control--md" DateExpression="@(() => ProductionDate)" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Shift" ColSpanMd="3">
@@ -496,7 +528,8 @@
                                         ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                         SearchMode="ListSearchMode.AutoSearch"
                                         SearchFilterCondition="ListSearchFilterCondition.Contains"
-                                        Enabled="@CanEditFields" />
+                                        Enabled="@CanEditFields"
+                                        CssClass="erp-form-control--md" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Actual machine" ColSpanMd="3">
@@ -509,7 +542,8 @@
                                         ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                         SearchMode="ListSearchMode.AutoSearch"
                                         SearchFilterCondition="ListSearchFilterCondition.Contains"
-                                        Enabled="@CanEditFields" />
+                                        Enabled="@CanEditFields"
+                                        CssClass="erp-form-control--md" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Operator" ColSpanMd="3">
@@ -522,7 +556,8 @@
                                         ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                         SearchMode="ListSearchMode.AutoSearch"
                                         SearchFilterCondition="ListSearchFilterCondition.Contains"
-                                        Enabled="@CanEditFields" />
+                                        Enabled="@CanEditFields"
+                                        CssClass="erp-form-control--md" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Output lot" ColSpanMd="4">
@@ -530,17 +565,18 @@
                             <DxTextBox @bind-Text="@OutputLotNo"
                                        NullText="Auto-generated if blank"
                                        maxlength="50"
-                                       Enabled="@CanEditFields" />
+                                       Enabled="@CanEditFields"
+                                       CssClass="erp-form-control--md" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Output item / UOM" ColSpanMd="4">
                         <Template>
-                            <div class="pr-dp-readonly code-style">@OutputItemCode · @OutputUom</div>
+                            <div class="pr-dp-readonly code-style erp-form-control--lg">@OutputItemCode · @OutputUom</div>
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Planned machine" ColSpanMd="4">
                         <Template>
-                            <div class="pr-dp-readonly">@PlannedMachineCode @(string.IsNullOrWhiteSpace(PlannedMachineDescription) ? "" : $"· {PlannedMachineDescription}")</div>
+                            <div class="pr-dp-readonly erp-form-control--xl">@PlannedMachineCode @(string.IsNullOrWhiteSpace(PlannedMachineDescription) ? "" : $"· {PlannedMachineDescription}")</div>
                         </Template>
                     </DxFormLayoutItem>
                 </DxFormLayout>
@@ -554,33 +590,33 @@
                         <small>Good Completed drives the remaining quantity; Scrap, Reject, and Hold are tracked separately.</small>
                     </div>
                 </div>
-                <div class="pr-dp-qty-grid">
+                <div class="pr-dp-qty-grid erp-form-scope">
                     <div class="pr-dp-qty-field">
                         <span class="iv-field__label">Good</span>
                         <DxSpinEdit Value="@GoodQty"
                                     ValueChanged="@((decimal v) => OnOutputQtyChanged(v, ScrapQty, RejectQty, HoldQty))"
-                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" CssClass="erp-form-control--sm" ValueExpression="@(() => GoodQty)" />
                         <small>@OutputUom</small>
                     </div>
                     <div class="pr-dp-qty-field">
                         <span class="iv-field__label">Scrap</span>
                         <DxSpinEdit Value="@ScrapQty"
                                     ValueChanged="@((decimal v) => OnOutputQtyChanged(GoodQty, v, RejectQty, HoldQty))"
-                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" CssClass="erp-form-control--sm" ValueExpression="@(() => ScrapQty)" />
                         <small>@OutputUom</small>
                     </div>
                     <div class="pr-dp-qty-field">
                         <span class="iv-field__label">Reject</span>
                         <DxSpinEdit Value="@RejectQty"
                                     ValueChanged="@((decimal v) => OnOutputQtyChanged(GoodQty, ScrapQty, v, HoldQty))"
-                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" CssClass="erp-form-control--sm" ValueExpression="@(() => RejectQty)" />
                         <small>@OutputUom</small>
                     </div>
                     <div class="pr-dp-qty-field">
                         <span class="iv-field__label">Hold</span>
                         <DxSpinEdit Value="@HoldQty"
                                     ValueChanged="@((decimal v) => OnOutputQtyChanged(GoodQty, ScrapQty, RejectQty, v))"
-                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                    Enabled="@CanEditFields" MinValue="0m" Increment="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" CssClass="erp-form-control--sm" ValueExpression="@(() => HoldQty)" />
                         <small>@OutputUom</small>
                     </div>
                 </div>
@@ -592,6 +628,10 @@
                         <p class="iv-eyebrow">Consumption</p>
                         <strong>Materials this post</strong>
                         <small>Standard follows Good + Scrap + Reject + Hold. Override consume only for real materials; previous-process handoff stays locked.</small>
+                        @if (IsSharedBomWipEnabled)
+                        {
+                            <small class="pr-dp-shared-policy">Shared BOM WIP is limited to verified stocked WIP at this company, branch, and production location.</small>
+                        }
                     </div>
                     @if (CanEditFields)
                     {
@@ -612,14 +652,23 @@
                         ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
                         CssClass="pr-dp-grid">
                     <Columns>
-                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.ComponentCode)" Caption="Material" MinWidth="140" />
-                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.Description)" Caption="Description" MinWidth="150" />
-                        <DxGridDataColumn Caption="Supply / Issue" MinWidth="150">
+                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.ComponentCode)" Caption="Material" Width="190px" MinWidth="150" />
+                        <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.Description)" Caption="Description" Width="280px" MinWidth="210" />
+                        <DxGridDataColumn Caption="Supply / Issue" Width="190px" MinWidth="160">
                             <CellDisplayTemplate>
                                 @{
                                     var line = (MaterialLineEdit)context.DataItem;
                                 }
                                 <span>@line.SupplySource / @line.IssueMethod</span>
+                                @if (ShowSharedWipSourceAction(line))
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                              Text="SOURCE"
+                                              IconCssClass="fa-solid fa-circle-info"
+                                              CssClass="pr-dp-source-action"
+                                              Click="@(() => OpenSharedWipSourceAsync(line))"
+                                              Enabled="@(!IsSubmitting && !IsLoadingSharedWipSources)" />
+                                }
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.WoBomRequiredQty)" Caption="WO BOM Required" Width="130px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
@@ -636,7 +685,7 @@
                                             MinValue="0m"
                                             Increment="0.0001m"
                                             DisplayFormat="n4"
-                                            ShowSpinButtons="false" />
+                                            ShowSpinButtons="false" ValueExpression="@(() => line.ConsumeQty)" />
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.VarianceQty)" Caption="Variance" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
@@ -652,10 +701,12 @@
                                             ValueChanged="@((string? v) => OnReasonChanged(line, v))"
                                             NullText="Select reason"
                                             ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                                            Enabled="@(CanEditFields && line.IsConsumeEditable && line.VarianceQty != 0m)" />
+                                            Enabled="@(CanEditFields && line.IsConsumeEditable && line.VarianceQty != 0m)"
+                                            InputCssClass="@(CanEditFields && line.IsConsumeEditable && line.VarianceQty != 0m ? "required-field" : null)"
+                                            ValueExpression="@(() => line.VarianceReasonCode)" />
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn Caption="Reason detail" MinWidth="160">
+                        <DxGridDataColumn Caption="Reason detail" Width="280px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @{
                                     var line = (MaterialLineEdit)context.DataItem;
@@ -663,7 +714,9 @@
                                 <DxTextBox Text="@line.VarianceReasonText"
                                            TextChanged="@((string v) => line.VarianceReasonText = v)"
                                            NullText="Required for OTHER"
-                                           Enabled="@(CanEditFields && line.IsConsumeEditable && string.Equals(line.VarianceReasonCode, ProductionMaterialVarianceReasonCodes.Other, StringComparison.Ordinal))" />
+                                           Enabled="@(CanEditFields && line.IsConsumeEditable && string.Equals(line.VarianceReasonCode, ProductionMaterialVarianceReasonCodes.Other, StringComparison.Ordinal))"
+                                           InputCssClass="@(CanEditFields && line.IsConsumeEditable && string.Equals(line.VarianceReasonCode, ProductionMaterialVarianceReasonCodes.Other, StringComparison.Ordinal) ? "required-field" : null)"
+                                           TextExpression="@(() => line.VarianceReasonText)" />
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
                         <DxGridDataColumn FieldName="@nameof(MaterialLineEdit.AvailableQty)" Caption="Current Available" Width="140px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
@@ -743,11 +796,125 @@
              Closed="@(() => RollbackConfirmVisible = false)">
         <BodyContentTemplate>
             <p>Enter a reason to roll back this posted document.</p>
-            <DxMemo @bind-Text="@RollbackReason" Rows="3" maxlength="250" CssClass="w-100" />
+            <div class="iv-field">
+                <label class="iv-field__label">Reason *</label>
+                <DxMemo @bind-Text="@RollbackReason" Rows="3" maxlength="250" CssClass="w-100" InputCssClass="required-field" />
+            </div>
         </BodyContentTemplate>
         <FooterContentTemplate>
             <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => RollbackConfirmVisible = false)" Enabled="@(!IsSubmitting)" />
             <DxButton Text="Rollback" RenderStyle="ButtonRenderStyle.Warning" Click="@RollbackAsync" Enabled="@(!IsSubmitting)" />
         </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup Visible="@SharedWipSourceVisible"
+             HeaderText="Shared BOM WIP Sources"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             Width="900px"
+             CssClass="common-popup"
+             Closed="@(() => SharedWipSourceVisible = false)">
+        <BodyContentTemplate>
+            @if (IsLoadingSharedWipSources)
+            {
+                <p>Loading eligible shared WIP sources…</p>
+            }
+            else if (SharedWipSourceInquiry is { } inquiry)
+            {
+                <div class="pr-dp-source-summary">
+                    <span>Daily Production: <strong>@inquiry.ConsumingDocumentNo</strong></span>
+                    <span>Work Order: <strong>@inquiry.ConsumingWorkOrderNo</strong></span>
+                    <span>Consume: <strong>@inquiry.ConsumingQty.ToString("n4") @inquiry.ConsumingUom</strong></span>
+                    <strong>@inquiry.ComponentCode</strong>
+                    <span>Base UOM: @inquiry.BaseUom</span>
+                    @if (inquiry.IsHistorical)
+                    {
+                        <span class="iv-chip">@(inquiry.IsReversed ? "REVERSED HISTORY" : "POSTED HISTORY")</span>
+                    }
+                </div>
+                @if (!string.IsNullOrWhiteSpace(inquiry.Message))
+                {
+                    <p class="pr-dp-source-note">@inquiry.Message</p>
+                }
+                @if (inquiry.IsHistorical && inquiry.IsReversed)
+                {
+                    <p class="pr-dp-source-note">This reversed document shows its original source movements for traceability.</p>
+                }
+                @if (inquiry.Sources.Count > 0)
+                {
+                    <DxGrid Data="@inquiry.Sources"
+                            KeyFieldName="@nameof(ProductionSharedWipSourceRow.ProductionBalLotId)"
+                            ShowFilterRow="false"
+                            ShowGroupPanel="false"
+                            ShowSearchBox="false"
+                            TextWrapEnabled="false"
+                            PageSize="20"
+                            ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                        <Columns>
+                            <DxGridDataColumn FieldName="@nameof(ProductionSharedWipSourceRow.LotNo)" Caption="WIP lot" Width="140px" />
+                            <DxGridDataColumn Caption="Origin" MinWidth="210">
+                                <CellDisplayTemplate Context="originCell">
+                                    @{
+                                        var source = (ProductionSharedWipSourceRow)originCell.DataItem;
+                                    }
+                                    <div class="pr-dp-source-origin">
+                                        <strong>@source.SourceWorkOrderNo</strong>
+                                        <small>Stage @source.SourceRouteStageSequence · @source.SourceWorkCentreCode</small>
+                                    </div>
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            @if (inquiry.IsHistorical)
+                            {
+                                <DxGridDataColumn FieldName="@nameof(ProductionSharedWipSourceRow.ConsumedBaseQty)" Caption="Consumed base qty" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" Width="150px" />
+                            }
+                            else
+                            {
+                                <DxGridDataColumn FieldName="@nameof(ProductionSharedWipSourceRow.AvailableBaseQty)" Caption="Current available" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" Width="145px" />
+                                <DxGridDataColumn FieldName="@nameof(ProductionSharedWipSourceRow.LastMovementDate)" Caption="Last movement" DisplayFormat="yyyy-MM-dd" Width="130px" />
+                            }
+                            @if (inquiry.CanViewCost && inquiry.IsHistorical)
+                            {
+                                <DxGridDataColumn FieldName="@nameof(ProductionSharedWipSourceRow.ActualPooledConsumptionCost)" Caption="Actual pooled consumption cost" DisplayFormat="n6" TextAlignment="GridTextAlignment.Right" Width="205px" />
+                            }
+                            <DxGridDataColumn Caption="Producer receipts" MinWidth="260">
+                                <CellDisplayTemplate Context="receiptCell">
+                                    @{
+                                        var source = (ProductionSharedWipSourceRow)receiptCell.DataItem;
+                                    }
+                                    @if (source.Receipts.Count == 0)
+                                    {
+                                        <span>Receipt allocation details unavailable</span>
+                                    }
+                                    else
+                                    {
+                                        <ul class="pr-dp-source-receipts">
+                                            @foreach (var receipt in source.Receipts)
+                                            {
+                                                <li>
+                                                    <strong>@receipt.ProducerDocumentNo</strong>
+                                                    <span>@receipt.ProducerWorkOrderNo · Stage @receipt.ProducerRouteStageSequence · @receipt.ProducerWorkCentreCode</span>
+                                                    @if (inquiry.IsHistorical && receipt.AllocatedBaseQty.HasValue)
+                                                    {
+                                                        <small>Genealogy allocated: @receipt.AllocatedBaseQty.Value.ToString("n4") @inquiry.BaseUom</small>
+                                                    }
+                                                    else if (receipt.ReceiptBaseQty.HasValue)
+                                                    {
+                                                        <small>Producer receipt: @receipt.ReceiptBaseQty.Value.ToString("n4") @inquiry.BaseUom</small>
+                                                    }
+                                                </li>
+                                            }
+                                        </ul>
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                        </Columns>
+                    </DxGrid>
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(SharedWipSourceError))
+            {
+                <div class="pr-dp-source-error" role="alert">@SharedWipSourceError</div>
+            }
+        </BodyContentTemplate>
     </DxPopup>
 </MenuAuthorize>

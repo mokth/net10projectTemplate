@@ -53,16 +53,17 @@
 
             <section class="vr-card">
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="vr-header-form">
-                    <DxFormLayoutItem Caption="Transaction date" ColSpanMd="4">
+                    <DxFormLayoutItem Caption="Transaction date *" ColSpanMd="4">
                         <Template>
                             <DxDateEdit @bind-Date="@Header.TrxDate"
                                         DisplayFormat="dd/MM/yyyy"
-                                        Enabled="@CanEditDocument" />
+                                        Enabled="@CanEditDocument"
+                                        InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Status" ColSpanMd="4">
                         <Template>
-                            <DxTextBox Text="@BatchStatusDisplay" ReadOnly="true" />
+<DxTextBox Text="@BatchStatusDisplay" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Ref No" ColSpanMd="4">
@@ -115,7 +116,7 @@
                     <Columns>
                         @if (CanEditDocument)
                         {
-                            <DxGridCommandColumn Width="88px" Caption=" " NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (IvVendorReturnLineVm)context.DataItem;
@@ -141,7 +142,7 @@
                         <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.PoNo)" Caption="PO No" Width="110px" />
                         <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.PoRelNo)" Caption="Rel" Width="56px" />
                         <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.PoLineNo)" Caption="PO Line" Width="80px" />
-                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.ICode)" Caption="Item" Width="130px">
+                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.ICode)" Caption="Item" Width="155px" MinWidth="135">
                             <CellDisplayTemplate>
                                 @{
                                     var itemLine = (IvVendorReturnLineVm)context.DataItem;
@@ -166,20 +167,20 @@
                                 </div>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.Quantity)" Caption="Return Qty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.IStatus)" Caption="Status" Width="90px">
+                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.Quantity)" Caption="Return Qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.IStatus)" Caption="Status" Width="115px" MinWidth="95">
                             <CellDisplayTemplate>
                                 <span class="@StatusChipClass(((IvVendorReturnLineVm)context.DataItem).IStatus)">
                                     @(((IvVendorReturnLineVm)context.DataItem).IStatus)
                                 </span>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.Reason)" Caption="Reason" Width="100px">
+                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.Reason)" Caption="Reason" Width="135px" MinWidth="110">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvVendorReturnLineVm)context.DataItem).Reason)
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.Remarks)" Caption="Remark" MinWidth="120">
+                        <DxGridDataColumn FieldName="@nameof(IvVendorReturnLineVm.Remarks)" Caption="Remark" Width="280px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvVendorReturnLineVm)context.DataItem).Remarks)
                             </CellDisplayTemplate>
@@ -275,7 +276,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>PO Link</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="PO No" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="PO No *" ColSpanMd="4">
                                 <Template>
                                     <DxTextBox @bind-Text="@Popup.PoNo"
                                                NullText="PO number"
@@ -283,7 +284,7 @@
                                                InputCssClass="required-field" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Rel" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="Rel *" ColSpanMd="4">
                                 <Template>
                                     <DxSpinEdit T="short"
                                                 @bind-Value="@Popup.PoRelNo"
@@ -294,7 +295,7 @@
                                                 InputCssClass="required-field" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="PO Line" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="PO Line *" ColSpanMd="4">
                                 <Template>
                                     <DxSpinEdit T="short"
                                                 @bind-Value="@Popup.PoLineNo"
@@ -311,7 +312,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Item</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Item code" ColSpanMd="6">
+                            <DxFormLayoutItem Caption="Item code *" ColSpanMd="6">
                                 <Template>
                                     <IvStockMasterPicker ICode="@Popup.ICode"
                                                          Selected="OnItemSelectedAsync"
@@ -348,7 +349,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Return From</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Balance location (Fr Lot)" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Balance location (Fr Lot) *" ColSpanMd="12">
                                 <Template>
                                     <IvBalLocPicker BalLocId="@Popup.FromBalLocId"
                                                     DisplayLotNo="@Popup.BalLocDisplay"
@@ -361,39 +362,39 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Warehouse" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.FrWarehouse" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.FrWarehouse" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Location" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.FrLocation" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.FrLocation" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Lot" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.FrLotNo" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.FrLotNo" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Available Qty" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.AvailableQty.ToString("n4")" ReadOnly="true" />
+<DxTextBox Text="@Popup.AvailableQty.ToString("n4")" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="UOM" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.Uom" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.Uom" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Item status" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.IStatus" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.IStatus" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             @if (Popup.LotControl && Popup.ExpiryDate.HasValue)
                             {
                                 <DxFormLayoutItem Caption="Expiry date" ColSpanMd="4">
                                     <Template>
-                                        <DxTextBox Text="@Popup.ExpiryDate.Value.ToString("dd/MM/yyyy")" ReadOnly="true" />
+<DxTextBox Text="@Popup.ExpiryDate.Value.ToString("dd/MM/yyyy")" ReadOnly="true" ValidationEnabled="false" />
                                     </Template>
                                 </DxFormLayoutItem>
                             }
@@ -403,7 +404,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Return Details</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Return qty" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="Return qty *" ColSpanMd="4">
                                 <Template>
                                     <DxSpinEdit @bind-Value="@Popup.Quantity"
                                                 Increment="1m"

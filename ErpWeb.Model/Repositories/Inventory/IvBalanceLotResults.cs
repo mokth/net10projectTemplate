@@ -70,8 +70,8 @@ public sealed class IvBalanceLotRow
     public string? RefNo { get; init; }
     public string? Remarks { get; init; }
 
-    /// <summary>Effective per-<see cref="StdUom"/> price: <c>IvBalLoc.UnitPrice ?? IvStockMaster.PurchasePrice</c>.</summary>
-    public decimal? UnitPrice { get; init; }
+    /// <summary>Effective per-<see cref="StdUom"/> price, or <c>null</c> when the caller may not view price.</summary>
+    public decimal? UnitPrice { get; set; }
 
     /// <summary><c>IvQty.Round(StdQty * (UnitPrice ?? 0m))</c>, or <c>null</c> when the caller may not view price.</summary>
     public decimal? Value { get; set; }

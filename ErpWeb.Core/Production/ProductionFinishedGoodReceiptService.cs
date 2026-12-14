@@ -1,7 +1,9 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.Sales;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Core.Transactions;
@@ -9,9 +11,10 @@ using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
+using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 
 using System.Globalization;
 
@@ -21,10 +24,16 @@ public sealed partial class ProductionFinishedGoodReceiptService(
     IDbContextFactory<AppDbContext> factory, IInventoryTenantContext tenant, IAccessRightService access,
     ICurrentDateService clock, IRunningNumberService numbers, IBranchStockTransactionLock branchLock,
     IStockPostingCoordinator coordinator, IIvStockPostingRepository stock, IProductionStockWriter production,
-    IIvInventoryHistoryWriter historyWriter, IOptions<FinishedGoodReceiptOptions> options) : IProductionFinishedGoodReceiptService
+    IIvInventoryHistoryWriter historyWriter,
+    ISaDeliveryRequestFulfilmentService? deliveryRequestFulfilment = null,
+    IQaFgAuthorization? qaFg = null,
+    ILogger<ProductionFinishedGoodReceiptService>? logger = null,
+    IQaPhysicalHoldAuthorization? qaPhysical = null) : IProductionFinishedGoodReceiptService
 {
     private const string Menu = MenuCodes.PlanningFinishedGoodReceipt;
-    private static IvMasterOperationResult<T> Fail<T>(string message, IvMasterErrorCode code = IvMasterErrorCode.Validation) => IvMasterOperationResult<T>.Fail(code, message);
+    private static IvMasterOperationResult<T> Fail<T>(string message, IvMasterErrorCode code = IvMasterErrorCode.Validation,
+        ErpWeb.Core.Services.ErpOperatorError? operatorError = null) =>
+        IvMasterOperationResult<T>.Fail(code, message, operatorError: operatorError);
     private async Task<InventoryTenantScope> ScopeAsync(string permission, CancellationToken ct)
     {
         if (!await access.CanAsync(Menu, PermissionCodes.Access, ct) || !await access.CanAsync(Menu, permission, ct))
@@ -35,6 +44,53 @@ public sealed partial class ProductionFinishedGoodReceiptService(
     private sealed class FgException(string message, IvMasterErrorCode code = IvMasterErrorCode.Validation) : Exception(message)
     { public IvMasterErrorCode Code { get; } = code; }
     private static string User(InventoryTenantScope s) => s.UserId.Length > 10 ? s.UserId[..10] : s.UserId;
+
+    private async Task<IReadOnlyList<string>> ReconcileDeliveryRequestsAfterCommitAsync(
+        long workOrderId,
+        InventoryTenantScope scope,
+        CancellationToken ct)
+    {
+        if (deliveryRequestFulfilment is null || workOrderId <= 0)
+        {
+            return [];
+        }
+
+        try
+        {
+            await using var lookupDb = await factory.CreateDbContextAsync(ct);
+            var deliveryRequestIds = await lookupDb.PrWorkOrderDemandAllocations.AsNoTracking()
+                .Where(x => x.WorkOrderId == workOrderId
+                    && x.DeliveryRequestId > 0
+                    && x.IsActive
+                    && x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode)
+                .Select(x => x.DeliveryRequestId)
+                .Distinct()
+                .OrderBy(x => x)
+                .ToListAsync(ct);
+
+            var warnings = new List<string>();
+            foreach (var deliveryRequestId in deliveryRequestIds)
+            {
+                var result = await deliveryRequestFulfilment.ReconcileAsync(deliveryRequestId, ct);
+                if (!result.Succeeded)
+                {
+                    warnings.Add(
+                        $"Delivery Request {deliveryRequestId} fulfilment synchronization was not completed: {result.Message ?? "Refresh Fulfilment to retry."}");
+                }
+            }
+
+            return warnings;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(
+                ex,
+                "Finished Good Receipt {WorkOrderId} committed, but Delivery Request fulfilment synchronization failed.",
+                workOrderId);
+            return ["Delivery Request fulfilment synchronization could not be completed. Refresh Fulfilment to retry."];
+        }
+    }
     private static void Version(ProductionFinishedGoodReceipt receipt, byte[] version)
     {
         if (version.Length == 0 || !receipt.RowVersion.SequenceEqual(version))
@@ -45,8 +101,12 @@ public sealed partial class ProductionFinishedGoodReceiptService(
         var query = locked && db.Database.IsSqlServer()
             ? db.ProductionFinishedGoodReceiptRows.FromSqlInterpolated($"SELECT * FROM dbo.PrFinishedGoodReceipt WITH (UPDLOCK,HOLDLOCK) WHERE BatchId={id} AND CompanyCode={scope.CompanyCode} AND BranchCode={scope.BranchCode}")
             : db.ProductionFinishedGoodReceiptRows.Where(x => x.BatchId == id && x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode);
-        return await query.Include(x => x.Batch).Include(x => x.Sources).ThenInclude(x => x.Detail).SingleOrDefaultAsync(ct)
+        var result = await query.Include(x => x.Batch).SingleOrDefaultAsync(ct)
             ?? throw new FgException("Finished Good Receipt was not found.", IvMasterErrorCode.NotFound);
+        result.Sources = await db.ProductionFinishedGoodSourceRows
+            .Where(x => x.BatchId == result.BatchId && x.DocumentRevision == result.DocumentRevision)
+            .Include(x => x.Detail).OrderBy(x => x.Id).ToListAsync(ct);
+        return result;
     }
 
     public async Task<IvMasterOperationResult<FinishedGoodReceiptPage>> SearchAsync(FinishedGoodReceiptQuery query, CancellationToken ct = default)
@@ -86,7 +146,8 @@ public sealed partial class ProductionFinishedGoodReceiptService(
                 ? []
                 : await (from s in db.ProductionFinishedGoodSourceRows.AsNoTracking()
                     join d in db.IvTrxBatchDetails.AsNoTracking() on s.DetailId equals d.Id
-                    where ids.Contains(s.BatchId)
+                    join current in db.ProductionFinishedGoodReceiptRows.AsNoTracking() on s.BatchId equals current.BatchId
+                    where ids.Contains(s.BatchId) && s.DocumentRevision == current.DocumentRevision
                     select new { s.BatchId, d.ICode, d.ToLotNo, d.ToStdQty, d.ToStdUom, d.ToWarehouse }).ToListAsync(ct);
             var byBatch = details.ToLookup(x => x.BatchId);
             var result = page.Select(x =>
@@ -99,7 +160,7 @@ public sealed partial class ProductionFinishedGoodReceiptService(
                     SummarizeWarehouse(lines.Select(l => l.ToWarehouse)),
                     x.BatchStatus, x.TrxDtTime, x.RowVersion);
             }).ToList();
-            return IvMasterOperationResult<FinishedGoodReceiptPage>.Ok(new(result, count, options.Value.PostingEnabled));
+            return IvMasterOperationResult<FinishedGoodReceiptPage>.Ok(new(result, count));
         }
         catch (FgException e) { return Fail<FinishedGoodReceiptPage>(e.Message, e.Code); }
     }
@@ -258,22 +319,85 @@ public sealed partial class ProductionFinishedGoodReceiptService(
         catch (FgException e) { return Fail<FinishedGoodReceiptDocument>(e.Message, e.Code); }
     }
 
+    private static async Task<bool> PostedCostEvidenceUnresolvedAsync(
+        AppDbContext db, ProductionFinishedGoodReceipt receipt, CancellationToken ct)
+    {
+        if (receipt.PostingId is not long postingId
+            || await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, receipt.CompanyCode, receipt.BranchCode, ct))
+            return true;
+        var activeEpochs = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == receipt.CompanyCode && x.BranchCode == receipt.BranchCode
+                && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => x.Id).Take(2).ToArrayAsync(ct);
+        if (activeEpochs.Length != 1) return true;
+
+        var sourceId = receipt.BatchId.ToString(CultureInfo.InvariantCulture);
+        return !await db.StockPostings.AsNoTracking().AnyAsync(x => x.Id == postingId
+            && x.CompanyCode == receipt.CompanyCode && x.BranchCode == receipt.BranchCode
+            && x.LedgerEpochId == activeEpochs[0] && x.SealedAtUtc != null
+            && x.SourceModule == "PRODUCTION" && x.SourceDocumentType == ProductionDocumentTypes.FinishedGoodReceipt
+            && x.SourceDocumentId == sourceId && x.DocumentRevision == receipt.DocumentRevision
+            && x.PostingRole == "PRIMARY", ct);
+    }
+
     private async Task<FinishedGoodReceiptDocument> MapAsync(AppDbContext db, ProductionFinishedGoodReceipt r, CancellationToken ct)
     {
         var costs = await access.CanAsync(Menu, PermissionCodes.ViewCost, ct);
+        var suppressPostedCost = costs && r.Batch.BatchStatus == IvBatchStatuses.Posted
+            && await PostedCostEvidenceUnresolvedAsync(db, r, ct);
         var order = await db.ProductionWorkOrders.SingleAsync(x => x.Uid == r.WorkOrderId, ct);
         var result = new FinishedGoodReceiptDocument { Id = r.BatchId, BatchNo = r.Batch.BatchNo, WorkOrderId = r.WorkOrderId,
             WorkOrderNo = order.WorkOrderNo, Status = r.Batch.BatchStatus, EffectiveDate = r.Batch.TrxDtTime, RefNo = r.Batch.RefNo,
             Remarks = r.Batch.Remarks, Revision = r.DocumentRevision, RowVersion = r.RowVersion, PostingId = r.PostingId,
-            ReversalPostingId = r.ReversalPostingId, CorrectedBatchId = r.CorrectedBatchId, CanViewCost = costs, PostingEnabled = options.Value.PostingEnabled };
-        if (!options.Value.PostingEnabled && r.Batch.BatchStatus == "NEW") result.ReadinessErrors.Add("FG posting is disabled pending release acceptance.");
-        foreach (var s in r.Sources.OrderBy(x => x.Id))
+            ReversalPostingId = r.ReversalPostingId, CorrectedBatchId = r.CorrectedBatchId, CanViewCost = costs };
+        if (costs && suppressPostedCost)
+            result.Warnings.Add("Posted cost is unavailable because the stock ledger evidence is inconsistent. Reconcile the ledger before using this amount.");
+        var postedFacts = new Dictionary<long, ProductionFinishedGoodFact>();
+        var postedCosts = new Dictionary<long, ProductionEffectiveCost>();
+        if (costs && r.Batch.BatchStatus == IvBatchStatuses.Posted)
+        {
+            if (r.PostingId is not long activePostingId)
+                throw new FgException("The posted FG receipt has no active posting identity.");
+            var facts = await db.ProductionFinishedGoodFactRows.AsNoTracking()
+                .Where(x => x.BatchId == r.BatchId && x.StockPostingId == activePostingId
+                    && x.ReversesFactId == null).ToArrayAsync(ct);
+            var activeSources = r.Sources.Where(x => x.DocumentRevision == r.DocumentRevision)
+                .ToDictionary(x => x.Id);
+            if (facts.Length != activeSources.Count
+                || facts.Any(x => !activeSources.ContainsKey(x.SourceId))
+                || facts.Select(x => x.SourceId).Distinct().Count() != facts.Length)
+                throw new FgException("The posted FG receipt has incomplete effective cost evidence.");
+            var movementIds = facts.Select(x => x.ProductionMovementId).ToArray();
+            var movements = await db.ProductionBalLotMovements.AsNoTracking()
+                .Where(x => movementIds.Contains(x.Uid)).ToDictionaryAsync(x => x.Uid, ct);
+            if (movements.Count != facts.Length || facts.Any(x =>
+                    !movements.TryGetValue(x.ProductionMovementId, out var movement)
+                    || movement.ProductionBalLotId != activeSources[x.SourceId].ProductionBalLotId
+                    || movement.StockPostingId != activePostingId
+                    || movement.BaseQty != x.BaseQty || movement.TotalCost != x.TotalValue))
+                throw new FgException("The posted FG receipt movement does not match its original fact.");
+            postedFacts = facts.ToDictionary(x => x.SourceId);
+            if (!suppressPostedCost)
+                postedCosts = (await ProductionEffectiveCostResolver.ResolveAsync(db,
+                    r.CompanyCode, r.BranchCode, movementIds, ct))
+                    .ToDictionary(x => x.Key, x => x.Value);
+        }
+        foreach (var s in r.Sources.Where(x => x.DocumentRevision == r.DocumentRevision).OrderBy(x => x.Id))
         {
             var lot = await db.ProductionBalLots.SingleAsync(x => x.Uid == s.ProductionBalLotId, ct);
             var error = await SourceReadinessAsync(db, lot, ct);
             if (r.Batch.BatchStatus == "NEW" && error is not null) result.ReadinessErrors.Add(error);
             decimal? value = null;
-            if (costs && r.PostingId is not null) value = await db.ProductionFinishedGoodFactRows.Where(x => x.SourceId == s.Id && x.ReversesFactId == null).Select(x => (decimal?)x.TotalValue).SingleOrDefaultAsync(ct);
+            if (costs && r.Batch.BatchStatus == IvBatchStatuses.Posted)
+            {
+                if (!suppressPostedCost)
+                {
+                    if (!postedFacts.TryGetValue(s.Id, out var fact)
+                        || !postedCosts.TryGetValue(fact.ProductionMovementId, out var effective))
+                        throw new FgException("The posted FG receipt has incomplete effective cost evidence.");
+                    value = effective.TotalCost;
+                }
+            }
             else if (costs && error is null && lot.BaseQty > 0) value = StockLedgerPrecision.Money(lot.TotalCost * s.BaseQty / lot.BaseQty);
             var item = await db.IvStockMasters.AsNoTracking()
                 .SingleAsync(x => x.CompanyCode == r.CompanyCode && x.ICode == lot.ItemCode, ct);
@@ -287,32 +411,31 @@ public sealed partial class ProductionFinishedGoodReceiptService(
     }
 
     public Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> SaveAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct = default)
-        => SaveCoreAsync(request, null, ct);
+        => SaveCoreAsync(request, ct);
 
-    private async Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> SaveCoreAsync(FinishedGoodReceiptSaveRequest request, int? correctedId, CancellationToken ct)
+    private async Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> SaveCoreAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct)
     {
         try
         {
             var scope = await ScopeAsync(request.Id == 0 ? PermissionCodes.Add : PermissionCodes.Edit, ct);
             if (request.Lines.Count == 0 || request.Lines.Count > 200) throw new FgException("Enter between one and 200 source lines.");
             var date = request.EffectiveDate == default ? clock.Now : request.EffectiveDate;
-            if (date > clock.Now) throw new FgException("Future receipt dates are not allowed.");
             var requestedRefNo = request.RefNo?.Trim();
             if (requestedRefNo?.Length > 30 || request.Remarks?.Length > 200) throw new FgException("Reference is limited to 30 and remarks to 200 characters.");
             await using var db = await factory.CreateDbContextAsync(ct);
             db.FinishedGoodReceiptWrite = true;
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, ct);
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(db, scope.CompanyCode, scope.BranchCode!, date, ct)
+                is string periodError) throw new FgException(periodError);
             var order = await db.ProductionWorkOrders.SingleOrDefaultAsync(x => x.Uid == request.WorkOrderId && x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode, ct)
                 ?? throw new FgException("Work Order was not found.");
             if (order.Status == ProductionWorkOrderStatuses.Cancelled) throw new FgException("Cancelled Work Orders cannot be received.");
             ProductionFinishedGoodReceipt r;
             if (request.Id == 0)
             {
-                if (correctedId.HasValue && (await LoadAsync(db, scope, correctedId.Value, true, ct)).Batch.BatchStatus != "REVERSED")
-                    throw new FgException("Complete rollback before creating a correction.");
                 r = new() { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!, WorkOrderId = order.Uid,
-                    CorrectedBatchId = correctedId, Batch = new() { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!,
+                    Batch = new() { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!,
                         BatchNo = await numbers.GetNextAsync(db, scope.CompanyCode, RunningNumberKeys.IvBatch, ct), TrxType = IvTrxTypes.FinishedGoods,
                         BatchStatus = "NEW", CreatedDate = clock.Now, CreatedBy = User(scope) } };
                 db.ProductionFinishedGoodReceiptRows.Add(r);
@@ -325,12 +448,16 @@ public sealed partial class ProductionFinishedGoodReceiptService(
                 if (r.Batch.BatchStatus != "NEW") throw new FgException("Only NEW receipts can be edited.");
                 db.ProductionFinishedGoodSourceRows.RemoveRange(r.Sources);
                 db.IvTrxBatchDetails.RemoveRange(r.Sources.Select(x => x.Detail));
-                r.Sources.Clear(); r.DocumentRevision++;
+                r.Sources.Clear();
             }
             var resolvedRefNo = string.IsNullOrWhiteSpace(requestedRefNo)
                 ? r.Batch.BatchNo.ToString(CultureInfo.InvariantCulture)
                 : requestedRefNo;
             r.WorkOrderId = order.Uid; r.Batch.TrxDtTime = date; r.Batch.RefNo = resolvedRefNo; r.Batch.Remarks = request.Remarks?.Trim();
+            // Header-only and line-only edits must also advance the receipt's
+            // rowversion, which is the token checked by posting and rollback.
+            if (request.Id != 0)
+                db.Entry(r).Property(x => x.WorkOrderId).IsModified = true;
             r.Batch.ModifiedDate = clock.Now; r.Batch.ModifiedBy = User(scope);
             short lineNo = 0;
             var requestedBySource = new Dictionary<long, decimal>();
@@ -355,11 +482,29 @@ public sealed partial class ProductionFinishedGoodReceiptService(
                     ProdCode = order.ProductCode, ProdDesc = order.ProductDescription, ICode = item.ICode, IDesc = item.IDesc,
                     ToWarehouse = input.Warehouse.Trim(), ToLocation = input.Location.Trim(), ToLotNo = lotNo, ToStdQty = quantity.DestinationQty,
                     ToStdUom = item.StdUom, IStatus = "ACTIVE", ExpiryDate = expiryDate };
-                r.Sources.Add(new() { Detail = detail, ProductionBalLotId = source.Uid, RequestedQty = input.Quantity,
+                r.Sources.Add(new() { Detail = detail, DocumentRevision = r.DocumentRevision, ProductionBalLotId = source.Uid, RequestedQty = input.Quantity,
                     SourceUom = source.Uom, DestinationUom = item.StdUom!, BaseUom = source.BaseUom, SourceFactor = source.ConversionFactorToBase,
                     DestinationFactor = factor, BaseQty = quantity.BaseQty });
             }
-            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            await db.SaveChangesAsync(ct);
+            if (!await db.ProductionPostingLinks.AnyAsync(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.CommandType == ProductionPostingCommandTypes.FinishedGoodReceiptPost
+                    && x.InventoryBatchNo == r.Batch.BatchNo && x.DocumentRevision == r.DocumentRevision
+                    && x.Status == ProductionPostingLinkStatuses.Draft, ct))
+            {
+                db.ProductionPostingLinks.Add(new ProductionPostingLink
+                {
+                    CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!, WorkOrderId = r.WorkOrderId,
+                    CommandType = ProductionPostingCommandTypes.FinishedGoodReceiptPost,
+                    PostingRequestId = Guid.NewGuid().ToString("N"), DocumentRevision = r.DocumentRevision,
+                    ProductionDocumentType = ProductionDocumentTypes.FinishedGoodReceipt,
+                    ProductionDocumentNo = r.Batch.BatchNo.ToString(CultureInfo.InvariantCulture), InventoryBatchNo = r.Batch.BatchNo,
+                    Status = ProductionPostingLinkStatuses.Draft, CreatedDate = clock.Now, CreatedBy = User(scope)
+                });
+                await db.SaveChangesAsync(ct);
+            }
+            await tx.CommitAsync(ct);
             return IvMasterOperationResult<FinishedGoodReceiptDocument>.Ok(await MapAsync(db, r, ct));
         }
         catch (FgException e) { return Fail<FinishedGoodReceiptDocument>(e.Message, e.Code); }
@@ -379,8 +524,14 @@ public sealed partial class ProductionFinishedGoodReceiptService(
 
     private static async Task ValidateDestinationAsync(AppDbContext db, InventoryTenantScope scope, string warehouse, string location, CancellationToken ct)
     {
-        if (!await db.IvWarehouses.AnyAsync(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.WarehouseCode == warehouse && x.IsActive, ct))
+        var wh = await db.IvWarehouses.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.WarehouseCode == warehouse && x.IsActive)
+            .Select(x => new { x.WarehouseType })
+            .FirstOrDefaultAsync(ct);
+        if (wh is null)
             throw new FgException("Select an active warehouse in the current branch.");
+        if (ErpWeb.Core.Subcon.SubconCustodyGuardService.IsCustodyWarehouseType(wh.WarehouseType))
+            throw new FgException(ErpWeb.Core.Subcon.SubconCustodyConstants.DestinationCustodyBlocked);
         if (location.Length > 0 && !await db.IvLocations.AnyAsync(x =>
             x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
             && x.WarehouseCode == warehouse && x.LocCode == location && x.IsActive, ct))
@@ -429,18 +580,4 @@ public sealed partial class ProductionFinishedGoodReceiptService(
         catch (DbUpdateConcurrencyException) { return Fail<bool>("The receipt changed. Reload before deleting.", IvMasterErrorCode.Concurrency); }
     }
 
-    public async Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> CreateCorrectionAsync(int id, CancellationToken ct = default)
-    {
-        try
-        {
-            var scope = await ScopeAsync(PermissionCodes.Add, ct);
-            await using var db = await factory.CreateDbContextAsync(ct);
-            var r = await LoadAsync(db, scope, id, false, ct);
-            if (r.Batch.BatchStatus != "REVERSED") throw new FgException("Complete rollback before creating a correction.");
-            return await SaveCoreAsync(new() { WorkOrderId = r.WorkOrderId, EffectiveDate = clock.Now, RefNo = r.Batch.RefNo, Remarks = r.Batch.Remarks,
-                Lines = r.Sources.Select(s => new FinishedGoodReceiptLineInput { ProductionBalLotId = s.ProductionBalLotId, Quantity = s.RequestedQty,
-                    Warehouse = s.Detail.ToWarehouse!, Location = s.Detail.ToLocation ?? "", LotNo = s.Detail.ToLotNo, ExpiryDate = s.Detail.ExpiryDate }).ToList() }, id, ct);
-        }
-        catch (FgException e) { return Fail<FinishedGoodReceiptDocument>(e.Message, e.Code); }
-    }
 }

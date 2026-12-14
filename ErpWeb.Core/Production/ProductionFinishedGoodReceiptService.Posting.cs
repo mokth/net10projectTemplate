@@ -1,5 +1,7 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Quality;
+using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.Transactions;
 using ErpWeb.Model.Data;
@@ -19,6 +21,8 @@ public sealed partial class ProductionFinishedGoodReceiptService
 
     private async Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> ExecuteAsync(FinishedGoodReceiptCommand request, bool reversal, CancellationToken ct)
     {
+        string? documentNo = null;
+        var action = reversal ? ErpErrorAction.Rollback : ErpErrorAction.Post;
         try
         {
             var scope = await ScopeAsync(reversal ? PermissionCodes.Rollback : PermissionCodes.Post, ct);
@@ -26,6 +30,13 @@ public sealed partial class ProductionFinishedGoodReceiptService
             var commandType = reversal ? ProductionPostingCommandTypes.FinishedGoodReceiptRollback : ProductionPostingCommandTypes.FinishedGoodReceiptPost;
             var fingerprint = StockPostingFingerprint.Create(new { request.Id, Version = Convert.ToBase64String(request.ExpectedVersion), Command = commandType, request.Reason }, new { });
             await using var db = await factory.CreateDbContextAsync(ct);
+            var rollbackAt = reversal ? clock.Now : default;
+            ProductionFinishedGoodCorrectedRollbackPlan? correctedPlan = null;
+            if (reversal && !await db.StockPostings.AsNoTracking().AnyAsync(x =>
+                    x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                    && x.CommandType == commandType && x.RequestId == request.RequestId, ct))
+                correctedPlan = await ProductionFinishedGoodCorrectedRollback.TryPrepareAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, request.Id, rollbackAt, ct);
             db.FinishedGoodReceiptWrite = true;
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, ct);
@@ -37,22 +48,57 @@ public sealed partial class ProductionFinishedGoodReceiptService
                 if (replay.RequestFingerprint != fingerprint.RequestFingerprint) throw new FgException("The request ID was reused with different input.");
                 if (replay.SealedAtUtc is null) throw new FgException("The existing posting is not sealed; reconciliation is required.");
                 var recorded = await LoadAsync(db, scope, request.Id, false, ct);
-                var result = await MapAsync(db, recorded, ct);
-                // Preserve the original operation identity even if the receipt was subsequently reversed.
-                if (reversal) result.ReversalPostingId = replay.Id; else result.PostingId = replay.Id;
-                return IvMasterOperationResult<FinishedGoodReceiptDocument>.Ok(result);
+                var replayResult = await MapAsync(db, recorded, ct);
+                return IvMasterOperationResult<FinishedGoodReceiptDocument>.Ok(replayResult);
             }
             var r = await LoadAsync(db, scope, request.Id, true, ct); Version(r, request.ExpectedVersion);
+            if (reversal)
+            {
+                var checkedPlan = await ProductionFinishedGoodCorrectedRollback.TryPrepareAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, request.Id, rollbackAt, ct);
+                if (checkedPlan != correctedPlan)
+                    throw new FgException("Finished-good stock changed after rollback planning. Reload and retry.", IvMasterErrorCode.Concurrency);
+                if (checkedPlan is null && await ProductionFinishedGoodCorrectedRollback.MustRemoveActiveSourceBeforeRollbackAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, request.Id, ct))
+                    throw new FgException("Reverse the backdated source receipt before reversing these finished goods.");
+            }
+            documentNo = r.Batch.BatchNo.ToString(System.Globalization.CultureInfo.InvariantCulture);
             if (r.DeletedAtUtc is not null || r.Batch.DeletedAtUtc is not null)
                 throw new FgException(TransactionLifecycleGuard.ArchivedError(r.DeletedAtUtc ?? r.Batch.DeletedAtUtc, "This receipt")!);
-            if (r.Batch.TrxType != "FG" || r.Batch.BatchStatus != (reversal ? "POSTED" : "NEW"))
+            if (r.Batch.TrxType != IvTrxTypes.FinishedGoods || r.Batch.BatchStatus != (reversal ? IvBatchStatuses.Posted : IvBatchStatuses.New))
                 throw new FgException(reversal ? "Only POSTED FG receipts can be reversed." : "Only NEW FG receipts can be posted.");
-            if (!reversal && !options.Value.PostingEnabled) throw new FgException("FG posting is disabled pending release acceptance.");
             if (reversal && (string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > 500)) throw new FgException("Enter a rollback reason of at most 500 characters.");
-            var date = reversal ? clock.Now : r.Batch.TrxDtTime;
-            if (date > clock.Now) throw new FgException("Future receipt dates are not allowed.");
-            if (reversal && (r.PostingId is null || !await db.StockPostings.AnyAsync(x => x.Id == r.PostingId && x.SealedAtUtc != null, ct)))
-                throw new FgException("The original sealed posting is missing.");
+            if (reversal && r.PostingId is not long) throw new FgException("The original FG posting is missing.");
+            var originalPostingId = r.PostingId;
+            if (reversal && await ProductionPostingGenerationGuard.ValidateRollbackTargetAsync(
+                    db, originalPostingId!.Value, scope.CompanyCode, scope.BranchCode!, "PRODUCTION",
+                    ProductionDocumentTypes.FinishedGoodReceipt,
+                    r.BatchId.ToString(System.Globalization.CultureInfo.InvariantCulture), r.DocumentRevision, ct)
+                is string generationError)
+                throw new FgException(generationError);
+            var postLink = await db.ProductionPostingLinks.SingleOrDefaultAsync(x =>
+                x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                && x.CommandType == ProductionPostingCommandTypes.FinishedGoodReceiptPost
+                && x.InventoryBatchNo == r.Batch.BatchNo && x.DocumentRevision == r.DocumentRevision
+                && x.Status == (reversal ? ProductionPostingLinkStatuses.Succeeded : ProductionPostingLinkStatuses.Draft), ct);
+            if (postLink is null && !reversal)
+            {
+                postLink = new ProductionPostingLink
+                {
+                    CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!, WorkOrderId = r.WorkOrderId,
+                    CommandType = ProductionPostingCommandTypes.FinishedGoodReceiptPost,
+                    PostingRequestId = Guid.NewGuid().ToString("N"), DocumentRevision = r.DocumentRevision,
+                    ProductionDocumentType = ProductionDocumentTypes.FinishedGoodReceipt,
+                    ProductionDocumentNo = r.Batch.BatchNo.ToString(), InventoryBatchNo = r.Batch.BatchNo,
+                    Status = ProductionPostingLinkStatuses.Draft, CreatedDate = clock.Now, CreatedBy = User(scope)
+                };
+                db.ProductionPostingLinks.Add(postLink);
+                await db.SaveChangesAsync(ct);
+            }
+            if (postLink is null) throw new FgException("The current FG posting generation link is missing.");
+            var date = reversal ? rollbackAt : r.Batch.TrxDtTime;
+            if (TransactionPostingDateGuard.FutureDateError(date, clock.Today) is string futureDateError)
+                throw new FgException(futureDateError);
             if (db.Database.IsSqlServer())
                 await db.ProductionWorkOrders.FromSqlInterpolated($"SELECT * FROM dbo.PrWorkOrder WITH (UPDLOCK,HOLDLOCK) WHERE UID={r.WorkOrderId}").SingleAsync(ct);
             var pools = new Dictionary<long, ProductionBalLot>();
@@ -72,7 +118,13 @@ public sealed partial class ProductionFinishedGoodReceiptService
                     if (await SourceReadinessAsync(db, pool, ct) is { } error) throw new FgException(error);
                     if (pool.LastStockEventEffectiveAt > date || pool.LastMovementDate > date) throw new FgException("Receipt date precedes a source stock event.");
                 }
+                if (await (qaFg ?? DisabledQaFgAuthorization.Instance).ClaimFinishedGoodAsync(
+                        db, scope.CompanyCode, scope.BranchCode!, r, pools, ct) is string qaClaimError)
+                    throw new FgException(qaClaimError);
             }
+            else if (await (qaFg ?? DisabledQaFgAuthorization.Instance).RestoreFinishedGoodAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, r.BatchId, ct) is string qaRestoreError)
+                throw new FgException(qaRestoreError);
             var snapshot = StockPostingFingerprint.Create(new { request.Id, Version = Convert.ToBase64String(request.ExpectedVersion), Command = commandType, request.Reason },
                 new { r.BatchId, r.WorkOrderId, r.DocumentRevision, EffectiveAt = date, Lines = r.Sources.OrderBy(x => x.Id).Select(s => new {
                     s.Id, s.ProductionBalLotId, s.RequestedQty, s.BaseQty, s.SourceUom, s.DestinationUom, s.BaseUom, s.SourceFactor, s.DestinationFactor,
@@ -80,37 +132,98 @@ public sealed partial class ProductionFinishedGoodReceiptService
             var command = new StockPostingCommand { RequestId = request.RequestId, CommandType = commandType, SourceModule = "PRODUCTION",
                 SourceDocumentType = ProductionDocumentTypes.FinishedGoodReceipt, SourceDocumentId = r.BatchId.ToString(), SourceDocumentNo = r.Batch.BatchNo.ToString(),
                 DocumentRevision = r.DocumentRevision, PostingRole = reversal ? "REVERSAL" : "PRIMARY", EffectiveAt = date, Evidence = snapshot,
-                ReversesPostingId = reversal ? r.PostingId : null, ReasonText = reversal ? request.Reason : null };
+                ReversesPostingId = reversal ? originalPostingId : null, ReasonText = reversal ? request.Reason : null };
             var begin = await coordinator.BeginInTransactionAsync(db, command, ct);
             if (begin.Error is not null) throw new FgException(begin.Error.Message);
             if (!begin.LedgerEnabled || begin.Context is null) throw new FgException("A compatible active V2 stock ledger is required. No legacy FG posting is permitted.");
             var context = begin.Context;
-            var link = new ProductionPostingLink { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!, WorkOrderId = r.WorkOrderId,
-                CommandType = commandType, PostingRequestId = request.RequestId.ToString("N"), ProductionDocumentType = "FG_RECEIPT",
-                ProductionDocumentNo = r.Batch.BatchNo.ToString(), InventoryBatchNo = r.Batch.BatchNo, CreatedDate = date, CreatedBy = User(scope),
-                Status = ProductionPostingLinkStatuses.Pending };
-            db.ProductionPostingLinks.Add(link); await db.SaveChangesAsync(ct);
-            context.Posting.ProductionPostingLinkId = link.Uid;
-            await stock.LockStockMastersAsync(db, scope.CompanyCode, pools.Values.Select(x => x.ItemCode).Distinct().Order(StringComparer.Ordinal), ct);
-            if (reversal) await ReverseLegsAsync(context, r, pools, link, scope, ct);
-            else await PostLegsAsync(context, r, pools, link, scope, ct);
-            link.Status = ProductionPostingLinkStatuses.Succeeded; link.CompletedDate = date;
-            r.DocumentRevision++;
+            await using var postingScope = new StockPostingAbortScope(coordinator, context);
+            ProductionPostingLink link;
             if (reversal)
             {
-                r.ReversalPostingId = context.Posting.Id; r.ReversalReason = request.Reason!.Trim(); r.Batch.BatchStatus = "REVERSED";
-                r.Batch.RollbackDate = date; r.Batch.RollbackBy = User(scope); r.Batch.RollbackCount++; r.Batch.RollbackOperationId = request.RequestId;
+                link = new ProductionPostingLink { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!, WorkOrderId = r.WorkOrderId,
+                    CommandType = commandType, PostingRequestId = request.RequestId.ToString("N"), DocumentRevision = r.DocumentRevision,
+                    ProductionDocumentType = ProductionDocumentTypes.FinishedGoodReceipt,
+                    ProductionDocumentNo = r.Batch.BatchNo.ToString(), InventoryBatchNo = r.Batch.BatchNo,
+                    OriginalPostingLinkId = postLink.Uid, CreatedDate = date, CreatedBy = User(scope), Status = ProductionPostingLinkStatuses.Pending };
+                db.ProductionPostingLinks.Add(link); await db.SaveChangesAsync(ct);
             }
             else
             {
-                r.PostingId = context.Posting.Id; r.Batch.BatchStatus = "POSTED"; r.Batch.PostedDate = date;
+                link = postLink;
+                link.Status = ProductionPostingLinkStatuses.Pending;
+            }
+            context.Posting.ProductionPostingLinkId = link.Uid;
+            await stock.LockStockMastersAsync(db, scope.CompanyCode, pools.Values.Select(x => x.ItemCode).Distinct().Order(StringComparer.Ordinal), ct);
+            if (reversal) await ReverseLegsAsync(context, r, pools, link, scope, correctedPlan, ct);
+            else await PostLegsAsync(context, r, pools, link, scope, ct);
+            link.Status = ProductionPostingLinkStatuses.Succeeded; link.CompletedDate = date;
+            if (reversal)
+            {
+                r.ReversalPostingId = context.Posting.Id; r.ReversalReason = request.Reason!.Trim();
+                r.DocumentRevision = checked(r.DocumentRevision + 1); r.Batch.BatchStatus = IvBatchStatuses.New;
+                r.Batch.RollbackDate = date; r.Batch.RollbackBy = User(scope); r.Batch.RollbackCount++; r.Batch.RollbackOperationId = request.RequestId;
+                short lineNo = 0;
+                foreach (var source in r.Sources.OrderBy(x => x.Id).ToArray())
+                {
+                    var oldDetail = source.Detail;
+                    var detail = new IvTrxBatchDetail
+                    {
+                        Batch = r.Batch, BatchId = r.BatchId, CompanyCode = r.CompanyCode, BranchCode = r.BranchCode,
+                        BatchNo = r.Batch.BatchNo, DocumentRevision = r.DocumentRevision, TrxLineNo = ++lineNo,
+                        TrxType = IvTrxTypes.FinishedGoods, ProdCode = oldDetail.ProdCode, ProdDesc = oldDetail.ProdDesc,
+                        ICode = oldDetail.ICode, IDesc = oldDetail.IDesc, ToWarehouse = oldDetail.ToWarehouse,
+                        ToLocation = oldDetail.ToLocation, ToLotNo = oldDetail.ToLotNo, ToStdQty = oldDetail.ToStdQty,
+                        ToStdUom = oldDetail.ToStdUom, IStatus = oldDetail.IStatus, ExpiryDate = oldDetail.ExpiryDate
+                    };
+                    r.Sources.Add(new ProductionFinishedGoodSource
+                    {
+                        Receipt = r, BatchId = r.BatchId, Detail = detail, DocumentRevision = r.DocumentRevision,
+                        ProductionBalLotId = source.ProductionBalLotId, RequestedQty = source.RequestedQty,
+                        SourceUom = source.SourceUom, DestinationUom = source.DestinationUom, BaseUom = source.BaseUom,
+                        SourceFactor = source.SourceFactor, DestinationFactor = source.DestinationFactor, BaseQty = source.BaseQty
+                    });
+                }
+                db.ProductionPostingLinks.Add(new ProductionPostingLink
+                {
+                    CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!, WorkOrderId = r.WorkOrderId,
+                    CommandType = ProductionPostingCommandTypes.FinishedGoodReceiptPost,
+                    PostingRequestId = Guid.NewGuid().ToString("N"), DocumentRevision = r.DocumentRevision,
+                    ProductionDocumentType = ProductionDocumentTypes.FinishedGoodReceipt,
+                    ProductionDocumentNo = r.Batch.BatchNo.ToString(), InventoryBatchNo = r.Batch.BatchNo,
+                    Status = ProductionPostingLinkStatuses.Draft, CreatedDate = date, CreatedBy = User(scope)
+                });
+            }
+            else
+            {
+                r.PostingId = context.Posting.Id; r.ReversalPostingId = null; r.ReversalReason = null;
+                r.Batch.BatchStatus = IvBatchStatuses.Posted; r.Batch.PostedDate = date;
                 r.Batch.PostedBy = User(scope); r.Batch.PostedCount++; r.Batch.PostingOperationId = request.RequestId;
             }
-            await coordinator.CompleteInTransactionAsync(context, ct); await tx.CommitAsync(ct);
-            return IvMasterOperationResult<FinishedGoodReceiptDocument>.Ok(await MapAsync(db, r, ct));
+            await db.SaveChangesAsync(ct);
+            if (correctedPlan is not null)
+            {
+                await coordinator.ValuePendingInTransactionAsync(context, ct);
+                await ProductionFinishedGoodCorrectedRollback.VerifyWithinRootAsync(context, correctedPlan, ct);
+            }
+            await coordinator.CompleteInTransactionAsync(context, ct);
+            postingScope.MarkCompleted();
+            await tx.CommitAsync(ct);
+
+            // DR synchronization deliberately runs after the financial/stock transaction has
+            // committed. A sync failure must leave the FG posting successful and retryable.
+            var result = await MapAsync(db, r, ct);
+            result.Warnings.AddRange(await ReconcileDeliveryRequestsAfterCommitAsync(r.WorkOrderId, scope, ct));
+            return IvMasterOperationResult<FinishedGoodReceiptDocument>.Ok(result);
         }
         catch (FgException e) { return Fail<FinishedGoodReceiptDocument>(e.Message, e.Code); }
-        catch (StockLedgerException e) { return Fail<FinishedGoodReceiptDocument>(e.Error.Message); }
+        catch (StockLedgerException e)
+        {
+            return Fail<FinishedGoodReceiptDocument>(e.Error.Message,
+                IvMasterErrorCode.Validation,
+                ProductionOperatorErrorLog.Ledger(logger, e, e.Error, ErpDocumentKind.FinishedGoodReceipt,
+                    documentNo, action, "Finished Good Receipt"));
+        }
         catch (DbUpdateConcurrencyException) { return Fail<FinishedGoodReceiptDocument>("Stock or document changed. Reload and retry.", IvMasterErrorCode.Concurrency); }
         catch (InvalidOperationException e) { return Fail<FinishedGoodReceiptDocument>(e.Message); }
     }
@@ -217,11 +330,15 @@ public sealed partial class ProductionFinishedGoodReceiptService
         IvStockSliceKey.Create(scope.CompanyCode, scope.BranchCode!, pool.ItemCode, s.Detail.ToWarehouse!, s.Detail.ToLocation, s.Detail.ToLotNo, "ACTIVE");
 
     private async Task ReverseLegsAsync(StockPostingContext context, ProductionFinishedGoodReceipt r, Dictionary<long, ProductionBalLot> pools,
-        ProductionPostingLink link, InventoryTenantScope scope, CancellationToken ct)
+        ProductionPostingLink link, InventoryTenantScope scope, ProductionFinishedGoodCorrectedRollbackPlan? correctedPlan, CancellationToken ct)
     {
         var db = context.Db;
         var facts = await db.ProductionFinishedGoodFactRows.Where(x => x.BatchId == r.BatchId && x.StockPostingId == r.PostingId && x.ReversesFactId == null).OrderBy(x => x.SourceId).ToListAsync(ct);
         if (facts.Count != r.Sources.Count) throw new FgException("The original FG posting facts are incomplete.");
+        var effectiveCosts = await ProductionEffectiveCostResolver.ResolveAsync(db,
+            scope.CompanyCode, scope.BranchCode!, facts.Select(x => x.ProductionMovementId).ToArray(), ct);
+        if (correctedPlan is null && facts.Any(x => effectiveCosts[x.ProductionMovementId].TotalCost != x.TotalValue))
+            throw new FgException("The posted FG receipt has a corrected Production cost and requires replay-aware Inventory/Production rollback.");
         var originalPosting = await db.StockPostings.SingleAsync(x => x.Id == r.PostingId, ct);
         var poolIds = pools.Keys.ToArray();
         var later = await (from m in db.ProductionBalLotMovements join p in db.StockPostings on m.StockPostingId equals p.Id
@@ -230,6 +347,35 @@ public sealed partial class ProductionFinishedGoodReceiptService
             select m).ToListAsync(ct);
         if (later.Any(m => new StockMovementRegistry().GetRequired(m.MovementType).Direction < 0)) throw new FgException("Reverse later active source-pool outflows first.");
         var histories = await db.IvTrxHistories.Where(x => facts.Select(f => f.InventoryHistoryId).Contains(x.Id)).ToListAsync(ct);
+        if (histories.Count != facts.Count || histories.Any(x => x.ReversesHistoryId is not null
+            || x.LedgerVersion != 2 || x.StockPostingId != r.PostingId
+            || db.IvTrxHistories.Any(y => y.ReversesHistoryId == x.Id)))
+            throw new FgException("The original FG Inventory history is missing or already reversed.");
+        var activeValuations = await StockReplayValuationGenerationResolver.ResolveAsync(db,
+            scope.CompanyCode, scope.BranchCode!, histories, ct);
+        var historyIds = facts.Select(x => x.InventoryHistoryId).ToArray();
+        var originalValuationIds = await db.StockValuationFacts.AsNoTracking()
+            .Where(x => x.InventoryHistoryId.HasValue
+                && historyIds.Contains(x.InventoryHistoryId.Value)
+                && x.StockPostingId == r.PostingId && x.ReversesValuationFactId == null)
+            .Select(x => x.Id).ToArrayAsync(ct);
+        var hasInventoryCorrection = await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
+                x.OriginalValuationFactId.HasValue
+                && originalValuationIds.Contains(x.OriginalValuationFactId.Value), ct);
+        if (correctedPlan is null && (activeValuations.Values.SelectMany(x => x).Any(x => x.StockPostingId != r.PostingId)
+            || hasInventoryCorrection && (facts.Count != 1
+                || !await ProductionFinishedGoodCorrectedRollback.HasClearedCorrectionAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, facts[0].ProductionMovementId, ct))))
+            throw new FgException("The posted FG receipt has corrected Inventory valuation and requires replay-aware Inventory/Production rollback.");
+        if (correctedPlan is not null)
+        {
+            if (facts.Count != 1 || facts[0].ProductionMovementId != correctedPlan.MovementId
+                || effectiveCosts[correctedPlan.MovementId].TotalCost != correctedPlan.CorrectedValue
+                || activeValuations[correctedPlan.HistoryId].Count != 1
+                || activeValuations[correctedPlan.HistoryId][0].Id != correctedPlan.ReceiptFactId)
+                throw new FgException("Finished-good cost changed after rollback planning.");
+            await ProductionFinishedGoodCorrectedRollback.ApplyWithinRootAsync(context, correctedPlan, ct);
+        }
         var maxOriginalHistoryId = histories.Max(h => h.Id);
         var snapshots = await db.ProductionFinishedGoodPriceSnapshotRows.Where(x => x.StockPostingId == r.PostingId).ToListAsync(ct);
         foreach (var group in r.Sources.GroupBy(x => Slice(scope, x, pools[x.ProductionBalLotId])).OrderBy(x => x.Key))
@@ -245,6 +391,10 @@ public sealed partial class ProductionFinishedGoodReceiptService
             if (laterHistory) throw new FgException("Reverse later active destination stock movements first.");
             var qty = histories.Where(x => x.ToBalLocId == balance.Id).Sum(x => x.ToStdQty ?? 0);
             if (balance.StdQty < qty) throw new FgException("Insufficient destination stock for rollback.");
+            var qaHoldError = await (qaPhysical ?? DisabledQaPhysicalHoldAuthorization.Instance)
+                .AssertRemainingCoversHoldsAsync(db, scope.CompanyCode, scope.BranchCode!,
+                    balance.Id, IvQty.Round(balance.StdQty - qty), ct);
+            if (qaHoldError is not null) throw new FgException(qaHoldError);
             var price = snapshots.Single(x => x.DestinationBalanceId == balance.Id);
             if (balance.UnitPrice != price.PostedUnitPrice || balance.Cost != price.PostedUnitPrice || balance.PriceEvidence != $"FG_EXACT_BASE_CURRENCY:{r.PostingId}")
                 throw new FgException("Destination pricing changed after this receipt; rollback cannot overwrite it.");
@@ -258,7 +408,8 @@ public sealed partial class ProductionFinishedGoodReceiptService
             var original = originals.Single(x => x.Uid == f.ProductionMovementId);
             return new ProductionStockLeg(pools[original.ProductionBalLotId], ProductionBalLotMovementTypes.FgReceiptReversal,
                 original.Qty, f.BaseQty, r.WorkOrderId, null, original.WorkOrderOperationId, original.RouteStepId, link.Uid, "FG_RECEIPT", r.Batch.BatchNo.ToString(),
-                f.SourceId.ToString(), 0, original.Uid, reversedHistories.Single(x => x.ReversesHistoryId == f.InventoryHistoryId).Id, f.TotalValue, original.ValuationStatus ?? "UNVALUED");
+                f.SourceId.ToString(), 0, original.Uid, reversedHistories.Single(x => x.ReversesHistoryId == f.InventoryHistoryId).Id,
+                effectiveCosts[f.ProductionMovementId].TotalCost, original.ValuationStatus ?? "UNVALUED");
         }).ToArray();
         var movements = await production.ApplyAsync(context, legs, ct); await db.SaveChangesAsync(ct);
         await ProductionPoolValuationService.RecordAsync(context, movements, ct);
@@ -266,6 +417,7 @@ public sealed partial class ProductionFinishedGoodReceiptService
             db.ProductionFinishedGoodFactRows.Add(new() { BatchId = r.BatchId, SourceId = f.SourceId, StockPostingId = context.Posting.Id,
                 ProductionMovementId = movements.Single(x => x.SourceLineId == f.SourceId.ToString()).Uid,
                 InventoryHistoryId = reversedHistories.Single(x => x.ReversesHistoryId == f.InventoryHistoryId).Id,
-                DestinationBalanceId = f.DestinationBalanceId, BaseQty = f.BaseQty, TotalValue = f.TotalValue, ReversesFactId = f.Id });
+                DestinationBalanceId = f.DestinationBalanceId, BaseQty = f.BaseQty,
+                TotalValue = effectiveCosts[f.ProductionMovementId].TotalCost, ReversesFactId = f.Id });
     }
 }

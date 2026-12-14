@@ -6,40 +6,19 @@ using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.CustomerProfile;
 using ErpWeb.Model.Repositories.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Moq;
 
 namespace ErpWeb.Tests.Sales.Master;
 /// <summary>
 /// SQL Server concurrency tests for Customer Profile. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Sales)]
 [Trait(TestCategories.Name, TestCategories.SalesMasters)]
 [Trait(TestCategories.Name, TestCategories.SqlServer)]
 public class SaCustSqlServerConcurrencyTests
 {
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -61,13 +40,11 @@ public class SaCustSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_B_saves_header_then_A_stale_fails()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -98,13 +75,11 @@ public class SaCustSqlServerConcurrencyTests
             .SingleAsync());
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_B_address_only_then_A_stale_phone_fails()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -128,13 +103,11 @@ public class SaCustSqlServerConcurrencyTests
         Assert.Equal(IvMasterErrorCode.Concurrency, aSave.ErrorCode);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_B_contact_only_then_A_stale_fails()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -162,13 +135,11 @@ public class SaCustSqlServerConcurrencyTests
         Assert.Equal(IvMasterErrorCode.Concurrency, aSave.ErrorCode);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_DuplicateKey_ReturnsDuplicateKey()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;

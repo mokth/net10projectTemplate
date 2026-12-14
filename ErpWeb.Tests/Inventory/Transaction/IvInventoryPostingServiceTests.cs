@@ -4,6 +4,7 @@ using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
+using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Repositories.Inventory;
@@ -12,6 +13,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using ErpWeb.Tests.Procurement.Transaction;
 
 namespace ErpWeb.Tests.Inventory.Transaction;
 /// <summary>
@@ -41,6 +43,13 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await using var db = await _factory.CreateDbContextAsync();
+        db.Companies.Add(new Company
+        {
+            CompanyCode = "DEMO",
+            CompanyName = "Demo Company",
+            CurrencyCode = "MYR",
+            IsActive = true
+        });
         db.IvWarehouses.Add(new IvWarehouse
         {
             CompanyCode = "DEMO",
@@ -132,6 +141,89 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
         Assert.Equal("SITE", bal.LocationCode);
         Assert.Equal(1, await db.IvTrxHistories.CountAsync());
         await AssertInvariantAsync(db, bal.Id);
+    }
+
+    [Theory]
+    [InlineData(IvTrxTypes.MiscellaneousReceipt, true)]
+    [InlineData(IvTrxTypes.CustomerReturn, true)]
+    [InlineData(IvTrxTypes.GoodsReceive, true)]
+    [InlineData(IvTrxTypes.MiscellaneousIssue, true)]
+    [InlineData(IvTrxTypes.Scrap, true)]
+    [InlineData(IvTrxTypes.VendorReturn, true)]
+    [InlineData(IvTrxTypes.StockAdjustment, true)]
+    [InlineData(IvTrxTypes.IssueToProduction, false)]
+    [InlineData(IvTrxTypes.SalesOut, false)]
+    public async Task Locked_core_applies_future_date_gate_only_to_normal_inventory_types(
+        string trxType,
+        bool shouldBlockFuturePost)
+    {
+        const int batchNo = 9100;
+        await using (var seed = await _factory.CreateDbContextAsync())
+        {
+            seed.IvTrxBatches.Add(new IvTrxBatch
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                BatchNo = batchNo,
+                TrxDtTime = FixedToday.AddDays(1),
+                TrxType = trxType,
+                BatchStatus = IvBatchStatuses.New,
+                RefNo = $"DATE-{trxType}"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var posting = CreatePosting(FixedToday);
+        await using var db = await _factory.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        Task<IvInventoryPostingBatchResult> postTask = trxType switch
+        {
+            IvTrxTypes.MiscellaneousReceipt or IvTrxTypes.CustomerReturn or IvTrxTypes.GoodsReceive
+                or IvTrxTypes.ProductionStockReturn => posting.PostStockInInTransactionAsync(
+                    db, "DEMO", "HQ", "tester", batchNo, trxType),
+            IvTrxTypes.MiscellaneousIssue or IvTrxTypes.Scrap or IvTrxTypes.VendorReturn
+                or IvTrxTypes.IssueToProduction or IvTrxTypes.SalesOut => posting.PostStockOutInTransactionAsync(
+                    db, "DEMO", "HQ", "tester", batchNo, trxType),
+            _ => posting.PostStockAdjustmentInTransactionAsync(
+                db, "DEMO", "HQ", "tester", batchNo)
+        };
+
+        var result = await postTask;
+        Assert.False(result.Succeeded);
+        Assert.Equal(
+            shouldBlockFuturePost,
+            result.ErrorMessage?.Contains("cannot be posted until", StringComparison.OrdinalIgnoreCase));
+        await tx.RollbackAsync();
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var batch = await verify.IvTrxBatches.SingleAsync(x => x.BatchNo == batchNo);
+        Assert.Equal(IvBatchStatuses.New, batch.BatchStatus);
+        Assert.Null(batch.PostedDate);
+        Assert.Null(batch.PostedBy);
+        Assert.Equal(0, batch.PostedCount);
+        Assert.Null(batch.PostingOperationId);
+        Assert.Empty(await verify.IvTrxHistories.ToListAsync());
+        Assert.Empty(await verify.StockPostings.ToListAsync());
+        Assert.Empty(await verify.StockValuationFacts.ToListAsync());
+        Assert.Empty(await verify.StockFifoLayers.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(IvTrxTypes.MiscellaneousReceipt, true)]
+    [InlineData(IvTrxTypes.CustomerReturn, true)]
+    [InlineData(IvTrxTypes.GoodsReceive, true)]
+    [InlineData(IvTrxTypes.NonStockGoodsReceive, true)]
+    [InlineData(IvTrxTypes.MiscellaneousIssue, true)]
+    [InlineData(IvTrxTypes.Scrap, true)]
+    [InlineData(IvTrxTypes.VendorReturn, true)]
+    [InlineData(IvTrxTypes.StockTransfer, true)]
+    [InlineData(IvTrxTypes.StockAdjustment, true)]
+    [InlineData(IvTrxTypes.ProductionStockReturn, false)]
+    [InlineData(IvTrxTypes.IssueToProduction, false)]
+    [InlineData(IvTrxTypes.SalesOut, false)]
+    public void Business_date_gate_is_scoped_to_normal_inventory_types(string trxType, bool expected)
+    {
+        Assert.Equal(expected, IvInventoryPostingService.RequiresInventoryBusinessDateGate(trxType));
     }
 
     [Fact]
@@ -251,6 +343,38 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Partial_rollback_keeps_counts_ordering_and_plain_failures_untouched()
+    {
+        var mr = CreateMr();
+        var first = await mr.SaveNewAsync(Request(10m));
+        var second = await mr.SaveNewAsync(Request(100m));
+        Assert.True((await mr.PostAsync([first.BatchNo, second.BatchNo])).Succeeded);
+
+        // A missing batch fails with the pre-existing plain message; the two real batches still roll
+        // back when selected last-first, which is the order the chronology guard permits. Aggregate
+        // counts, ordering and the technical summary must be exactly as before.
+        var rollback = await mr.RollbackAsync([second.BatchNo, first.BatchNo, 999_999]);
+
+        Assert.False(rollback.Succeeded);
+        Assert.Equal(2, rollback.SucceededCount);
+        Assert.Equal(1, rollback.FailedCount);
+
+        Assert.NotNull(rollback.Posting);
+        var posting = rollback.Posting!;
+        Assert.Equal([second.BatchNo, first.BatchNo, 999_999], posting.Batches.Select(x => x.BatchNo));
+        Assert.True(posting.Batches[0].Succeeded);
+        Assert.True(posting.Batches[1].Succeeded);
+        Assert.False(posting.Batches[2].Succeeded);
+        Assert.False(posting.HasOperatorErrors);
+        Assert.Empty(posting.OperatorErrors);
+        Assert.Contains("Rolled back 2 of 3", rollback.ErrorMessage, StringComparison.Ordinal);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(0m, await db.IvBalLocs.Select(x => x.StdQty).SingleAsync());
+        Assert.Equal(0, await db.IvTrxHistories.CountAsync());
+    }
+
+    [Fact]
     public async Task Posted_document_cannot_be_edited_or_deleted()
     {
         var mr = CreateMr();
@@ -307,16 +431,22 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
                     Uom = "EA",
                     IClassCode = "RAW",
                     IStatus = "ACTIVE",
+                    UnitPrice = 3m,
+                    PriceConfirmed = true,
                     ExpiryDate = FixedToday.AddDays(30),
                     Reason = "FOUND"
                 }
             ]
         };
         var save1 = await mr.SaveNewAsync(req);
-        Assert.True((await mr.PostAsync([save1.BatchNo])).Succeeded);
+        Assert.True(save1.Succeeded, save1.ErrorMessage);
+        var post1 = await mr.PostAsync([save1.BatchNo]);
+        Assert.True(post1.Succeeded, post1.ErrorMessage);
 
         var save2 = await mr.SaveNewAsync(req);
-        Assert.True((await mr.PostAsync([save2.BatchNo])).Succeeded);
+        Assert.True(save2.Succeeded, save2.ErrorMessage);
+        var post2 = await mr.PostAsync([save2.BatchNo]);
+        Assert.True(post2.Succeeded, post2.ErrorMessage);
 
         await using var db = await _factory.CreateDbContextAsync();
         var lot = Assert.Single(await db.IvLots.ToListAsync());
@@ -406,6 +536,86 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
         Assert.Equal(0m, await db.PoOrderDetails.Select(x => x.RecvQty).SingleAsync());
         Assert.Empty(await db.IvTrxHistories.ToListAsync());
         Assert.Null((await db.IvLots.SingleAsync()).ExpiryDate);
+    }
+
+    [Fact]
+    public void Posting_service_requires_approval_guard()
+    {
+        var ex = Assert.Throws<ArgumentNullException>(() =>
+            new IvInventoryPostingService(
+                _factory,
+                InventoryTenantTestHelper.CreateTenantContext(),
+                Access().Object,
+                new IvStockPostingRepository(),
+                new IvStockCommonRepository(_factory),
+                new PoOrderRepository(),
+                NullLogger<IvInventoryPostingService>.Instance,
+                currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+                approval: null));
+        Assert.Equal("approval", ex.ParamName);
+    }
+
+    [Fact]
+    public async Task PostGoodsReceipt_UnapprovedPo_FailsClosed()
+    {
+        await SetLot1ExpiryControlAsync(IvExpiryControlModes.None);
+        var batchNo = await CreateGoodsReceiptDraftAsync(expiry: null);
+        var guard = new RecordingProcurementApprovalGuard
+        {
+            ReceivableError = "This document is still waiting for approval."
+        };
+
+        var result = await CreatePosting(approval: guard).PostAsync(IvTrxTypes.GoodsReceive, [batchNo]);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(
+            "Purchase Order PO-POST-7001 needs approval before this receipt can be posted.",
+            result.ErrorMessage);
+        Assert.Equal(1, guard.ReceivableCalls);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(IvBatchStatuses.New, await db.IvTrxBatches
+            .Where(x => x.BatchNo == batchNo)
+            .Select(x => x.BatchStatus)
+            .SingleAsync());
+        Assert.Equal(0m, await db.PoOrderDetails.Select(x => x.RecvQty).SingleAsync());
+        Assert.Empty(await db.IvBalLocs.ToListAsync());
+    }
+
+    [Fact]
+    public async Task PostGoodsReceipt_DisabledGuard_Succeeds()
+    {
+        await SetLot1ExpiryControlAsync(IvExpiryControlModes.None);
+        var batchNo = await CreateGoodsReceiptDraftAsync(expiry: null);
+
+        var result = await CreatePosting(approval: TestDisabledProcurementApprovalGuard.Instance)
+            .PostAsync(IvTrxTypes.GoodsReceive, [batchNo]);
+
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(IvBatchStatuses.Posted, await db.IvTrxBatches
+            .Where(x => x.BatchNo == batchNo)
+            .Select(x => x.BatchStatus)
+            .SingleAsync());
+        Assert.Equal(3m, await db.PoOrderDetails.Select(x => x.RecvQty).SingleAsync());
+    }
+
+    [Fact]
+    public async Task RollbackGoodsReceipt_BlockingGuard_DoesNotCallReceivable()
+    {
+        await SetLot1ExpiryControlAsync(IvExpiryControlModes.None);
+        var batchNo = await CreateGoodsReceiptDraftAsync(expiry: null);
+        Assert.True((await CreatePosting().PostAsync(IvTrxTypes.GoodsReceive, [batchNo])).Succeeded);
+
+        var guard = new RecordingProcurementApprovalGuard
+        {
+            ReceivableError = "This document is still waiting for approval."
+        };
+        var rollback = await CreatePosting(approval: guard).RollbackAsync(IvTrxTypes.GoodsReceive, [batchNo]);
+
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        Assert.Equal(0, guard.ReceivableCalls);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(0m, await db.PoOrderDetails.Select(x => x.RecvQty).SingleAsync());
     }
 
     [Fact]
@@ -544,6 +754,7 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
                     PoPurQty = 3m,
                     WtQty = 3m,
                     Amount = 3m,
+                    NetAmount = 3m,
                     RecvQty = 0m,
                     ReturnQty = 0m,
                     BalanceQty = 3m,
@@ -596,7 +807,7 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
                     UnitPrice = 1m,
                     CostPrice = 1m,
                     BaseUnitPrices = 1m,
-                    PriceEvidence = "PO_PROVISIONAL|TEST",
+                    PriceEvidence = $"PO_PROVISIONAL|PO={poNo}/0/1|CUR=MYR|RATE=1",
                     Currency = "MYR"
                 }
             ]
@@ -614,7 +825,9 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
             _factory, tenant, access.Object, postingRepo,
             new IvStockCommonRepository(_factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance,
+            currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
 
         return new IvMiscReceiptService(
             _factory, tenant, access.Object, new RunningNumberService(),
@@ -628,7 +841,9 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
             NullLogger<IvMiscReceiptService>.Instance);
     }
 
-    private IIvInventoryPostingService CreatePosting() =>
+    private IvInventoryPostingService CreatePosting(
+        DateTime? businessDate = null,
+        IProcurementApprovalGuard? approval = null) =>
         new IvInventoryPostingService(
             _factory,
             InventoryTenantTestHelper.CreateTenantContext(),
@@ -636,7 +851,77 @@ public class IvInventoryPostingServiceTests : IAsyncLifetime
             new IvStockPostingRepository(),
             new IvStockCommonRepository(_factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance,
+            currentDate: new FixedCurrentDateService(businessDate ?? DateTime.MaxValue.Date),
+            approval: approval ?? TestDisabledProcurementApprovalGuard.Instance);
+
+    private sealed class RecordingProcurementApprovalGuard : IProcurementApprovalGuard
+    {
+        public string? ReceivableError { get; init; }
+        public int ReceivableCalls { get; private set; }
+
+        public Task<string?> AssertPrConvertibleAsync(
+            AppDbContext db, string companyCode, string branchCode, string prNo, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<string?> AssertPoReceivableAsync(
+            AppDbContext db, string companyCode, string branchCode, string poNo, short poRelNo, CancellationToken cancellationToken = default)
+        {
+            ReceivableCalls++;
+            return Task.FromResult(ReceivableError);
+        }
+
+        public Task<string?> AssertPoCloseableAsync(
+            AppDbContext db, string companyCode, string branchCode, string poNo, short poRelNo, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<string?> AssertDocumentMaterialEditAsync(
+            AppDbContext db, string companyCode, string branchCode, string docType, string docNo, short docRev,
+            string newFingerprint, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<string?> AssertAttachmentMutationAsync(
+            AppDbContext db, string companyCode, string branchCode, string docType, string docNo, short docRev,
+            CancellationToken cancellationToken = default, bool deleting = false) =>
+            Task.FromResult<string?>(null);
+
+        public Task<string?> ClosePendingOnDocumentCancelAsync(
+            AppDbContext db, string companyCode, string branchCode, string docType, string docNo, short docRev,
+            string actorUserId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task LockInstancesAsync(
+            AppDbContext db, string companyCode, string branchCode, string docType,
+            IEnumerable<(string DocNo, short DocRev)> keys, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task<string?> LockPublishedPolicyAsync(
+            AppDbContext db, string companyCode, string docType, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<bool> IsPrVisibleForPoAsync(
+            AppDbContext db, string companyCode, string branchCode, string prNo, CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
+
+        public Task<string?> EvaluatePrConvertibleReadOnlyAsync(
+            AppDbContext db, string companyCode, string branchCode, string prNo, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<IReadOnlySet<string>> FilterConvertiblePrNosReadOnlyAsync(
+            AppDbContext db, string companyCode, string branchCode, IReadOnlyCollection<string> prNos,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<string>>(
+                prNos.ToHashSet(StringComparer.OrdinalIgnoreCase));
+
+        public Task<bool> IsPoVisibleForGrAsync(
+            AppDbContext db, string companyCode, string branchCode, string poNo, short poRelNo, CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
+
+        public Task<bool> CanReadDocumentAsync(
+            AppDbContext db, string companyCode, string branchCode, string docType, string docNo, short docRev,
+            string userId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+    }
 
     private IIvInventoryReconciliationService CreateReconcile() =>
         new IvInventoryReconciliationService(

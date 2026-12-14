@@ -100,36 +100,36 @@
                         <Items>
                             <DxFormLayoutItem Caption="Quotation no." ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@QtNoDisplay" ReadOnly="true" />
+                                    <DxTextBox Text="@QtNoDisplay" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Date" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Date *" ColSpanMd="12">
                                 <Template>
                                     <DxDateEdit Date="@QtDate"
                                                 DateChanged="@(async (DateTime d) => await OnQtDateChanged(d))"
                                                 DisplayFormat="dd/MM/yyyy"
                                                 Enabled="@CanEditDocument"
-                                                InputCssClass="required-field" />
+                                                InputCssClass="required-field" DateExpression="@(() => QtDate)" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Valid until" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Valid until *" ColSpanMd="12">
                                 <Template>
                                     <DxDateEdit Date="@ValidUntil"
                                                 DateChanged="@(async (DateTime d) => await OnValidUntilChanged(d))"
                                                 DisplayFormat="dd/MM/yyyy"
                                                 Enabled="@CanEditDocument"
-                                                InputCssClass="required-field" />
+                                                InputCssClass="required-field" DateExpression="@(() => ValidUntil)" />
                                     @FieldError("ValidUntil")
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Status" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@StatusDisplay" ReadOnly="true" />
+                                    <DxTextBox Text="@StatusDisplay" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Prefix" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@(Prefix ?? string.Empty)" ReadOnly="true" NullText="From numbering" />
+                                    <DxTextBox Text="@(Prefix ?? string.Empty)" ReadOnly="true" NullText="From numbering" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -138,7 +138,7 @@
                     <DxFormLayoutGroup ColSpanMd="4">
                         <HeaderContentTemplate>Customer</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Customer" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Customer *" ColSpanMd="12">
                                 <Template>
                                     <SaCustomerPicker CustCode="@CustCode"
                                                       SecondaryName="@CustName"
@@ -152,7 +152,7 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Currency / rate" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@($"{Currency} @ {CurrRate:n6}")" ReadOnly="true" />
+                                    <DxTextBox Text="@($"{Currency} @ {CurrRate:n6}")" ReadOnly="true" ValidationEnabled="false" />
                                     @if (HasCustomer && !CurrRateValid)
                                     {
                                         <p class="sdoc-field-error">Valid FX rate is required.</p>
@@ -170,13 +170,13 @@
                     <DxFormLayoutGroup ColSpanMd="4">
                         <HeaderContentTemplate>Terms</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Payment term" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Payment term *" ColSpanMd="12">
                                 <Template>
                                     <IvCodeComboBox Data="@PayCodes" Value="@PayCode" ValueChanged="@(async (string? v) => await OnPayCodeChanged(v))" Enabled="@CanEditDocument" NullText="Select payment term" InputCssClass="required-field" />
                                     @FieldError("PayCode")
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Tax group" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="@(TaxGroupRequired ? "Tax group *" : "Tax group")" ColSpanMd="12">
                                 <Template>
                                     <DxComboBox Data="@TaxGroups"
                                                 TextFieldName="@nameof(SaSoTaxGroupLookupRow.DisplayText)"
@@ -187,7 +187,9 @@
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
                                                 NullText="Select tax group"
-                                                CssClass="@(TaxGroupRequired ? "w-100 required-field" : "w-100")" />
+                                                CssClass="w-100"
+                                                InputCssClass="@(TaxGroupRequired ? "required-field" : null)"
+                                                ValueExpression="@(() => TaxGrCode)" />
                                     @FieldError("TaxGrCode")
                                 </Template>
                             </DxFormLayoutItem>
@@ -351,7 +353,7 @@
                                                         ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                         Enabled="@CanEditAddresses"
                                                         NullText="Select ship-to address"
-                                                        CssClass="w-100" />
+                                                        CssClass="w-100" ValueExpression="@(() => ShipToLine)" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Ship name" ColSpanMd="6">
@@ -445,7 +447,7 @@
 
                 @FieldError("Lines")
 
-                <DxGrid Data="@Lines"
+                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Lines"
                         KeyFieldName="@nameof(SaQtLineVm.Line)"
                         ShowFilterRow="false"
                         ShowGroupPanel="false"
@@ -456,7 +458,7 @@
                     <Columns>
                         @if (CanEditDocument)
                         {
-                            <DxGridCommandColumn Width="88px" Caption=" " NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (SaQtLineVm)context.DataItem;
@@ -476,8 +478,8 @@
                                 </CellDisplayTemplate>
                             </DxGridCommandColumn>
                         }
-                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.Line)" Caption="#" Width="56px" />
-                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.ICode)" Caption="Item" Width="170px">
+                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.Line)" Caption="#" Width="56px" MinWidth="50" />
+                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.ICode)" Caption="Item" Width="170px" MinWidth="150">
                             <CellDisplayTemplate>
                                 @{
                                     var itemLine = (SaQtLineVm)context.DataItem;
@@ -488,16 +490,25 @@
                                 </div>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.Warehouse)" Caption="Warehouse" Width="110px" />
+                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.Warehouse)" Caption="Warehouse" Width="110px" MinWidth="105" />
                         <DxGridDataColumn FieldName="@nameof(SaQtLineVm.OrderQty)" Caption="Order qty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(SaQtLineVm.ConvertedQty)" Caption="Converted" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(SaQtLineVm.RemainingQty)" Caption="Remaining" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.DeliveryDate)" Caption="Delivery" Width="110px" DisplayFormat="dd/MM/yyyy" />
-                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.UnitPrice)" Caption="Price" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.DeliveryDate)" Caption="Delivery" Width="110px" MinWidth="105" DisplayFormat="dd/MM/yyyy" />
+                        <DxGridDataColumn FieldName="@nameof(SaQtLineVm.UnitPrice)" Caption="Price" Width="135px" MinWidth="120" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right">
+                            <CellDisplayTemplate>
+                                @{
+                                    var priceLine = (SaQtLineVm)context.DataItem;
+                                }
+                                <SaPriceInfoTrigger Tooltip="@PriceInfoTooltip(priceLine)" OnClick="@(() => OpenPriceInfo(priceLine))">
+                                    @priceLine.UnitPrice.ToString("n4")
+                                </SaPriceInfoTrigger>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
                         <DxGridDataColumn FieldName="@nameof(SaQtLineVm.Amount)" Caption="Amount" Width="100px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(SaQtLineVm.TaxAmt)" Caption="Tax" Width="90px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(SaQtLineVm.NetAmount)" Caption="Net" Width="100px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn Caption="Issues" Width="220px">
+                        <DxGridDataColumn Caption="Issues" Width="220px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @{
                                     var issuesRow = (SaQtLineVm)context.DataItem;
@@ -596,7 +607,7 @@
                         <p class="sdoc-popup-error">@PopupError</p>
                     }
                     <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-popup-form">
-                        <DxFormLayoutItem Caption="Item" ColSpanMd="12">
+                        <DxFormLayoutItem Caption="Item *" ColSpanMd="12">
                             <Template>
                                 <IvStockMasterPicker ICode="@Popup.ICode"
                                                      Selected="@OnPopupItemSelectedAsync"
@@ -625,18 +636,18 @@
                                 <DxTextBox @bind-Text="@Popup.CustICode" Enabled="@CanEditDocument" />
                             </Template>
                         </DxFormLayoutItem>
-                        <DxFormLayoutItem Caption="Order qty" ColSpanMd="3">
+                        <DxFormLayoutItem Caption="Order qty *" ColSpanMd="3">
                             <Template>
                                 <DxSpinEdit Value="@Popup.OrderQty"
                                             ValueChanged="@((decimal v) => OnPopupQuantityChangedAsync(v))"
                                             Increment="1m"
                                             Enabled="@CanEditDocument"
-                                            InputCssClass="required-field" />
+                                            InputCssClass="required-field" ValueExpression="@(() => Popup.OrderQty)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Pack" ColSpanMd="3">
                             <Template>
-                                <DxSpinEdit Value="@(Popup.StdPackSize ?? 1m)" ReadOnly="true" Increment="0.0001m" />
+                                <DxSpinEdit Value="@(Popup.StdPackSize ?? 1m)" ReadOnly="true" Increment="0.0001m" ValidationEnabled="false" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Delivery date" ColSpanMd="4">
@@ -670,17 +681,11 @@
                             <Template>
                                 @* Plan Phase 4: the price is editable only with PRICE_OVERRIDE. Locked rather than
                                    hidden, so an operator without the right still SEES the resolved price. *@
-                                <DxSpinEdit @bind-Value="@Popup.UnitPrice" Increment="0.01m" Enabled="@CanEditLinePrice" />
+                                <SaPriceInfoTrigger IsEditor="true" Tooltip="@PopupPriceInfoTooltip" OnClick="@OpenPopupPriceInfo">
+                                    <DxSpinEdit @bind-Value="@Popup.UnitPrice" Increment="0.01m" Enabled="@CanEditLinePrice" />
+                                </SaPriceInfoTrigger>
                             </Template>
                         </DxFormLayoutItem>
-                        @if (!string.IsNullOrWhiteSpace(_priceHint))
-                        {
-                            <DxFormLayoutItem Caption="" ColSpanMd="8">
-                                <Template>
-                                    <p class="sdoc-field-hint">Price source: @_priceHint</p>
-                                </Template>
-                            </DxFormLayoutItem>
-                        }
                         @if (IsPriceOverridden())
                         {
                             <DxFormLayoutItem Caption="" ColSpanMd="12" BeginRow="true">
@@ -690,12 +695,13 @@
                                     </p>
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Override reason" ColSpanMd="6">
+                            <DxFormLayoutItem Caption="Override reason *" ColSpanMd="6">
                                 <Template>
                                     <DxTextBox Text="@Popup.OverrideReason"
                                                TextChanged="@((string? v) => Popup.OverrideReason = v)"
                                                MaxLength="100"
-                                               NullText="Why was the resolved price changed?" />
+                                               InputCssClass="required-field"
+                                               NullText="Why was the resolved price changed?" TextExpression="@(() => Popup.OverrideReason)" />
                                 </Template>
                             </DxFormLayoutItem>
                         }
@@ -703,7 +709,7 @@
                             <Template>
                                 <DxCheckBox Checked="@Popup.IsInclusive"
                                             CheckedChanged="@((bool v) => OnPopupBasisChangedAsync(v))"
-                                            Enabled="@(CanEditDocument && !PopupInclusiveLocked)" />
+                                            Enabled="@(CanEditDocument && !PopupInclusiveLocked)" CheckedExpression="@(() => Popup.IsInclusive)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Line tax" ColSpanMd="6">
@@ -717,7 +723,7 @@
                                             ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                             Enabled="@CanEditDocument"
                                             NullText="Use header tax"
-                                            CssClass="w-100" />
+                                            CssClass="w-100" ValueExpression="@(() => Popup.TaxGrCode)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Discount mode" ColSpanMd="12">
@@ -814,7 +820,10 @@
                  @bind-Visible="@LoseVisible">
             <Content>
                 <p class="sdoc-popup-hint">A reason is required so the loss is auditable.</p>
-                <DxMemo @bind-Text="@LostReasonDraft" Rows="3" MaxLength="200" CssClass="w-100" NullText="Why was this quotation lost?" />
+                <div class="iv-field">
+                    <label class="iv-field__label">Reason *</label>
+                    <DxMemo @bind-Text="@LostReasonDraft" Rows="3" MaxLength="200" CssClass="w-100 required-field" NullText="Why was this quotation lost?" />
+                </div>
                 @if (!string.IsNullOrWhiteSpace(LoseError))
                 {
                     <p class="sdoc-popup-error">@LoseError</p>
@@ -899,6 +908,9 @@
                 </div>
             </Content>
         </DxPopup>
+        <SaPriceInfoDialog Context="@_priceInfoContext"
+                           Visible="@_priceInfoVisible"
+                           VisibleChanged="@OnPriceInfoVisibleChanged" />
     </SaDocPage>
 </MenuAuthorize>
 

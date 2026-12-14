@@ -25,6 +25,7 @@ public static class AppSettingCatalogue
         public const string PriceMethod = "PRICE_METHOD";
         public const string AllowBelowCost = "ALLOW_BELOW_COST";
         public const string QuoteValidDays = "QUOTE_VALID_DAYS";
+        public const string DeliveryTrackingEnabled = "DELIVERY_TRACKING_ENABLED";
     }
 
     public static class InventoryKeys
@@ -38,6 +39,7 @@ public static class AppSettingCatalogue
     {
         public const string AllowOverReceipt = "ALLOW_OVER_RECEIPT";
         public const string RequirePrApproval = "REQUIRE_PR_APPROVAL";
+        public const string SourcingEnabled = "SOURCING_ENABLED";
     }
 
     public static class AdminKeys
@@ -48,11 +50,14 @@ public static class AppSettingCatalogue
     public static class PlanningKeys
     {
         public const string AllowCapacityOverride = "ALLOW_CAPACITY_OVERRIDE";
+        public const string MachineSchedulePlannerWriteEnabled = "MACHINE_SCHEDULE_PLANNER_WRITE_ENABLED";
+        public const string MachineScheduleSegmentWriteEnabled = "MACHINE_SCHEDULE_SEGMENT_WRITE_ENABLED";
     }
 
     public static class ProductionKeys
     {
         public const string AllowPartialCompletion = "ALLOW_PARTIAL_COMPLETION";
+        public const string WipConsumptionPolicy = "WIP_CONSUMPTION_POLICY";
     }
 
     public static class QaKeys
@@ -94,6 +99,14 @@ public static class AppSettingCatalogue
         "30",
         Description: "Default validity, in days, applied to a new quotation.");
 
+    public static readonly AppSettingDefinition SalesDeliveryTrackingEnabled = new(
+        AppSettingModules.Sales,
+        SalesKeys.DeliveryTrackingEnabled,
+        AppSettingType.Flag,
+        AppSettingScope.Company | AppSettingScope.Branch,
+        "false",
+        Description: "Enable optional physical delivery trip, attempt, and proof-of-delivery tracking.");
+
     public static readonly AppSettingDefinition InventoryAllowNegativeStock = new(
         AppSettingModules.Inventory,
         InventoryKeys.AllowNegativeStock,
@@ -134,6 +147,15 @@ public static class AppSettingCatalogue
         "true",
         Description: "Require a purchase requisition to be approved before it can be ordered. Not yet wired.");
 
+    public static readonly AppSettingDefinition ProcurementSourcingEnabled = new(
+        AppSettingModules.Procurement,
+        ProcurementKeys.SourcingEnabled,
+        AppSettingType.Flag,
+        AppSettingScope.Company,
+        "false",
+        Description: "Allow buyers to collect supplier quotations, compare offers and create PR/PO. Turn off to use normal purchasing only.",
+        DisplayName: "Supplier Quotation Comparison");
+
     public static readonly AppSettingDefinition AdminSessionTimeoutMinutes = new(
         AppSettingModules.Admin,
         AdminKeys.SessionTimeoutMinutes,
@@ -150,6 +172,22 @@ public static class AppSettingCatalogue
         "false",
         Description: "Reserved for the planning module.");
 
+    public static readonly AppSettingDefinition PlanningMachineSchedulePlannerWriteEnabled = new(
+        AppSettingModules.Planning,
+        PlanningKeys.MachineSchedulePlannerWriteEnabled,
+        AppSettingType.Flag,
+        AppSettingScope.Company,
+        "false",
+        Description: "Allow machine schedule planner commits only after allocation backfill, overlap, calendar, execution and release readiness checks pass.");
+
+    public static readonly AppSettingDefinition PlanningMachineScheduleSegmentWriteEnabled = new(
+        AppSettingModules.Planning,
+        PlanningKeys.MachineScheduleSegmentWriteEnabled,
+        AppSettingType.Flag,
+        AppSettingScope.Company,
+        "false",
+        Description: "Allow advanced segment writes (insert/split, hold, replan remaining, maintenance replan). Segment-aware reads remain available when disabled.");
+
     public static readonly AppSettingDefinition ProductionAllowPartialCompletion = new(
         AppSettingModules.Production,
         ProductionKeys.AllowPartialCompletion,
@@ -158,13 +196,23 @@ public static class AppSettingCatalogue
         "false",
         Description: "Reserved for the production module.");
 
+    public static readonly AppSettingDefinition ProductionWipConsumptionPolicy = new(
+        AppSettingModules.Production,
+        ProductionKeys.WipConsumptionPolicy,
+        AppSettingType.Token,
+        AppSettingScope.Company,
+        "STRICT",
+        ["STRICT", "SHARED_BOM_WIP"],
+        Description: "STRICT uses this Work Order's route-step WIP. SHARED_BOM_WIP allows eligible stocked BOM WIP from the same company, branch, and production location.",
+        DisplayName: "WIP Consumption Source");
+
     public static readonly AppSettingDefinition QaRequireInspectionOnReceipt = new(
         AppSettingModules.Qa,
         QaKeys.RequireInspectionOnReceipt,
         AppSettingType.Flag,
         AppSettingScope.Company,
         "false",
-        Description: "Reserved for the quality-assurance module.");
+        Description: "Reserved for a later posting gate. Phase 1 Quality is record-only; this flag stays off and does not block GR or FG posting.");
 
     /// <summary>Every definition, in module order then declaration order.</summary>
     public static readonly IReadOnlyList<AppSettingDefinition> All =
@@ -174,16 +222,21 @@ public static class AppSettingCatalogue
         SalesPriceMethod,
         SalesAllowBelowCost,
         SalesQuoteValidDays,
+        SalesDeliveryTrackingEnabled,
 
         ProcurementAllowOverReceipt,
         ProcurementRequirePrApproval,
+        ProcurementSourcingEnabled,
 
         InventoryAllowNegativeStock,
         InventoryQtyDecimals,
         InventoryRequireLotOnReceipt,
 
         PlanningAllowCapacityOverride,
+        PlanningMachineSchedulePlannerWriteEnabled,
+        PlanningMachineScheduleSegmentWriteEnabled,
         ProductionAllowPartialCompletion,
+        ProductionWipConsumptionPolicy,
         QaRequireInspectionOnReceipt
     ];
 

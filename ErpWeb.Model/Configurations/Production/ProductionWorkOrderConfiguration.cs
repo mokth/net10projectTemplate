@@ -8,7 +8,10 @@ public sealed class ProductionWorkOrderConfiguration : IEntityTypeConfiguration<
 {
     public void Configure(EntityTypeBuilder<ProductionWorkOrder> builder)
     {
-        builder.ToTable("PrWorkOrder");
+        builder.ToTable("PrWorkOrder", table =>
+            table.HasCheckConstraint(
+                "CK_PrWorkOrder_SnapshotFormat",
+                "[SnapshotFormatVersion] IN (1, 2, 3)"));
         builder.HasKey(x => x.Uid);
 
         builder.Property(x => x.Uid).HasColumnName("UID").ValueGeneratedOnAdd();
@@ -61,6 +64,7 @@ public sealed class ProductionWorkOrderConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.LegacySnapshotReason).HasMaxLength(500);
         builder.Property(x => x.ScheduleAnchorDateTime).HasColumnType("datetime2");
         builder.Property(x => x.ScheduleCalculationTrace);
+        builder.Property(x => x.ScheduleRevision).HasDefaultValue(0).ValueGeneratedNever();
 
         builder.Property(x => x.ReleasedBy).HasMaxLength(10);
         builder.Property(x => x.CancelledBy).HasMaxLength(10);
@@ -113,6 +117,10 @@ public sealed class ProductionWorkOrderConfiguration : IEntityTypeConfiguration<
             .WithOne(x => x.WorkOrder!)
             .HasForeignKey(x => x.WorkOrderId)
             .OnDelete(DeleteBehavior.Cascade);
+        builder.HasMany(x => x.DemandAllocations)
+            .WithOne(x => x.WorkOrder)
+            .HasForeignKey(x => x.WorkOrderId)
+            .OnDelete(DeleteBehavior.Restrict);
         builder.HasMany(x => x.ChangeOrders)
             .WithOne(x => x.WorkOrder!)
             .HasForeignKey(x => x.WorkOrderId)

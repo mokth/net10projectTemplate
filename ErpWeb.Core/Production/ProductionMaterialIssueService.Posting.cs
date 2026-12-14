@@ -48,7 +48,8 @@ public sealed partial class ProductionMaterialIssueService
         {
             var savedLink = await identityDb.ProductionPostingLinks.SingleAsync(x => x.CompanyCode == scope.CompanyCode
                 && x.BranchCode == scope.BranchCode && x.CommandType == ProductionPostingCommandTypes.MaterialIssuePost
-                && x.InventoryBatchNo == saved.Data.BatchNo, cancellationToken);
+                && x.InventoryBatchNo == saved.Data.BatchNo
+                && x.Status == ProductionPostingLinkStatuses.Draft, cancellationToken);
             savedLink.PostingRequestId = request.PostingRequestId;
             await identityDb.SaveChangesAsync(cancellationToken);
         }
@@ -59,7 +60,8 @@ public sealed partial class ProductionMaterialIssueService
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var link = await db.ProductionPostingLinks.AsNoTracking().SingleAsync(x => x.CompanyCode == scope.CompanyCode
             && x.BranchCode == scope.BranchCode && x.CommandType == ProductionPostingCommandTypes.MaterialIssuePost
-            && x.InventoryBatchNo == saved.Data.BatchNo, cancellationToken);
+            && x.InventoryBatchNo == saved.Data.BatchNo
+            && x.PostingRequestId == request.PostingRequestId, cancellationToken);
         return IvMasterOperationResult<ProductionMaterialIssuePostResult>.Ok(await BuildResultAsync(db, link, request.WorkOrderNo, cancellationToken));
     }
 
@@ -85,12 +87,15 @@ public sealed partial class ProductionMaterialIssueService
         var materialIds = await db.ProductionMaterialMovements.AsNoTracking().Where(x => x.PostingLinkId == link.Uid)
             .Select(x => x.WorkOrderMaterialId).Distinct().ToListAsync(ct);
         var mats = await db.ProductionWorkOrderMaterials.AsNoTracking().Where(x => materialIds.Contains(x.Uid)).OrderBy(x => x.Uid).ToListAsync(ct);
+        var totals = await ProductionMaterialExecutionFacts.ReadAsync(db, link.CompanyCode, link.BranchCode, materialIds, ct);
         return new ProductionMaterialIssuePostResult { PostingRequestId = link.PostingRequestId, BatchNo = link.InventoryBatchNo ?? 0,
             PostingOperationId = link.PostingOperationId, WorkOrderNo = woNo, WorkOrderStatus = order.Status,
             PostedDate = link.CompletedDate ?? link.CreatedDate, Materials = mats.Select(x => new ProductionMaterialIssuePostedMaterial
             { WorkOrderMaterialId = x.Uid, IssuedQty = x.IssuedQty, ReturnedQty = x.ReturnedQty,
                 NetIssuedQty = ProductionWorkOrderCalc.NetIssuedQty(x.IssuedQty, x.ReturnedQty),
-                OutstandingQty = ProductionMaterialExecutionCalc.Outstanding(x.RequiredQty, x.IssuedQty, x.ReturnedQty) }).ToList() };
+                NetActiveAdjustmentQty = totals.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).NetActiveAdjustmentQty,
+                EffectiveSupplyQty = totals.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).EffectiveSupplyQty,
+                OutstandingQty = totals.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).OutstandingQty(x.RequiredQty) }).ToList() };
     }
 
     private static IvMasterOperationResult<ProductionMaterialIssuePostResult> PostFail(IvMasterErrorCode code, string message) =>

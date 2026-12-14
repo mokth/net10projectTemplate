@@ -1,14 +1,18 @@
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
+using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Purchase;
 using ErpWeb.Core.StockLedger;
+using ErpWeb.Core.Subcon;
 using ErpWeb.Core.Transactions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace ErpWeb.Core.Inventory;
@@ -22,8 +26,28 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
     private readonly IIvStockCommonRepository _common;
     private readonly IPoOrderRepository _poOrders;
     private readonly ILogger<IvInventoryPostingService> _logger;
+    private readonly ICurrentDateService _currentDate;
     private readonly IIvInventoryHistoryWriter? _historyWriter;
     private readonly IStockPostingCoordinator? _coordinator;
+    private readonly IPurchaseCostAdjustmentPostingService? _purchaseCostAdjustments;
+    private readonly bool _openPeriodBackdatedReplayEnabled;
+    private readonly IIvFailureEvidenceReader? _failureEvidence;
+    private readonly IProcurementApprovalGuard _approval;
+    private readonly IQaReceiptAuthorization _qaReceipt;
+    private readonly IQaPhysicalHoldAuthorization _qaPhysical;
+    private readonly ISubconCustodyGuard _subconCustody;
+    private static readonly HashSet<string> NormalInventoryFutureDraftTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        IvTrxTypes.MiscellaneousReceipt,
+        IvTrxTypes.CustomerReturn,
+        IvTrxTypes.GoodsReceive,
+        IvTrxTypes.NonStockGoodsReceive,
+        IvTrxTypes.MiscellaneousIssue,
+        IvTrxTypes.Scrap,
+        IvTrxTypes.VendorReturn,
+        IvTrxTypes.StockTransfer,
+        IvTrxTypes.StockAdjustment
+    };
 
     public IvInventoryPostingService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -33,8 +57,16 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         IIvStockCommonRepository common,
         IPoOrderRepository poOrders,
         ILogger<IvInventoryPostingService> logger,
+        ICurrentDateService currentDate,
         IIvInventoryHistoryWriter? historyWriter = null,
-        IStockPostingCoordinator? coordinator = null)
+        IStockPostingCoordinator? coordinator = null,
+        IConfiguration? configuration = null,
+        IPurchaseCostAdjustmentPostingService? purchaseCostAdjustments = null,
+        IIvFailureEvidenceReader? failureEvidence = null,
+        IProcurementApprovalGuard? approval = null,
+        IQaReceiptAuthorization? qaReceipt = null,
+        IQaPhysicalHoldAuthorization? qaPhysical = null,
+        ISubconCustodyGuard? subconCustody = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
@@ -43,19 +75,99 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         _common = common;
         _poOrders = poOrders;
         _logger = logger;
+        _currentDate = currentDate;
         _historyWriter = historyWriter;
         _coordinator = coordinator;
+        _approval = approval ?? throw new ArgumentNullException(nameof(approval));
+        _qaReceipt = qaReceipt ?? DisabledQaReceiptAuthorization.Instance;
+        _qaPhysical = qaPhysical ?? DisabledQaPhysicalHoldAuthorization.Instance;
+        _subconCustody = subconCustody ?? SubconCustodyGuardService.Instance;
+        _purchaseCostAdjustments = purchaseCostAdjustments;
+        _failureEvidence = failureEvidence;
+        _openPeriodBackdatedReplayEnabled =
+            configuration?.GetValue<bool>("OpenPeriodBackdatedReplayEnabled") == true;
+    }
+
+    internal static bool RequiresInventoryBusinessDateGate(string? trxType) =>
+        !string.IsNullOrWhiteSpace(trxType) && NormalInventoryFutureDraftTypes.Contains(trxType);
+
+    private string? FuturePostDateError(IvTrxBatch batch)
+    {
+        if (!RequiresInventoryBusinessDateGate(batch.TrxType))
+        {
+            return null;
+        }
+
+        var error = IvStockMovementRules.EnsureValidMovementDate(batch.TrxDtTime, _currentDate.Today);
+        return string.IsNullOrWhiteSpace(error) ? null : error;
     }
 
     public async Task<StockPostingBeginResult> BeginPostingInTransactionAsync(
         AppDbContext db, string companyCode, string branchCode, int batchNo,
         bool reversal, DateTime effectiveAt, CancellationToken cancellationToken = default)
     {
-        if (_coordinator is null)
-            return new(false, false, null, null);
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("An existing transaction is required.");
+
+        if (_coordinator is null || _historyWriter is null)
+        {
+            // A configured coordinator takes the branch lock next. Take it before
+            // the epoch range so a legacy fallback cannot invert that lock order.
+            if (_coordinator is not null)
+                await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+            // Hold the active-epoch key range through commit so activation cannot race
+            // a legacy operation. NOWAIT avoids waiting while a caller holds document rows.
+            var active = await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                db, companyCode, branchCode, cancellationToken);
+            var nonStock = await db.IvTrxBatches.AsNoTracking().AnyAsync(x =>
+                x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo
+                && x.TrxType == IvTrxTypes.NonStockGoodsReceive, cancellationToken);
+            if (active && !nonStock)
+                return InventoryLedgerUnavailable("Inventory ledger services are unavailable for the active stock ledger. Contact your administrator before retrying.");
+            if (_coordinator is null)
+            {
+                if (await HasV2InventoryEvidenceAsync(db, companyCode, branchCode, batchNo, cancellationToken))
+                    return InventoryLedgerUnavailable("This inventory batch has V2 ledger evidence and cannot use the legacy path. Contact your administrator before retrying.");
+                return new(false, false, null, null);
+            }
+        }
+
         var command = await InventoryStockPostingCommandFactory.CreateAsync(
             db, companyCode, branchCode, batchNo, reversal, effectiveAt, cancellationToken);
-        return await _coordinator.BeginInTransactionAsync(db, command, cancellationToken);
+        var begin = await _coordinator.BeginInTransactionAsync(db, command, cancellationToken);
+        if (begin.Error is null && !begin.LedgerEnabled)
+        {
+            var active = await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                db, companyCode, branchCode, cancellationToken);
+            if (active)
+                return InventoryLedgerUnavailable("The stock ledger changed while posting was being prepared. Retry the operation.");
+            if (await HasV2InventoryEvidenceAsync(db, companyCode, branchCode, batchNo, cancellationToken))
+                return InventoryLedgerUnavailable("This inventory batch has V2 ledger evidence and cannot use the legacy path. Contact your administrator before retrying.");
+        }
+        return begin;
+    }
+
+    private static StockPostingBeginResult InventoryLedgerUnavailable(string message) =>
+        new(true, false, null, new StockLedgerError(StockLedgerErrorCodes.ValuationRequired, message));
+
+    private static async Task<bool> HasV2InventoryEvidenceAsync(
+        AppDbContext db, string companyCode, string branchCode, int batchNo, CancellationToken cancellationToken)
+    {
+        if (await db.IvTrxHistories.AsNoTracking().AnyAsync(x =>
+                x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo
+                && (x.LedgerVersion == 2 || x.StockPostingId != null), cancellationToken))
+            return true;
+        var batch = await db.IvTrxBatches.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo)
+            .Select(x => new { x.Id, x.TrxType }).FirstOrDefaultAsync(cancellationToken);
+        if (batch is null)
+            return false;
+        var sourceId = batch.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return await db.StockPostings.AsNoTracking().AnyAsync(x =>
+            x.CompanyCode == companyCode && x.BranchCode == branchCode && x.SourceModule == "INVENTORY"
+            && x.SourceDocumentType == batch.TrxType && x.SourceDocumentId == sourceId
+            && x.PostingRole == "PRIMARY", cancellationToken);
     }
 
     public Task CompletePostingInTransactionAsync(
@@ -63,6 +175,65 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         context is null || _coordinator is null
             ? Task.CompletedTask
             : _coordinator.CompleteInTransactionAsync(context, cancellationToken);
+
+    public async Task CompleteSubconTransferInTransactionAsync(StockPostingContext? context,
+        IvInventoryPostingBatchResult result, CancellationToken cancellationToken = default)
+    {
+        if (!result.Succeeded) throw new InvalidOperationException("A failed transfer cannot be completed.");
+        if (result.ReplayActiveHistoryIds is null)
+        {
+            await CompletePostingInTransactionAsync(context, cancellationToken);
+            return;
+        }
+        if (context is null || _coordinator is null)
+            throw new InvalidOperationException("A replay transfer needs its posting context.");
+        await _coordinator.CompleteReplayInTransactionAsync(context, result.ReplayActiveHistoryIds, cancellationToken);
+        if (result.SubconFifoRemovalVerification is { } fifoRemoval)
+            await StockReplayFifoTransferReconciliationGate.VerifySealedWithinRootAsync(context, fifoRemoval, cancellationToken);
+        if (result.SubconReplayVerification is { } verification)
+        {
+            if (verification.Plan.CostMethod == StockCostMethods.Fifo)
+            {
+                if (verification.Plan.NewDestinationAuthority is { } fifoNew && verification.NewDestinationId is int fifoDestinationId)
+                    await VerifyNewDestPostedFifoTransferAsync(context, verification.Plan.Source, fifoDestinationId,
+                        fifoNew, verification.Plan.FifoProjection ?? throw InvalidSubconFifoTransfer("The FIFO projection is missing."),
+                        verification.HistoryId, cancellationToken);
+                else
+                    await StockReplayFifoTransferReconciliationGate.VerifySealedWithinRootAsync(context,
+                        verification.Plan.FifoInsertion ?? throw InvalidSubconFifoTransfer("The FIFO insertion plan is missing."),
+                        verification.HistoryId, cancellationToken);
+            }
+            else if (verification.Plan.CostMethod == StockCostMethods.Standard)
+            {
+                var standardTail = verification.Plan.StandardTail
+                    ?? throw InvalidStandardTransfer("The verified Standard Cost tail is missing.");
+                if (verification.Plan.NewDestinationAuthority is { } standardNew && verification.NewDestinationId is int standardDestinationId)
+                    await VerifyNewDestPostedWacOrStandardTransferAsync(context, verification.Plan.Source, standardDestinationId,
+                        standardNew, StockCostMethods.Standard, standardTail.CurrentQuantity, standardTail.CurrentValue,
+                        verification.HistoryId, verification.Amount, cancellationToken);
+                else
+                    await VerifyPostedStandardTransferAsync(context, verification.Plan.Source,
+                        verification.Plan.Destination ?? throw InvalidStandardTransfer("The verified destination is missing."),
+                        verification.Plan.Authority ?? throw InvalidStandardTransfer("The verified draft is missing."),
+                        standardTail, verification.HistoryId, verification.Amount, cancellationToken);
+            }
+            else if (verification.Plan.NewDestinationAuthority is { } newDestination && verification.NewDestinationId is int destinationId)
+                await VerifyNewDestPostedWacOrStandardTransferAsync(context, verification.Plan.Source, destinationId,
+                    newDestination, StockCostMethods.MovingAverage, verification.Plan.Tail.CurrentQuantity,
+                    verification.Plan.Tail.CurrentValue, verification.HistoryId, verification.Amount, cancellationToken);
+            else
+                await VerifyPostedWacTransferAsync(context, verification.Plan.Source,
+                    verification.Plan.Destination ?? throw InvalidWacTransfer("The verified destination is missing."),
+                    verification.Plan.Authority ?? throw InvalidWacTransfer("The verified draft is missing."),
+                    verification.Plan.Tail, verification.HistoryId, verification.Amount, cancellationToken);
+        }
+    }
+
+    public Task AbortPostingInTransactionAsync(
+        StockPostingContext? context, CancellationToken cancellationToken = default) =>
+        context is null || _coordinator is null
+            ? Task.CompletedTask
+            : _coordinator.AbortInTransactionAsync(context, cancellationToken);
 
     public Task ValuePostingInTransactionAsync(
         StockPostingContext? context, CancellationToken cancellationToken = default)
@@ -85,18 +256,49 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         CancellationToken cancellationToken)
     {
         if (_coordinator is null)
-            return (null, null);
+        {
+            var unavailable = await BeginPostingInTransactionAsync(
+                db, companyCode, branchCode, batchNo, reversal, default, cancellationToken);
+            return unavailable.Error is null
+                ? (null, null)
+                : (null, IvInventoryPostingBatchResult.Fail(batchNo, unavailable.Error.Message));
+        }
 
-        var batchDate = await db.IvTrxBatches.AsNoTracking()
+        var batchInfo = await db.IvTrxBatches.AsNoTracking()
             .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo)
-            .Select(x => (DateTime?)x.TrxDtTime)
+            .Select(x => new { x.Id, x.TrxType, x.TrxDtTime })
             .FirstOrDefaultAsync(cancellationToken);
-        if (batchDate is null)
+        if (batchInfo is null)
             return (null, IvInventoryPostingBatchResult.Fail(batchNo, "Batch was not found."));
+
+        if (await _subconCustody.AssertBatchNotSubconOwnedAsync(
+                db, companyCode, branchCode, batchInfo.Id, cancellationToken) is string subconOwnedErr)
+            return (null, IvInventoryPostingBatchResult.Fail(batchNo, subconOwnedErr));
+
+        if (!reversal)
+        {
+            var batchDetails = await db.IvTrxBatchDetails.AsNoTracking()
+                .Where(d => d.BatchId == batchInfo.Id)
+                .Select(d => new { d.FromBalLocId, d.ToWarehouse })
+                .ToArrayAsync(cancellationToken);
+            var sourceIds = batchDetails
+                .Where(d => d.FromBalLocId is > 0)
+                .Select(d => d.FromBalLocId!.Value)
+                .ToArray();
+            var destWhs = batchDetails
+                .Where(d => !string.IsNullOrWhiteSpace(d.ToWarehouse))
+                .Select(d => d.ToWarehouse!)
+                .ToArray();
+            if (await _subconCustody.AssertStockMovementAllowedAsync(
+                    db, companyCode, branchCode, batchInfo.TrxType ?? string.Empty,
+                    sourceIds, destWhs, isAuthorizedSubconCaller: false,
+                    cancellationToken) is string custodyErr)
+                return (null, IvInventoryPostingBatchResult.Fail(batchNo, custodyErr));
+        }
 
         // Ledger effective time must match the inventory document date so V2 history
         // does not create later-day chronology that blocks re-post after rollback.
-        var effectiveAt = batchDate.Value;
+        var effectiveAt = batchInfo.TrxDtTime;
         var begin = await BeginPostingInTransactionAsync(
             db, companyCode, branchCode, batchNo, reversal, effectiveAt, cancellationToken);
         if (begin.Error is not null)
@@ -112,27 +314,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (string.Equals(batchStatus, expectedStatus, StringComparison.OrdinalIgnoreCase))
             return (null, IvInventoryPostingBatchResult.Ok(batchNo, Guid.Empty));
 
-        // Post-after-rollback (or orphaned sealed PRIMARY while batch is still NEW):
-        // advance DocumentRevision so a new PRIMARY RequestId can be issued, then retry once.
-        if (!reversal
-            && string.Equals(batchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
-        {
-            var batch = await _posting.LockBatchForUpdateAsync(
-                db, companyCode, branchCode, batchNo, cancellationToken);
-            if (batch is not null)
-            {
-                var details = await _posting.LoadDetailsForBatchAsync(db, batch.Id, cancellationToken);
-                AdvanceBatchDocumentRevision(details);
-                await db.SaveChangesAsync(cancellationToken);
-                begin = await BeginPostingInTransactionAsync(
-                    db, companyCode, branchCode, batchNo, reversal, effectiveAt, cancellationToken);
-                if (begin.Error is not null)
-                    return (null, IvInventoryPostingBatchResult.Fail(batchNo, begin.Error.Message));
-                if (!begin.WasReplay && begin.Context is not null)
-                    return (begin.Context, null);
-            }
-        }
-
+        // A normal rollback advances the revision in its own transaction. A sealed
+        // request with a conflicting document status is therefore inconsistent:
+        // never invent another revision and repeat an effect that may still exist.
         return (null, IvInventoryPostingBatchResult.Fail(
             batchNo,
             reversal
@@ -251,48 +435,57 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         var results = new List<IvInventoryPostingBatchResult>();
+        // At most a few explanations per operation: a long multi-batch rollback must not turn one
+        // refusal into an unbounded number of lookups. Later failures keep the safe generic wording.
+        var explanationLookups = 0;
         foreach (var batchNo in batchNos.Distinct())
         {
             try
             {
-                IvInventoryPostingBatchResult batchResult;
-                if (isMr || isCr)
+                async Task<IvInventoryPostingBatchResult> ExecuteBatchAsync(CancellationToken ct)
                 {
-                    var expectedTrxType = isCr ? IvTrxTypes.CustomerReturn : IvTrxTypes.MiscellaneousReceipt;
-                    batchResult = post
-                        ? await PostInventoryMRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, cancellationToken)
-                        : await RollBackInventoryMRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, cancellationToken);
+                    if (isMr || isCr)
+                    {
+                        var expectedTrxType = isCr ? IvTrxTypes.CustomerReturn : IvTrxTypes.MiscellaneousReceipt;
+                        return post
+                            ? await PostInventoryMRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct)
+                            : await RollBackInventoryMRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct);
+                    }
+                    if (isGr || isNg)
+                    {
+                        var expectedTrxType = isNg ? IvTrxTypes.NonStockGoodsReceive : IvTrxTypes.GoodsReceive;
+                        return post
+                            ? await PostGoodsReceiptAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct)
+                            : await RollBackGoodsReceiptAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct);
+                    }
+                    if (isMi || isSc || isVr)
+                    {
+                        var expectedTrxType = isSc
+                            ? IvTrxTypes.Scrap
+                            : isVr
+                                ? IvTrxTypes.VendorReturn
+                                : IvTrxTypes.MiscellaneousIssue;
+                        return post
+                            ? await PostInventoryMIAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct)
+                            : await RollBackInventoryMIAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct);
+                    }
+                    if (isAdj)
+                    {
+                        return post
+                            ? await PostInventoryADJAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, ct)
+                            : await RollBackInventoryADJAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, ct);
+                    }
+                    return post
+                        ? await PostInventoryTRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, ct)
+                        : await RollBackInventoryTRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, ct);
                 }
-                else if (isGr || isNg)
-                {
-                    var expectedTrxType = isNg ? IvTrxTypes.NonStockGoodsReceive : IvTrxTypes.GoodsReceive;
-                    batchResult = post
-                        ? await PostGoodsReceiptAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, cancellationToken)
-                        : await RollBackGoodsReceiptAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, cancellationToken);
-                }
-                else if (isMi || isSc || isVr)
-                {
-                    var expectedTrxType = isSc
-                        ? IvTrxTypes.Scrap
-                        : isVr
-                            ? IvTrxTypes.VendorReturn
-                            : IvTrxTypes.MiscellaneousIssue;
-                    batchResult = post
-                        ? await PostInventoryMIAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, cancellationToken)
-                        : await RollBackInventoryMIAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, cancellationToken);
-                }
-                else if (isAdj)
-                {
-                    batchResult = post
-                        ? await PostInventoryADJAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, cancellationToken)
-                        : await RollBackInventoryADJAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, cancellationToken);
-                }
-                else
-                {
-                    batchResult = post
-                        ? await PostInventoryTRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, cancellationToken)
-                        : await RollBackInventoryTRAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, cancellationToken);
-                }
+
+                var batchResult = _openPeriodBackdatedReplayEnabled
+                    ? await StockReplayStalePlanRetry.ExecuteAsync(
+                        ct => CaptureBatchWatermarkGuardAsync(scope.CompanyCode, scope.BranchCode!, batchNo, ct),
+                        ExecuteBatchAsync,
+                        cancellationToken)
+                    : await ExecuteBatchAsync(cancellationToken);
 
                 results.Add(batchResult);
             }
@@ -306,12 +499,51 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             }
             catch (StockLedgerException ex)
             {
-                results.Add(IvInventoryPostingBatchResult.Fail(batchNo, ex.Error.Message));
+                // Structured propagation only: the batch keeps the original technical message for
+                // logs/diagnostics and gains an operator-facing explanation for the screen. Status,
+                // counts and database effects are untouched.
+                var reference = IvInventoryOperatorErrors.NewReferenceId();
+                _logger.LogWarning(
+                    ex,
+                    "Inventory {Action} rejected for batch {BatchNo}: {Code} (phase {Phase}, event {EventId}, ref {Reference})",
+                    post ? "POST" : "ROLLBACK", batchNo, ex.Error.Code, ex.Error.Phase, ex.Error.EventId, reference);
+                // Read-only explanation lookup, outside the failed batch's transaction, after the
+                // decision to refuse. It cannot run on success, cannot fail the operation, and is
+                // capped per operation so a wide rollback cannot multiply the lookups.
+                IvFailureEvidence? evidence = null;
+                if (explanationLookups < MaxFailureEvidenceLookups
+                    && _failureEvidence is not null
+                    && ex.Error.EventId is not null)
+                {
+                    explanationLookups++;
+                    evidence = await TryReadFailureEvidenceAsync(
+                        scope.CompanyCode, scope.BranchCode!, ex.Error, cancellationToken);
+                }
+                results.Add(IvInventoryPostingBatchResult.Fail(
+                    batchNo,
+                    ex.Error.Message,
+                    IvInventoryOperatorErrors.FromLedgerError(
+                        ex.Error, type, post, batchNo, reference, evidence)));
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Inventory {Action} failed for batch {BatchNo}", post ? "POST" : "ROLLBACK", batchNo);
-                results.Add(IvInventoryPostingBatchResult.Fail(batchNo, ex.Message));
+                // Diagnostics stay exact: the same exception and message go to the log, now with a
+                // support reference. A business guard keeps its own wording on screen (no structured
+                // error is attached, so the page falls back to ex.Message); an unknown failure gains
+                // a generic operator explanation instead of leaking technical text.
+                var reference = ErpOperatorErrors.NewReferenceId();
+                _logger.LogError(ex,
+                    "Inventory {Action} failed for batch {BatchNo} (ref {Reference})",
+                    post ? "POST" : "ROLLBACK", batchNo, reference);
+                var operatorError = ex is InvalidOperationException or ArgumentException
+                    ? null
+                    : ErpOperatorErrors.Unexpected(
+                        ErpErrorOrigin.Inventory,
+                        IvInventoryOperatorErrors.ToDocumentKind(type),
+                        batchNo.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        post ? ErpErrorAction.Post : ErpErrorAction.Rollback,
+                        reference);
+                results.Add(IvInventoryPostingBatchResult.Fail(batchNo, ex.Message, operatorError));
             }
         }
 
@@ -346,6 +578,44 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         return aggregated;
     }
 
+    /// <summary>Cap on the read-only explanation lookup so a slow database cannot delay the refusal.</summary>
+    private static readonly TimeSpan FailureEvidenceTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Cap on how many distinct refused batches in one operation get an explanation lookup. The
+    /// remaining failures still carry the code and next step; only the affected-document hint is omitted.
+    /// </summary>
+    private const int MaxFailureEvidenceLookups = 3;
+
+    /// <summary>
+    /// Bounded, best-effort evidence lookup for the refused batch. Returns null when no reader is
+    /// configured, the error carries no event id, the lookup exceeds its budget, or anything fails —
+    /// the operator then gets the safe generic wording. Never writes and never alters the result.
+    /// </summary>
+    private async Task<IvFailureEvidence?> TryReadFailureEvidenceAsync(
+        string companyCode,
+        string branchCode,
+        StockLedgerError error,
+        CancellationToken cancellationToken)
+    {
+        if (_failureEvidence is null || error.EventId is not long eventId)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(FailureEvidenceTimeout);
+            return await _failureEvidence.TryReadAsync(companyCode, branchCode, eventId, timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failure evidence lookup failed for event {EventId}", eventId);
+            return null;
+        }
+    }
+
     private async Task<IvInventoryPostingBatchResult> PostInventoryMRAsync(
         string companyCode,
         string branchCode,
@@ -354,12 +624,59 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string expectedTrxType,
         CancellationToken cancellationToken)
     {
+        var needsReplay = _openPeriodBackdatedReplayEnabled
+            && (await ReadInventoryReplayRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay;
+        if (needsReplay
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryPostBackdatedRepeatedItemWacMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } sameItemReplay)
+            return sameItemReplay;
+        if (needsReplay
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryPostBackdatedMultiWacMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } multiReplayResult)
+            return multiReplayResult;
+        if (needsReplay
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryPostBackdatedWacMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } replayResult)
+            return replayResult;
+        if (needsReplay
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryPostBackdatedFifoMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } fifoReplayResult)
+            return fifoReplayResult;
+        if (needsReplay
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryPostBackdatedStandardMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } standardReplayResult)
+            return standardReplayResult;
+        if (needsReplay)
+            return UnsupportedHistoricalInventoryPost(batchNo, expectedTrxType);
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (await RejectFastPathStalenessAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
+
+        if (await RejectReversedProductionReceiptAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, rollback: false, cancellationToken) is { } reversedProduction)
+            return reversedProduction;
 
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: false, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -375,6 +692,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: true, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -410,6 +728,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, periodGuard);
         }
 
+        if (FuturePostDateError(batch) is string futureDateError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, futureDateError);
+        }
+
         if (!string.Equals(batch.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, StockInOnlyNewCanPostMessage(expectedTrxType));
@@ -420,6 +743,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, StockInNoLinesMessage(expectedTrxType));
         }
+
+        if (IsCustomerReturnTrxType(expectedTrxType)
+            && await ValidateCustomerReturnInvoiceQuantitiesAsync(
+                db, companyCode, branchCode, batch, details, cancellationToken) is string returnQuantityError)
+            return IvInventoryPostingBatchResult.Fail(batchNo, returnQuantityError);
 
         if (string.Equals(expectedTrxType, IvTrxTypes.MiscellaneousReceipt, StringComparison.OrdinalIgnoreCase))
         {
@@ -473,6 +801,17 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         var ordered = _posting.GetOrderedStockSlices(deltaBySlice.Keys);
+        var custodyDestError = await _subconCustody.AssertStockMovementAllowedAsync(
+            db, companyCode, branchCode, expectedTrxType,
+            sourceBalLocIds: [],
+            destinationWarehouseCodes: ordered.Select(s => s.WhCode).ToArray(),
+            isAuthorizedSubconCaller: false,
+            cancellationToken);
+        if (custodyDestError is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, custodyDestError);
+        }
+
         var locked = (await _posting.LockBalanceSlicesAsync(db, ordered, cancellationToken))
             .ToDictionary(x => x.Key, x => x.Value);
 
@@ -568,7 +907,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             locked.Values.Select(x => x.Id).ToList(),
             batch.TrxDtTime,
             excludeBatchNo: null,
-            cancellationToken);
+            cancellationToken,
+            _openPeriodBackdatedReplayEnabled && IsCustomerReturnTrxType(expectedTrxType)
+                ? batchNo : null);
         if (laterDayError is not null)
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, laterDayError);
@@ -672,12 +1013,67 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string expectedTrxType,
         CancellationToken cancellationToken)
     {
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryRollBackBackdatedRepeatedItemWacMrAsync(companyCode, branchCode,
+                userId, batchNo, cancellationToken) is { } sameItemReplay)
+            return sameItemReplay;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryRollBackBackdatedMultiWacMrAsync(companyCode, branchCode,
+                userId, batchNo, cancellationToken) is { } multiReplayResult)
+            return multiReplayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryRollBackBackdatedWacAsync(companyCode, branchCode,
+                userId, batchNo, expectedTrxType, cancellationToken)
+                is { } replayResult)
+            return replayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryRollBackBackdatedFifoMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } fifoReplayResult)
+            return fifoReplayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && _coordinator is not null
+            && await TryRollBackBackdatedStandardMrAsync(companyCode, branchCode,
+                userId, batchNo, cancellationToken) is { } standardReplayResult)
+            return standardReplayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && (await ReadInventoryRollbackRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay)
+            return UnsupportedHistoricalInventoryRollback(batchNo, expectedTrxType);
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (await RejectFastRollbackStalenessAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
+
+        if (await RejectReversedProductionReceiptAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, rollback: true, cancellationToken) is { } reversedProduction)
+            return reversedProduction;
+
+        if (expectedTrxType == IvTrxTypes.MiscellaneousReceipt
+            && await RejectUnsafeReversedProductionReceiptRollbackAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } unsafeRollback)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return unsafeRollback;
+        }
 
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: true, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -694,6 +1090,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: false, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -712,8 +1109,12 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         int batchNo,
         string expectedTrxType,
         CancellationToken cancellationToken,
-        StockPostingContext? postingContext = null)
+        StockPostingContext? postingContext = null,
+        bool allowReplayedPurchaseNote = false,
+        bool deferCountCorrectedBalance = false)
     {
+        if (deferCountCorrectedBalance && postingContext is null)
+            throw new InvalidOperationException("Deferred count balance requires a replay posting context.");
         var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
         if (batch is null
             || !string.Equals(batch.TrxType, expectedTrxType, StringComparison.OrdinalIgnoreCase))
@@ -790,11 +1191,18 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             }
 
             var next = bal.StdQty - deltaBySlice[slice];
-            if (next < 0m)
+            if (!deferCountCorrectedBalance && next < 0m)
             {
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Stock would go negative for {slice} (on hand {bal.StdQty}, rollback {deltaBySlice[slice]}).");
+            }
+            if (!deferCountCorrectedBalance || next >= 0m)
+            {
+                var qaHoldError = await _qaPhysical.AssertRemainingCoversHoldsAsync(
+                    db, companyCode, branchCode, bal.Id, next, cancellationToken);
+                if (qaHoldError is not null)
+                    return IvInventoryPostingBatchResult.Fail(batchNo, qaHoldError);
             }
         }
 
@@ -808,23 +1216,29 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         var repairedDates = new Dictionary<int, DateTime?>();
-        foreach (var slice in ordered)
+        if (!deferCountCorrectedBalance)
         {
-            var bal = locked[slice];
-            var nextQty = bal.StdQty - deltaBySlice[slice];
-            repairedDates[bal.Id] = await ResolveRollbackTransDateAsync(
-                db, companyCode, branchCode, bal.Id, batchNo, bal.TransDate, nextQty, cancellationToken);
+            foreach (var slice in ordered)
+            {
+                var bal = locked[slice];
+                var nextQty = bal.StdQty - deltaBySlice[slice];
+                repairedDates[bal.Id] = await ResolveRollbackTransDateAsync(
+                    db, companyCode, branchCode, bal.Id, batchNo, bal.TransDate, nextQty, cancellationToken);
+            }
         }
 
         // Apply all after all checks
         var now = DateTime.UtcNow;
         var uid = Truncate(userId, 10);
-        foreach (var slice in ordered)
+        if (!deferCountCorrectedBalance)
         {
-            var bal = locked[slice];
-            bal.StdQty -= deltaBySlice[slice];
-            bal.ModifiedDate = now;
-            bal.TransDate = repairedDates[bal.Id];
+            foreach (var slice in ordered)
+            {
+                var bal = locked[slice];
+                bal.StdQty -= deltaBySlice[slice];
+                bal.ModifiedDate = now;
+                bal.TransDate = repairedDates[bal.Id];
+            }
         }
 
         if (postingContext is null)
@@ -867,9 +1281,47 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string expectedTrxType,
         CancellationToken cancellationToken)
     {
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && _coordinator is not null
+            && (await ReadInventoryReplayRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay
+            && await TryPostBackdatedWacGrAsync(companyCode, branchCode,
+                userId, batchNo, cancellationToken) is { } wacReplay)
+            return wacReplay;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && _coordinator is not null
+            && (await ReadInventoryReplayRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay
+            && await TryPostBackdatedStandardMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken, IvTrxTypes.GoodsReceive, userId)
+                is { } standardReplay)
+            return standardReplay;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && _coordinator is not null
+            && (await ReadInventoryReplayRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay
+            && await TryPostBackdatedFifoMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken, IvTrxTypes.GoodsReceive, userId)
+                is { } fifoReplay)
+            return fifoReplay;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && (await ReadInventoryReplayRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay)
+            return UnsupportedHistoricalInventoryPost(batchNo, expectedTrxType);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (expectedTrxType == IvTrxTypes.GoodsReceive
+            && await RejectFastPathStalenessAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
 
         var snapshot = await LoadGoodsReceiptSnapshotAsync(db, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken);
         if (snapshot.Error is not null)
@@ -885,6 +1337,14 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, locked.Error);
         }
 
+        var approvalError = await AssertNewGoodsReceiptPoApprovalAsync(
+            db, companyCode, branchCode, locked.Orders!.Values, cancellationToken);
+        if (approvalError is not null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, approvalError);
+        }
+
         var poValidation = await ValidateGoodsReceiptPoQtyAsync(db, locked.Orders!, snapshot.Details!, sign: +1, expectedTrxType, cancellationToken);
         if (poValidation is not null)
         {
@@ -892,8 +1352,34 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, poValidation);
         }
 
+        // Posted retries are resolved by the existing sealed-posting idempotency check.
+        // Only a NEW receipt may need its provisional PO evidence refreshed.
+        if (string.Equals(snapshot.Batch!.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
+        {
+            var costValidation = await ValidateCurrentGoodsReceiptCostAsync(
+                db, companyCode, snapshot.Batch.TrxDtTime, locked.Orders!, snapshot.Details!, cancellationToken);
+            if (costValidation is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return IvInventoryPostingBatchResult.Fail(batchNo, costValidation);
+            }
+        }
+
+        if (await RejectReversedProductionReceiptAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, rollback: false, cancellationToken) is { } reversedProduction)
+            return reversedProduction;
+
+        var qaClaim = await _qaReceipt.ClaimGoodsReceiptAsync(
+            db, companyCode, branchCode, expectedTrxType, snapshot.Batch!, snapshot.Details!, cancellationToken);
+        if (qaClaim is not null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaClaim);
+        }
+
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: false, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -911,6 +1397,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
 
         await ApplyGoodsReceiptPoQtyAsync(db, locked.Orders!, snapshot.Details!, +1, snapshot.Batch!.TrxDtTime, userId, cancellationToken);
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: true, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -928,15 +1415,66 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string expectedTrxType,
         CancellationToken cancellationToken)
     {
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && _coordinator is not null
+            && await TryRollBackBackdatedWacAsync(companyCode, branchCode,
+                userId, batchNo, expectedTrxType, cancellationToken)
+                is { } wacReplay)
+            return wacReplay;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && _coordinator is not null
+            && (await ReadInventoryRollbackRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay
+            && await TryRollBackBackdatedStandardMrAsync(companyCode,
+                branchCode, userId, batchNo, cancellationToken,
+                IvTrxTypes.GoodsReceive) is { } standardReplay)
+            return standardReplay;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && _coordinator is not null
+            && (await ReadInventoryRollbackRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay
+            && await TryRollBackBackdatedFifoMrAsync(companyCode, branchCode,
+                batchNo, cancellationToken, IvTrxTypes.GoodsReceive, userId)
+                is { } fifoReplay)
+            return fifoReplay;
+        if (_openPeriodBackdatedReplayEnabled
+            && expectedTrxType == IvTrxTypes.GoodsReceive
+            && (await ReadInventoryRollbackRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay)
+            return UnsupportedHistoricalInventoryRollback(batchNo, expectedTrxType);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (expectedTrxType == IvTrxTypes.GoodsReceive
+            && await RejectFastRollbackStalenessAsync(db, companyCode,
+                branchCode, batchNo, expectedTrxType,
+                cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
+
+        if (await RejectReversedProductionReceiptAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, rollback: true, cancellationToken) is { } reversedProduction)
+            return reversedProduction;
 
         var snapshot = await LoadGoodsReceiptSnapshotAsync(db, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken);
         if (snapshot.Error is not null)
         {
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, snapshot.Error);
+        }
+
+        var identityError = await ValidateGoodsReceiptRollbackIdentityAsync(
+            db, companyCode, branchCode, snapshot.Batch!, snapshot.Details!,
+            cancellationToken);
+        if (identityError is not null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, identityError);
         }
 
         var locked = await LockGoodsReceiptPurchaseOrdersAsync(db, companyCode, branchCode, snapshot.Details!, cancellationToken);
@@ -953,8 +1491,25 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, poValidation);
         }
 
+        var qaRestore = await _qaReceipt.RestoreGoodsReceiptAsync(
+            db, companyCode, branchCode, batchNo, snapshot.Details!, cancellationToken);
+        if (qaRestore is not null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaRestore);
+        }
+
+        if (expectedTrxType == IvTrxTypes.GoodsReceive
+            && await RejectUnsafeReversedProductionReceiptRollbackAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } unsafeRollback)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return unsafeRollback;
+        }
+
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: true, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -974,6 +1529,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
 
         await ApplyGoodsReceiptPoQtyAsync(db, locked.Orders!, snapshot.Details!, -1, snapshot.Batch!.TrxDtTime, userId, cancellationToken);
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: false, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -1003,6 +1559,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode, batch.TrxDtTime, cancellationToken) is string periodGuard)
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, periodGuard);
+        }
+
+        if (FuturePostDateError(batch) is string futureDateError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, futureDateError);
         }
 
         if (!string.Equals(batch.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
@@ -1127,12 +1688,42 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         int batchNo,
         CancellationToken cancellationToken)
     {
+        if (_openPeriodBackdatedReplayEnabled)
+        {
+            await using var read = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            var countOwned = await read.StockCountReplayGenerations.AsNoTracking()
+                .AnyAsync(g => g.CompanyCode == companyCode
+                    && g.BranchCode == branchCode
+                    && (g.AdjustmentBatchNo == batchNo
+                        || g.ReversalBatchNo == batchNo), cancellationToken);
+            if (!countOwned && (await StockReplayInventoryRouteSelector.ReadAsync(
+                    read, companyCode, branchCode, batchNo,
+                    IvTrxTypes.StockAdjustment, cancellationToken)).RequiresReplay)
+                return UnsupportedHistoricalInventoryPost(batchNo,
+                    IvTrxTypes.StockAdjustment);
+        }
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
 
+        if (await db.StockCountReplayGenerations.AsNoTracking()
+            .AnyAsync(g => g.CompanyCode == companyCode && g.BranchCode == branchCode
+                && (g.AdjustmentBatchNo == batchNo || g.ReversalBatchNo == batchNo),
+                cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This adjustment belongs to a V2 Stock Count. Use the Stock Count workflow.");
+
+        if (await RejectFastPathStalenessAsync(db, companyCode, branchCode,
+                batchNo, IvTrxTypes.StockAdjustment,
+                cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
+
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: false, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1148,6 +1739,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: true, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -1170,7 +1762,8 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string branchCode,
         string userId,
         int batchNo,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        StockPostingContext? pendingCount = null)
     {
         var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
         if (batch is null
@@ -1185,6 +1778,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode, batch.TrxDtTime, cancellationToken) is string periodGuard)
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, periodGuard);
+        }
+
+        if (FuturePostDateError(batch) is string futureDateError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, futureDateError);
         }
 
         if (!string.Equals(batch.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
@@ -1280,6 +1878,47 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             }
         }
 
+        var outgoingByBalance = netByBalLoc.Where(p => p.Value < 0m)
+            .ToDictionary(p => p.Key, p => -p.Value);
+        if (await ValidateV2AsOfOutgoingAsync(db, companyCode, branchCode,
+                pendingCount?.Posting.EffectiveAt ?? batch.TrxDtTime, outgoingByBalance,
+                cancellationToken, pendingCount, batchNo) is string asOfError)
+            return IvInventoryPostingBatchResult.Fail(batchNo, asOfError);
+
+        var qaNeeds = details
+            .Select(d =>
+            {
+                var id = IvStockAdjustmentLineInvariant.GetBalLocId(d);
+                var delta = IvStockAdjustmentLineInvariant.GetSignedDelta(d);
+                return new QaStockOutNeed
+                {
+                    BalLocId = id,
+                    ItemStatus = locked.TryGetValue(id, out var row) ? row.IStatus : string.Empty,
+                    OnHand = locked.TryGetValue(id, out var onHand) ? onHand.StdQty : 0m,
+                    Qty = delta < 0m ? IvQty.Round(Math.Abs(delta)) : 0m,
+                    BatchDetailId = d.Id
+                };
+            })
+            .Where(x => x.Qty > 0m)
+            .ToList();
+        var qaError = await _qaPhysical.AssertAndClaimStockOutAsync(
+            db, companyCode, branchCode, IvTrxTypes.StockAdjustment, batchNo, qaNeeds, cancellationToken);
+        if (qaError is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
+        }
+
+        var adjCustodyError = await _subconCustody.AssertStockMovementAllowedAsync(
+            db, companyCode, branchCode, IvTrxTypes.StockAdjustment,
+            sourceBalLocIds: netByBalLoc.Keys.ToArray(),
+            destinationWarehouseCodes: locked.Values.Select(v => v.WhCode).ToArray(),
+            isAuthorizedSubconCaller: false,
+            cancellationToken);
+        if (adjCustodyError is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, adjCustodyError);
+        }
+
         var now = DateTime.UtcNow;
         var uid = Truncate(userId, 10);
         foreach (var (balLocId, net) in netByBalLoc.OrderBy(kv => kv.Key))
@@ -1362,6 +2001,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 CostOverrideReason = detail.CostOverrideReason,
                 CostApprovedBy = detail.CostApprovedBy,
                 CostApprovedAtUtc = detail.CostApprovedAtUtc,
+                StockCountCostBasisId = isIncrease ? detail.StockCountCostBasisId : null,
                 UnitPrice = detail.UnitPrice,
                 Cost = detail.Cost,
                 CostPrice = detail.CostPrice,
@@ -1416,12 +2056,42 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         int batchNo,
         CancellationToken cancellationToken)
     {
+        if (_openPeriodBackdatedReplayEnabled)
+        {
+            await using var read = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            var countOwned = await read.StockCountReplayGenerations.AsNoTracking()
+                .AnyAsync(g => g.CompanyCode == companyCode
+                    && g.BranchCode == branchCode
+                    && (g.AdjustmentBatchNo == batchNo
+                        || g.ReversalBatchNo == batchNo), cancellationToken);
+            if (!countOwned && (await StockReplayInventoryRouteSelector.ReadRollbackAsync(
+                    read, companyCode, branchCode, batchNo,
+                    IvTrxTypes.StockAdjustment, cancellationToken)).RequiresReplay)
+                return UnsupportedHistoricalInventoryRollback(batchNo,
+                    IvTrxTypes.StockAdjustment);
+        }
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
 
+        if (await db.StockCountReplayGenerations.AsNoTracking()
+            .AnyAsync(g => g.CompanyCode == companyCode && g.BranchCode == branchCode
+                && (g.AdjustmentBatchNo == batchNo || g.ReversalBatchNo == batchNo),
+                cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This adjustment belongs to a V2 Stock Count. Use the Stock Count workflow.");
+
+        if (await RejectFastRollbackStalenessAsync(db, companyCode,
+                branchCode, batchNo, IvTrxTypes.StockAdjustment,
+                cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
+
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: true, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1462,6 +2132,14 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, integrityError);
         }
 
+        var qaRestore = await _qaPhysical.RestoreStockOutAsync(
+            db, companyCode, branchCode, batchNo, cancellationToken);
+        if (qaRestore is not null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaRestore);
+        }
+
         var inverseByBalLoc = new Dictionary<int, decimal>();
         foreach (var h in history)
         {
@@ -1498,6 +2176,14 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Insufficient quantity on balance Id {balLocId} for rollback (on hand {lockedRow.StdQty}, required decrease {Math.Abs(inverse)}).");
+            }
+
+            var qaHoldError = await _qaPhysical.AssertRemainingCoversHoldsAsync(
+                db, companyCode, branchCode, balLocId, lockedRow.StdQty + inverse, cancellationToken);
+            if (qaHoldError is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return IvInventoryPostingBatchResult.Fail(batchNo, qaHoldError);
             }
 
             lockedAdjById[balLocId] = lockedRow;
@@ -1581,6 +2267,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         batch.ModifiedBy = uid;
 
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: false, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -1744,6 +2431,38 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         return result;
     }
 
+    public async Task<IvInventoryPostingBatchResult> PostStockCountAdjustmentInTransactionAsync(
+        StockPostingContext context, AppDbContext db,
+        string companyCode, string branchCode, string userId,
+        int batchNo, DateTime countDate,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.EnsureUnsealed();
+        if (!ReferenceEquals(context.Db, db)
+            || context.CompanyCode != companyCode || context.BranchCode != branchCode
+            || context.Posting.SourceModule != "INVENTORY"
+            || context.Posting.SourceDocumentType != "IV_STOCK_COUNT"
+            || context.Posting.EffectiveAt != StockReplayEventKey.CountEndOfDay(countDate))
+            throw new InvalidOperationException("The count ADJ must share its date-only V2 anchor transaction.");
+        if (_historyWriter is null)
+            throw new InvalidOperationException("The V2 count history writer is required.");
+
+        var result = await PostInventoryADJCoreAsync(
+            db, companyCode, branchCode, userId, batchNo, cancellationToken,
+            pendingCount: context);
+        if (!result.Succeeded) return result;
+        var added = db.ChangeTracker.Entries<IvTrxHistory>()
+            .Where(x => x.State == EntityState.Added
+                && x.Entity.BatchNo == batchNo && x.Entity.LedgerVersion is null)
+            .Select(x => x.Entity).ToArray();
+        if (added.Length == 0)
+            throw new InvalidOperationException("A count ADJ produced no history for its V2 anchor.");
+        _historyWriter.StampCountGeneration(context, added,
+            context.Posting.DocumentRevision, countDate);
+        return result;
+    }
+
     public Task<IvInventoryPostingBatchResult> PostStockOutInTransactionAsync(
         AppDbContext db,
         string companyCode,
@@ -1754,8 +2473,8 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return PostInventoryMICoreAsync(
-            db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
+        return PostStockOutInTransactionAsync(
+            null, db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
     }
 
     public async Task<IvInventoryPostingBatchResult> PostStockOutInTransactionAsync(
@@ -1765,7 +2484,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
     {
         var result = await PostInventoryMICoreAsync(
             db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
-        if (result.Succeeded) StampNewHistory(postingContext, db);
+        if (!result.Succeeded) return result;
+        var poResult = await ApplyEmbeddedVendorReturnPoQtyAsync(
+            db, companyCode, branchCode, userId, batchNo, expectedTrxType, sign: +1, cancellationToken);
+        if (poResult is not null) return poResult;
+        StampNewHistory(postingContext, db);
         return result;
     }
 
@@ -1779,18 +2502,37 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return RollBackInventoryMICoreAsync(
-            db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
+        return RollBackStockOutInTransactionAsync(
+            null, db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken);
     }
 
-    public Task<IvInventoryPostingBatchResult> RollBackStockOutInTransactionAsync(
+    public async Task<IvInventoryPostingBatchResult> RollBackStockOutInTransactionAsync(
         StockPostingContext? postingContext,
         AppDbContext db, string companyCode, string branchCode, string userId,
         int batchNo, string expectedTrxType, CancellationToken cancellationToken = default)
     {
-        return RollBackInventoryMICoreAsync(
+        var result = await RollBackInventoryMICoreAsync(
             db, companyCode, branchCode, userId, batchNo, expectedTrxType, cancellationToken,
             postingContext);
+        if (!result.Succeeded) return result;
+        return await ApplyEmbeddedVendorReturnPoQtyAsync(
+            db, companyCode, branchCode, userId, batchNo, expectedTrxType, sign: -1, cancellationToken) ?? result;
+    }
+
+    // Embedded vendor returns share the caller's transaction; the caller must roll back a failed result.
+    private async Task<IvInventoryPostingBatchResult?> ApplyEmbeddedVendorReturnPoQtyAsync(
+        AppDbContext db, string companyCode, string branchCode, string userId,
+        int batchNo, string trxType, int sign, CancellationToken cancellationToken)
+    {
+        if (!string.Equals(trxType, IvTrxTypes.VendorReturn, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
+        if (batch is null || !string.Equals(batch.TrxType, trxType, StringComparison.OrdinalIgnoreCase))
+            return IvInventoryPostingBatchResult.Fail(batchNo, StockOutNotFoundMessage(trxType));
+        var details = await _posting.LoadDetailsForBatchAsync(db, batch.Id, cancellationToken);
+        var error = await ApplyVendorReturnPoQtyAsync(
+            db, companyCode, branchCode, details, sign, userId, cancellationToken);
+        return error is null ? null : IvInventoryPostingBatchResult.Fail(batchNo, error);
     }
 
     public Task<IvInventoryPostingBatchResult> PostStockInInTransactionAsync(
@@ -1850,6 +2592,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         var added = db.ChangeTracker.Entries<IvTrxHistory>()
             .Where(x => x.State == EntityState.Added && x.Entity.LedgerVersion is null)
             .Select(x => x.Entity).ToArray();
+        if (added.Length > 0 && _historyWriter is null)
+            throw new StockLedgerException(new(StockLedgerErrorCodes.ValuationRequired,
+                "The V2 inventory history writer is unavailable. Contact your administrator before retrying."));
         _historyWriter?.StampGeneration(context, added, context.Posting.DocumentRevision);
     }
 
@@ -1898,12 +2643,43 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string expectedTrxType,
         CancellationToken cancellationToken)
     {
+        var needsReplay = _openPeriodBackdatedReplayEnabled
+            && (await ReadInventoryReplayRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay;
+        if (needsReplay
+            && StockReplayFifoInventoryIssueKinds.IsSupportedWac(expectedTrxType)
+            && _coordinator is not null
+            && await TryPostBackdatedWacMiAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } replayResult)
+            return replayResult;
+        if (needsReplay
+            && StockReplayFifoInventoryIssueKinds.IsSupportedFifoRoot(expectedTrxType)
+            && _coordinator is not null
+            && await TryPostBackdatedFifoMiAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } fifoReplayResult)
+            return fifoReplayResult;
+        if (needsReplay
+            && StockReplayFifoInventoryIssueKinds.IsSupportedStandard(expectedTrxType)
+            && _coordinator is not null
+            && await TryPostBackdatedStandardMiAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } standardReplayResult)
+            return standardReplayResult;
+        if (needsReplay)
+            return UnsupportedHistoricalInventoryPost(batchNo, expectedTrxType);
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (await RejectFastPathStalenessAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
 
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: false, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1934,6 +2710,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: true, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -1968,6 +2745,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             return IvInventoryPostingBatchResult.Fail(batchNo, periodGuard);
         }
 
+        if (FuturePostDateError(batch) is string futureDateError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, futureDateError);
+        }
+
         if (!string.Equals(batch.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, StockOutOnlyNewCanPostMessage(expectedTrxType));
@@ -1978,6 +2760,13 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, StockOutNoLinesMessage(expectedTrxType));
         }
+
+        var correctionItems = details.Where(d => !string.IsNullOrWhiteSpace(d.ICode))
+            .Select(d => d.ICode!).Distinct().ToArray();
+        if (correctionItems.Length != 0 && await HasUnresolvedReversedSaleValueAsync(
+                db, companyCode, branchCode, correctionItems, batch.TrxDtTime, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "This stock issue has an existing reversed-sale cost correction that needs replay.");
 
         if (await _posting.HistoryExistsForBatchAsync(db, companyCode, branchCode, batchNo, cancellationToken))
         {
@@ -2070,6 +2859,39 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             }
         }
 
+        if (await ValidateV2AsOfOutgoingAsync(db, companyCode, branchCode,
+                batch.TrxDtTime, deltaById, cancellationToken) is string asOfError)
+            return IvInventoryPostingBatchResult.Fail(batchNo, asOfError);
+
+        var qaNeeds = details
+            .Where(d => d.FromBalLocId is > 0)
+            .Select(d => new QaStockOutNeed
+            {
+                BalLocId = d.FromBalLocId!.Value,
+                ItemStatus = locked[d.FromBalLocId.Value].IStatus,
+                OnHand = locked[d.FromBalLocId.Value].StdQty,
+                Qty = IvQty.Round(d.FrStdQty ?? 0m),
+                BatchDetailId = d.Id
+            })
+            .ToList();
+        var qaError = await _qaPhysical.AssertAndClaimStockOutAsync(
+            db, companyCode, branchCode, expectedTrxType, batchNo, qaNeeds, cancellationToken);
+        if (qaError is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
+        }
+
+        var miCustodyError = await _subconCustody.AssertStockMovementAllowedAsync(
+            db, companyCode, branchCode, expectedTrxType,
+            sourceBalLocIds: orderedIds,
+            destinationWarehouseCodes: [],
+            isAuthorizedSubconCaller: false,
+            cancellationToken);
+        if (miCustodyError is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, miCustodyError);
+        }
+
         var now = DateTime.UtcNow;
         var uid = Truncate(userId, 10);
         foreach (var balLocId in orderedIds)
@@ -2115,6 +2937,15 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 FrLotNo = detail.FrLotNo,
                 FrStdQty = detail.FrStdQty,
                 FrStdUom = detail.FrStdUom,
+                FrPurQty = detail.FrPurQty,
+                FrPurUom = detail.FrPurUom,
+                PoNo = expectedTrxType == IvTrxTypes.VendorReturn ? detail.PoNo : null,
+                PoRelNo = expectedTrxType == IvTrxTypes.VendorReturn ? detail.PoRelNo : null,
+                PoLineNo = expectedTrxType == IvTrxTypes.VendorReturn ? detail.PoLineNo : null,
+                DoNo = detail.DoNo,
+                InvNo = detail.InvNo,
+                SoNo = detail.SoNo,
+                SoLineNo = detail.SoLineNo,
                 IStatus = detail.IStatus,
                 Remarks = detail.Remarks,
                 PriceEvidence = detail.PriceEvidence,
@@ -2155,12 +2986,44 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string expectedTrxType,
         CancellationToken cancellationToken)
     {
+        if (_openPeriodBackdatedReplayEnabled
+            && StockReplayFifoInventoryIssueKinds.IsSupportedWac(expectedTrxType)
+            && _coordinator is not null
+            && await TryRollBackBackdatedWacAsync(companyCode, branchCode,
+                userId, batchNo, expectedTrxType, cancellationToken)
+                is { } replayResult)
+            return replayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && StockReplayFifoInventoryIssueKinds.IsSupportedFifoRoot(expectedTrxType)
+            && _coordinator is not null
+            && await TryRollBackBackdatedFifoMiAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } fifoReplayResult)
+            return fifoReplayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && StockReplayFifoInventoryIssueKinds.IsSupportedStandard(expectedTrxType)
+            && _coordinator is not null
+            && await TryRollBackBackdatedStandardMiAsync(companyCode, branchCode,
+                userId, batchNo, expectedTrxType, cancellationToken)
+                is { } standardReplayResult)
+            return standardReplayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && (await ReadInventoryRollbackRouteAsync(companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken)).RequiresReplay)
+            return UnsupportedHistoricalInventoryRollback(batchNo, expectedTrxType);
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (await RejectFastRollbackStalenessAsync(db, companyCode, branchCode,
+                batchNo, expectedTrxType, cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
 
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: true, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -2190,6 +3053,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: false, cancellationToken);
+        postingScope.MarkCompleted();
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -2208,7 +3072,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         int batchNo,
         string expectedTrxType,
         CancellationToken cancellationToken,
-        StockPostingContext? postingContext = null)
+        StockPostingContext? postingContext = null,
+        bool allowReplayedPurchaseNote = false,
+        bool replayAuthorized = false)
     {
         var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
         if (batch is null
@@ -2251,6 +3117,18 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (integrityError is not null)
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, integrityError);
+        }
+
+        if (!allowReplayedPurchaseNote
+            && await HasLaterUnreplayedPurchaseNoteCostAsync(db, companyCode, branchCode, history, cancellationToken))
+            return IvInventoryPostingBatchResult.Fail(batchNo,
+                "A later purchase credit/debit note has consumed cost that requires replay before rollback.");
+
+        var qaRestore = await _qaPhysical.RestoreStockOutAsync(
+            db, companyCode, branchCode, batchNo, cancellationToken);
+        if (qaRestore is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaRestore);
         }
 
         var restoreById = new Dictionary<int, decimal>();
@@ -2298,6 +3176,8 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         var rollbackChronology = postingContext is null
+            || expectedTrxType is (IvTrxTypes.SalesOut or IvTrxTypes.IssueToProduction)
+                && !_openPeriodBackdatedReplayEnabled
             ? await ValidateRollbackChronologyAsync(
                 db, companyCode, branchCode, batchNo, history, cancellationToken)
             : null;
@@ -2305,6 +3185,15 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, rollbackChronology);
         }
+
+        if (!replayAuthorized
+            && postingContext is not null
+            && expectedTrxType is (IvTrxTypes.SalesOut or IvTrxTypes.IssueToProduction)
+            && _openPeriodBackdatedReplayEnabled
+            && (await StockReplayInventoryRouteSelector.ReadRollbackAsync(db,
+                companyCode, branchCode, batchNo, expectedTrxType,
+                cancellationToken)).RequiresReplay)
+            return UnsupportedHistoricalInventoryRollback(batchNo, expectedTrxType);
 
         var repairedDates = new Dictionary<int, DateTime?>();
         foreach (var balLocId in orderedIds)
@@ -2379,6 +3268,133 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
     /// <summary>Test-only hook invoked after TR history insert (before SaveChanges commits POSTED).</summary>
     internal Action? TestHookAfterTrHistory { get; set; }
 
+    public async Task<IvInventoryPostingBatchResult> PostStockTransferInTransactionAsync(
+        StockPostingContext? postingContext,
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string userId,
+        int batchNo,
+        bool isAuthorizedSubconCaller = false,
+        CancellationToken cancellationToken = default,
+        SubconWacTransferReplayPlan? replayPlan = null)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("An existing transaction is required.");
+
+        var route = await StockReplayInventoryRouteSelector.ReadAsync(
+            db, companyCode, branchCode, batchNo, IvTrxTypes.StockTransfer, cancellationToken);
+        if (replayPlan is not null && !route.RequiresReplay)
+            return IvInventoryPostingBatchResult.Fail(batchNo, "The transfer history changed after replay planning.");
+        if (route.RequiresReplay)
+        {
+            if (!isAuthorizedSubconCaller || !_openPeriodBackdatedReplayEnabled
+                || postingContext is null || replayPlan is null)
+                return UnsupportedHistoricalInventoryPost(batchNo, IvTrxTypes.StockTransfer);
+            try { return await PostPreparedSubconWacTransferAsync(postingContext, db, batchNo, replayPlan, cancellationToken); }
+            catch (StockLedgerException ex) { return IvInventoryPostingBatchResult.Fail(batchNo, ex.Error.Message); }
+        }
+
+        var result = await PostInventoryTRCoreAsync(
+            db, companyCode, branchCode, userId, batchNo, isAuthorizedSubconCaller, cancellationToken);
+        if (result.Succeeded)
+            StampNewHistory(postingContext, db);
+        return result;
+    }
+
+    public async Task<IvInventoryPostingBatchResult> RollBackStockTransferInTransactionAsync(
+        StockPostingContext? postingContext,
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string userId,
+        int batchNo,
+        bool isAuthorizedSubconCaller = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("An existing transaction is required.");
+
+        var route = await StockReplayInventoryRouteSelector.ReadRollbackAsync(
+            db, companyCode, branchCode, batchNo, IvTrxTypes.StockTransfer, cancellationToken);
+        if (route.RequiresReplay)
+        {
+            if (!isAuthorizedSubconCaller || !_openPeriodBackdatedReplayEnabled
+                || postingContext is null || !ReferenceEquals(postingContext.Db, db)
+                || postingContext.CompanyCode != companyCode || postingContext.BranchCode != branchCode)
+                return UnsupportedHistoricalInventoryRollback(batchNo, IvTrxTypes.StockTransfer);
+            var batch = await db.IvTrxBatches.AsNoTracking().SingleOrDefaultAsync(b =>
+                b.CompanyCode == companyCode && b.BranchCode == branchCode && b.BatchNo == batchNo
+                && b.TrxType == IvTrxTypes.StockTransfer && b.BatchStatus == IvBatchStatuses.Posted, cancellationToken);
+            var history = await _posting.LoadHistoryForBatchAsync(db, companyCode, branchCode, batchNo, cancellationToken);
+            if (batch is null || history.Count != 1 || history[0].EntryRole != "ORIGINAL"
+                || history[0].LedgerVersion != 2 || history[0].StockPostingId is not > 0
+                || history[0].ICode is null)
+                return UnsupportedHistoricalInventoryRollback(batchNo, IvTrxTypes.StockTransfer);
+            var subconOwners = await db.SubconPostingLinks.AsNoTracking().Where(l =>
+                l.CompanyCode == companyCode && l.BranchCode == branchCode && l.TrxBatchId == batch.Id
+                && l.TrxBatchNo == batchNo && l.IsActive && l.ReversedByLinkId == null
+                && l.PostingRole == SubconPostingRoles.Primary && l.StockPostingId == history[0].StockPostingId
+                && (l.DocKind == SubconPostingDocKinds.Dispatch || l.DocKind == SubconPostingDocKinds.Receipt))
+                .Select(l => l.Uid).Take(2).ToArrayAsync(cancellationToken);
+            if (subconOwners.Length != 1)
+                return IvInventoryPostingBatchResult.Fail(batchNo, "The transfer has no unique active Subcontract owner.");
+            var method = await db.StockCostStates.AsNoTracking().Where(s =>
+                s.CompanyCode == companyCode && s.BranchCode == branchCode && s.ItemCode == history[0].ICode)
+                .Select(s => s.CostMethod).SingleOrDefaultAsync(cancellationToken);
+            if (method is not (StockCostMethods.MovingAverage or StockCostMethods.Fifo or StockCostMethods.Standard))
+                return UnsupportedHistoricalInventoryRollback(batchNo, IvTrxTypes.StockTransfer);
+            try
+            {
+                var active = await StockReplayValuationGenerationResolver.ResolveAsync(db,
+                    companyCode, branchCode, history, cancellationToken);
+                if (active[history[0].Id].Any(f => f.StockPostingId != history[0].StockPostingId))
+                    return IvInventoryPostingBatchResult.Fail(batchNo,
+                        "A Subcontract transfer with corrected valuation needs a supported correction replay.");
+                if (method == StockCostMethods.Fifo)
+                {
+                    postingContext.CostMethod = StockCostMethods.Fifo;
+                    return await RollBackSubconFifoTransferWithinRootAsync(postingContext, batchNo, batch.Id,
+                        history[0], cancellationToken);
+                }
+                if (method == StockCostMethods.Standard)
+                {
+                    postingContext.CostMethod = StockCostMethods.Standard;
+                    return await RollBackStandardTransferWithinRootAsync(postingContext, batchNo, batch.Id,
+                        history[0].Id, cancellationToken);
+                }
+                return await RollBackWacTransferWithinRootAsync(postingContext, batchNo, batch.Id, history[0].Id,
+                    cancellationToken, allowIndependentPiles: true);
+            }
+            catch (StockLedgerException ex) { return IvInventoryPostingBatchResult.Fail(batchNo, ex.Error.Message); }
+        }
+
+        return await RollBackInventoryTRCoreAsync(
+            db, companyCode, branchCode, userId, batchNo, isAuthorizedSubconCaller, postingContext,
+            v2RollbackRouteChecked: true, cancellationToken);
+    }
+
+    private async Task<IvInventoryPostingBatchResult?> AssertStandaloneTrBatchNotSubconOwnedAsync(
+        string companyCode,
+        string branchCode,
+        int batchNo,
+        CancellationToken cancellationToken)
+    {
+        await using var read = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var batchId = await read.IvTrxBatches.AsNoTracking()
+            .Where(b => b.CompanyCode == companyCode && b.BranchCode == branchCode && b.BatchNo == batchNo)
+            .Select(b => (int?)b.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (batchId is not > 0)
+            return null;
+
+        var err = await _subconCustody.AssertBatchNotSubconOwnedAsync(
+            read, companyCode, branchCode, batchId.Value, cancellationToken);
+        return err is null ? null : IvInventoryPostingBatchResult.Fail(batchNo, err);
+    }
+
     private async Task<IvInventoryPostingBatchResult> PostInventoryTRAsync(
         string companyCode,
         string branchCode,
@@ -2386,23 +3402,97 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         int batchNo,
         CancellationToken cancellationToken)
     {
+        if (await AssertStandaloneTrBatchNotSubconOwnedAsync(companyCode, branchCode, batchNo, cancellationToken) is { } ownedFail)
+            return ownedFail;
+
+        var needsReplay = _openPeriodBackdatedReplayEnabled
+            && (await ReadInventoryReplayRouteAsync(companyCode, branchCode,
+                batchNo, IvTrxTypes.StockTransfer, cancellationToken)).RequiresReplay;
+        if (needsReplay && _coordinator is not null
+            && await TryPostBackdatedWacTrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } wacReplayResult)
+            return wacReplayResult;
+        if (needsReplay && _coordinator is not null
+            && await TryPostBackdatedFifoTrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } fifoReplayResult)
+            return fifoReplayResult;
+        if (needsReplay && _coordinator is not null
+            && await TryPostBackdatedStandardTrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } standardReplayResult)
+            return standardReplayResult;
+        if (needsReplay)
+            return UnsupportedHistoricalInventoryPost(batchNo, IvTrxTypes.StockTransfer);
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (await RejectFastPathStalenessAsync(db, companyCode, branchCode,
+                batchNo, IvTrxTypes.StockTransfer,
+                cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
 
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: false, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
             return ledger.Fail;
         }
 
+        var coreResult = await PostInventoryTRCoreAsync(
+            db, companyCode, branchCode, userId, batchNo, isAuthorizedSubconCaller: false, cancellationToken);
+        if (!coreResult.Succeeded)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return coreResult;
+        }
+
+        await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: true, cancellationToken);
+        postingScope.MarkCompleted();
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, "Destination lot already exists.");
+        }
+
+        _logger.LogInformation(
+            "Posted TR. Company={Company} Branch={Branch} BatchNo={BatchNo} OpId={OpId} User={User}",
+            companyCode, branchCode, batchNo, coreResult.OperationId, Truncate(userId, 10));
+
+        return coreResult;
+    }
+
+    private async Task<IvInventoryPostingBatchResult> PostInventoryTRCoreAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string userId,
+        int batchNo,
+        bool isAuthorizedSubconCaller,
+        CancellationToken cancellationToken)
+    {
         var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
         if (batch is null
             || !string.Equals(batch.TrxType, IvTrxTypes.StockTransfer, StringComparison.OrdinalIgnoreCase))
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, "Stock transfer was not found.");
+        }
+
+        if (!isAuthorizedSubconCaller
+            && await _subconCustody.AssertBatchNotSubconOwnedAsync(
+                db, companyCode, branchCode, batch.Id, cancellationToken) is string subconOwnedError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, subconOwnedError);
         }
 
         if (TransactionLifecycleGuard.ArchivedError(batch.DeletedAtUtc, $"Batch {batchNo}") is string archivedBatch)
@@ -2411,6 +3501,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode, batch.TrxDtTime, cancellationToken) is string periodGuard)
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, periodGuard);
+        }
+
+        if (FuturePostDateError(batch) is string futureDateError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, futureDateError);
         }
 
         if (!string.Equals(batch.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
@@ -2442,7 +3537,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 db, companyCode, branchCode, detail, masters, cancellationToken);
             if (planResult.Error is not null)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(batchNo, planResult.Error);
             }
 
@@ -2461,7 +3555,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             if (sourceSliceById.TryGetValue(plan.FromBalLocId, out var existingSourceSlice)
                 && !existingSourceSlice.Equals(plan.FromSlice))
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Source balance Id {plan.FromBalLocId} is referenced by inconsistent stock slices.");
@@ -2494,7 +3587,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             if (!lockedBySlice.TryGetValue(expected, out var sourceBalance)
                 || sourceBalance.Id != balLocId)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Source balance Id {balLocId} no longer matches the transfer line (item/warehouse/location/lot/status).");
@@ -2504,7 +3596,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             var actualUom = (sourceBalance.StdUom ?? string.Empty).Trim();
             if (!string.Equals(actualUom, stagedUom.Trim(), StringComparison.OrdinalIgnoreCase))
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Source balance Id {balLocId} UOM no longer matches the transfer line.");
@@ -2517,18 +3608,48 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 balLocId, sourceBalance.TransDate, batch.TrxDtTime, sourceBalance.LotNo);
             if (stockDateError is not null)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(batchNo, stockDateError);
             }
 
             var required = outgoingBySourceId[balLocId];
             if (required > sourceBalance.StdQty)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Insufficient quantity on balance Id {balLocId} (on hand {sourceBalance.StdQty}, required {required}).");
             }
+        }
+
+        if (await ValidateV2AsOfOutgoingAsync(db, companyCode, branchCode,
+                batch.TrxDtTime, outgoingBySourceId, cancellationToken) is string asOfError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, asOfError);
+        }
+
+        var qaNeeds = linePlans.Select(p => new QaStockOutNeed
+        {
+            BalLocId = p.FromBalLocId,
+            ItemStatus = sourceBalancesById[p.FromBalLocId].IStatus ?? string.Empty,
+            OnHand = sourceBalancesById[p.FromBalLocId].StdQty,
+            Qty = p.Quantity,
+            BatchDetailId = p.Detail.Id
+        }).ToList();
+        var qaError = await _qaPhysical.AssertAndClaimStockOutAsync(
+            db, companyCode, branchCode, IvTrxTypes.StockTransfer, batchNo, qaNeeds, cancellationToken);
+        if (qaError is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
+        }
+
+        var trCustodyError = await _subconCustody.AssertStockMovementAllowedAsync(
+            db, companyCode, branchCode, IvTrxTypes.StockTransfer,
+            sourceBalLocIds: orderedSourceIds,
+            destinationWarehouseCodes: incomingByDestinationSlice.Keys.Select(s => s.WhCode).ToArray(),
+            isAuthorizedSubconCaller: isAuthorizedSubconCaller,
+            cancellationToken);
+        if (trCustodyError is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, trCustodyError);
         }
 
         var now = DateTime.UtcNow;
@@ -2539,7 +3660,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             var lotNo = (plan.ToLotNo ?? string.Empty).Trim();
             if (lotNo.Length == 0)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Line {plan.Detail.TrxLineNo}: destination lot number is required.");
@@ -2555,7 +3675,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 db, companyCode, plan.ICode, lotNo, cancellationToken);
             if (existingLot is not null)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Destination lot '{lotNo}' already exists for item '{plan.ICode}'.");
@@ -2655,7 +3774,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                     balance.Id, balance.TransDate, batch.TrxDtTime, balance.LotNo);
                 if (stockDateError is not null)
                 {
-                    await tx.RollbackAsync(cancellationToken);
                     return IvInventoryPostingBatchResult.Fail(batchNo, stockDateError);
                 }
             }
@@ -2663,7 +3781,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             var nextQuantity = balance.StdQty + deltaByBalance[balance];
             if (nextQuantity < 0m)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Insufficient quantity on balance Id {balance.Id} (on hand {balance.StdQty}, required {Math.Abs(deltaByBalance[balance])}).");
@@ -2680,7 +3797,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             db, companyCode, branchCode, trBalLocIds, batch.TrxDtTime, excludeBatchNo: null, cancellationToken);
         if (laterDayError is not null)
         {
-            await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, laterDayError);
         }
 
@@ -2709,8 +3825,23 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         TestHookAfterTrStockUpdate?.Invoke();
 
         // New destination balances need database-generated IDs before their IDs are copied to
-        // detail/history rows. This save remains inside the posting transaction.
-        await db.SaveChangesAsync(cancellationToken);
+        // detail/history rows. This save remains inside the caller's open posting transaction.
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        {
+            var lotPlan = linePlans.FirstOrDefault(p => p.LotControl);
+            if (lotPlan is not null && !string.IsNullOrWhiteSpace(lotPlan.ToLotNo))
+            {
+                return IvInventoryPostingBatchResult.Fail(
+                    batchNo,
+                    $"Destination lot '{lotPlan.ToLotNo}' already exists for item '{lotPlan.ICode}'.");
+            }
+
+            return IvInventoryPostingBatchResult.Fail(batchNo, "Destination lot already exists.");
+        }
 
         var opId = Guid.NewGuid();
         foreach (var plan in linePlans)
@@ -2752,14 +3883,14 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 ProdDesc = detail.ProdDesc ?? detail.IDesc,
                 ICode = detail.ICode ?? plan.ICode,
                 IDesc = detail.IDesc,
-                 FrWarehouse = lockedSource.WhCode,
-                 FrLocation = lockedSource.LocCode,
-                 FrLotNo = lockedSource.LotNo,
+                FrWarehouse = lockedSource.WhCode,
+                FrLocation = lockedSource.LocCode,
+                FrLotNo = lockedSource.LotNo,
                 FrStdQty = detail.FrStdQty,
                 FrStdUom = detail.FrStdUom,
-                 ToWarehouse = destBal.WhCode,
-                 ToLocation = destBal.LocCode,
-                 ToLotNo = plan.LotControl ? destBal.LotNo : string.Empty,
+                ToWarehouse = destBal.WhCode,
+                ToLocation = destBal.LocCode,
+                ToLotNo = plan.LotControl ? destBal.LotNo : string.Empty,
                 ToStdQty = detail.ToStdQty,
                 ToStdUom = detail.ToStdUom,
                 IStatus = detail.IStatus,
@@ -2780,7 +3911,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         TestHookAfterTrHistory?.Invoke();
-        await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: true, cancellationToken);
 
         batch.BatchStatus = IvBatchStatuses.Posted;
         batch.PostedDate = now;
@@ -2789,29 +3919,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         batch.PostingOperationId = opId;
         batch.ModifiedDate = now;
         batch.ModifiedBy = uid;
-
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-            await tx.CommitAsync(cancellationToken);
-        }
-        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
-        {
-            await tx.RollbackAsync(cancellationToken);
-            var lotPlan = linePlans.FirstOrDefault(p => p.LotControl);
-            if (lotPlan is not null && !string.IsNullOrWhiteSpace(lotPlan.ToLotNo))
-            {
-                return IvInventoryPostingBatchResult.Fail(
-                    batchNo,
-                    $"Destination lot '{lotPlan.ToLotNo}' already exists for item '{lotPlan.ICode}'.");
-            }
-
-            return IvInventoryPostingBatchResult.Fail(batchNo, "Destination lot already exists.");
-        }
-
-        _logger.LogInformation(
-            "Posted TR. Company={Company} Branch={Branch} BatchNo={BatchNo} OpId={OpId} User={User}",
-            companyCode, branchCode, batchNo, opId, uid);
 
         return IvInventoryPostingBatchResult.Ok(batchNo, opId);
     }
@@ -2823,23 +3930,92 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         int batchNo,
         CancellationToken cancellationToken)
     {
+        if (await AssertStandaloneTrBatchNotSubconOwnedAsync(companyCode, branchCode, batchNo, cancellationToken) is { } ownedFail)
+            return ownedFail;
+
+        if (_openPeriodBackdatedReplayEnabled && _coordinator is not null
+            && await TryRollBackBackdatedWacTrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } wacReplayResult)
+            return wacReplayResult;
+        if (_openPeriodBackdatedReplayEnabled && _coordinator is not null
+            && await TryRollBackBackdatedFifoTrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } fifoReplayResult)
+            return fifoReplayResult;
+        if (_openPeriodBackdatedReplayEnabled && _coordinator is not null
+            && await TryRollBackBackdatedStandardTrAsync(companyCode, branchCode,
+                batchNo, cancellationToken) is { } standardReplayResult)
+            return standardReplayResult;
+        if (_openPeriodBackdatedReplayEnabled
+            && (await ReadInventoryRollbackRouteAsync(companyCode, branchCode,
+                batchNo, IvTrxTypes.StockTransfer,
+                cancellationToken)).RequiresReplay)
+            return UnsupportedHistoricalInventoryRollback(batchNo,
+                IvTrxTypes.StockTransfer);
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (await RejectFastRollbackStalenessAsync(db, companyCode, branchCode,
+                batchNo, IvTrxTypes.StockTransfer,
+                cancellationToken) is { } staleRoute)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return staleRoute;
+        }
 
         var ledger = await BeginStandaloneLedgerAsync(
             db, companyCode, branchCode, batchNo, reversal: true, cancellationToken);
+        await using var postingScope = new StockPostingAbortScope(_coordinator, ledger.Context);
         if (ledger.Fail is not null)
         {
             await tx.RollbackAsync(cancellationToken);
             return ledger.Fail;
         }
 
+        var coreResult = await RollBackInventoryTRCoreAsync(
+            db, companyCode, branchCode, userId, batchNo, isAuthorizedSubconCaller: false, ledger.Context,
+            v2RollbackRouteChecked: false, cancellationToken);
+        if (!coreResult.Succeeded)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return coreResult;
+        }
+
+        await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: false, cancellationToken);
+        postingScope.MarkCompleted();
+        await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+
+        _logger.LogInformation(
+            "Rolled back TR. Company={Company} Branch={Branch} BatchNo={BatchNo} OpId={OpId} User={User}",
+            companyCode, branchCode, batchNo, coreResult.OperationId, Truncate(userId, 10));
+
+        return coreResult;
+    }
+
+    private async Task<IvInventoryPostingBatchResult> RollBackInventoryTRCoreAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string userId,
+        int batchNo,
+        bool isAuthorizedSubconCaller,
+        StockPostingContext? postingContext,
+        bool v2RollbackRouteChecked,
+        CancellationToken cancellationToken)
+    {
         var batch = await _posting.LockBatchForUpdateAsync(db, companyCode, branchCode, batchNo, cancellationToken);
         if (batch is null
             || !string.Equals(batch.TrxType, IvTrxTypes.StockTransfer, StringComparison.OrdinalIgnoreCase))
         {
             return IvInventoryPostingBatchResult.Fail(batchNo, "Stock transfer was not found.");
+        }
+
+        if (!isAuthorizedSubconCaller
+            && await _subconCustody.AssertBatchNotSubconOwnedAsync(
+                db, companyCode, branchCode, batch.Id, cancellationToken) is string subconOwnedError)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, subconOwnedError);
         }
 
         if (TransactionLifecycleGuard.ArchivedError(batch.DeletedAtUtc, $"Batch {batchNo}") is string archivedBatch)
@@ -2865,8 +4041,21 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         var integrityError = ValidateTrHistoryIntegrity(details, history, companyCode, branchCode, batchNo);
         if (integrityError is not null)
         {
-            await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, integrityError);
+        }
+
+        var v2Transfers = history.Where(h => h.LedgerVersion == 2
+            && h.EntryRole == "ORIGINAL").ToArray();
+        if (v2Transfers.Length > 0)
+        {
+            var activeFacts = await StockReplayValuationGenerationResolver.ResolveAsync(
+                db, companyCode, branchCode, v2Transfers, cancellationToken);
+            if (v2Transfers.Any(h => h.StockPostingId is not > 0
+                || activeFacts[h.Id].Any(f => f.StockPostingId != h.StockPostingId)))
+            {
+                return IvInventoryPostingBatchResult.Fail(batchNo,
+                    "This stock transfer has a replay-corrected valuation and needs replay-aware rollback.");
+            }
         }
 
         var netByBalLocId = new Dictionary<int, decimal>();
@@ -2889,7 +4078,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             if (sliceById.TryGetValue(frId, out var existingFrSlice)
                 && !existingFrSlice.Equals(frSlice))
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"History references balance Id {frId} with inconsistent source stock slices.");
@@ -2905,7 +4093,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             if (sliceById.TryGetValue(toId, out var existingToSlice)
                 && !existingToSlice.Equals(toSlice))
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"History references balance Id {toId} with inconsistent destination stock slices.");
@@ -2926,7 +4113,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 db, balLocId, companyCode, branchCode, cancellationToken);
             if (lockedRow is null)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"ORPHAN_HISTORY: BalLoc Id {balLocId} missing for rollback.");
@@ -2941,7 +4127,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 || !string.Equals(lockedRow.LotNo?.Trim(), expected.LotNo, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(lockedRow.IStatus?.Trim(), expected.IStatus, StringComparison.OrdinalIgnoreCase))
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"History balance mismatch for BalLoc Id {balLocId} (recorded stock slice does not match the current balance).");
@@ -2951,18 +4136,39 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
             var nextQuantity = lockedRow.StdQty + netByBalLocId[balLocId];
             if (nextQuantity < 0m)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Insufficient quantity on balance Id {balLocId} for rollback (on hand {lockedRow.StdQty}, required {Math.Abs(netByBalLocId[balLocId])}).");
             }
         }
 
-        var rollbackChronology = await ValidateRollbackChronologyAsync(
-            db, companyCode, branchCode, batchNo, history, cancellationToken);
+        var qaRestore = await _qaPhysical.RestoreStockOutAsync(
+            db, companyCode, branchCode, batchNo, cancellationToken);
+        if (qaRestore is not null)
+        {
+            return IvInventoryPostingBatchResult.Fail(batchNo, qaRestore);
+        }
+        foreach (var balLocId in orderedIds)
+        {
+            var qaError = await _qaPhysical.AssertRemainingCoversHoldsAsync(
+                db, companyCode, branchCode, balLocId,
+                lockedById[balLocId].StdQty + netByBalLocId[balLocId], cancellationToken);
+            if (qaError is not null)
+            {
+                return IvInventoryPostingBatchResult.Fail(batchNo, qaError);
+            }
+        }
+
+        // The replay selector has already checked the sealed active physical tail
+        // under this branch lock. Legacy chronology also counts reversed audit.
+        var rollbackChronology = (_openPeriodBackdatedReplayEnabled || v2RollbackRouteChecked)
+            && v2Transfers.Length == history.Count
+            ? null
+            : await ValidateRollbackChronologyAsync(
+                db, companyCode, branchCode, batchNo, history,
+                cancellationToken);
         if (rollbackChronology is not null)
         {
-            await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, rollbackChronology);
         }
 
@@ -2994,14 +4200,13 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                         db, balLocId, companyCode, branchCode, repairedDates[balLocId], cancellationToken);
             if (affected != 1)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return IvInventoryPostingBatchResult.Fail(
                     batchNo,
                     $"Rollback stock update failed for balance Id {balLocId}.");
             }
         }
 
-        ApplyHistoryRollback(db, history, ledger.Context);
+        ApplyHistoryRollback(db, history, postingContext);
 
         foreach (var detail in details)
         {
@@ -3022,14 +4227,6 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         batch.RollbackOperationId = opId;
         batch.ModifiedDate = now;
         batch.ModifiedBy = uid;
-
-        await CompleteStandaloneLedgerAsync(ledger.Context, db, stampHistory: false, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
-        await tx.CommitAsync(cancellationToken);
-
-        _logger.LogInformation(
-            "Rolled back TR. Company={Company} Branch={Branch} BatchNo={BatchNo} OpId={OpId} User={User}",
-            companyCode, branchCode, batchNo, opId, uid);
 
         return IvInventoryPostingBatchResult.Ok(batchNo, opId);
     }
@@ -3583,6 +4780,47 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         return (null, batch, batch.Details.OrderBy(x => x.PoNo).ThenBy(x => x.PoRelNo).ThenBy(x => x.PoLineNo).ToList());
     }
 
+    private async Task<string?> ValidateGoodsReceiptRollbackIdentityAsync(
+        AppDbContext db, string companyCode, string branchCode,
+        IvTrxBatch batch, IReadOnlyList<IvTrxBatchDetail> details,
+        CancellationToken cancellationToken)
+    {
+        if (batch.BatchStatus != IvBatchStatuses.Posted)
+            return "Only POSTED goods receipts can be rolled back.";
+        var histories = await _posting.LoadHistoryForBatchAsync(
+            db, companyCode, branchCode, batch.BatchNo, cancellationToken);
+        if (histories.Count != details.Count
+            || histories.Any(h => h.EntryRole is not (null or "ORIGINAL")
+                || h.BatchStatus != IvBatchStatuses.Posted
+                || h.TrxType != batch.TrxType
+                || h.TrxDtTime != batch.TrxDtTime)
+            || histories.Select(h => h.TrxLineNo).Distinct().Count()
+                != histories.Count
+            || details.Select(d => d.TrxLineNo).Distinct().Count()
+                != details.Count)
+            return "The goods receipt has no exact posted history for rollback.";
+        var historyByLine = histories.ToDictionary(h => h.TrxLineNo);
+        foreach (var detail in details)
+        {
+            if (!historyByLine.TryGetValue(detail.TrxLineNo, out var history)
+                || detail.TrxType != history.TrxType
+                || history.DocumentRevision is int revision
+                    && detail.DocumentRevision != revision
+                || detail.ICode != history.ICode
+                || detail.PoNo != history.PoNo
+                || detail.PoRelNo != history.PoRelNo
+                || detail.PoLineNo != history.PoLineNo
+                || detail.ToPurQty != history.ToPurQty
+                || detail.ToPurUom != history.ToPurUom
+                || detail.ToStdQty != history.ToStdQty
+                || detail.ToStdUom != history.ToStdUom
+                || detail.ToBalLocId != history.ToBalLocId
+                || detail.ToLotId != history.ToLotId)
+                return "The posted goods receipt line or PO quantity changed before rollback.";
+        }
+        return null;
+    }
+
     private async Task<(string? Error, Dictionary<string, PoOrder>? Orders)> LockGoodsReceiptPurchaseOrdersAsync(
         AppDbContext db,
         string companyCode,
@@ -3600,10 +4838,23 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
 
         foreach (var poNo in poNos)
         {
+            var revisionLock = await PurchaseOrderRevisionSetLock.AcquireAsync(
+                db, companyCode, branchCode, poNo, cancellationToken);
+            if (revisionLock is not null)
+            {
+                return (revisionLock, null);
+            }
+
             var po = await _poOrders.LockLatestForUpdateAsync(db, companyCode, branchCode, poNo, cancellationToken);
             if (po is null)
             {
                 return ($"Purchase Order {poNo} was not found.", null);
+            }
+
+            var latestRel = await _poOrders.GetMaxRelNoAsync(db, companyCode, branchCode, poNo, cancellationToken);
+            if (latestRel is null || latestRel.Value != po.PoRelNo)
+            {
+                return (PurchaseOrderRevisionSetLock.MessageFor(poNo), null);
             }
 
             await db.Entry(po).Collection(x => x.Details).LoadAsync(cancellationToken);
@@ -3611,6 +4862,166 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         }
 
         return (null, orders);
+    }
+
+    private async Task<string?> AssertNewGoodsReceiptPoApprovalAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IEnumerable<PoOrder> orders,
+        CancellationToken cancellationToken)
+    {
+        var policyLock = await _approval.LockPublishedPolicyAsync(
+            db, companyCode, ProcurementApprovalDocTypes.Po, cancellationToken);
+        if (policyLock is not null)
+        {
+            return policyLock;
+        }
+
+        var keys = orders
+            .Select(x => (x.PoNo, x.PoRelNo))
+            .OrderBy(x => x.PoNo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.PoRelNo)
+            .ToList();
+        await _approval.LockInstancesAsync(
+            db, companyCode, branchCode, ProcurementApprovalDocTypes.Po, keys, cancellationToken);
+
+        foreach (var po in orders.OrderBy(x => x.PoNo, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.PoRelNo))
+        {
+            var gate = await _approval.AssertPoReceivableAsync(
+                db, companyCode, branchCode, po.PoNo, po.PoRelNo, cancellationToken);
+            if (gate is not null)
+            {
+                if (gate.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                    || gate.Contains("changed after approval", StringComparison.OrdinalIgnoreCase)
+                    || gate.Contains("revised", StringComparison.OrdinalIgnoreCase))
+                {
+                    return gate;
+                }
+
+                return $"Purchase Order {po.PoNo} needs approval before this receipt can be posted.";
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<string?> ValidateCurrentGoodsReceiptCostAsync(
+        AppDbContext db,
+        string companyCode,
+        DateTime transactionDate,
+        IReadOnlyDictionary<string, PoOrder> orders,
+        IReadOnlyList<IvTrxBatchDetail> details,
+        CancellationToken cancellationToken)
+    {
+        var provisional = details.Where(x => x.PriceEvidence?.StartsWith(
+            "PO_PROVISIONAL|", StringComparison.OrdinalIgnoreCase) == true).ToArray();
+        if (provisional.Length == 0)
+            return null; // Older/imported receipts retain their existing behavior.
+
+        string? homeCurrency;
+        try
+        {
+            if (db.Database.IsSqlServer())
+            {
+                // Hold the base currency through commit without waiting behind a writer
+                // while the branch and purchase-source locks are held.
+                var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                    WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+                homeCurrency = companies.SingleOrDefault()?.CurrencyCode;
+            }
+            else
+            {
+                homeCurrency = await db.Companies.AsNoTracking()
+                    .Where(x => x.CompanyCode == companyCode)
+                    .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
+            }
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222)
+        {
+            return "Company currency is busy. Retry the goods receipt.";
+        }
+        homeCurrency = (homeCurrency ?? string.Empty).Trim().ToUpperInvariant();
+        if (homeCurrency.Length == 0)
+            return "The company base currency is missing. Check the company setup before posting.";
+
+        var frozenRates = new List<(short Line, string Currency, decimal Rate)>();
+        foreach (var detail in provisional)
+        {
+            var evidence = detail.PriceEvidence!;
+            var poNo = (detail.PoNo ?? string.Empty).Trim();
+            if (!orders.TryGetValue(poNo, out var po))
+                return $"Line {detail.TrxLineNo}: the Purchase Order was not found.";
+            var line = po.Details.FirstOrDefault(x => x.Line == detail.PoLineNo);
+            if (line is null)
+                return $"Line {detail.TrxLineNo}: the Purchase Order line was not found.";
+
+            var currency = !string.IsNullOrWhiteSpace(line.CurCode) ? line.CurCode.Trim()
+                : !string.IsNullOrWhiteSpace(po.CurCode) ? po.CurCode.Trim() : homeCurrency;
+
+            var changed = $"Line {detail.TrxLineNo}: the Purchase Order price, discount or currency changed. Edit and save the goods receipt before posting.";
+            if (currency.Length == 0 || !string.Equals(currency, detail.Currency?.Trim(), StringComparison.OrdinalIgnoreCase)
+                || detail.UnitPrice != line.PoUnitPrice || line.PoPurQty <= 0m)
+                return changed;
+
+            var prefix = $"PO_PROVISIONAL|PO={detail.PoNo}/{detail.PoRelNo}/{detail.PoLineNo}|CUR={currency}|RATE=";
+            if (!evidence.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || !decimal.TryParse(evidence[prefix.Length..], System.Globalization.NumberStyles.AllowDecimalPoint,
+                    System.Globalization.CultureInfo.InvariantCulture, out var rate) || rate <= 0m)
+                return changed;
+            try
+            {
+                var netUnit = decimal.Round(line.NetAmount / line.PoPurQty, 6, MidpointRounding.AwayFromZero);
+                // SQL Server persists IvTrxBatchDetail.CostPrice as decimal(18,4).
+                // SQLite retains the six-decimal calculated value used by the draft.
+                if (db.Database.IsSqlServer())
+                    netUnit = decimal.Round(netUnit, 4, MidpointRounding.AwayFromZero);
+                if (detail.CostPrice != netUnit)
+                    return changed;
+            }
+            catch (OverflowException)
+            {
+                return changed;
+            }
+            frozenRates.Add((detail.TrxLineNo, currency.ToUpperInvariant(), rate));
+        }
+
+        var currencies = frozenRates.Select(x => x.Currency).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (db.Database.IsSqlServer())
+        {
+            try
+            {
+                // Protect the whole currency range, including new rate windows, until commit.
+                // Sorted acquisition and NOWAIT avoid waiting with branch/PO locks held.
+                foreach (var currency in currencies.Where(x =>
+                    !string.Equals(x, homeCurrency, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await db.SaCurrRates.FromSqlInterpolated($@"SELECT * FROM dbo.SaCurrRate WITH (HOLDLOCK, NOWAIT, INDEX(IX_SaCurrRate_CurrCode_Dates))
+                        WHERE CurrCode = {currency}").AsNoTracking().ToArrayAsync(cancellationToken);
+                }
+            }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1222)
+            {
+                return "An exchange rate is busy. Retry the goods receipt.";
+            }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 308)
+            {
+                return "A required exchange-rate index is missing. Check the database setup before retrying.";
+            }
+        }
+        var resolver = new CompanyCurrencyRateResolver();
+        foreach (var currency in currencies)
+        {
+            var approved = await resolver.ResolveAsync(db, companyCode, currency, transactionDate, cancellationToken);
+            if (!approved.Succeeded || frozenRates.Any(x =>
+                string.Equals(x.Currency, currency, StringComparison.OrdinalIgnoreCase) && x.Rate != approved.Rate))
+            {
+                var line = frozenRates.First(x => string.Equals(x.Currency, currency, StringComparison.OrdinalIgnoreCase)).Line;
+                return $"Line {line}: the approved exchange rate changed or is unavailable. Edit and save the goods receipt before posting.";
+            }
+        }
+        return null;
     }
 
     private async Task<string?> ValidateGoodsReceiptPoQtyAsync(
@@ -3623,6 +5034,7 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
     {
         var indirect = string.Equals(expectedTrxType, IvTrxTypes.NonStockGoodsReceive, StringComparison.OrdinalIgnoreCase);
         var itemTypes = await LoadPoItemTypesAsync(db, orders.Values, cancellationToken);
+        var aggregateByPoLine = new Dictionary<(string PoNo, short PoRelNo, short Line), (PoOrder Po, PoOrderDetail PoLine, decimal TotalQty)>();
         foreach (var detail in details.OrderBy(x => x.PoNo).ThenBy(x => x.PoRelNo).ThenBy(x => x.PoLineNo))
         {
             var poNo = (detail.PoNo ?? string.Empty).Trim();
@@ -3633,7 +5045,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
 
             if (detail.PoRelNo != po.PoRelNo)
             {
-                return $"Purchase Order {poNo}/{detail.PoRelNo} is no longer the latest revision.";
+                return sign > 0
+                    ? PurchaseOrderRevisionSetLock.MessageFor(poNo)
+                    : $"Purchase Order {poNo}/{detail.PoRelNo} is no longer the latest revision.";
             }
 
             if (sign > 0 && !PoStatusPolicy.IsGrPickable(po.Status))
@@ -3663,6 +5077,19 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 return $"Line {detail.TrxLineNo}: receive quantity must be greater than zero.";
             }
 
+            // Multiple receipt lines in one batch (e.g., split across bins or lots) can target
+            // the same PO line. Sum them per PO line before checking tolerance or rollback floors.
+            var key = (po.PoNo, po.PoRelNo, poLine.Line);
+            aggregateByPoLine[key] = aggregateByPoLine.TryGetValue(key, out var current)
+                ? (po, poLine, PoOrderCalc.RoundQty(current.TotalQty + qty))
+                : (po, poLine, qty);
+        }
+
+        foreach (var (_, (po, poLine, totalQty)) in aggregateByPoLine
+            .OrderBy(x => x.Key.PoNo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.Key.PoRelNo)
+            .ThenBy(x => x.Key.Line))
+        {
             if (sign > 0)
             {
                 var tolerance = await PoToleranceLookup.GetQtyToleranceAsync(db, po, poLine, cancellationToken);
@@ -3670,30 +5097,30 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                         poLine.PoPurQty,
                         poLine.RecvQty,
                         poLine.ReturnQty,
-                        qty,
+                        totalQty,
                         tolerance,
                         out var recvError))
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line}: {recvError}";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line}: {recvError}";
                 }
             }
             else
             {
-                if (qty > poLine.RecvQty)
+                if (totalQty > poLine.RecvQty)
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line} cannot roll back more than received.";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line} cannot roll back more than received.";
                 }
 
-                var newRecv = PoOrderCalc.RoundQty(poLine.RecvQty - qty);
+                var newRecv = PoOrderCalc.RoundQty(poLine.RecvQty - totalQty);
                 if (newRecv < poLine.ReturnQty)
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line} cannot roll back below returned quantity.";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line} cannot roll back below returned quantity.";
                 }
 
                 var newNet = PoOrderCalc.ComputeNetReceived(newRecv, poLine.ReturnQty);
                 if (poLine.InvoicedQty > newNet)
                 {
-                    return $"Purchase Order {poNo} line {poLine.Line} cannot roll back receipt below invoiced quantity. Reverse the invoice or credit note first.";
+                    return $"Purchase Order {po.PoNo} line {poLine.Line} cannot roll back receipt below invoiced quantity. Reverse the invoice or credit note first.";
                 }
             }
         }
@@ -4021,5 +5448,126 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         public required int FromBalLocId { get; init; }
         public required IvStockSliceKey FromSlice { get; init; }
         public required IvStockSliceKey ToSlice { get; init; }
+    }
+
+    private async Task<string?> AssertQaPhysicalFromDetailsAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string trxType,
+        int batchNo,
+        IReadOnlyList<IvTrxBatchDetail> details,
+        CancellationToken cancellationToken,
+        decimal? effectiveOnHandOverride = null,
+        bool isAuthorizedSubconCaller = false)
+    {
+        var ids = details
+            .Where(d => d.FromBalLocId is > 0)
+            .Select(d => d.FromBalLocId!.Value)
+            .Distinct()
+            .ToList();
+        if (ids.Count == 0)
+        {
+            return null;
+        }
+
+        var snapshots = await db.IvBalLocs.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode
+                && ids.Contains(x.Id))
+            .ToListAsync(cancellationToken);
+        if (snapshots.Count != ids.Count)
+            return "The stock balances changed before quality hold validation.";
+        var ordered = snapshots.Select(p => new
+        {
+            p.Id,
+            Slice = IvStockSliceKey.Create(p.CompanyCode, p.BranchCode, p.ICode,
+                p.WhCode, p.LocCode, p.LotNo, p.IStatus)
+        }).OrderBy(x => x.Slice).ToArray();
+        if (ordered.Select(x => x.Slice).Distinct().Count() != ids.Count)
+            return "The stock balances are ambiguous for quality hold validation.";
+        var piles = new Dictionary<int, IvBalLocLockResult>();
+        foreach (var row in ordered)
+        {
+            var locked = await _posting.LockBalLocByIdForTenantAsync(
+                db, row.Id, companyCode, branchCode, cancellationToken);
+            if (locked is null || IvStockSliceKey.Create(locked.CompanyCode, locked.BranchCode,
+                    locked.ICode, locked.WhCode, locked.LocCode, locked.LotNo, locked.IStatus) != row.Slice)
+                return "The stock balances changed before quality hold validation.";
+            piles.Add(row.Id, locked);
+        }
+        var needs = details
+            .Where(d => d.FromBalLocId is > 0)
+            .Select(d => new QaStockOutNeed
+            {
+                BalLocId = d.FromBalLocId!.Value,
+                ItemStatus = piles.TryGetValue(d.FromBalLocId.Value, out var pile)
+                    ? pile.IStatus ?? string.Empty
+                    : string.Empty,
+                OnHand = effectiveOnHandOverride ?? (piles.TryGetValue(d.FromBalLocId.Value, out var onHand)
+                    ? onHand.StdQty
+                    : 0m),
+                Qty = IvQty.Round(d.FrStdQty ?? 0m),
+                BatchDetailId = d.Id
+            })
+            .ToList();
+        var replayCustodyError = await _subconCustody.AssertStockMovementAllowedAsync(
+            db, companyCode, branchCode, trxType,
+            sourceBalLocIds: ids,
+            destinationWarehouseCodes: details.Where(d => !string.IsNullOrWhiteSpace(d.ToWarehouse)).Select(d => d.ToWarehouse!).ToArray(),
+            isAuthorizedSubconCaller: isAuthorizedSubconCaller,
+            cancellationToken);
+        if (replayCustodyError is not null)
+            return replayCustodyError;
+
+        return await _qaPhysical.AssertAndClaimStockOutAsync(
+            db, companyCode, branchCode, trxType, batchNo, needs, cancellationToken);
+    }
+
+    private async Task<string?> CaptureBatchWatermarkGuardAsync(
+        string companyCode,
+        string branchCode,
+        int batchNo,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var batch = await db.IvTrxBatches.AsNoTracking()
+            .Where(b => b.CompanyCode == companyCode && b.BranchCode == branchCode && b.BatchNo == batchNo)
+            .Select(b => new
+            {
+                b.Id, b.TrxType, b.BatchStatus, b.TrxDtTime,
+                b.ModifiedDate, b.DeletedAtUtc, b.ForceCloseDate, b.PostedCount
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (batch is null)
+            return null;
+        var details = await db.IvTrxBatchDetails.AsNoTracking()
+            .Where(d => d.BatchId == batch.Id)
+            .OrderBy(d => d.Id)
+            .Select(d => new
+            {
+                d.Id, d.TrxLineNo, d.DocumentRevision, d.ICode,
+                d.FromBalLocId, d.ToBalLocId, d.FrStdQty, d.ToStdQty,
+                d.UnitPrice, d.Cost, d.PoNo, d.PoRelNo, d.PoLineNo
+            })
+            .ToArrayAsync(cancellationToken);
+        var items = details.Select(d => d.ICode).Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x!).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var states = items.Length == 0 ? [] : await db.StockCostStates.AsNoTracking()
+            .Where(s => s.CompanyCode == companyCode && s.BranchCode == branchCode && items.Contains(s.ItemCode))
+            .OrderBy(s => s.ItemCode).ThenBy(s => s.CostMethod)
+            .Select(s => new
+            {
+                s.ItemCode, s.CostMethod, s.OnHandBaseQty, s.InventoryValue,
+                s.LastValuationFactId, s.LastPostingSequence
+            })
+            .ToArrayAsync(cancellationToken);
+        var piles = items.Length == 0 ? [] : await db.IvBalLocs.AsNoTracking()
+            .Where(b => b.CompanyCode == companyCode && b.BranchCode == branchCode && items.Contains(b.ICode))
+            .OrderBy(b => b.Id)
+            .Select(b => new { b.Id, b.StdQty, b.RowVersion })
+            .ToArrayAsync(cancellationToken);
+        return StockPostingFingerprint.Create(
+            new { Kind = "BATCH_WATERMARK_GUARD", batch, details, states, piles },
+            new { }).RequestFingerprint;
     }
 }

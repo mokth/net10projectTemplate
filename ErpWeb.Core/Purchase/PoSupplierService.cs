@@ -135,28 +135,28 @@ public sealed class PoSupplierService : IPoSupplierService
         var code = (model.SuppCode ?? string.Empty).Trim();
         model.SuppCode = code;
 
-        var errors = ValidateModel(model, isNew, null);
+        if (!isNew && (model.RowVersion is null || model.RowVersion.Length == 0))
+        {
+            return Fail<PoSupplierEditVm>(IvMasterErrorCode.Concurrency, "Concurrency token is missing. Reload and try again.");
+        }
+
         if (isNew)
         {
+            var errors = ValidateModel(model, isNew: true, null);
             await AddLookupValidationErrorsAsync(errors, model, existingSnapshot: null, cancellationToken);
             if (!errors.ContainsKey("SuppCode") &&
                 await _suppliers.ExistsAsync(context.CompanyCode!, context.BranchCode!, code, cancellationToken))
             {
                 errors["SuppCode"] = "Supplier code already exists.";
             }
-        }
 
-        if (!isNew && (model.RowVersion is null || model.RowVersion.Length == 0))
-        {
-            return Fail<PoSupplierEditVm>(IvMasterErrorCode.Concurrency, "Concurrency token is missing. Reload and try again.");
-        }
-
-        if (errors.Count > 0)
-        {
-            return IvMasterOperationResult<PoSupplierEditVm>.Fail(
-                IvMasterErrorCode.Validation,
-                "Validation failed.",
-                errors);
+            if (errors.Count > 0)
+            {
+                return IvMasterOperationResult<PoSupplierEditVm>.Fail(
+                    IvMasterErrorCode.Validation,
+                    "Validation failed.",
+                    errors);
+            }
         }
 
         var now = _dates.Now;
@@ -747,6 +747,22 @@ public sealed class PoSupplierService : IPoSupplierService
         if (!await _lookups.ValidateBuyingTermAssignmentAsync(model.BuyingTerm, existingSnapshot?.BuyingTerm, cancellationToken))
         {
             errors["BuyingTerm"] = $"Buying term '{model.BuyingTerm}' is not valid.";
+        }
+
+        if (!await _lookups.ValidateSupplierTypeAssignmentAsync(model.SuppType, existingSnapshot?.SuppType, cancellationToken))
+        {
+            errors["SuppType"] = $"Supplier type '{model.SuppType}' is not valid.";
+        }
+
+        if (!await _lookups.ValidateSupplierSubGroupAssignmentAsync(model.CreditorSubGroup, existingSnapshot?.CreditorSubGroup, cancellationToken))
+        {
+            errors["CreditorSubGroup"] = $"Supplier subgroup '{model.CreditorSubGroup}' is not valid.";
+        }
+
+        // PoCategory is the authoritative supplier category master (no generic SUPPLIER_GROUP family).
+        if (!await _lookups.ValidateCategoryAssignmentAsync(model.CategoryCode, existingSnapshot?.CategoryCode, cancellationToken))
+        {
+            errors["CategoryCode"] = $"Category '{model.CategoryCode}' is not valid.";
         }
 
         for (var i = 0; i < model.Addresses.Count; i++)

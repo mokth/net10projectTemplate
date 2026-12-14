@@ -42,6 +42,7 @@ public class AdSmParamConfiguration : IEntityTypeConfiguration<AdSmParam>
         // because clearing a value DELETEs the row rather than deactivating it.
         builder.HasIndex(e => new { e.ModuleCode, e.ParamKey, e.ScopeCode, e.CompanyCode, e.BranchCode })
             .IsUnique()
+            .HasFilter(null)
             .HasDatabaseName("UQ_AdSmParam_Key");
 
         // The production script additionally declares INCLUDE columns on this index so the read path is

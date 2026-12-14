@@ -53,16 +53,17 @@
 
             <section class="sa-card">
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="sa-header-form">
-                    <DxFormLayoutItem Caption="Transaction date" ColSpanMd="4">
+                    <DxFormLayoutItem Caption="Transaction date *" ColSpanMd="4">
                         <Template>
                             <DxDateEdit @bind-Date="@Header.TrxDate"
                                         DisplayFormat="dd/MM/yyyy"
-                                        Enabled="@CanEditDocument" />
+                                        Enabled="@CanEditDocument"
+                                        InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Status" ColSpanMd="4">
                         <Template>
-                            <DxTextBox Text="@BatchStatusDisplay" ReadOnly="true" />
+<DxTextBox Text="@BatchStatusDisplay" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Ref No" ColSpanMd="4">
@@ -115,7 +116,7 @@
                     <Columns>
                         @if (CanEditDocument)
                         {
-                            <DxGridCommandColumn Width="88px" Caption=" " NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (IvStockAdjustmentLineVm)context.DataItem;
@@ -138,7 +139,7 @@
                             </DxGridCommandColumn>
                         }
                         <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.LineNo)" Caption="#" Width="56px" />
-                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.ICode)" Caption="Item" Width="130px">
+                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.ICode)" Caption="Item" Width="155px" MinWidth="135">
                             <CellDisplayTemplate>
                                 @{
                                     var itemLine = (IvStockAdjustmentLineVm)context.DataItem;
@@ -163,7 +164,7 @@
                                 </div>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.AdjustQty)" Caption="Adjust Qty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right">
+                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.AdjustQty)" Caption="Adjust Qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right">
                             <CellDisplayTemplate>
                                 @{
                                     var adjLine = (IvStockAdjustmentLineVm)context.DataItem;
@@ -171,20 +172,20 @@
                                 <span class="@AdjustQtyClass(adjLine.AdjustQty)">@adjLine.AdjustQty.ToString("n4")</span>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.NewQty)" Caption="New Qty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.IStatus)" Caption="Status" Width="90px">
+                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.NewQty)" Caption="New Qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.IStatus)" Caption="Status" Width="115px" MinWidth="95">
                             <CellDisplayTemplate>
                                 <span class="@StatusChipClass(((IvStockAdjustmentLineVm)context.DataItem).IStatus)">
                                     @(((IvStockAdjustmentLineVm)context.DataItem).IStatus)
                                 </span>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.Reason)" Caption="Reason" Width="100px">
+                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.Reason)" Caption="Reason" Width="135px" MinWidth="110">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvStockAdjustmentLineVm)context.DataItem).Reason)
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.Remarks)" Caption="Remark" MinWidth="120">
+                        <DxGridDataColumn FieldName="@nameof(IvStockAdjustmentLineVm.Remarks)" Caption="Remark" Width="280px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvStockAdjustmentLineVm)context.DataItem).Remarks)
                             </CellDisplayTemplate>
@@ -276,7 +277,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Item</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Item code" ColSpanMd="6">
+                            <DxFormLayoutItem Caption="Item code *" ColSpanMd="6">
                                 <Template>
                                     <IvStockMasterPicker ICode="@Popup.ICode"
                                                          Selected="OnItemSelectedAsync"
@@ -313,7 +314,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Balance</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Balance location" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Balance location *" ColSpanMd="12">
                                 <Template>
                                     <IvBalLocPicker BalLocId="@Popup.BalLocId"
                                                     DisplayLotNo="@Popup.BalLocDisplay"
@@ -326,39 +327,39 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Warehouse" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.Warehouse" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.Warehouse" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Location" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.Location" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.Location" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Lot" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.LotNo" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.LotNo" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Current qty" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.CurrentQty.ToString("n4")" ReadOnly="true" />
+<DxTextBox Text="@Popup.CurrentQty.ToString("n4")" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="UOM" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.Uom" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.Uom" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Item status" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.IStatus" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.IStatus" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             @if (Popup.LotControl && Popup.ExpiryDate.HasValue)
                             {
                                 <DxFormLayoutItem Caption="Expiry date" ColSpanMd="4">
                                     <Template>
-                                        <DxTextBox Text="@Popup.ExpiryDate.Value.ToString("dd/MM/yyyy")" ReadOnly="true" />
+<DxTextBox Text="@Popup.ExpiryDate.Value.ToString("dd/MM/yyyy")" ReadOnly="true" ValidationEnabled="false" />
                                     </Template>
                                 </DxFormLayoutItem>
                             }
@@ -368,7 +369,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Adjustment</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Adjust qty" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="Adjust qty *" ColSpanMd="4">
                                 <Template>
                                     <DxSpinEdit @bind-Value="@PopupAdjustQty"
                                                 Increment="1m"
@@ -413,27 +414,32 @@
                             </DxFormLayoutItem>
                             @if (ShowCostOverride)
                             {
-                                <DxFormLayoutItem Caption="Override unit cost" ColSpanMd="4">
+                                var costOverrideReasonRequired = string.Equals(Popup.CostEvidenceType, InventoryCostEvidenceTypes.ZeroCostApproved, StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(Popup.CostEvidenceType, InventoryCostEvidenceTypes.OpeningApproved, StringComparison.OrdinalIgnoreCase);
+                                <DxFormLayoutItem Caption="Override unit cost *" ColSpanMd="4">
                                     <Template>
                                         <DxSpinEdit @bind-Value="@Popup.UnitPrice"
                                                     Increment="0.0001m"
                                                     MinValue="0m"
                                                     DisplayFormat="n4"
-                                                    BindValueMode="BindValueMode.OnInput" />
+                                                    BindValueMode="BindValueMode.OnInput"
+                                                    InputCssClass="required-field" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Evidence type" ColSpanMd="4">
+                                <DxFormLayoutItem Caption="Evidence type *" ColSpanMd="4">
                                     <Template>
                                         <DxComboBox Data="@CostEvidenceTypes"
                                                     @bind-Value="@Popup.CostEvidenceType"
                                                     ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                    InputCssClass="required-field"
                                                     NullText="Required for an override" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Reason" ColSpanMd="4">
+                                <DxFormLayoutItem Caption="@(costOverrideReasonRequired ? "Reason *" : "Reason")" ColSpanMd="4">
                                     <Template>
                                         <DxTextBox @bind-Text="@Popup.CostOverrideReason"
                                                    maxlength="250"
+                                                   InputCssClass="@(costOverrideReasonRequired ? "required-field" : null)"
                                                    NullText="Required for zero or opening evidence" />
                                     </Template>
                                 </DxFormLayoutItem>
@@ -453,7 +459,7 @@
                                     </Template>
                                 </DxFormLayoutItem>
                             }
-                            <DxFormLayoutItem Caption="Reason" ColSpanMd="6">
+                            <DxFormLayoutItem Caption="Reason *" ColSpanMd="6">
                                 <Template>
                                     <DxComboBox Data="@ReasonOptions"
                                                 @bind-Value="@Popup.Reason"
@@ -463,9 +469,15 @@
                                                 InputCssClass="required-field" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Remarks" ColSpanMd="12">
+                            @{
+                                var remarkRequired = string.Equals(Popup.Reason, IvAdjustmentReasons.Other, StringComparison.OrdinalIgnoreCase);
+                            }
+                            <DxFormLayoutItem Caption="@(remarkRequired ? "Remarks *" : "Remarks")" ColSpanMd="12">
                                 <Template>
-                                    <DxMemo @bind-Text="@Popup.Remarks" Rows="3" NullText="Required when reason is OTHER" />
+                                    <DxMemo @bind-Text="@Popup.Remarks"
+                                            Rows="3"
+                                            InputCssClass="@(remarkRequired ? "required-field" : null)"
+                                            NullText="Required when reason is OTHER" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>

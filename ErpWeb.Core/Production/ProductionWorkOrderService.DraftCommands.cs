@@ -1,9 +1,11 @@
 using System.Text.Json;
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Inventory.Lifecycle;
 using ErpWeb.Core.Menus;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
+using ErpWeb.Model.Entities.Sales;
 using Microsoft.EntityFrameworkCore;
 
 namespace ErpWeb.Core.Production;
@@ -15,6 +17,13 @@ public sealed partial class ProductionWorkOrderService
         CancellationToken cancellationToken = default)
     {
         request ??= new ProductionWorkOrderDraftRequest();
+        if (!string.IsNullOrWhiteSpace(request.SourceType)
+            && !string.Equals(Normalize(request.SourceType), ProductionSourceTypes.Manual, StringComparison.Ordinal))
+        {
+            return ValidationFailure<ProductionWorkOrderDetail>(
+                "Only Manual Work Order creation is available in Phase 1.", "SourceType");
+        }
+
         var auth = await AuthorizeAsync(PermissionCodes.Add, requireWriteScope: true, cancellationToken);
         if (auth.Error is not null)
         {
@@ -26,7 +35,10 @@ public sealed partial class ProductionWorkOrderService
             scope, request, snapshotRevision: 1, explicitScheduleAnchor: null, cancellationToken);
         if (built.WorkOrder is null)
         {
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(IvMasterErrorCode.Validation, built.Error ?? "The snapshot could not be built.");
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                IvMasterErrorCode.Validation,
+                built.Error ?? "The snapshot could not be built.",
+                built.ValidationErrors);
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
@@ -69,6 +81,13 @@ public sealed partial class ProductionWorkOrderService
         CancellationToken cancellationToken = default)
     {
         request ??= new ProductionWorkOrderDraftRequest();
+        if (!string.IsNullOrWhiteSpace(request.SourceType)
+            && !string.Equals(Normalize(request.SourceType), ProductionSourceTypes.Manual, StringComparison.Ordinal))
+        {
+            return ValidationFailure<ProductionWorkOrderDetail>(
+                "Only Manual Work Order creation is available in Phase 1.", "SourceType");
+        }
+
         var add = await AuthorizeAsync(PermissionCodes.Add, requireWriteScope: true, cancellationToken);
         if (add.Error is not null)
         {
@@ -87,7 +106,9 @@ public sealed partial class ProductionWorkOrderService
         if (built.WorkOrder is null)
         {
             return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
-                IvMasterErrorCode.Validation, built.Error ?? "The snapshot could not be built.");
+                IvMasterErrorCode.Validation,
+                built.Error ?? "The snapshot could not be built.",
+                built.ValidationErrors);
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
@@ -160,6 +181,8 @@ public sealed partial class ProductionWorkOrderService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            await LockDemandBridgeBeforeWorkOrderAsync(
+                db, auth.Scope!, Normalize(request.WorkOrderNo), cancellationToken);
             var entity = await RequireDraftAsync(db, auth.Scope!, request.WorkOrderNo, request.RowVersion, cancellationToken);
             RequireCurrentSnapshot(entity);
             var mutation = await ApplyDraftHeaderChangesAsync(
@@ -172,13 +195,20 @@ public sealed partial class ProductionWorkOrderService
                 request.SourceReference,
                 request.Remark,
                 cancellationToken);
-            if (!mutation.Changed)
+            if (!mutation.Changed && mutation.DeliveryRequestIdToReconcile is null)
             {
                 await tx.RollbackAsync(cancellationToken);
                 return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
             }
 
             await db.SaveChangesAsync(cancellationToken);
+            if (mutation.DeliveryRequestIdToReconcile is long deliveryRequestId
+                && _deliveryRequestFulfilment is not null)
+            {
+                await _deliveryRequestFulfilment.ReconcileInTransactionAsync(
+                    db, deliveryRequestId, auth.Scope!, cancellationToken);
+                await db.SaveChangesAsync(cancellationToken);
+            }
             await tx.CommitAsync(cancellationToken);
             return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
         }
@@ -223,6 +253,8 @@ public sealed partial class ProductionWorkOrderService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            await LockDemandBridgeBeforeWorkOrderAsync(
+                db, scope, Normalize(request.WorkOrderNo), cancellationToken);
             var entity = await RequireDraftAsync(db, scope, request.WorkOrderNo, request.RowVersion, cancellationToken);
             RequireCurrentSnapshot(entity);
             if (entity.SnapshotRevision != request.SnapshotRevision
@@ -235,7 +267,7 @@ public sealed partial class ProductionWorkOrderService
                     + ": The Draft changed after it was opened. Reload it before release.");
             }
 
-            await ApplyDraftHeaderChangesAsync(
+            var mutation = await ApplyDraftHeaderChangesAsync(
                 db,
                 entity,
                 scope,
@@ -246,7 +278,19 @@ public sealed partial class ProductionWorkOrderService
                 request.Remark,
                 cancellationToken);
 
+            if (mutation.DeliveryRequestIdToReconcile is long deliveryRequestId
+                && _deliveryRequestFulfilment is not null)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await _deliveryRequestFulfilment.ReconcileInTransactionAsync(
+                    db, deliveryRequestId, scope, cancellationToken);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
             await ValidateAndApplyCurrentReleaseAsync(db, entity, scope, cancellationToken);
+            await MarkDeliveryRequestWorkOrderReleasedAsync(
+                db, entity, scope, deliveryRequestId: null,
+                "Work Order released from Delivery Request.", cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
@@ -351,6 +395,13 @@ public sealed partial class ProductionWorkOrderService
                 IvMasterErrorCode.Validation, "Only a Draft Work Order can refresh from its Product Definition.");
         }
 
+        var procurementBlocker = await GetLinkedProcurementBlockerAsync(db, entity, cancellationToken);
+        if (procurementBlocker is not null)
+        {
+            return IvMasterOperationResult<ProductionWorkOrderRefreshPreview>.Fail(
+                IvMasterErrorCode.InUse, procurementBlocker);
+        }
+
         var header = HeaderRequest(entity);
         if (string.IsNullOrWhiteSpace(header.DefinitionCode) && entity.SourceBomHdrId > 0)
         {
@@ -362,7 +413,8 @@ public sealed partial class ProductionWorkOrderService
         }
 
         var built = await BuildCurrentSnapshotAsync(
-            auth.Scope!, header, entity.SnapshotRevision, entity.ScheduleAnchorDateTime, cancellationToken);
+            auth.Scope!, header, entity.SnapshotRevision, entity.ScheduleAnchorDateTime, cancellationToken,
+            existingCommitment: entity);
         if (built.WorkOrder is null)
         {
             return IvMasterOperationResult<ProductionWorkOrderRefreshPreview>.Fail(
@@ -403,6 +455,11 @@ public sealed partial class ProductionWorkOrderService
         try
         {
             var entity = await RequireDraftAsync(db, auth.Scope!, request.WorkOrderNo, request.RowVersion, cancellationToken);
+            var procurementBlocker = await GetLinkedProcurementBlockerAsync(db, entity, cancellationToken);
+            if (procurementBlocker is not null)
+            {
+                throw new WorkOrderCommandException(IvMasterErrorCode.InUse, procurementBlocker);
+            }
             var header = HeaderRequest(entity);
             if (string.IsNullOrWhiteSpace(header.DefinitionCode) && entity.SourceBomHdrId > 0)
             {
@@ -415,7 +472,7 @@ public sealed partial class ProductionWorkOrderService
 
             var built = await BuildCurrentSnapshotAsync(
                 auth.Scope!, header, entity.SnapshotRevision + 1,
-                entity.ScheduleAnchorDateTime, cancellationToken);
+                entity.ScheduleAnchorDateTime, cancellationToken, existingCommitment: entity);
             if (built.WorkOrder is null)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -486,6 +543,13 @@ public sealed partial class ProductionWorkOrderService
                 IvMasterErrorCode.Validation, "Only a Draft Work Order can change its Product Definition.");
         }
 
+        var procurementBlocker = await GetLinkedProcurementBlockerAsync(db, entity, cancellationToken);
+        if (procurementBlocker is not null)
+        {
+            return IvMasterOperationResult<ProductionWorkOrderChangeDefinitionPreview>.Fail(
+                IvMasterErrorCode.InUse, procurementBlocker);
+        }
+
         if (!ProductionSnapshotFormatVersions.IsCurrentForDraft(
                 entity.SnapshotFormatVersion, entity.SnapshotHashVersion))
         {
@@ -505,7 +569,8 @@ public sealed partial class ProductionWorkOrderService
         var request = HeaderRequest(entity);
         request.DefinitionCode = targetCode;
         var built = await BuildCurrentSnapshotAsync(
-            auth.Scope!, request, entity.SnapshotRevision, entity.ScheduleAnchorDateTime, cancellationToken);
+            auth.Scope!, request, entity.SnapshotRevision, entity.ScheduleAnchorDateTime, cancellationToken,
+            existingCommitment: entity);
         if (built.WorkOrder is null)
         {
             return IvMasterOperationResult<ProductionWorkOrderChangeDefinitionPreview>.Fail(
@@ -558,6 +623,11 @@ public sealed partial class ProductionWorkOrderService
         try
         {
             var entity = await RequireDraftAsync(db, auth.Scope!, request.WorkOrderNo, request.RowVersion, cancellationToken);
+            var procurementBlocker = await GetLinkedProcurementBlockerAsync(db, entity, cancellationToken);
+            if (procurementBlocker is not null)
+            {
+                throw new WorkOrderCommandException(IvMasterErrorCode.InUse, procurementBlocker);
+            }
             if (!ProductionSnapshotFormatVersions.IsCurrentForDraft(
                     entity.SnapshotFormatVersion, entity.SnapshotHashVersion))
             {
@@ -577,7 +647,7 @@ public sealed partial class ProductionWorkOrderService
             header.DefinitionCode = targetCode;
             var built = await BuildCurrentSnapshotAsync(
                 auth.Scope!, header, entity.SnapshotRevision + 1,
-                entity.ScheduleAnchorDateTime, cancellationToken);
+                entity.ScheduleAnchorDateTime, cancellationToken, existingCommitment: entity);
             if (built.WorkOrder is null)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -662,6 +732,8 @@ public sealed partial class ProductionWorkOrderService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            await LockDemandBridgeBeforeWorkOrderAsync(
+                db, scope, Normalize(request.WorkOrderNo), cancellationToken);
             var entity = await LoadAggregateAsync(db, scope, Normalize(request.WorkOrderNo), tracking: true, cancellationToken);
             if (entity is null)
             {
@@ -670,6 +742,9 @@ public sealed partial class ProductionWorkOrderService
 
             ValidateReleaseRequestFingerprint(db, entity, request);
             await ValidateAndApplyCurrentReleaseAsync(db, entity, scope, cancellationToken);
+            await MarkDeliveryRequestWorkOrderReleasedAsync(
+                db, entity, scope, deliveryRequestId: null,
+                "Work Order released from Delivery Request.", cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
@@ -896,6 +971,11 @@ public sealed partial class ProductionWorkOrderService
         {
             await WorkOrderSchedulingLock.AcquireAsync(db, auth.Scope!.CompanyCode, exclusive: false, cancellationToken);
             var entity = await RequireDraftAsync(db, auth.Scope!, request.WorkOrderNo, request.RowVersion, cancellationToken);
+            var procurementBlocker = await GetLinkedProcurementBlockerAsync(db, entity, cancellationToken);
+            if (procurementBlocker is not null)
+            {
+                throw new WorkOrderCommandException(IvMasterErrorCode.InUse, procurementBlocker);
+            }
             RequireCurrentSnapshot(entity);
             RequireSnapshotFingerprint(entity, request.SnapshotRevision, request.SnapshotHash);
 
@@ -981,6 +1061,19 @@ public sealed partial class ProductionWorkOrderService
                 throw new WorkOrderCommandException(
                     IvMasterErrorCode.Validation,
                     string.Join(" ", errors.Select(e => e.Code + ": " + e.Message)));
+            }
+
+            // Lifecycle gate: substituting a material introduces NEW component demand. A stock item
+            // that is discontinued/inactive must not enter the snapshot this way.
+            if (masters.TryGetValue(componentCode, out var replacementMaster))
+            {
+                var replacementDemand = ItemLifecyclePolicy.Default.AuthorizeDemand(
+                    replacementMaster, componentCode, ItemDemandIntent.NewDemand);
+                if (!replacementDemand.Allowed)
+                {
+                    throw new WorkOrderCommandException(
+                        IvMasterErrorCode.Validation, replacementDemand.ErrorMessage!);
+                }
             }
 
             var quantities = await _quantities.CalculateAsync(entity, cancellationToken);
@@ -1072,7 +1165,75 @@ public sealed partial class ProductionWorkOrderService
                 IvMasterErrorCode.Validation, "Only a Draft Work Order can be released.");
         }
 
+        var selectedMachineCodes = entity.RouteSteps
+            .SelectMany(step => step.Operations)
+            .SelectMany(operation => operation.Machines)
+            .Where(machine => machine.IsSelected)
+            .Select(machine => machine.MachineCode)
+            .ToList();
+
+        // Seed locks with the union of selected machines and every machine that still owns an
+        // allocation for this Work Order (plan §15.1). Deleting an old-machine fragment without
+        // holding its physical-machine lock would race a concurrent planner placement.
+        var ownedAllocationMachineCodes = await db.ProductionMachineScheduleAllocations.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode
+                && x.WorkOrderId == entity.Uid)
+            .Select(x => x.MachineCode)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var releaseMachineCodes = selectedMachineCodes
+            .Concat(ownedAllocationMachineCodes)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(Normalize)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToList();
+        try
+        {
+            // Keep the global order compatible with planner commits: physical machines first,
+            // scheduling-source shared lock second, Work Order execution lock third.
+            await ProductionMachineScheduleLock.AcquireManyAsync(
+                db, scope.CompanyCode, releaseMachineCodes, cancellationToken);
+        }
+        catch (ProductionMachineScheduleLockException ex)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Concurrency, ex.Message);
+        }
         await WorkOrderSchedulingLock.AcquireAsync(db, scope.CompanyCode, exclusive: false, cancellationToken);
+
+        // Re-read after locks. A code that appeared since the seed means another command wrote
+        // an allocation on a machine we do not hold; abort and let the caller retry.
+        var lockedCodes = releaseMachineCodes.ToHashSet(StringComparer.Ordinal);
+        var currentAllocationCodes = await db.ProductionMachineScheduleAllocations.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode
+                && x.WorkOrderId == entity.Uid)
+            .Select(x => x.MachineCode)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var unlockedAllocationCode = currentAllocationCodes
+            .Select(Normalize)
+            .FirstOrDefault(code => !lockedCodes.Contains(code));
+        if (unlockedAllocationCode is not null)
+        {
+            throw new WorkOrderCommandException(
+                IvMasterErrorCode.Concurrency,
+                $"Work Order {entity.WorkOrderNo} gained an allocation on unlocked machine {unlockedAllocationCode}. "
+                + "Retry the release.");
+        }
+
+        // Execution lock is the third step of the Release lock order. Everything below re-reads
+        // state while planner commits and Daily Production are excluded (plan §15.1).
+        try
+        {
+            await ProductionWorkOrderExecutionLock.AcquireAsync(
+                db, scope.CompanyCode, scope.BranchCode!, entity.Uid, cancellationToken);
+        }
+        catch (ProductionWorkOrderExecutionLockException ex)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Concurrency, ex.Message);
+        }
 
         // A Draft saved from a local planner date stored a kind-sensitive hash. SQL datetime2
         // reloads the same clock time as Unspecified, so adopt the canonical hash before release.
@@ -1125,6 +1286,9 @@ public sealed partial class ProductionWorkOrderService
             }
         }
 
+        var allocationFragmentCount = await ReserveMachineCapacityForReleaseAsync(
+            db, entity, scope, cancellationToken);
+
         var now = DateTime.UtcNow;
         entity.Status = ProductionWorkOrderStatuses.Released;
         entity.ReleasedDate = now;
@@ -1139,13 +1303,218 @@ public sealed partial class ProductionWorkOrderService
             ToStatus = ProductionWorkOrderStatuses.Released,
             SnapshotRevision = entity.SnapshotRevision,
             Reason = "Draft snapshot approved for execution.",
+            DetailsJson = JsonSerializer.Serialize(new { MachineScheduleAllocationFragments = allocationFragmentCount }),
             OccurredDate = now,
             ActorUserId = scope.UserId
         });
         TouchSqliteRowVersions(db, entity);
     }
 
-    private sealed record DraftHeaderMutationResult(bool Changed);
+    private async Task<int> ReserveMachineCapacityForReleaseAsync(
+        AppDbContext db,
+        ProductionWorkOrder entity,
+        InventoryTenantScope scope,
+        CancellationToken cancellationToken)
+    {
+        var selectedMachines = entity.RouteSteps
+            .SelectMany(step => step.Operations)
+            .SelectMany(operation => operation.Machines
+                .Where(machine => machine.IsSelected)
+                .Select(machine => (Operation: operation, Machine: machine)))
+            .ToList();
+        var machineCodes = selectedMachines
+            .Select(x => Normalize(x.Machine.MachineCode))
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToList();
+
+        if (selectedMachines.Count == 0)
+            return 0;
+
+        // Allocation-authoritative capacity (plan §9/§14). Active jobs are never reconstructed
+        // from the raw calendar: a Released job may have been deliberately rescheduled, and
+        // rebuilding it would fabricate a conflict. Legacy empty zero-duration rows contribute
+        // nothing; corrupt rows fail closed instead of being silently ignored.
+        var evidence = await _capacity.LoadAsync(
+            db,
+            scope.CompanyCode,
+            machineCodes,
+            excludedWorkOrderId: entity.Uid,
+            cancellationToken: cancellationToken);
+        if (evidence.HasBlockers)
+        {
+            throw new WorkOrderCommandException(
+                IvMasterErrorCode.Validation,
+                ProductionReadinessErrorCodes.MachineCapacityInvalid + ": "
+                + string.Join("; ", evidence.Blockers));
+        }
+
+        var prior = selectedMachines.ToDictionary(
+            x => x.Machine,
+            x => new
+            {
+                MachineStart = x.Machine.PlannedStartDateTime,
+                MachineCompletion = x.Machine.PlannedCompletionDateTime,
+                OperationStart = x.Operation.PlannedStartDateTime,
+                OperationCompletion = x.Operation.PlannedCompletionDateTime
+            });
+
+        // Canonical revalidation under the caller's transaction and machine locks: the identical
+        // engine that produced the Draft placement decides whether the saved dates still hold.
+        var provider = new TransactionalMachineCapacityWindowProvider(
+            _capacity, db, scope.CompanyCode, excludedWorkOrderId: entity.Uid);
+        var scheduled = await _scheduler.ScheduleAsync(entity, provider, cancellationToken);
+        if (!scheduled.Succeeded)
+        {
+            throw new WorkOrderCommandException(
+                IvMasterErrorCode.Validation,
+                scheduled.FailureCode + ": " + scheduled.FailureMessage);
+        }
+
+        foreach (var (operation, machine) in selectedMachines)
+        {
+            var before = prior[machine];
+            if (before.MachineStart != machine.PlannedStartDateTime
+                || before.MachineCompletion != machine.PlannedCompletionDateTime
+                || before.OperationStart != operation.PlannedStartDateTime
+                || before.OperationCompletion != operation.PlannedCompletionDateTime)
+            {
+                throw new WorkOrderCommandException(
+                    IvMasterErrorCode.Validation,
+                    ProductionReleaseErrorCodes.MachineCapacityStale
+                    + $": Machine {machine.MachineCode} capacity changed after this Draft was calculated. "
+                    + "Recalculate the Draft before release.");
+            }
+        }
+
+        var pending = new List<(ProductionWorkOrderOperation Operation, ProductionWorkOrderMachine Machine,
+            IReadOnlyList<TimeInterval> Fragments)>();
+        foreach (var (operation, machine) in selectedMachines)
+        {
+            if (!scheduled.ConsumedByOperation.TryGetValue(operation, out var fragments) || fragments.Count == 0)
+            {
+                throw new WorkOrderCommandException(
+                    IvMasterErrorCode.Validation,
+                    ProductionReleaseErrorCodes.MachineCapacityStale
+                    + $": Machine {machine.MachineCode} produced no capacity fragments. Recalculate the Draft.");
+            }
+
+            pending.Add((operation, machine, fragments));
+        }
+
+        var fragmentCount = 0;
+        var createdBy = scope.UserId.Length > 10 ? scope.UserId[..10] : scope.UserId;
+        var now = DateTime.UtcNow;
+
+        // Replacement boundary is the whole current Work Order in this company/branch
+        // (plan §15.2). Old-machine fragments are removed under their machine lock.
+        var superseded = await db.ProductionMachineScheduleAllocations
+            .Where(x => x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode
+                && x.WorkOrderId == entity.Uid)
+            .ToListAsync(cancellationToken);
+        await MachineScheduleSegmentPersistence.RemoveAllocationLinksAsync(db, superseded, cancellationToken);
+        db.ProductionMachineScheduleAllocations.RemoveRange(superseded);
+
+        var supersededSets = await db.ProductionMachineScheduleSegmentSets
+            .Where(x => x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode
+                && x.WorkOrderId == entity.Uid
+                && x.IsCurrent)
+            .ToListAsync(cancellationToken);
+        MachineScheduleSegmentPersistence.SupersedeSets(supersededSets, scope.UserId, now);
+
+        // Metadata dual-write only: re-release supersedes the previous planning history and seeds
+        // one ORIGINAL business segment per selected machine. No quantity/hash/cost changes.
+        var supersededSegments = await db.ProductionMachineScheduleSegments
+            .Where(x => x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode
+                && x.WorkOrderId == entity.Uid
+                && x.SegmentStatus != ProductionMachineScheduleSegmentStatuses.Superseded)
+            .ToListAsync(cancellationToken);
+        MachineScheduleSegmentPersistence.Supersede(
+            supersededSegments, scope.UserId, now, "Re-release superseded the previous planning segments.");
+
+        // Clear the filtered one-current-set index before inserting replacement sets.
+        await db.SaveChangesAsync(cancellationToken);
+
+        var setByMachine = new Dictionary<long, ProductionMachineScheduleSegmentSet>();
+        foreach (var (operation, machine, _) in pending)
+        {
+            var set = MachineScheduleSegmentPersistence.BuildCurrentSet(
+                entity, operation, machine,
+                ProductionMachineScheduleSegmentSetModes.FullPlan,
+                ProductionMachineSchedulePlanningStates.Scheduled,
+                operation.PlannedOutputQty,
+                "Draft release seeded the canonical one-span plan.",
+                scope.UserId, now, db);
+            db.ProductionMachineScheduleSegmentSets.Add(set);
+            setByMachine[machine.Uid] = set;
+        }
+        if (setByMachine.Count > 0)
+            await db.SaveChangesAsync(cancellationToken);
+
+        var segmentByMachine = new Dictionary<long, ProductionMachineScheduleSegment>();
+        foreach (var (operation, machine, _) in pending)
+        {
+            var segment = MachineScheduleSegmentPersistence.BuildOriginalSegment(
+                entity, operation, machine, scope.UserId, now, db);
+            segment.SegmentSetId = setByMachine[machine.Uid].Uid;
+            db.ProductionMachineScheduleSegments.Add(segment);
+            segmentByMachine[machine.Uid] = segment;
+        }
+
+        // The allocation's nullable segment identity needs the database-generated segment UID.
+        // This save stays inside the caller's transaction and is rolled back with the release.
+        if (segmentByMachine.Count > 0)
+            await db.SaveChangesAsync(cancellationToken);
+
+        var allocationLinks = new List<(ProductionMachineScheduleAllocation Allocation,
+            ProductionMachineScheduleSegment Segment)>();
+        foreach (var (operation, machine, fragments) in pending)
+        {
+            var fragmentNo = 1;
+            var segment = segmentByMachine[machine.Uid];
+            foreach (var interval in fragments)
+            {
+                var allocation = new ProductionMachineScheduleAllocation
+                {
+                    CompanyCode = scope.CompanyCode,
+                    BranchCode = scope.BranchCode!,
+                    MachineCode = machine.MachineCode,
+                    WorkOrderId = entity.Uid,
+                    WorkOrderOperationId = operation.Uid,
+                    WorkOrderMachineId = machine.Uid,
+                    MachineScheduleSegmentId = segment.Uid,
+                    ScheduleRevision = machine.ScheduleRevision,
+                    FragmentNo = fragmentNo++,
+                    StartDateTime = interval.Start,
+                    EndDateTime = interval.End,
+                    ScheduleSourceHash = machine.ScheduleSourceHash,
+                    CreatedDate = DateTime.UtcNow,
+                    CreatedBy = createdBy,
+                    RowVersion = IsSqlite(db) ? Guid.NewGuid().ToByteArray() : []
+                };
+                db.ProductionMachineScheduleAllocations.Add(allocation);
+                allocationLinks.Add((allocation, segment));
+                fragmentCount++;
+            }
+        }
+
+        if (allocationLinks.Count > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            foreach (var (allocation, segment) in allocationLinks)
+                MachineScheduleSegmentPersistence.AddAllocationLink(db, allocation, segment, scope.UserId, now);
+        }
+
+        return fragmentCount;
+    }
+
+    private sealed record DraftHeaderMutationResult(
+        bool Changed,
+        long? DeliveryRequestIdToReconcile = null);
 
     /// <summary>
     /// Validates the persisted snapshot, then applies permitted header edits on a tracked Draft.
@@ -1194,12 +1563,23 @@ public sealed partial class ProductionWorkOrderService
                 db, scope.CompanyCode, exclusive: false, cancellationToken);
         }
 
+        plannedQty = IvQty.Round(plannedQty);
         entity.PlannedQty = plannedQty;
         entity.RemainingQty = plannedQty;
         entity.SchedulingDirection = direction;
         entity.ScheduleAnchorDateTime = anchor;
-        entity.SourceReference = TrimTo(sourceReference, SourceReferenceMax);
+        if (!IsDeliveryRequestWorkOrder(entity.SourceType))
+        {
+            entity.SourceReference = TrimTo(sourceReference, SourceReferenceMax);
+        }
         entity.Remark = TrimTo(remark, RemarkMax);
+
+        long? deliveryRequestIdToReconcile = null;
+        if (qtyChanged && IsDeliveryRequestWorkOrder(entity.SourceType))
+        {
+            deliveryRequestIdToReconcile = await AdjustDeliveryRequestAllocationAsync(
+                db, entity, scope, plannedQty, cancellationToken);
+        }
 
         if (qtyChanged)
         {
@@ -1223,14 +1603,14 @@ public sealed partial class ProductionWorkOrderService
         var nextHash = WorkOrderSnapshotHasher.ComputeSnapshotHash(entity);
         if (string.Equals(nextHash, entity.SnapshotHash, StringComparison.Ordinal))
         {
-            return new DraftHeaderMutationResult(false);
+            return new DraftHeaderMutationResult(false, deliveryRequestIdToReconcile);
         }
 
         entity.SnapshotHash = nextHash;
         entity.SnapshotRevision += 1;
         StampDraftAudit(entity, scope, ProductionAuditEventTypes.DraftUpdated, "Header updated.");
         TouchSqliteRowVersions(db, entity);
-        return new DraftHeaderMutationResult(true);
+        return new DraftHeaderMutationResult(true, deliveryRequestIdToReconcile);
     }
 
     private sealed class BuiltSnapshot
@@ -1238,6 +1618,8 @@ public sealed partial class ProductionWorkOrderService
         public ProductionWorkOrder? WorkOrder { get; init; }
         public IReadOnlyList<string> Warnings { get; init; } = [];
         public string? Error { get; init; }
+        public IReadOnlyDictionary<string, string> ValidationErrors { get; init; } =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
 
     private async Task<BuiltSnapshot> BuildCurrentSnapshotAsync(
@@ -1245,48 +1627,58 @@ public sealed partial class ProductionWorkOrderService
         ProductionWorkOrderDraftRequest request,
         int snapshotRevision,
         DateTime? explicitScheduleAnchor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ProductionWorkOrder? existingCommitment = null)
     {
-        if (request.PlannedQty <= 0m)
+        var normalizedRequest = new ProductionWorkOrderDraftRequest
         {
-            return new BuiltSnapshot { Error = "Planned quantity must be positive." };
+            ProductCode = request.ProductCode,
+            DefinitionCode = request.DefinitionCode,
+            PlannedQty = request.PlannedQty,
+            PlannedStartDate = request.PlannedStartDate,
+            PlannedCompletionDate = request.PlannedCompletionDate,
+            SchedulingDirection = request.SchedulingDirection,
+            SourceType = string.IsNullOrWhiteSpace(request.SourceType)
+                ? ProductionSourceTypes.Manual
+                : request.SourceType,
+            SourceReference = request.SourceReference,
+            Remark = request.Remark
+        };
+        var validationErrors = ValidateAndNormalize(
+            normalizedRequest, out var normalized, allowDeliveryRequest: true);
+        if (validationErrors.Count > 0)
+        {
+            return new BuiltSnapshot
+            {
+                Error = "Correct the highlighted fields.",
+                ValidationErrors = validationErrors
+            };
         }
 
-        var definitionCode = PrProductDefinitionCodes.Normalize(request.DefinitionCode);
-        if (definitionCode.Length == 0 || !PrProductDefinitionCodes.IsValidFormat(definitionCode))
-        {
-            return new BuiltSnapshot { Error = "A valid Product Definition code is required." };
-        }
-
-        var direction = string.IsNullOrWhiteSpace(request.SchedulingDirection)
-            ? ProductionSchedulingDirections.Forward
-            : Normalize(request.SchedulingDirection);
-        if (!ProductionSchedulingDirections.IsKnown(direction))
-        {
-            return new BuiltSnapshot { Error = "Schedule direction must be FORWARD or BACKWARD." };
-        }
-
-        var plannerDate = string.Equals(direction, ProductionSchedulingDirections.Backward, StringComparison.Ordinal)
-            ? request.PlannedCompletionDate
-            : request.PlannedStartDate;
+        var plannerDate = string.Equals(
+            normalized.SchedulingDirection,
+            ProductionSchedulingDirections.Backward,
+            StringComparison.Ordinal)
+            ? normalized.PlannedCompletionDate
+            : normalized.PlannedStartDate;
         var anchor = explicitScheduleAnchor
-            ?? ProductionSchedulingDirections.NormalizePlannerDateAnchor(plannerDate, direction);
+            ?? ProductionSchedulingDirections.NormalizePlannerDateAnchor(plannerDate, normalized.SchedulingDirection);
 
         var built = await _snapshotBuilder.BuildAsync(new WorkOrderSnapshotRequest
         {
             CompanyCode = scope.CompanyCode,
             BranchCode = scope.BranchCode ?? string.Empty,
             LocationCode = scope.LocationCode,
-            ProductCode = request.ProductCode,
-            PlannedQty = request.PlannedQty,
-            DefinitionCode = definitionCode,
-            PlannedStartDateTime = request.PlannedStartDate,
-            PlannedCompletionDateTime = request.PlannedCompletionDate,
+            ProductCode = normalized.ProductCode,
+            PlannedQty = normalized.PlannedQty,
+            DefinitionCode = normalized.DefinitionCode,
+            PlannedStartDateTime = normalized.PlannedStartDate,
+            PlannedCompletionDateTime = normalized.PlannedCompletionDate,
             ScheduleAnchorDateTime = anchor,
-            SchedulingDirection = direction,
-            SourceType = string.IsNullOrWhiteSpace(request.SourceType) ? ProductionSourceTypes.Manual : Normalize(request.SourceType),
-            SourceReference = TrimTo(request.SourceReference, SourceReferenceMax),
-            Remark = TrimTo(request.Remark, RemarkMax),
+            SchedulingDirection = normalized.SchedulingDirection,
+            SourceType = normalized.SourceType,
+            SourceReference = normalized.SourceReference,
+            Remark = normalized.Remark,
             SnapshotRevision = snapshotRevision
         }, cancellationToken);
 
@@ -1310,7 +1702,82 @@ public sealed partial class ProductionWorkOrderService
 
         built.WorkOrder.SnapshotHash = WorkOrderSnapshotHasher.ComputeSnapshotHash(built.WorkOrder);
         built.WorkOrder.SnapshotHashVersion = ProductionSnapshotHashVersions.Current;
+
+        // Lifecycle gate: a Work Order always creates NEW demand for its finished product and route
+        // outputs. A component is new demand when it is newly introduced to the snapshot or its
+        // required quantity increases; repeating/reducing a persisted component stays existing
+        // fulfilment so a released Work Order can still be completed while the item is discontinued.
+        var lifecycleError = await ValidateWorkOrderDemandAsync(
+            scope, built.WorkOrder, existingCommitment, cancellationToken);
+        if (lifecycleError is not null)
+        {
+            return new BuiltSnapshot { Error = lifecycleError, Warnings = built.Warnings };
+        }
+
         return new BuiltSnapshot { WorkOrder = built.WorkOrder, Warnings = built.Warnings };
+    }
+
+    /// <summary>
+    /// Authoritative item lifecycle gate for a Work Order snapshot. Returns a user-facing error when
+    /// any newly demanded item is discontinued/inactive; <c>null</c> when the snapshot may proceed.
+    /// </summary>
+    private async Task<string?> ValidateWorkOrderDemandAsync(
+        InventoryTenantScope scope,
+        ProductionWorkOrder built,
+        ProductionWorkOrder? existingCommitment,
+        CancellationToken cancellationToken)
+    {
+        var productCodes = new List<string> { built.ProductCode };
+        productCodes.AddRange(built.RouteSteps.Select(x => x.OutputItemCode ?? string.Empty));
+        var componentCodes = built.Materials.Select(x => x.ComponentCode ?? string.Empty).ToList();
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var masters = await ItemLifecyclePolicy.LoadMastersAsync(
+            db,
+            scope.CompanyCode,
+            productCodes.Concat(componentCodes),
+            cancellationToken);
+        var policy = ItemLifecyclePolicy.Default;
+
+        foreach (var code in productCodes
+                     .Select(x => (x ?? string.Empty).Trim())
+                     .Where(x => x.Length > 0)
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var demand = policy.AuthorizeDemand(
+                masters.GetValueOrDefault(code), code, ItemDemandIntent.NewDemand);
+            if (!demand.Allowed)
+            {
+                return demand.ErrorMessage;
+            }
+        }
+
+        var baseline = (existingCommitment?.Materials ?? [])
+            .GroupBy(x => (x.ComponentCode ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.RequiredQty), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in built.Materials
+                     .GroupBy(x => (x.ComponentCode ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!masters.TryGetValue(group.Key, out var master))
+            {
+                // Not an item-master component (legitimate indirect purchasing item): module rules apply.
+                continue;
+            }
+
+            var required = group.Sum(x => x.RequiredQty);
+            var hasBaseline = baseline.TryGetValue(group.Key, out var previous);
+            var intent = ItemLifecyclePolicy.ClassifyLineIntent(
+                hasBaseline, hasBaseline, hasBaseline ? previous : 0m, required);
+            var demand = policy.AuthorizeDemand(master, group.Key, intent);
+            if (!demand.Allowed)
+            {
+                return demand.ErrorMessage;
+            }
+        }
+
+        return null;
     }
 
     private async Task<ProductionWorkOrder> RequireDraftAsync(

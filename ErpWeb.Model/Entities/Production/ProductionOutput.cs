@@ -1,6 +1,6 @@
 namespace ErpWeb.Model.Entities.Production;
 
-/// <summary>Daily Production / production output document (NEW → POSTED → REVERSED).</summary>
+/// <summary>Daily Production / production output document (NEW → POSTED → NEW).</summary>
 public class ProductionOutput
 {
     public long Uid { get; set; }
@@ -8,6 +8,9 @@ public class ProductionOutput
     public string BranchCode { get; set; } = string.Empty;
     public string DocumentNo { get; set; } = string.Empty;
     public string Status { get; set; } = ProductionOutputStatuses.New;
+    public int DocumentRevision { get; set; } = 1;
+    /// <summary>Consumption source policy fixed when this draft is created; legacy rows default to STRICT.</summary>
+    public string WipConsumptionPolicy { get; set; } = ProductionWipConsumptionPolicies.Strict;
 
     public long WorkOrderId { get; set; }
     public ProductionWorkOrder? WorkOrder { get; set; }
@@ -20,6 +23,12 @@ public class ProductionOutput
     public string? ShiftCode { get; set; }
     public string? PlannedMachineCode { get; set; }
     public string? ActualMachineCode { get; set; }
+
+    /// <summary>
+    /// Optional planning-segment trace. Never a prerequisite for creating, posting, or rolling
+    /// back Daily Production; ambiguous or missing links stay null.
+    /// </summary>
+    public long? MachineScheduleSegmentId { get; set; }
     public string? OperatorCode { get; set; }
 
     public decimal GoodQty { get; set; }
@@ -34,7 +43,11 @@ public class ProductionOutput
 
     public int SnapshotRevision { get; set; }
     public string SnapshotHash { get; set; } = string.Empty;
-    public string PostingRequestId { get; set; } = string.Empty;
+    public string CreateRequestId { get; set; } = string.Empty;
+    public string CreateRequestFingerprint { get; set; } = string.Empty;
+    public long? PostingId { get; set; }
+    public long? ReversalPostingId { get; set; }
+    public string? ReversalReason { get; set; }
 
     public DateTime? PostedDate { get; set; }
     public string? PostedBy { get; set; }

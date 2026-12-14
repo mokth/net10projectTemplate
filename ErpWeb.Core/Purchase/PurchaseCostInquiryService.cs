@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.StockLedger;
@@ -10,9 +11,9 @@ namespace ErpWeb.Core.Purchase;
 /// Stage 5 procurement costing read model.
 ///
 /// <para>
-/// Settlement and adjustment tables are append-only. A reversal row therefore cannot simply be
-/// included in a SUM: it is a copy of the original slice with a parent link. This service collapses
-/// each root/child chain using alternating signs before it builds the inquiry rows.
+/// Settlement quantities and commercial amounts are stored as magnitudes, while adjustment
+/// amounts carry their own signs. This service collapses each append-only reversal chain using
+/// those conventions before it builds the inquiry rows.
 /// </para>
 /// </summary>
 public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
@@ -51,6 +52,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         var invoiceQuery = db.PoInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode
                         && x.BranchCode == scope.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoInvoiceTypes.Invoice
                         && x.Status == PoInvoiceStatuses.Posted);
         if (from is DateTime fromDate)
@@ -88,6 +90,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
                 x.Line,
                 x.ICode!,
                 x.StdQty,
+                x.StdUom,
                 x.PoNo,
                 x.PoRelNo,
                 x.PoLineNo))
@@ -101,21 +104,35 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
                 .Where(x => string.Equals(x.PoNo, poNo, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
-        var settlements = await db.PurchaseReceiptCostSettlements.AsNoTracking()
-            .Where(x => x.CompanyCode == scope.CompanyCode
-                        && x.BranchCode == scope.BranchCode
-                        && invoiceNos.Contains(x.PiDocNo))
-            .OrderBy(x => x.Id)
-            .ToListAsync(cancellationToken);
+        // Do not attribute sealed valuation evidence while branch ledger epochs are ambiguous.
+        var unresolvedEpoch = detailRows.Count > 0
+            && await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+
+        var settlements = unresolvedEpoch
+            ? []
+            : await db.PurchaseReceiptCostSettlements.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                            && x.BranchCode == scope.BranchCode
+                            && invoiceNos.Contains(x.PiDocNo)
+                            && x.StockPosting!.SealedAtUtc != null
+                            && x.ReceiptValuationFact!.CompanyCode == scope.CompanyCode
+                            && x.ReceiptValuationFact.BranchCode == scope.BranchCode
+                            && x.ReceiptValuationFact.StockPosting!.SealedAtUtc != null)
+                .OrderBy(x => x.Id)
+                .ToListAsync(cancellationToken);
         var activeSettlements = CollapseSettlementChains(settlements);
 
-        var adjustmentRows = await db.PurchaseCostAdjustments.AsNoTracking()
-            .Where(x => x.CompanyCode == scope.CompanyCode
-                        && x.BranchCode == scope.BranchCode
-                        && x.SourceDocumentType == "PO_INVOICE"
-                        && invoiceNos.Contains(x.SourceDocumentNo))
-            .OrderBy(x => x.Id)
-            .ToListAsync(cancellationToken);
+        var adjustmentRows = unresolvedEpoch
+            ? []
+            : await db.PurchaseCostAdjustments.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                            && x.BranchCode == scope.BranchCode
+                            && x.SourceDocumentType == "PO_INVOICE"
+                            && invoiceNos.Contains(x.SourceDocumentNo)
+                            && x.StockPosting!.SealedAtUtc != null)
+                .OrderBy(x => x.Id)
+                .ToListAsync(cancellationToken);
         var activeAdjustments = CollapseAdjustmentChains(adjustmentRows);
 
         var poKeys = detailRows
@@ -142,6 +159,10 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
                     x.ICode,
                     x.PoUnitPrice,
                     x.PoPurQty,
+                    x.PoQty,
+                    x.PackSz,
+                    x.PurchaseUom,
+                    x.StdUom,
                     x.CurCode))
                 .ToListAsync(cancellationToken);
         var poByKey = poDetails
@@ -156,7 +177,10 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         var facts = factIds.Length == 0
             ? []
             : await db.StockValuationFacts.AsNoTracking()
-                .Where(x => factIds.Contains(x.Id))
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                            && x.BranchCode == scope.BranchCode
+                            && x.StockPosting!.SealedAtUtc != null
+                            && factIds.Contains(x.Id))
                 .Select(x => new FactProjection(x.Id, x.CostMethod))
                 .ToListAsync(cancellationToken);
         var methodByFact = facts.ToDictionary(x => x.Id, x => x.CostMethod);
@@ -260,8 +284,25 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
             .Sum(x => x.TotalAdjustmentAmount);
 
         decimal? provisional = null;
-        if (po is not null && provisionalQty > Epsilon)
-            provisional = Money(po.PoUnitPrice * provisionalQty);
+        if (po is not null && provisionalQty > Epsilon
+            && po.PoUnitPrice >= 0m && po.PoPurQty > 0m && po.PoQty > 0m
+            && !string.IsNullOrWhiteSpace(po.CurrencyCode)
+            && !string.IsNullOrWhiteSpace(line.StdUom)
+            && !string.IsNullOrWhiteSpace(po.StdUom)
+            && !string.IsNullOrWhiteSpace(po.PurchaseUom)
+            && string.Equals(line.ItemCode, po.ICode, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(line.StdUom.Trim(), po.StdUom.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            // PO price is per purchase unit; settlement and invoice quantities are base units.
+            // A zero legacy factor is safe only when both units are explicitly identical.
+            var packSize = po.PackSz > 0m ? po.PackSz
+                : po.PackSz == 0m && !string.IsNullOrWhiteSpace(po.PurchaseUom)
+                    && string.Equals(po.PurchaseUom.Trim(), po.StdUom.Trim(), StringComparison.OrdinalIgnoreCase)
+                    ? 1m : 0m;
+            if (packSize > 0m
+                && Math.Abs(po.PoQty - PoOrderCalc.ComputeStdQty(po.PoPurQty, packSize)) <= Epsilon)
+                provisional = Money(po.PoUnitPrice * provisionalQty / packSize);
+        }
 
         var methods = settlement is null
             ? []
@@ -310,13 +351,19 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         };
     }
 
-    private static PurchaseCostInquiryTotals BuildTotals(IReadOnlyCollection<PurchaseCostInquiryRow> rows) =>
-        new()
+    private static PurchaseCostInquiryTotals BuildTotals(IReadOnlyCollection<PurchaseCostInquiryRow> rows)
+    {
+        var currencies = rows.Select(x => Normalize(x.CurrencyCode))
+            .Where(x => x is not null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var provisionalResolved = rows.Count > 0 && currencies.Length == 1
+            && rows.All(x => x.PoProvisionalCost is not null && Normalize(x.CurrencyCode) is not null);
+        return new PurchaseCostInquiryTotals
         {
             ResolvedLineCount = rows.Count(x => x.ValuationStatus == "VALUED"),
             UnresolvedLineCount = rows.Count(x => x.ValuationStatus != "VALUED"),
             SettledBaseQty = Qty(rows.Sum(x => x.SettledBaseQty)),
-            PoProvisionalCost = Money(rows.Sum(x => x.PoProvisionalCost ?? 0m)),
+            PoProvisionalCost = provisionalResolved ? Money(rows.Sum(x => x.PoProvisionalCost!.Value)) : null,
+            PoProvisionalCurrencyCode = provisionalResolved ? currencies[0] : null,
             GrReceiptCost = Money(rows.Sum(x => x.GrReceiptCost)),
             PiActualCost = Money(rows.Sum(x => x.PiActualCost)),
             PiVariance = Money(rows.Sum(x => x.PiVariance)),
@@ -324,6 +371,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
             ConsumedVariance = Money(rows.Sum(x => x.ConsumedVariance)),
             LandedCost = Money(rows.Sum(x => x.LandedCost))
         };
+    }
 
     private static IReadOnlyList<SettlementAggregate> CollapseSettlementChains(
         IReadOnlyCollection<PurchaseReceiptCostSettlement> rows)
@@ -396,9 +444,9 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
             {
                 actual += sign * row.ActualBaseAmount;
                 reference += sign * row.ReferenceBaseAmount;
-                total += sign * row.TotalAdjustmentAmount;
-                inventory += sign * row.InventoryAdjustmentAmount;
-                consumed += sign * row.ConsumedVarianceAmount;
+                total += row.TotalAdjustmentAmount;
+                inventory += row.InventoryAdjustmentAmount;
+                consumed += row.ConsumedVarianceAmount;
                 sign = -sign;
             }
 
@@ -503,6 +551,7 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         short Line,
         string ItemCode,
         decimal StdQty,
+        string? StdUom,
         string? PoNo,
         short? PoRelNo,
         short? PoLineNo);
@@ -514,6 +563,10 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
         string? ICode,
         decimal PoUnitPrice,
         decimal PoPurQty,
+        decimal PoQty,
+        decimal PackSz,
+        string? PurchaseUom,
+        string? StdUom,
         string? CurrencyCode);
 
     private sealed record FactProjection(long Id, string CostMethod);

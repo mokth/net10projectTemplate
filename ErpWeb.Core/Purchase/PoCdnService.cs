@@ -10,9 +10,12 @@ using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
+using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace ErpWeb.Core.Purchase;
@@ -21,7 +24,7 @@ namespace ErpWeb.Core.Purchase;
 /// Purchase Credit / Debit Notes. Financial supplier adjustment; the physical return is delegated
 /// to the existing Vendor Return posting, which already maintains PO ReturnQty / FinClosed.
 /// </summary>
-public sealed class PoCdnService : IPoCdnService
+public sealed partial class PoCdnService : IPoCdnService
 {
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
@@ -42,12 +45,16 @@ public sealed class PoCdnService : IPoCdnService
     private readonly IPurchaseCostAdjustmentPostingService? _costAdjustments;
     private readonly IPurchaseCdnCostAdjustmentService? _cdnCostAdjustments;
     private readonly IStockCostMethodResolver _costMethods;
+    private readonly IBranchStockTransactionLock? _branchStockLock;
+    private readonly bool _openPeriodBackdatedReplayEnabled;
 
     /// <summary>Test-only: invoked after the VR stock-out succeeds, before the CN is marked POSTED.</summary>
     internal Action? TestHookAfterStockOut { get; set; }
 
     /// <summary>Test-only: invoked after the VR stock-out rollback succeeds, before the CN is NEW.</summary>
     internal Action? TestHookAfterStockRollback { get; set; }
+
+    internal Action? TestHookAfterLegacyCostingCheck { get; set; }
 
     public PoCdnService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -68,7 +75,9 @@ public sealed class PoCdnService : IPoCdnService
         IPurchaseCostPostingCommandFactory? costPostingCommands = null,
         IPurchaseCostAdjustmentPostingService? costAdjustments = null,
         IPurchaseCdnCostAdjustmentService? cdnCostAdjustments = null,
-        IStockCostMethodResolver? costMethods = null)
+        IStockCostMethodResolver? costMethods = null,
+        IBranchStockTransactionLock? branchStockLock = null,
+        IConfiguration? configuration = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
@@ -89,6 +98,8 @@ public sealed class PoCdnService : IPoCdnService
         _costAdjustments = costAdjustments;
         _cdnCostAdjustments = cdnCostAdjustments;
         _costMethods = costMethods ?? new StockCostMethodResolver();
+        _branchStockLock = branchStockLock;
+        _openPeriodBackdatedReplayEnabled = configuration?.GetValue<bool>("OpenPeriodBackdatedReplayEnabled") == true;
     }
 
     // ─────────────────────────── Context helpers ───────────────────────────
@@ -559,13 +570,26 @@ public sealed class PoCdnService : IPoCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
-
-            // C12: no future-dated documents, and not before the company's earliest permitted date.
-            if (docDate > _dates.Today.Date)
+            // Serialize draft save with posting and month close before reading the period
+            // state or creating the owned vendor-return batch. Close checks for NEW
+            // IvTrxBatch rows under this same branch lock.
+            await (_branchStockLock ?? new BranchStockTransactionLock()).AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken)
+                is string poLockError)
             {
                 await tx.RollbackAsync(cancellationToken);
-                return PoCdnOperationResult.FailValidation("Document date cannot be in the future.");
+                return PoCdnOperationResult.Fail(poLockError, PoCdnErrorKind.BusinessRule);
+            }
+
+            var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
+
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, docDate, cancellationToken)
+                is string draftPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnOperationResult.FailValidation(draftPeriodError);
             }
 
             var invNo = PoCdnCalc.NormalizeSupplierDocNo(request.InvNo);
@@ -702,11 +726,24 @@ public sealed class PoCdnService : IPoCdnService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
-            if (docDate > _dates.Today.Date)
+            // Serialize draft edit with posting and month close before reading the period
+            // state or touching the owned vendor-return batch.
+            await (_branchStockLock ?? new BranchStockTransactionLock()).AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (await LockRequestedPurchaseOrdersAsync(db, context.CompanyCode!, context.BranchCode!, request.Lines, cancellationToken)
+                is string poLockError)
             {
                 await tx.RollbackAsync(cancellationToken);
-                return PoCdnOperationResult.FailValidation("Document date cannot be in the future.");
+                return PoCdnOperationResult.Fail(poLockError, PoCdnErrorKind.BusinessRule);
+            }
+
+            var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, docDate, cancellationToken)
+                is string draftPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnOperationResult.FailValidation(draftPeriodError);
             }
 
             var invNo = PoCdnCalc.NormalizeSupplierDocNo(request.InvNo);
@@ -776,6 +813,7 @@ public sealed class PoCdnService : IPoCdnService
             var now = DateTime.UtcNow;
             var uid = Truncate(context.UserId, 20);
 
+            cdn.DocDate = docDate;
             ApplyHeader(cdn, request, prepared.Vendor!.SuppName, prepared.Currency!, prepared.CurrRate);
             cdn.ReturnStock = docType == PoCdnTypes.CreditNote && request.ReturnStock;
             cdn.GrossAmnt = prepared.GrossAmnt;
@@ -820,6 +858,27 @@ public sealed class PoCdnService : IPoCdnService
             await tx.RollbackAsync(cancellationToken);
             return PoCdnOperationResult.Fail("Unable to save the document.", PoCdnErrorKind.Unexpected);
         }
+    }
+
+    private static async Task<string?> LockRequestedPurchaseOrdersAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IReadOnlyList<PoCdnLineRequest>? lines,
+        CancellationToken cancellationToken)
+    {
+        var poNos = (lines ?? Array.Empty<PoCdnLineRequest>())
+            .Select(x => (x.PoNo ?? string.Empty).Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        foreach (var poNo in poNos)
+        {
+            var error = await PurchaseOrderRevisionSetLock.AcquireAsync(db, companyCode, branchCode, poNo, cancellationToken);
+            if (error is not null)
+                return error;
+        }
+        return null;
     }
 
     private static void ApplyHeader(
@@ -1009,6 +1068,10 @@ public sealed class PoCdnService : IPoCdnService
             if (lockedInvoice is null)
             {
                 errors["InvNo"] = $"Invoice {invNo} was not found.";
+            }
+            else if (lockedInvoice.DeletedAtUtc is not null)
+            {
+                errors["InvNo"] = TransactionLifecycleGuard.ArchivedError(lockedInvoice.DeletedAtUtc, $"Invoice {invNo}")!;
             }
             else if (!string.Equals(lockedInvoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase))
             {
@@ -1663,6 +1726,7 @@ public sealed class PoCdnService : IPoCdnService
 
         await InventoryBatchRetention.RemoveMutableDetailsAsync(db, existing, cancellationToken);
         existing.Details.Clear();
+        existing.TrxDtTime = cdn.DocDate.Date;
         AddVrBatchDetails(existing, cdn, stockLines, context.CompanyCode!, context.BranchCode!, existing.BatchNo);
         existing.SourceFingerprint = PoCdnCalc.ComputeSourceFingerprint(cdn.Details);
         existing.ModifiedDate = now;
@@ -1723,7 +1787,8 @@ public sealed class PoCdnService : IPoCdnService
         IReadOnlyList<PoCdnDetail> stockLines,
         string companyCode,
         string branchCode,
-        int batchNo)
+        int batchNo,
+        int documentRevision = 1)
     {
         short trxLineNo = 1;
         foreach (var row in stockLines)
@@ -1734,6 +1799,7 @@ public sealed class PoCdnService : IPoCdnService
                 BranchCode = branchCode,
                 BatchNo = batchNo,
                 TrxLineNo = trxLineNo,
+                DocumentRevision = documentRevision,
                 TrxType = IvTrxTypes.VendorReturn,
                 ICode = row.ICode ?? string.Empty,
                 IDesc = TruncateOptional(row.IDesc, 200),
@@ -1920,16 +1986,69 @@ public sealed class PoCdnService : IPoCdnService
         return PoCdnOperationResult.OkPosting(results);
     }
 
+    private bool HasFinancialCosting => _stockCoordinator is not null
+        && _costPostingCommands is not null && _costAdjustments is not null && _cdnCostAdjustments is not null;
+
+    private static async Task LockCdnWithoutWaitingAsync(
+        AppDbContext db, UserContext write, string docNo, CancellationToken cancellationToken)
+    {
+        await db.PoCdns.FromSqlInterpolated($@"SELECT * FROM dbo.PoCdn WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND DocNo = {docNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
+    private static async Task LockInvoiceWithoutWaitingAsync(
+        AppDbContext db, UserContext write, string invoiceNo, CancellationToken cancellationToken)
+    {
+        await db.PoInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.POInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode} AND DocNo = {invoiceNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
+    private static async Task LockVendorReturnWithoutWaitingAsync(
+        AppDbContext db, UserContext write, string docNo, CancellationToken cancellationToken)
+    {
+        var reference = PoCdnSpRefs.ToVrRefNo(docNo);
+        await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_IvTrxBatch_Company_Branch_TrxType_RefNo))
+            WHERE CompanyCode = {write.CompanyCode} AND BranchCode = {write.BranchCode}
+                AND TrxType = {IvTrxTypes.VendorReturn} AND RefNo = {reference}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
+
     private async Task<PoCdnPostingItemResult> PostOneAsync(
         UserContext write,
         PoCdnKeyedRequest item,
         CancellationToken cancellationToken)
     {
         var no = (item.DocNo ?? string.Empty).Trim();
+        var replay = await PreviewCdnIssueReplayAsync(write, no, posting: true, cancellationToken);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        StockPostingContext? activePosting = null;
+        var postingCompleted = false;
+        var branchLockHeld = false;
         try
         {
+            if (replay is not null)
+            {
+                await _branchStockLock!.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
+                if (db.Database.IsSqlServer() && !await LockCdnReplaySourcesAsync(db, write, no, replay, cancellationToken))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
+                }
+            }
+            else
+            {
+                await (_branchStockLock ?? new BranchStockTransactionLock())
+                    .AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
+            }
+            // Other purchase operations can hold document rows before seeking the stock lock.
+            // Once this transaction holds that lock, refuse busy rows instead of forming a cycle.
+            if (branchLockHeld && replay is null && db.Database.IsSqlServer())
+                await LockCdnWithoutWaitingAsync(db, write, no, cancellationToken);
             var cdn = await _cdns.LockForUpdateAsync(
                 db, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
             if (cdn is null)
@@ -1944,6 +2063,20 @@ public sealed class PoCdnService : IPoCdnService
             {
                 await tx.RollbackAsync(cancellationToken);
                 return PoCdnPostingItemResult.Failed(no, PoCdnReasonCodes.StatusConflict, gate);
+            }
+
+            if (TransactionPostingDateGuard.FutureDateError(cdn.DocDate, _dates.Today)
+                is string futureDateError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, futureDateError);
+            }
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cdn.DocDate, cancellationToken)
+                is string postPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, postPeriodError);
             }
 
             if (!await CanAsync(cdn.Type, PermissionCodes.Post, cancellationToken))
@@ -1977,18 +2110,113 @@ public sealed class PoCdnService : IPoCdnService
                 vendorWarning = $"Vendor {vendor.SuppCode} is suspended.";
             }
 
-            // C3/C41: the header reservation is re-checked under the invoice lock.
+            // C3/C41: the source invoice, line ceilings and header reservation are re-checked under lock.
             await db.Entry(cdn).Collection(x => x.Details).LoadAsync(cancellationToken);
             PoInvoice? referencedInvoice = null;
             StockPostingContext? vendorReturnLedgerContext = null;
+            IvInventoryPostingBatchResult? vendorReturnResult = null;
+            if (string.Equals(cdn.Type, PoCdnTypes.CreditNote, StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(cdn.InvNo))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, "A credit note requires a referenced purchase invoice.");
+            }
             if (!string.IsNullOrWhiteSpace(cdn.InvNo))
             {
+                if (branchLockHeld && replay is null && db.Database.IsSqlServer())
+                    await LockInvoiceWithoutWaitingAsync(db, write, cdn.InvNo!, cancellationToken);
                 referencedInvoice = await _invoices.LockForUpdateAsync(
                     db, write.CompanyCode!, write.BranchCode!, cdn.InvNo!, cancellationToken);
                 if (referencedInvoice is null)
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, $"Invoice {cdn.InvNo} was not found.");
+                }
+                if (referencedInvoice.DeletedAtUtc is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(
+                        no, TransactionLifecycleGuard.ArchivedError(referencedInvoice.DeletedAtUtc, $"Invoice {cdn.InvNo}")!);
+                }
+                if (!string.Equals(referencedInvoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The referenced document is not a purchase invoice (INV).");
+                }
+                if (!string.Equals(referencedInvoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The referenced purchase invoice must be POSTED.");
+                }
+                if (!string.Equals(referencedInvoice.VendorCode, cdn.VendorCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The referenced invoice belongs to a different vendor.");
+                }
+                var invoiceCurrency = (referencedInvoice.Currency ?? string.Empty).Trim();
+                var noteCurrency = (cdn.Currency ?? string.Empty).Trim();
+                if (invoiceCurrency.Length == 0 || noteCurrency.Length == 0
+                    || !string.Equals(noteCurrency, invoiceCurrency, StringComparison.OrdinalIgnoreCase))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(
+                        no, $"Currency {noteCurrency} does not match the currency {invoiceCurrency} of invoice {cdn.InvNo}.");
+                }
+
+                await db.Entry(referencedInvoice).Collection(x => x.Details).LoadAsync(cancellationToken);
+                var invoiceDetails = referencedInvoice.Details.ToDictionary(x => x.Line);
+                foreach (var detail in cdn.Details.OrderBy(x => x.Line))
+                {
+                    PoInvoiceDetail? invLine = null;
+                    if (detail.InvLineNo is { } invLineNo)
+                        invoiceDetails.TryGetValue(invLineNo, out invLine);
+                    var refError = PoCdnCalc.ValidateInvLineReference(
+                        detail,
+                        cdn.InvNo,
+                        invLine?.Line,
+                        invLine?.ICode,
+                        invLine?.PoNo,
+                        invLine?.PoRelNo,
+                        invLine?.PoLineNo);
+                    if (refError is not null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, refError);
+                    }
+                }
+
+                var reasonInfo = PoCdnCalc.GetReasonInfo(cdn.Type, cdn.ReasonCode);
+                if (reasonInfo is not null && (reasonInfo.QuantityCeiling || reasonInfo.ValueCeiling))
+                {
+                    var consumption = await _cdns.ListSourceLineUsageAsync(
+                        db, write.CompanyCode!, write.BranchCode!, cdn.InvNo!, excludeDocNo: no, cancellationToken);
+                    foreach (var group in cdn.Details.Where(x => x.InvLineNo is not null).GroupBy(x => x.InvLineNo!.Value))
+                    {
+                        if (!invoiceDetails.TryGetValue(group.Key, out var invLine))
+                            continue;
+                        if (reasonInfo.QuantityCeiling)
+                        {
+                            var consumedQty = consumption.Where(x => x.InvLineNo == group.Key).Sum(x => x.StdQty);
+                            var evalQty = PoCdnCalc.EvaluateSourceLineQuantity(
+                                group.Key, invLine.StdQty, consumedQty, group.Sum(x => x.StdQty));
+                            if (!evalQty.Ok)
+                            {
+                                await tx.RollbackAsync(cancellationToken);
+                                return PoCdnPostingItemResult.Failed(no, evalQty.Error!);
+                            }
+                        }
+                        if (reasonInfo.ValueCeiling)
+                        {
+                            var consumedAmount = consumption.Where(x => x.InvLineNo == group.Key).Sum(x => x.Amount);
+                            var evalAmt = PoCdnCalc.EvaluateSourceLineValue(
+                                group.Key, invLine.Amount, consumedAmount, group.Sum(x => x.Amount));
+                            if (!evalAmt.Ok)
+                            {
+                                await tx.RollbackAsync(cancellationToken);
+                                return PoCdnPostingItemResult.Failed(no, evalAmt.Error!);
+                            }
+                        }
+                    }
                 }
 
                 if (string.Equals(cdn.Type, PoCdnTypes.CreditNote, StringComparison.OrdinalIgnoreCase))
@@ -2010,13 +2238,45 @@ public sealed class PoCdnService : IPoCdnService
                 }
             }
 
+            var exchangeRateError = await ValidateApprovedExchangeRateOnPostAsync(
+                db, write.CompanyCode!, cdn, cancellationToken);
+            if (exchangeRateError is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, exchangeRateError);
+            }
+
+            if (replay is not null)
+            {
+                var lockedPlan = referencedInvoice is null ? null
+                    : await PlanCdnIssueReplayAsync(db, cdn, referencedInvoice, posting: true, cancellationToken);
+                if (lockedPlan is null || lockedPlan.Fingerprint != replay.Fingerprint)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The historical purchase or stock evidence changed. Retry the document.");
+                }
+            }
+
             var now = DateTime.UtcNow;
             var uid = Truncate(write.UserId, 20);
+
+            if (branchLockHeld && db.Database.IsSqlServer())
+            {
+                await LockVendorReturnWithoutWaitingAsync(db, write, no, cancellationToken);
+                await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            }
 
             // C35: the posting service re-validates stock identity and availability under lock.
             // C36/C45: an owned batch is reused only when the fingerprint still matches.
             if (cdn.ReturnStock)
             {
+                if (db.Database.IsSqlServer() && _branchStockLock is not null && !branchLockHeld)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The purchase document changed. Retry the document.");
+                }
+
                 var stockLines = cdn.Details.Where(d => d.IsStockReturn).ToList();
                 var vrBatch = await PoCdnVrLock.LockByVrRefAsync(
                     db, _postingRepo, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
@@ -2038,7 +2298,7 @@ public sealed class PoCdnService : IPoCdnService
                         CreatedDate = now,
                         CreatedBy = uid
                     };
-                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, batchNo);
+                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, batchNo, Math.Max(1, cdn.CostingRevision));
                     vrBatch.SourceFingerprint = PoCdnCalc.ComputeSourceFingerprint(cdn.Details);
                     db.IvTrxBatches.Add(vrBatch);
                     await db.SaveChangesAsync(cancellationToken);
@@ -2070,24 +2330,68 @@ public sealed class PoCdnService : IPoCdnService
                 else
                 {
                     var oldDetails = await _postingRepo.LoadDetailsForBatchAsync(db, vrBatch.Id, cancellationToken);
+                    var nextDocumentRevision = Math.Max(
+                        oldDetails.Count > 0 ? oldDetails.Max(d => d.DocumentRevision) : 1,
+                        Math.Max(1, cdn.CostingRevision));
                     db.IvTrxBatchDetails.RemoveRange(oldDetails);
                     vrBatch.Details.Clear();
-                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo);
+                    vrBatch.TrxDtTime = cdn.DocDate.Date;
+                    AddVrBatchDetails(vrBatch, cdn, stockLines, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo, nextDocumentRevision);
                     vrBatch.SourceFingerprint = PoCdnCalc.ComputeSourceFingerprint(cdn.Details);
                     vrBatch.ModifiedDate = now;
                     vrBatch.ModifiedBy = uid;
                     await db.SaveChangesAsync(cancellationToken);
                 }
 
+                var stockReturnReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo,
+                    reversal: false, cancellationToken);
+                if (stockReturnReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, stockReturnReplay.Error);
+                }
+
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo, false,
                     vrBatch.TrxDtTime, cancellationToken);
                 if (ledger.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, ledger.Error.Message);
-                var core = await _posting.PostStockOutInTransactionAsync(
-                    ledger.Context,
-                    db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
-                    IvTrxTypes.VendorReturn, cancellationToken);
+                }
+                activePosting = ledger.Context;
+                if (ledger.Context is null)
+                {
+                    // Without a known branch lock, a later financial coordinator could
+                    // invert lock ordering against the active-epoch range held here.
+                    if (HasFinancialCosting && _branchStockLock is null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, "The purchase stock ledger is unavailable. Check the service configuration and retry.");
+                    }
+                    var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                        db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                    if (unavailable is not null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, unavailable);
+                    }
+                }
+                else if (_cdnCostAdjustments is null || _costAdjustments is null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying.");
+                }
+                var core = stockReturnReplay.Plan is not null
+                    ? await _posting.PostStockReturnCdnReplayInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        stockReturnReplay.Plan, cancellationToken)
+                    : await _posting.PostStockOutInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        IvTrxTypes.VendorReturn, cancellationToken);
                 if (!core.Succeeded)
                 {
                     await tx.RollbackAsync(cancellationToken);
@@ -2098,6 +2402,7 @@ public sealed class PoCdnService : IPoCdnService
                         no, core.ErrorMessage ?? "Vendor return post failed.");
                 }
                 vendorReturnLedgerContext = ledger.Context;
+                vendorReturnResult = core;
                 cdn.VrBatchNo = vrBatch.BatchNo;
             }
             else
@@ -2126,27 +2431,30 @@ public sealed class PoCdnService : IPoCdnService
             }
 
         FinancialCosting:
-            string? costingError;
+            (string? Error, ErpOperatorError? OperatorError) costing;
             if (vendorReturnLedgerContext is not null)
             {
-                costingError = await AppendCdnCostingAsync(
+                costing = await AppendCdnCostingAsync(
                     db, write, cdn, referencedInvoice, vendorReturnLedgerContext, cancellationToken);
             }
             else
             {
-                costingError = await PostCdnCostingAsync(
-                    db, write, cdn, referencedInvoice, cancellationToken);
+                costing = await PostCdnCostingAsync(
+                    db, write, cdn, referencedInvoice, cancellationToken, replay);
             }
-            if (costingError is not null)
+            if (costing.Error is not null)
             {
                 await tx.RollbackAsync(cancellationToken);
-                return PoCdnPostingItemResult.Failed(no, costingError);
+                return costing.OperatorError is null
+                    ? PoCdnPostingItemResult.Failed(no, costing.Error)
+                    : PoCdnPostingItemResult.Failed(no, costing.Error, costing.OperatorError);
             }
 
             if (vendorReturnLedgerContext is not null)
             {
-                await _posting.CompletePostingInTransactionAsync(
-                    vendorReturnLedgerContext, cancellationToken);
+                await _posting.CompleteStockOutInTransactionAsync(
+                    vendorReturnLedgerContext, vendorReturnResult!, cancellationToken);
+                postingCompleted = true;
                 TestHookAfterStockOut?.Invoke();
             }
 
@@ -2167,15 +2475,81 @@ public sealed class PoCdnService : IPoCdnService
             await tx.RollbackAsync(cancellationToken);
             return PoCdnPostingItemResult.Failed(no, PoCdnReasonCodes.Concurrency, "Document was changed by another user.");
         }
+        catch (SqlException ex) when (ex.Number is 1205 or 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, "The purchase document is busy. Try again.");
+        }
+        catch (SqlException ex) when (ex.Number == 308)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, "A required purchase or costing index is missing. Check the database setup before retrying.");
+        }
+        catch (StockLedgerException ex)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, ex.Error.Message);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "PoCdnPostFailed {DocNo}", no);
             await tx.RollbackAsync(cancellationToken);
             return PoCdnPostingItemResult.Failed(no, "Unable to post the document.");
         }
+        finally
+        {
+            if (!postingCompleted)
+                await _posting.AbortPostingInTransactionAsync(activePosting, CancellationToken.None);
+        }
     }
 
-    private async Task<string?> AppendCdnCostingAsync(
+    private async Task<string?> ValidateApprovedExchangeRateOnPostAsync(
+        AppDbContext db,
+        string companyCode,
+        PoCdn cdn,
+        CancellationToken cancellationToken)
+    {
+        var currency = (cdn.Currency ?? string.Empty).Trim().ToUpperInvariant();
+        if (currency.Length == 0)
+            return "Document currency is required before posting.";
+
+        string? homeCurrency;
+        if (db.Database.IsSqlServer())
+        {
+            var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+            homeCurrency = companies.SingleOrDefault()?.CurrencyCode;
+        }
+        else
+        {
+            homeCurrency = await db.Companies.AsNoTracking()
+                .Where(x => x.CompanyCode == companyCode)
+                .Select(x => x.CurrencyCode).SingleOrDefaultAsync(cancellationToken);
+        }
+
+        homeCurrency = (homeCurrency ?? string.Empty).Trim().ToUpperInvariant();
+        if (homeCurrency.Length == 0)
+            return $"Company {companyCode} has no configured base currency.";
+
+        if (db.Database.IsSqlServer() && !string.Equals(currency, homeCurrency, StringComparison.OrdinalIgnoreCase))
+        {
+            // Protect the whole currency range, including newly inserted rate windows, until commit.
+            // NOWAIT avoids waiting behind another writer while branch/source locks are held.
+            await db.SaCurrRates.FromSqlInterpolated($@"SELECT * FROM dbo.SaCurrRate WITH (HOLDLOCK, NOWAIT, INDEX(IX_SaCurrRate_CurrCode_Dates))
+                WHERE CurrCode = {currency}").AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        var approved = await _currencyRates.ResolveAsync(db, companyCode, currency, cdn.DocDate, cancellationToken);
+        // SQL Server persists PoCdn.CurrRate as decimal(18,6); SQLite retains the eight-decimal resolved value.
+        var expectedRate = approved.Succeeded && db.Database.IsSqlServer()
+            ? decimal.Round(approved.Rate, 6, MidpointRounding.AwayFromZero)
+            : approved.Rate;
+        if (!approved.Succeeded || cdn.CurrRate <= 0m || cdn.CurrRate != expectedRate)
+            return "The approved exchange rate changed or is unavailable. Edit and save the document before posting.";
+        return null;
+    }
+
+    private async Task<(string? Error, ErpOperatorError? OperatorError)> AppendCdnCostingAsync(
         AppDbContext db,
         UserContext write,
         PoCdn cdn,
@@ -2184,7 +2558,7 @@ public sealed class PoCdnService : IPoCdnService
         CancellationToken cancellationToken)
     {
         if (_cdnCostAdjustments is null || _costAdjustments is null)
-            return null;
+            return ("Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying.", null);
 
         try
         {
@@ -2197,31 +2571,47 @@ public sealed class PoCdnService : IPoCdnService
             var result = await _cdnCostAdjustments.BuildAsync(
                 db, cdn, referencedInvoice, context.CostMethod, cancellationToken);
             if (!result.Succeeded)
-                return result.Error ?? "Purchase CN/DN costing failed.";
+                return (result.Error ?? "Purchase CN/DN costing failed.", null);
+            if (!cdn.ReturnStock && context.CostMethod is (StockCostMethods.MovingAverage or StockCostMethods.Fifo)
+                && await HasUnreplayedCdnDependenciesAsync(db, write, context.Epoch.Id,
+                    context.Posting.EffectiveAt, context.Posting.PostingSequence, cdn.DocNo, cdn.CostingRevision,
+                    result.Adjustments, cancellationToken))
+                return ("Cannot post this purchase credit/debit note while later stock costing needs replay.", null);
 
             await _costAdjustments.AppendInTransactionAsync(
                 context, result.Adjustments, cancellationToken);
-            return null;
+            return (null, null);
         }
         catch (StockLedgerException ex)
         {
-            return ex.Error.Message;
+            var reference = ErpOperatorErrors.NewReferenceId();
+            _logger.LogWarning(ex,
+                "Purchase CN/DN {DocNo} costing rejected: {Code} (ref {Reference})",
+                cdn.DocNo, ex.Error.Code, reference);
+            return (ex.Error.Message,
+                ErpOperatorErrors.FromLedgerError(ex.Error, ErpErrorOrigin.Purchase,
+                    ErpDocumentKind.PurchaseCreditDebitNote, cdn.DocNo, ErpErrorAction.Post, reference));
         }
     }
 
-    private async Task<string?> PostCdnCostingAsync(
+    private async Task<(string? Error, ErpOperatorError? OperatorError)> PostCdnCostingAsync(
         AppDbContext db,
         UserContext write,
         PoCdn cdn,
         PoInvoice? referencedInvoice,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CdnIssueReplayPlan? replay = null)
     {
         if (_stockCoordinator is null
             || _costPostingCommands is null
             || _costAdjustments is null
             || _cdnCostAdjustments is null)
         {
-            return null;
+            var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            if (unavailable is null)
+                TestHookAfterLegacyCostingCheck?.Invoke();
+            return (unavailable, null);
         }
 
         var snapshot = new
@@ -2259,39 +2649,101 @@ public sealed class PoCdnService : IPoCdnService
             SourceSnapshot: snapshot));
         var begin = await _stockCoordinator.BeginInTransactionAsync(db, command, cancellationToken);
         if (begin.Error is not null)
-            return begin.Error.Message;
-        if (!begin.LedgerEnabled || begin.WasReplay || begin.Context is null)
-            return null;
+            return (begin.Error.Message, null);
+        if (!begin.LedgerEnabled)
+        {
+            // Recheck under the epoch range lock before committing a legacy note.
+            var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            if (unavailable is null)
+                TestHookAfterLegacyCostingCheck?.Invoke();
+            return (unavailable, null);
+        }
+        if (begin.WasReplay || begin.Context is null)
+            return (null, null);
 
-        var error = await AppendCdnCostingAsync(
-            db, write, cdn, referencedInvoice, begin.Context, cancellationToken);
-        if (error is not null)
-            return error;
-
+        var completed = false;
         try
         {
-            await _stockCoordinator.CompleteInTransactionAsync(begin.Context, cancellationToken);
-            return null;
+            if (replay is null)
+            {
+                var append = await AppendCdnCostingAsync(
+                    db, write, cdn, referencedInvoice, begin.Context, cancellationToken);
+                if (append.Error is not null)
+                    return append;
+                await _stockCoordinator.CompleteInTransactionAsync(begin.Context, cancellationToken);
+            }
+            else
+            {
+                begin.Context.CostMethod = await _costMethods.ResolveAsync(db, write.CompanyCode!, write.BranchCode!,
+                    referencedInvoice!.DocDate, cancellationToken);
+                var result = await _cdnCostAdjustments.BuildAsync(db, cdn, referencedInvoice,
+                    begin.Context.CostMethod, cancellationToken);
+                var methodMatches = replay.FifoReplay is not null
+                    ? begin.Context.CostMethod == StockCostMethods.Fifo
+                    : begin.Context.CostMethod == StockCostMethods.MovingAverage;
+                if (!result.Succeeded || !methodMatches
+                    || begin.Context.Epoch.Id != replay.EpochId || begin.Context.Posting.PostingSequence != replay.Watermark + 1
+                    || result.Adjustments.Count != 1 || result.Adjustments.Single() != replay.InitialAdjustment)
+                    return ("The historical purchase or stock evidence changed. Retry the document.", null);
+                var required = replay.FifoReplay is not null
+                    ? await PoInvoiceService.WriteCdnFifoReplayAsync(begin.Context, replay.Fingerprint,
+                        replay.Watermark, replay.FifoReplay, replay.EffectiveAdjustment, cancellationToken)
+                    : await PoInvoiceService.WriteInvoiceIssueReplayAsync(begin.Context, replay.Fingerprint,
+                        replay.Watermark, replay.Replay!, replay.EffectiveAdjustment, cancellationToken);
+                await _stockCoordinator.CompleteReplayInTransactionAsync(begin.Context, required, cancellationToken);
+            }
+            completed = true;
+            return (null, null);
         }
         catch (StockLedgerException ex)
         {
-            return ex.Error.Message;
+            var reference = ErpOperatorErrors.NewReferenceId();
+            _logger.LogWarning(ex,
+                "Purchase CN/DN {DocNo} costing rejected: {Code} (ref {Reference})",
+                cdn.DocNo, ex.Error.Code, reference);
+            return (ex.Error.Message,
+                ErpOperatorErrors.FromLedgerError(ex.Error, ErpErrorOrigin.Purchase,
+                    ErpDocumentKind.PurchaseCreditDebitNote, cdn.DocNo, ErpErrorAction.Post, reference));
+        }
+        finally
+        {
+            if (!completed)
+                await _stockCoordinator.AbortInTransactionAsync(begin.Context, CancellationToken.None);
         }
     }
 
-    private async Task<string?> RollbackCdnCostingAsync(
+    private async Task<(string? Error, ErpOperatorError? OperatorError)> RollbackCdnCostingAsync(
         AppDbContext db,
         UserContext write,
         PoCdn cdn,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CdnIssueReplayPlan? replay = null)
     {
+        // A configured coordinator can still be operating before ledger activation.
+        // Never treat a note with any primary ledger evidence as a legacy note.
+        var activeLedgerRefusal = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+            db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+        if (activeLedgerRefusal is null)
+        {
+            var hasPrimaryEvidence = await db.StockPostings.AsNoTracking().AnyAsync(
+                x => x.CompanyCode == write.CompanyCode
+                     && x.BranchCode == write.BranchCode
+                     && x.SourceModule == "PROCUREMENT"
+                     && x.SourceDocumentType == "PO_CDN"
+                     && x.SourceDocumentId == cdn.DocNo
+                     && x.DocumentRevision == cdn.CostingRevision
+                     && x.PostingRole == "PRIMARY", cancellationToken);
+            return hasPrimaryEvidence
+                ? ("The purchase note has stock ledger evidence but no active stock ledger. Contact your administrator before retrying.", null)
+                : (null, null);
+        }
+
         if (_stockCoordinator is null
             || _costPostingCommands is null
             || _costAdjustments is null
             || _cdnCostAdjustments is null)
-        {
-            return null;
-        }
+            return (activeLedgerRefusal, null);
 
         var original = await db.StockPostings.AsNoTracking()
             .Where(x => x.CompanyCode == write.CompanyCode
@@ -2305,7 +2757,7 @@ public sealed class PoCdnService : IPoCdnService
             .OrderByDescending(x => x.Id)
             .FirstOrDefaultAsync(cancellationToken);
         if (original is null)
-            return $"No sealed Purchase CN/DN costing posting was found for {cdn.DocNo} revision {cdn.CostingRevision}.";
+            return ($"No sealed Purchase CN/DN costing posting was found for {cdn.DocNo} revision {cdn.CostingRevision}.", null);
 
         var snapshot = new
         {
@@ -2344,10 +2796,11 @@ public sealed class PoCdnService : IPoCdnService
             ReversesPostingId: original.Id));
         var begin = await _stockCoordinator.BeginInTransactionAsync(db, command, cancellationToken);
         if (begin.Error is not null)
-            return begin.Error.Message;
+            return (begin.Error.Message, null);
         if (!begin.LedgerEnabled || begin.WasReplay || begin.Context is null)
-            return null;
+            return (null, null);
 
+        var completed = false;
         try
         {
             begin.Context.CostMethod = await _costMethods.ResolveAsync(
@@ -2355,16 +2808,69 @@ public sealed class PoCdnService : IPoCdnService
             var reversal = await _cdnCostAdjustments.ReverseAsync(
                 db, cdn, original.Id, write.UserId!, cancellationToken);
             if (!reversal.Succeeded)
-                return reversal.Error ?? "Purchase CN/DN costing rollback failed.";
-            await _costAdjustments.AppendInTransactionAsync(
-                begin.Context, reversal.Adjustments, cancellationToken);
-            await _stockCoordinator.CompleteInTransactionAsync(begin.Context, cancellationToken);
-            return null;
+                return (reversal.Error ?? "Purchase CN/DN costing rollback failed.", null);
+            if (replay is null && begin.Context.CostMethod is (StockCostMethods.MovingAverage or StockCostMethods.Fifo)
+                && await HasUnreplayedCdnDependenciesAsync(db, write, original.LedgerEpochId,
+                    original.EffectiveAt, original.PostingSequence, cdn.DocNo, cdn.CostingRevision,
+                    reversal.Adjustments, cancellationToken))
+                return ("Cannot roll back this purchase credit/debit note while later stock costing needs replay.", null);
+            if (replay is null)
+            {
+                await _costAdjustments.AppendInTransactionAsync(
+                    begin.Context, reversal.Adjustments, cancellationToken);
+                await _stockCoordinator.CompleteInTransactionAsync(begin.Context, cancellationToken);
+            }
+            else
+            {
+                var methodMatches = replay.FifoReplay is not null
+                    ? begin.Context.CostMethod == StockCostMethods.Fifo
+                    : begin.Context.CostMethod == StockCostMethods.MovingAverage;
+                if (!methodMatches || original.Id != replay.OriginalPostingId
+                    || begin.Context.Epoch.Id != replay.EpochId || begin.Context.Posting.PostingSequence != replay.Watermark + 1
+                    || reversal.Adjustments.Count != 1 || reversal.Adjustments.Single() != replay.InitialAdjustment)
+                    return ("The historical purchase or stock evidence changed. Retry the document.", null);
+                var required = replay.FifoReplay is not null
+                    ? await PoInvoiceService.WriteCdnFifoReplayAsync(begin.Context, replay.Fingerprint,
+                        replay.Watermark, replay.FifoReplay, replay.EffectiveAdjustment, cancellationToken)
+                    : await PoInvoiceService.WriteInvoiceIssueReplayAsync(begin.Context, replay.Fingerprint,
+                        replay.Watermark, replay.Replay!, replay.EffectiveAdjustment, cancellationToken);
+                await _stockCoordinator.CompleteReplayInTransactionAsync(begin.Context, required, cancellationToken);
+            }
+            completed = true;
+            return (null, null);
         }
         catch (StockLedgerException ex)
         {
-            return ex.Error.Message;
+            var reference = ErpOperatorErrors.NewReferenceId();
+            _logger.LogWarning(ex,
+                "Purchase CN/DN {DocNo} costing rollback rejected: {Code} (ref {Reference})",
+                cdn.DocNo, ex.Error.Code, reference);
+            return (ex.Error.Message,
+                ErpOperatorErrors.FromLedgerError(ex.Error, ErpErrorOrigin.Purchase,
+                    ErpDocumentKind.PurchaseCreditDebitNote, cdn.DocNo, ErpErrorAction.Rollback, reference));
         }
+        finally
+        {
+            if (!completed)
+                await _stockCoordinator.AbortInTransactionAsync(begin.Context, CancellationToken.None);
+        }
+    }
+
+    private static async Task<bool> HasUnreplayedCdnDependenciesAsync(
+        AppDbContext db, UserContext write, long epoch, DateTime effectiveAt, long sequence,
+        string docNo, int costingRevision,
+        IReadOnlyCollection<PurchaseCostAdjustmentRequest> adjustments, CancellationToken cancellationToken)
+    {
+        var items = adjustments.Where(a => a.TotalAdjustmentAmount != 0m || a.InventoryAdjustmentAmount != 0m)
+            .Select(a => a.ItemCode).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (items.Length == 0)
+            return false;
+        var ownReplayFacts = await StockReplayPurchaseVarianceGenerationReader.ValidatedActiveFactIdsAsync(
+            db, write.CompanyCode!, write.BranchCode!, docNo, costingRevision, cancellationToken, "PO_CDN");
+        return await PurchaseReplayChronologyGuard.HasLaterCanceledSaleAsync(db, write.CompanyCode!, write.BranchCode!,
+                epoch, effectiveAt, sequence, items, cancellationToken)
+            || await PurchaseReplayChronologyGuard.HasLaterActiveWacCostAsync(db, write.CompanyCode!, write.BranchCode!,
+                epoch, effectiveAt, sequence, items, cancellationToken, ownReplayFacts);
     }
 
     private async Task<long?> FindVendorReturnPostingIdAsync(
@@ -2376,8 +2882,10 @@ public sealed class PoCdnService : IPoCdnService
             .Where(x => x.CompanyCode == write.CompanyCode
                         && x.BranchCode == write.BranchCode
                         && x.BatchNo == batchNo
-                        && x.StockPostingId != null)
-            .OrderBy(x => x.StockPostingId)
+                        && x.EntryRole == "ORIGINAL"
+                        && x.StockPostingId != null
+                        && !db.IvTrxHistories.Any(r => r.ReversesHistoryId == x.Id))
+            .OrderByDescending(x => x.StockPostingId)
             .Select(x => x.StockPostingId)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -2417,10 +2925,32 @@ public sealed class PoCdnService : IPoCdnService
         CancellationToken cancellationToken)
     {
         var no = (item.DocNo ?? string.Empty).Trim();
+        var replay = await PreviewCdnIssueReplayAsync(write, no, posting: false, cancellationToken);
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        StockPostingContext? activePosting = null;
+        var postingCompleted = false;
+        var branchLockHeld = false;
         try
         {
+            if (replay is not null)
+            {
+                await _branchStockLock!.AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
+                if (db.Database.IsSqlServer() && !await LockCdnReplaySourcesAsync(db, write, no, replay, cancellationToken))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The purchase evidence changed. Retry the document.");
+                }
+            }
+            else
+            {
+                await (_branchStockLock ?? new BranchStockTransactionLock())
+                    .AcquireAsync(db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                branchLockHeld = true;
+            }
+            if (branchLockHeld && replay is null && db.Database.IsSqlServer())
+                await LockCdnWithoutWaitingAsync(db, write, no, cancellationToken);
             var cdn = await _cdns.LockForUpdateAsync(
                 db, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
             if (cdn is null)
@@ -2455,29 +2985,110 @@ public sealed class PoCdnService : IPoCdnService
                 return PoCdnPostingItemResult.Failed(no, PoCdnReasonCodes.Concurrency, "Document was changed by another user.");
             }
 
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cdn.DocDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoCdnPostingItemResult.Failed(no, rollbackPeriodError);
+            }
+
+            if (replay is not null)
+            {
+                await db.Entry(cdn).Collection(x => x.Details).LoadAsync(cancellationToken);
+                var invoice = await _invoices.LockForUpdateAsync(db, write.CompanyCode!, write.BranchCode!,
+                    replay.InvoiceNo, cancellationToken);
+                if (invoice is not null)
+                    await db.Entry(invoice).Collection(x => x.Details).LoadAsync(cancellationToken);
+                var lockedPlan = invoice is null ? null
+                    : await PlanCdnIssueReplayAsync(db, cdn, invoice, posting: false, cancellationToken);
+                if (lockedPlan is null || lockedPlan.Fingerprint != replay.Fingerprint)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The historical purchase or stock evidence changed. Retry the document.");
+                }
+            }
+
             var now = DateTime.UtcNow;
             var uid = Truncate(write.UserId, 20);
             var costingHandled = false;
 
             // C7/C31: roll back only the VR batch owned by this CN, exactly once.
+            if (branchLockHeld && db.Database.IsSqlServer())
+            {
+                await LockVendorReturnWithoutWaitingAsync(db, write, no, cancellationToken);
+                await PurchaseCostingAvailabilityGuard.LockActiveEpochWithoutWaitingAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+            }
             var vrBatch = await PoCdnVrLock.LockByVrRefAsync(
                 db, _postingRepo, write.CompanyCode!, write.BranchCode!, no, cancellationToken);
+            if (cdn.ReturnStock && (vrBatch is null
+                    || !string.Equals(vrBatch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase)))
+            {
+                var activeLedger = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                    db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                if (activeLedger is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The posted vendor return evidence is missing. Contact your administrator before retrying.");
+                }
+            }
             if (vrBatch is not null
                 && string.Equals(vrBatch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
+                if (db.Database.IsSqlServer() && _branchStockLock is not null && !branchLockHeld)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "The purchase document changed. Retry the document.");
+                }
+
+                var stockReturnReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo,
+                    reversal: true, cancellationToken);
+                if (stockReturnReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, stockReturnReplay.Error);
+                }
+
                 var primaryVendorReturnPostingId = await FindVendorReturnPostingIdAsync(
                     db, write, vrBatch.BatchNo, cancellationToken);
-                var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, write.CompanyCode!, cancellationToken);
+                var effectiveAt = stockReturnReplay.OriginalEffectiveAt
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, write.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo, true,
                     effectiveAt, cancellationToken);
                 if (ledger.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
                     return PoCdnPostingItemResult.Failed(no, ledger.Error.Message);
-                var core = await _posting.RollBackStockOutInTransactionAsync(
-                    ledger.Context,
-                    db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
-                    IvTrxTypes.VendorReturn, cancellationToken);
+                }
+                activePosting = ledger.Context;
+                if (ledger.Context is null)
+                {
+                    var unavailable = await PurchaseCostingAvailabilityGuard.EnsureLegacyAllowedAsync(
+                        db, write.CompanyCode!, write.BranchCode!, cancellationToken);
+                    if (unavailable is not null)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return PoCdnPostingItemResult.Failed(no, unavailable);
+                    }
+                }
+                else if (_cdnCostAdjustments is null || _costAdjustments is null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return PoCdnPostingItemResult.Failed(no, "Purchase costing services are unavailable for the active stock ledger. Contact your administrator before retrying.");
+                }
+                var core = stockReturnReplay.Plan is not null
+                    ? await _posting.RollBackStockReturnCdnReplayInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        stockReturnReplay.Plan, cancellationToken)
+                    : await _posting.RollBackStockOutInTransactionAsync(
+                        ledger.Context,
+                        db, write.CompanyCode!, write.BranchCode!, write.UserId!, vrBatch.BatchNo,
+                        IvTrxTypes.VendorReturn, cancellationToken);
                 if (!core.Succeeded)
                 {
                     await tx.RollbackAsync(cancellationToken);
@@ -2515,7 +3126,8 @@ public sealed class PoCdnService : IPoCdnService
                             ledger.Context, reversal.Adjustments, cancellationToken);
                     }
 
-                    await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                    await _posting.CompleteStockOutInTransactionAsync(ledger.Context, core, cancellationToken);
+                    postingCompleted = true;
                     costingHandled = true;
                 }
 
@@ -2535,12 +3147,14 @@ public sealed class PoCdnService : IPoCdnService
                              && x.PostingRole == "PRIMARY"
                              && x.SealedAtUtc != null,
                         cancellationToken);
-                var costingError = await RollbackCdnCostingAsync(
-                    db, write, cdn, cancellationToken);
-                if (costingError is not null)
+                var costing = await RollbackCdnCostingAsync(
+                    db, write, cdn, cancellationToken, replay);
+                if (costing.Error is not null)
                 {
                     await tx.RollbackAsync(cancellationToken);
-                    return PoCdnPostingItemResult.Failed(no, costingError);
+                    return costing.OperatorError is null
+                        ? PoCdnPostingItemResult.Failed(no, costing.Error)
+                        : PoCdnPostingItemResult.Failed(no, costing.Error, costing.OperatorError);
                 }
 
                 costingHandled |= hasFinancialPosting;
@@ -2566,11 +3180,31 @@ public sealed class PoCdnService : IPoCdnService
             await tx.RollbackAsync(cancellationToken);
             return PoCdnPostingItemResult.Failed(no, PoCdnReasonCodes.Concurrency, "Document was changed by another user.");
         }
+        catch (SqlException ex) when (ex.Number is 1205 or 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, "The purchase document is busy. Try again.");
+        }
+        catch (SqlException ex) when (ex.Number == 308)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, "A required purchase or costing index is missing. Check the database setup before retrying.");
+        }
+        catch (StockLedgerException ex)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return PoCdnPostingItemResult.Failed(no, ex.Error.Message);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "PoCdnRollbackFailed {DocNo}", no);
             await tx.RollbackAsync(cancellationToken);
             return PoCdnPostingItemResult.Failed(no, "Unable to roll back the document.");
+        }
+        finally
+        {
+            if (!postingCompleted)
+                await _posting.AbortPostingInTransactionAsync(activePosting, CancellationToken.None);
         }
     }
 
@@ -2599,6 +3233,7 @@ public sealed class PoCdnService : IPoCdnService
         var query = db.PoInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoInvoiceTypes.Invoice
                         && x.Status == PoInvoiceStatuses.Posted
                         && x.VendorCode == vendor);
@@ -2647,7 +3282,7 @@ public sealed class PoCdnService : IPoCdnService
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var invoice = await _invoices.GetWithDetailsAsync(
             db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
-        if (invoice is null)
+        if (invoice is null || invoice.DeletedAtUtc is not null)
         {
             return PoCdnOperationResult.Fail($"Invoice {no} was not found.", PoCdnErrorKind.NotFound);
         }
@@ -2707,7 +3342,8 @@ public sealed class PoCdnService : IPoCdnService
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var invoice = await _invoices.GetWithDetailsAsync(
             db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
-        if (invoice is null || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
+        if (invoice is null || invoice.DeletedAtUtc is not null
+            || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(invoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
         {
             return PoCdnOperationResult.Fail("A posted purchase invoice is required.", PoCdnErrorKind.NotFound);
@@ -2767,6 +3403,307 @@ public sealed class PoCdnService : IPoCdnService
         };
 
         return PoCdnOperationResult.OkDocument(document);
+    }
+
+    public async Task<PoCdnOperationResult> SearchPostedInvoicesAsync(
+        string type,
+        string vendorCode,
+        string? searchText,
+        CancellationToken cancellationToken = default)
+    {
+        var family = TryNormalizeCdnFamily(type, out var familyError);
+        if (familyError is not null)
+        {
+            return familyError;
+        }
+
+        var context = ValidateUserContext();
+        if (context.Error is not null)
+        {
+            return PoCdnOperationResult.Fail(context.Error);
+        }
+
+        if (!await CanAsync(family, PermissionCodes.Access, cancellationToken))
+        {
+            return PoCdnOperationResult.Fail("Not authorized.", PoCdnErrorKind.Authorization);
+        }
+
+        var vendor = (vendorCode ?? string.Empty).Trim();
+        if (vendor.Length == 0)
+        {
+            return PoCdnOperationResult.FailValidation("Vendor is required.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var term = (searchText ?? string.Empty).Trim();
+
+        var query = db.PoInvoices.AsNoTracking()
+            .Where(x => x.CompanyCode == context.CompanyCode
+                        && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
+                        && x.Type == PoInvoiceTypes.Invoice
+                        && x.Status == PoInvoiceStatuses.Posted
+                        && x.VendorCode == vendor);
+
+        if (term.Length > 0)
+        {
+            query = query.Where(x =>
+                x.DocNo.Contains(term)
+                || (x.InvNo != null && x.InvNo.Contains(term)));
+        }
+
+        var rows = await query
+            .OrderByDescending(x => x.DocDate)
+            .ThenByDescending(x => x.DocNo)
+            .Take(50)
+            .Select(x => new PoCdnInvoicePickerRow
+            {
+                InvNo = x.DocNo,
+                InvDate = x.DocDate,
+                VendorCode = x.VendorCode,
+                VendorName = x.VendorName,
+                TotAmnt = x.TotAmnt,
+                SupplierInvNo = x.InvNo,
+                Currency = x.Currency
+            })
+            .ToListAsync(cancellationToken);
+
+        return PoCdnOperationResult.OkInvoicePicker(rows);
+    }
+
+    public async Task<PoCdnOperationResult> GetPostedInvoiceSourceAsync(
+        string type,
+        string internalPiDocNo,
+        string? expectedVendorCode,
+        CancellationToken cancellationToken = default)
+    {
+        var family = TryNormalizeCdnFamily(type, out var familyError);
+        if (familyError is not null)
+        {
+            return familyError;
+        }
+
+        var context = ValidateUserContext();
+        if (context.Error is not null)
+        {
+            return PoCdnOperationResult.Fail(context.Error);
+        }
+
+        if (!await CanAsync(family, PermissionCodes.Access, cancellationToken))
+        {
+            return PoCdnOperationResult.Fail("Not authorized.", PoCdnErrorKind.Authorization);
+        }
+
+        var no = (internalPiDocNo ?? string.Empty).Trim();
+        if (no.Length == 0)
+        {
+            return PoCdnOperationResult.FailValidation("Invoice number is required.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var invoice = await db.PoInvoices.AsNoTracking()
+            .FirstOrDefaultAsync(
+                x => x.CompanyCode == context.CompanyCode
+                     && x.BranchCode == context.BranchCode
+                     && x.DocNo == no,
+                cancellationToken);
+
+        if (invoice is null
+            || invoice.DeletedAtUtc is not null
+            || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(invoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+        {
+            return PoCdnOperationResult.Fail("A posted purchase invoice is required.", PoCdnErrorKind.NotFound);
+        }
+
+        var expectedVendor = (expectedVendorCode ?? string.Empty).Trim();
+        if (expectedVendor.Length > 0
+            && !string.Equals(invoice.VendorCode, expectedVendor, StringComparison.OrdinalIgnoreCase))
+        {
+            return PoCdnOperationResult.Fail("The invoice does not belong to the selected vendor.", PoCdnErrorKind.NotFound);
+        }
+
+        return PoCdnOperationResult.OkPostedInvoiceSource(new PoCdnInvoicePickerRow
+        {
+            InvNo = invoice.DocNo,
+            InvDate = invoice.DocDate,
+            VendorCode = invoice.VendorCode,
+            VendorName = invoice.VendorName,
+            TotAmnt = invoice.TotAmnt,
+            SupplierInvNo = invoice.InvNo,
+            Currency = invoice.Currency
+        });
+    }
+
+    public async Task<PoCdnOperationResult> GetInvoiceLinesAsync(
+        string type,
+        string internalPiDocNo,
+        string? excludeDocNo,
+        string expectedVendorCode,
+        CancellationToken cancellationToken = default)
+    {
+        var family = TryNormalizeCdnFamily(type, out var familyError);
+        if (familyError is not null)
+        {
+            return familyError;
+        }
+
+        var context = ValidateUserContext();
+        if (context.Error is not null)
+        {
+            return PoCdnOperationResult.Fail(context.Error);
+        }
+
+        if (!await CanAsync(family, PermissionCodes.Access, cancellationToken))
+        {
+            return PoCdnOperationResult.Fail("Not authorized.", PoCdnErrorKind.Authorization);
+        }
+
+        var no = (internalPiDocNo ?? string.Empty).Trim();
+        if (no.Length == 0)
+        {
+            return PoCdnOperationResult.FailValidation("Invoice number is required.");
+        }
+
+        var vendor = (expectedVendorCode ?? string.Empty).Trim();
+        if (vendor.Length == 0)
+        {
+            return PoCdnOperationResult.FailValidation("Vendor is required.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var invoice = await _invoices.GetWithDetailsAsync(
+            db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
+        if (invoice is null
+            || invoice.DeletedAtUtc is not null
+            || !string.Equals(invoice.Type, PoInvoiceTypes.Invoice, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(invoice.Status, PoInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+        {
+            return PoCdnOperationResult.Fail("A posted purchase invoice is required.", PoCdnErrorKind.NotFound);
+        }
+
+        if (!string.Equals(invoice.VendorCode, vendor, StringComparison.OrdinalIgnoreCase))
+        {
+            return PoCdnOperationResult.Fail("The invoice does not belong to the selected vendor.", PoCdnErrorKind.NotFound);
+        }
+
+        string? usageExclude = null;
+        var exclude = (excludeDocNo ?? string.Empty).Trim();
+        if (exclude.Length > 0)
+        {
+            if (!string.Equals(family, PoCdnTypes.CreditNote, StringComparison.OrdinalIgnoreCase))
+            {
+                return PoCdnOperationResult.FailValidation(
+                    "Debit notes cannot exclude other credit-note consumption.");
+            }
+
+            if (!await CanAsync(family, PermissionCodes.Edit, cancellationToken))
+            {
+                return PoCdnOperationResult.Fail("Not authorized.", PoCdnErrorKind.Authorization);
+            }
+
+            var host = await db.PoCdns.AsNoTracking()
+                .FirstOrDefaultAsync(
+                    x => x.CompanyCode == context.CompanyCode
+                         && x.BranchCode == context.BranchCode
+                         && x.DocNo == exclude,
+                    cancellationToken);
+
+            if (host is null
+                || !string.Equals(host.Type, PoCdnTypes.CreditNote, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(host.Status, PoCdnStatuses.New, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(host.InvNo, no, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(host.VendorCode, vendor, StringComparison.OrdinalIgnoreCase))
+            {
+                return PoCdnOperationResult.FailValidation(
+                    "The excluded document is not an editable credit note for this invoice.");
+            }
+
+            usageExclude = exclude;
+        }
+
+        var consumption = await _cdns.ListSourceLineUsageAsync(
+            db, context.CompanyCode!, context.BranchCode!, no, usageExclude, cancellationToken);
+
+        var rows = invoice.Details
+            .OrderBy(d => d.Line)
+            .Select(d => MapInvoiceLinePickerRow(d, consumption))
+            .ToList();
+
+        return PoCdnOperationResult.OkInvoiceLines(rows);
+    }
+
+    private static string TryNormalizeCdnFamily(string? type, out PoCdnOperationResult? error)
+    {
+        var family = PoCdnCalc.NormalizeType(type);
+        if (family is not (PoCdnTypes.CreditNote or PoCdnTypes.DebitNote))
+        {
+            error = PoCdnOperationResult.FailValidation("Document type must be CN or DN.");
+            return string.Empty;
+        }
+
+        error = null;
+        return family;
+    }
+
+    private static PoCdnInvoiceLinePickerRow MapInvoiceLinePickerRow(
+        PoInvoiceDetail d,
+        IReadOnlyList<PoCdnSourceLineUsageRow> consumption)
+    {
+        var usedQty = consumption.Where(x => x.InvLineNo == d.Line).Sum(x => x.StdQty);
+        var usedAmount = consumption.Where(x => x.InvLineNo == d.Line).Sum(x => x.Amount);
+        var unsupported = DescribeUnsupportedInvoiceLineFields(d);
+        return new PoCdnInvoiceLinePickerRow
+        {
+            Line = d.Line,
+            ICode = d.ICode,
+            IDesc = d.IDesc,
+            Qty = d.Qty,
+            StdQty = d.StdQty,
+            StdCustPSize = d.StdCustPsize,
+            UnitPrice = d.UnitPrice,
+            Amount = d.Amount,
+            NetAmount = d.NetAmount,
+            TaxGroup = d.TaxGroup,
+            IsInclusive = d.IsInclusive,
+            ItemGlCode = d.ItemGlCode,
+            PoNo = d.PoNo,
+            PoRelNo = d.PoRelNo,
+            PoLineNo = d.PoLineNo,
+            ItemDiscount = d.ItemDiscount,
+            ItemDiscount1 = d.ItemDiscount1,
+            IDiscountType = d.IDiscountType,
+            IDiscountType1 = d.IDiscountType1,
+            StdUom = d.StdUom,
+            SellingUom = d.SellingUom,
+            ItemDiscount2 = d.ItemDiscount2,
+            ItemDiscount3 = d.ItemDiscount3,
+            Discount = d.Discount,
+            UnsupportedSourceFields = unsupported,
+            RemainingStdQty = PoCdnCalc.Qty(d.StdQty - usedQty),
+            RemainingAmount = PoCdnCalc.Money(d.Amount - usedAmount)
+        };
+    }
+
+    private static string? DescribeUnsupportedInvoiceLineFields(PoInvoiceDetail d)
+    {
+        var parts = new List<string>();
+        if (d.ItemDiscount2 != 0m)
+        {
+            parts.Add("ItemDiscount2");
+        }
+
+        if (d.ItemDiscount3 != 0m)
+        {
+            parts.Add("ItemDiscount3");
+        }
+
+        if (d.StdCustPsize <= 0m)
+        {
+            parts.Add("pack size");
+        }
+
+        return parts.Count == 0 ? null : string.Join(", ", parts);
     }
 
     // ─────────────────────────── Reservation reporting ───────────────────────────
@@ -2852,6 +3789,7 @@ public sealed class PoCdnService : IPoCdnService
         var invoices = db.PoInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoInvoiceTypes.Invoice
                         && x.Status == PoInvoiceStatuses.Posted);
 
@@ -2870,6 +3808,7 @@ public sealed class PoCdnService : IPoCdnService
         var cnTotals = await db.PoCdns.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Type == PoCdnTypes.CreditNote
                         && x.InvNo != null
                         && (x.Status == PoCdnStatuses.New || x.Status == PoCdnStatuses.Posted))

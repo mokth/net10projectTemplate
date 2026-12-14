@@ -1,7 +1,11 @@
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Production;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
+using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
+using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using Microsoft.EntityFrameworkCore;
@@ -59,10 +63,12 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.CompanyCode == context.CompanyCode && x.BranchCode == context.BranchCode)
             .OrderByDescending(x => x.PeriodFrom)
             .ToListAsync(cancellationToken);
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        var (mappedHeaders, _) = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
 
         return IvPeriodCloseResult.OkList(new IvPeriodCloseListPage
         {
-            Headers = headers.Select(MapHeader).ToList(),
+            Headers = mappedHeaders,
             Next = ComputeNextPeriod(headers, _currentDate.Today)
         });
     }
@@ -85,7 +91,8 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             return IvPeriodCloseResult.Fail("Closed period was not found.");
         }
 
-        return IvPeriodCloseResult.OkDocument(await BuildDocumentAsync(db, header, cancellationToken));
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        return IvPeriodCloseResult.OkDocument(await BuildDocumentAsync(db, header, canViewPrice, cancellationToken));
     }
 
     // ── Close / reopen ───────────────────────────────────────────────────────────────────────────
@@ -140,6 +147,18 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             return IvPeriodCloseResult.Fail(
                 $"Period {periodFrom:yyyy-MM} for {branch} has already been closed.");
         }
+        if (existing is not null && existing.PeriodTo.Date != periodTo)
+        {
+            return IvPeriodCloseResult.Fail("A reopened period must be reclosed with its original end date.");
+        }
+        // New periods represent one month and must reach its last day. Keep the
+        // original dates when reclosing a legacy partial period; its historical
+        // snapshot remains subject to the existing full-month evidence checks.
+        if (existing is null && periodTo != EndOfMonth(periodFrom))
+        {
+            return IvPeriodCloseResult.Fail(
+                $"A new period must end on the last day of its starting month ({EndOfMonth(periodFrom):yyyy-MM-dd}).");
+        }
 
         var closedHeaders = await db.IvPeriodCloseHdrs.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
@@ -152,8 +171,29 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .ToList();
         var firstClose = priorClosed.Count == 0;
 
-        // D6: contiguous. A re-close (existing REOPENED header) already satisfied this on its first close.
-        if (existing is null && closedHeaders.Count > 0)
+        // Reopening several periods makes the earlier ones open again. A re-close must
+        // satisfy the same chronological rule as a first close; its old close does not
+        // prove that the preceding period is still closed.
+        var earlierReopened = await db.IvPeriodCloseHdrs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                        && x.Status == IvPeriodCloseStatuses.Reopened && x.PeriodFrom < periodFrom)
+            .OrderBy(x => x.PeriodFrom)
+            .Select(x => new { x.PeriodFrom, x.PeriodTo })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (earlierReopened is not null)
+        {
+            return IvPeriodCloseResult.Fail(
+                $"Cannot close: the earlier reopened period {earlierReopened.PeriodFrom:yyyy-MM-dd} "
+                + $"to {earlierReopened.PeriodTo:yyyy-MM-dd} must be closed first.");
+        }
+
+        // Refuse old or damaged states in which a later/overlapping period is still closed.
+        // Reopening it first preserves the order of the existing snapshots.
+        if (closedHeaders.Any(x => x.PeriodTo >= periodFrom))
+            return IvPeriodCloseResult.Fail("Cannot close: a later or overlapping period is still closed. Reopen it first.");
+
+        // D6: every subsequent close, including a re-close, is contiguous.
+        if (closedHeaders.Count > 0)
         {
             var maxClosedTo = closedHeaders.Max(x => x.PeriodTo);
             if (periodFrom != maxClosedTo.AddDays(1))
@@ -177,6 +217,34 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             return IvPeriodCloseResult.Fail(
                 $"Cannot close: {blockingBatchNos.Count} unposted batch(es) are dated inside the period "
                 + $"({FormatBatchList(blockingBatchNos)}). Delete or post them first.");
+        }
+
+        // A first-close opening adjustment is permanent baseline evidence, not a new adjustment
+        // in each subsequent period. D13 omits zero-closing rows, so refuse if that omission (or
+        // missing snapshot rows) means the original per-slice baseline cannot be proven.
+        var openingBaselineBySlice = new Dictionary<IvStockSliceKey, decimal>();
+        if (!firstClose)
+        {
+            var firstHeader = priorClosed[^1];
+            var firstRows = await db.IvPeriodCloseBals.AsNoTracking()
+                .Where(x => x.PeriodCloseId == firstHeader.Id)
+                .ToListAsync(cancellationToken);
+            var baselineRows = firstRows.Where(x => IvQty.Round(x.OpeningAdjustQty) != 0m).ToList();
+            if (firstRows.Count != firstHeader.LineCount
+                || baselineRows.Count != firstHeader.OpeningAdjustSlices)
+            {
+                return IvPeriodCloseResult.Fail(
+                    "Cannot close: first-period opening balance evidence is incomplete. "
+                    + "Reconcile the original close before continuing.");
+            }
+
+            foreach (var row in baselineRows)
+            {
+                var slice = IvStockSliceKey.Create(
+                    row.CompanyCode, row.BranchCode, row.ICode, row.WhCode, row.LocCode, row.LotNo, row.IStatus);
+                if (!openingBaselineBySlice.TryAdd(slice, IvQty.Round(row.OpeningAdjustQty)))
+                    return IvPeriodCloseResult.Fail("Cannot close: first-period opening balance evidence has duplicate slices.");
+            }
         }
 
         // D9: reconciliation precondition (blocking findings refuse; UNEXPECTED_BALANCE is advisory).
@@ -209,6 +277,32 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                             || !baselineSlices.Contains(f.Slice))
                 .ToList();
         }
+        else if (openingBaselineBySlice.Count > 0)
+        {
+            // Match by the actual balance identity rather than a display-formatted slice string.
+            // Only the exact, previously recorded baseline may explain a reconciliation difference.
+            var mismatchIds = blockingFindings
+                .Where(f => string.Equals(f.Code, "MISMATCH", StringComparison.OrdinalIgnoreCase)
+                            && f.BalLocId.HasValue)
+                .Select(f => f.BalLocId!.Value)
+                .Distinct()
+                .ToArray();
+            var mismatchBalances = await db.IvBalLocs.AsNoTracking()
+                .Where(x => x.CompanyCode == company && x.BranchCode == branch && mismatchIds.Contains(x.Id))
+                .ToListAsync(cancellationToken);
+            var baselineByBalanceId = mismatchBalances.ToDictionary(
+                x => x.Id,
+                x => openingBaselineBySlice.GetValueOrDefault(IvStockSliceKey.Create(
+                    x.CompanyCode, x.BranchCode, x.ICode, x.WhCode, x.LocCode, x.LotNo, x.IStatus)));
+            blockingFindings = blockingFindings.Where(f =>
+                !string.Equals(f.Code, "MISMATCH", StringComparison.OrdinalIgnoreCase)
+                || f.BalLocId is not int id
+                || !baselineByBalanceId.TryGetValue(id, out var baseline)
+                || baseline == 0m
+                || f.BalLocQty is not decimal balance
+                || f.HistoryNetQty is not decimal history
+                || IvQty.Round(balance - history) != baseline).ToList();
+        }
 
         if (blockingFindings.Count > 0)
         {
@@ -234,7 +328,8 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         }
 
         var snapshot = await BuildSnapshotAsync(
-            db, company, branch, periodFrom, periodTo, priorClosingBySlice, firstClose, cancellationToken);
+            db, company, branch, periodFrom, periodTo, priorClosingBySlice, openingBaselineBySlice,
+            firstClose, cancellationToken);
 
         if (snapshot.CarryForwardMismatchSlices > 0)
         {
@@ -334,14 +429,30 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         header.TotalOutValue = totalOut;
         header.TotalClosingValue = totalClosing;
 
-        await AppendQuantityPeriodSnapshotAsync(
-            db, company, branch, periodFrom, snapshot, uid, cancellationToken);
+        var quantityCloseError = await AppendQuantityPeriodSnapshotAsync(
+            db, company, branch, periodFrom, periodTo, snapshot, uid, cancellationToken);
+        if (quantityCloseError is not null)
+            return IvPeriodCloseResult.Fail(quantityCloseError);
 
         var valuationCloseError = await StockValuationSnapshotBuilder.AppendAsync(
             db, company, branch, periodFrom, periodTo, uid, cancellationToken);
         if (valuationCloseError is not null)
         {
             return IvPeriodCloseResult.Fail(valuationCloseError);
+        }
+
+        // The physical snapshot excludes zero-closing slices and its price is an allocation
+        // estimate. Financial totals must come from the full sealed valuation generation.
+        var valuationSnapshot = db.ChangeTracker.Entries<StockValuationPeriodSnapshotHdr>()
+            .Where(x => x.State == EntityState.Added && x.Entity.CompanyCode == company
+                        && x.Entity.BranchCode == branch && x.Entity.PeriodKey == periodFrom.ToString("yyyy-MM"))
+            .Select(x => x.Entity).SingleOrDefault();
+        if (valuationSnapshot is not null)
+        {
+            header.TotalOpeningValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.OpeningValue));
+            header.TotalInValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.InValue));
+            header.TotalOutValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.OutValue));
+            header.TotalClosingValue = IvQty.Round(valuationSnapshot.Lines.Sum(x => x.ClosingValue));
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -490,11 +601,14 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.PeriodCloseId == header.Id)
             .OrderBy(x => x.ICode).ThenBy(x => x.WhCode).ThenBy(x => x.LocCode).ThenBy(x => x.LotNo).ThenBy(x => x.IStatus)
             .ToListAsync(cancellationToken);
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        var (mappedHeaders, showValues) = await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken);
+        var mappedHeader = mappedHeaders[0];
 
         return IvPeriodCloseResult.OkInquiry(new IvPeriodCloseInquiryPage
         {
-            Header = MapHeader(header),
-            Lines = lines.Select(MapBal).ToList()
+            Header = mappedHeader,
+            Lines = lines.Select(x => MapBal(x, showValues)).ToList()
         });
     }
 
@@ -511,10 +625,12 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.CompanyCode == context.CompanyCode && x.BranchCode == context.BranchCode)
             .OrderByDescending(x => x.PeriodFrom)
             .ToListAsync(cancellationToken);
+        var canViewPrice = await _accessRights.CanAsync(context.MenuCode!, PermissionCodes.ViewPrice, cancellationToken);
+        var (mappedHeaders, _) = await MapHeadersForUserAsync(db, headers, canViewPrice, cancellationToken);
 
         return IvPeriodCloseResult.OkList(new IvPeriodCloseListPage
         {
-            Headers = headers.Select(MapHeader).ToList(),
+            Headers = mappedHeaders,
             Next = new IvPeriodCloseNextPeriod()
         });
     }
@@ -529,6 +645,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
     private async Task<IvPeriodCloseDocument> BuildDocumentAsync(
         AppDbContext db,
         IvPeriodCloseHdr header,
+        bool canViewPrice,
         CancellationToken cancellationToken)
     {
         var blockingBatches = header.Status == IvPeriodCloseStatuses.Closed
@@ -546,16 +663,100 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .Where(x => x.PeriodCloseId == header.Id)
             .OrderBy(x => x.ICode).ThenBy(x => x.WhCode).ThenBy(x => x.LocCode).ThenBy(x => x.LotNo).ThenBy(x => x.IStatus)
             .ToListAsync(cancellationToken);
+        var (mappedHeaders, showValues) = await MapHeadersForUserAsync(db, [header], canViewPrice, cancellationToken);
+        var mappedHeader = mappedHeaders[0];
 
         return new IvPeriodCloseDocument
         {
             Id = header.Id,
-            Header = MapHeader(header),
+            Header = mappedHeader,
             BlockingNewBatches = blockingBatches
                 .Select(x => new IvPeriodClosePrecondition { Code = "NEW_BATCH", Message = $"Batch {x} is unposted and dated inside the period." })
                 .ToList(),
-            Lines = lines.Select(MapBal).ToList()
+            Lines = lines.Select(x => MapBal(x, showValues)).ToList()
         };
+    }
+
+    private static async Task<(IReadOnlyList<IvPeriodCloseHeaderRow> Headers, bool ShowValues)> MapHeadersForUserAsync(
+        AppDbContext db, IReadOnlyList<IvPeriodCloseHdr> headers, bool canViewPrice, CancellationToken cancellationToken)
+    {
+        if (canViewPrice)
+            return await MapHeadersWithValuationAsync(db, headers, cancellationToken);
+        var rows = headers.Select(MapHeader).ToList();
+        MaskHeaderValues(rows);
+        return (rows, false);
+    }
+
+    private static void MaskHeaderValues(IEnumerable<IvPeriodCloseHeaderRow> rows)
+    {
+        foreach (var row in rows)
+        {
+            row.TotalOpeningValue = null;
+            row.TotalInValue = null;
+            row.TotalOutValue = null;
+            row.TotalAdjustmentValue = null;
+            row.TotalClosingValue = null;
+            row.LastReopenClosingValue = null;
+        }
+    }
+
+    private static async Task<(IReadOnlyList<IvPeriodCloseHeaderRow> Headers, bool ShowValues)> MapHeadersWithValuationAsync(
+        AppDbContext db, IReadOnlyList<IvPeriodCloseHdr> headers, CancellationToken cancellationToken)
+    {
+        var rows = headers.Select(MapHeader).ToList();
+        if (headers.Count == 0)
+            return (rows, true);
+
+        var company = headers[0].CompanyCode;
+        var branch = headers[0].BranchCode;
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+        {
+            MaskHeaderValues(rows);
+            return (rows, false);
+        }
+
+        // A month key alone cannot prove the snapshot's date range; only a bound fingerprint can.
+        static bool IsClosedMonth(IvPeriodCloseHdr h) =>
+            string.Equals(h.Status, IvPeriodCloseStatuses.Closed, StringComparison.OrdinalIgnoreCase)
+            && h.PeriodFrom.Day == 1
+            && h.PeriodTo.Date == h.PeriodFrom.Date.AddMonths(1).AddDays(-1);
+        var periods = headers.Where(IsClosedMonth).Select(h => h.PeriodFrom.ToString("yyyy-MM"))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (periods.Length == 0)
+            return (rows, true);
+
+        var activeEpochId = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                        && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => (long?)x.Id).SingleOrDefaultAsync(cancellationToken);
+        if (activeEpochId is null)
+            return (rows, true);
+        var candidates = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                        && x.LedgerEpochId == activeEpochId.Value && x.ValuationStatus == "SEALED"
+                        && periods.Contains(x.PeriodKey))
+            .Select(x => new { x.Id, x.PeriodKey, x.Revision }).ToListAsync(cancellationToken);
+        var latestIds = candidates.GroupBy(x => x.PeriodKey, StringComparer.Ordinal)
+            .Select(x => x.OrderByDescending(y => y.Revision).First().Id).ToArray();
+        var snapshots = await db.StockValuationPeriodSnapshotHdrs.AsNoTracking()
+            .Where(x => latestIds.Contains(x.Id)).Include(x => x.Lines).ToListAsync(cancellationToken);
+        var latest = snapshots.ToDictionary(x => x.PeriodKey, StringComparer.Ordinal);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            var header = headers[i];
+            if (!IsClosedMonth(header) || !latest.TryGetValue(header.PeriodFrom.ToString("yyyy-MM"), out var snapshot)
+                || !string.Equals(snapshot.SourceDataHash,
+                    ErpWeb.Core.StockLedger.StockValuationSnapshotBuilder.ComputeBoundSourceDataHash(
+                        snapshot, header.PeriodFrom, header.PeriodTo), StringComparison.Ordinal))
+                continue;
+            rows[i].TotalOpeningValue = snapshot.Lines.Sum(x => x.OpeningValue);
+            rows[i].TotalInValue = snapshot.Lines.Sum(x => x.InValue);
+            rows[i].TotalOutValue = snapshot.Lines.Sum(x => x.OutValue);
+            rows[i].TotalAdjustmentValue = snapshot.Lines.Sum(x => x.AdjustmentValue);
+            rows[i].TotalClosingValue = snapshot.Lines.Sum(x => x.ClosingValue);
+            rows[i].HasAuthoritativeValuation = true;
+        }
+        return (rows, true);
     }
 
     private static IvPeriodCloseHeaderRow MapHeader(IvPeriodCloseHdr h) =>
@@ -595,7 +796,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             ModifiedBy = h.ModifiedBy
         };
 
-    private static IvPeriodCloseBalRow MapBal(IvPeriodCloseBal b) =>
+    private static IvPeriodCloseBalRow MapBal(IvPeriodCloseBal b, bool canViewPrice) =>
         new()
         {
             Id = b.Id,
@@ -611,8 +812,8 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             AdjustNetQty = b.AdjustNetQty,
             ClosingQty = b.ClosingQty,
             StdUom = b.StdUom,
-            UnitPrice = b.UnitPrice,
-            ClosingValue = b.ClosingValue,
+            UnitPrice = canViewPrice ? b.UnitPrice : null,
+            ClosingValue = canViewPrice ? b.ClosingValue : null,
             LegCount = b.LegCount,
             CarryForwardOk = b.CarryForwardOk,
             CurrentBalanceDelta = b.CurrentBalanceDelta,
@@ -703,15 +904,19 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
         : value.Length <= maxLength ? value
         : value[..maxLength];
 
-    private static async Task AppendQuantityPeriodSnapshotAsync(
+    private static async Task<string?> AppendQuantityPeriodSnapshotAsync(
         AppDbContext db,
         string company,
         string branch,
         DateTime periodFrom,
+        DateTime periodTo,
         IvPeriodCloseSnapshotResult snapshot,
         string userId,
         CancellationToken cancellationToken)
     {
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+            return $"Cannot close: {StockValuationEpochGuard.UnresolvedMessage}";
+
         var epoch = await db.StockLedgerEpochs.AsNoTracking()
             .SingleOrDefaultAsync(x =>
                 x.CompanyCode == company
@@ -719,7 +924,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                 && x.Status == StockLedgerEpochStatuses.Active,
                 cancellationToken);
         if (epoch is null)
-            return;
+            return null;
 
         var periodKey = periodFrom.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
         var revision = 1 + (await db.StockPeriodSnapshotHdrs
@@ -735,10 +940,100 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             .MaxAsync(cancellationToken) ?? 0L;
 
         var productionBalances = await db.ProductionBalLots.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.BaseQty > 0m)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
             .OrderBy(x => x.Uid)
-            .Select(x => new { x.Uid, x.ItemCode, x.BaseUom, x.BaseQty })
+            .Select(x => new { x.Uid, x.ItemCode, x.BaseUom, x.BaseQty,
+                x.FirstReceiptEffectiveAt, x.LastStockEventEffectiveAt, x.LastMovementDate })
             .ToListAsync(cancellationToken);
+
+        // Current pools can already include movements from a later open month. Reconstruct
+        // those pools from their sealed movements at this period's actual end, including
+        // pools that have since been fully depleted. An output reversal may retain the
+        // original MovementDate, so V2 StockPosting.EffectiveAt is the date authority.
+        var endExclusive = periodTo.Date.AddDays(1);
+        var laterMovementPools = await (
+            from movement in db.ProductionBalLotMovements.AsNoTracking()
+            join pool in db.ProductionBalLots.AsNoTracking() on movement.ProductionBalLotId equals pool.Uid
+            join posting in db.StockPostings.AsNoTracking() on movement.StockPostingId equals (long?)posting.Id into postings
+            from posting in postings.DefaultIfEmpty()
+            where pool.CompanyCode == company && pool.BranchCode == branch
+                && (movement.MovementDate >= endExclusive || (posting != null && posting.EffectiveAt >= endExclusive))
+            select movement.ProductionBalLotId).Distinct().ToArrayAsync(cancellationToken);
+        var affectedPoolIds = laterMovementPools.Concat(productionBalances
+                .Where(x => x.FirstReceiptEffectiveAt >= endExclusive
+                    || x.LastStockEventEffectiveAt >= endExclusive || x.LastMovementDate >= endExclusive)
+                .Select(x => x.Uid))
+            .Distinct().ToArray();
+        var affectedMovements = affectedPoolIds.Length == 0
+            ? []
+            : await (from movement in db.ProductionBalLotMovements.AsNoTracking()
+                     join posting in db.StockPostings.AsNoTracking() on movement.StockPostingId equals (long?)posting.Id into postings
+                     from posting in postings.DefaultIfEmpty()
+                     where affectedPoolIds.Contains(movement.ProductionBalLotId)
+                     select new { Movement = movement, Posting = posting }).ToListAsync(cancellationToken);
+        var movementsByPool = affectedMovements.ToLookup(x => x.Movement.ProductionBalLotId);
+        var affected = affectedPoolIds.ToHashSet();
+        var productionAtClose = new Dictionary<long, decimal>();
+        foreach (var balance in productionBalances)
+        {
+            var quantity = IvQty.Round(balance.BaseQty);
+            if (affected.Contains(balance.Uid))
+            {
+                var movements = movementsByPool[balance.Uid].ToArray();
+                if (movements.Length == 0 || movements.Any(x =>
+                        x.Movement.LedgerVersion != 2 || x.Movement.LedgerEpochId != epoch.Id
+                        || x.Posting is null || x.Posting.SealedAtUtc is null
+                        || x.Posting.LedgerEpochId != epoch.Id || x.Posting.PostingSequence > watermark
+                        || x.Posting.CompanyCode != company || x.Posting.BranchCode != branch
+                        || x.Movement.CompanyCode != company || x.Movement.BranchCode != branch
+                        || !string.Equals(x.Movement.ItemCode, balance.ItemCode, StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(x.Movement.BaseUom, balance.BaseUom, StringComparison.OrdinalIgnoreCase)
+                        || x.Movement.BaseQty < 0m))
+                    return $"Cannot close: Production pool {balance.Uid} has incomplete movement evidence.";
+
+                decimal signedCurrent;
+                try
+                {
+                    signedCurrent = IvQty.Round(movements.Sum(x => ProductionBalLotSignedQty.SignedBaseQty(
+                        x.Movement.MovementType, x.Movement.BaseQty)));
+                    quantity = IvQty.Round(movements.Where(x => x.Posting!.EffectiveAt < endExclusive)
+                        .Sum(x => ProductionBalLotSignedQty.SignedBaseQty(x.Movement.MovementType, x.Movement.BaseQty)));
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    return $"Cannot close: Production pool {balance.Uid} has an unknown movement type.";
+                }
+                if (signedCurrent != IvQty.Round(balance.BaseQty) || quantity < 0m)
+                    return $"Cannot close: Production pool {balance.Uid} does not reconcile to its movement history.";
+            }
+            productionAtClose.Add(balance.Uid, quantity);
+        }
+
+        // A pool that claims verified costing must still agree with its live value and quantity.
+        // Reconstructed later-only pools are excluded; missing/unvalued projections remain unchanged.
+        var verifiedPools = await (
+            from valuation in db.ProductionPoolValuationRows.AsNoTracking()
+            join lot in db.ProductionBalLots.AsNoTracking() on valuation.ProductionBalLotId equals lot.Uid
+            where lot.CompanyCode == company && lot.BranchCode == branch
+                && valuation.Status == ProductionPoolValuationService.Verified
+            select new { Lot = lot, Valuation = valuation }).ToListAsync(cancellationToken);
+        var poolsToCheck = new List<(ProductionBalLot Lot, ProductionPoolValuation Valuation)>();
+        foreach (var pool in verifiedPools)
+        {
+            var closingQty = productionAtClose.GetValueOrDefault(pool.Lot.Uid);
+            if (closingQty <= 0m && affected.Contains(pool.Lot.Uid))
+                continue; // Complete later-movement evidence proves the pool was absent at close.
+            if (closingQty <= 0m && pool.Lot.BaseQty == 0m && pool.Lot.TotalCost == 0m
+                && pool.Valuation.TrackedBaseQty == 0m && pool.Valuation.TrackedValue == 0m)
+                continue;
+            if (ProductionCostReadiness.PoolValuationError(pool.Lot, pool.Valuation) is { } costError)
+                return $"Cannot close: {costError}";
+            poolsToCheck.Add((pool.Lot, pool.Valuation));
+        }
+        var movementValueError = await ProductionPoolMovementValueErrorAsync(
+            db, company, branch, epoch.Id, watermark, poolsToCheck, cancellationToken);
+        if (movementValueError is not null)
+            return movementValueError;
 
         var header = new StockPeriodSnapshotHdr
         {
@@ -764,7 +1059,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             });
         }
 
-        foreach (var balance in productionBalances)
+        foreach (var balance in productionBalances.Where(x => productionAtClose[x.Uid] > 0m))
         {
             header.Lines.Add(new StockPeriodSnapshotLine
             {
@@ -772,7 +1067,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
                 StockIdentity = balance.Uid.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ItemCode = balance.ItemCode,
                 BaseUom = balance.BaseUom,
-                BaseQty = balance.BaseQty
+                BaseQty = productionAtClose[balance.Uid]
             });
         }
 
@@ -787,5 +1082,89 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             })));
 
         db.StockPeriodSnapshotHdrs.Add(header);
+        return null;
+    }
+
+    private static async Task<string?> ProductionPoolMovementValueErrorAsync(
+        AppDbContext db, string company, string branch, long epochId, long watermark,
+        IReadOnlyCollection<(ProductionBalLot Lot, ProductionPoolValuation Valuation)> pools,
+        CancellationToken cancellationToken)
+    {
+        if (pools.Count == 0)
+            return null;
+
+        var poolIds = pools.Select(x => x.Lot.Uid).ToArray();
+        var rows = await (
+            from movement in db.ProductionBalLotMovements.AsNoTracking()
+            join evidence in db.ProductionValuationEvidenceRows.AsNoTracking()
+                on movement.Uid equals evidence.MovementId into evidenceRows
+            from evidence in evidenceRows.DefaultIfEmpty()
+            join posting in db.StockPostings.AsNoTracking()
+                on movement.StockPostingId equals (long?)posting.Id into postingRows
+            from posting in postingRows.DefaultIfEmpty()
+            where poolIds.Contains(movement.ProductionBalLotId)
+            select new { Movement = movement, Evidence = evidence, Posting = posting })
+            .ToListAsync(cancellationToken);
+        var byPool = rows.ToLookup(x => x.Movement.ProductionBalLotId);
+        var candidates = new List<(long PoolId, decimal Value, ProductionBalLotMovement[] Movements)>();
+
+        foreach (var (lot, valuation) in pools)
+        {
+            var history = byPool[lot.Uid].ToArray();
+            // Older pools can lack movement evidence. Do not treat their current
+            // quantity as proof that the available value history is complete.
+            if (history.Length == 0 || history.Any(x => x.Evidence is null
+                    || x.Evidence.ProductionBalLotId != lot.Uid || x.Evidence.Generation <= 0))
+                continue;
+            var generation = history.Where(x => x.Evidence!.Generation == valuation.Generation).ToArray();
+            if (generation.Length == 0 || generation.Any(x =>
+                    x.Evidence!.Status != ProductionPoolValuationService.Verified
+                    || x.Movement.ValuationStatus != ProductionPoolValuationService.Verified
+                    || x.Movement.LedgerVersion != 2 || x.Movement.LedgerEpochId != epochId
+                    || x.Movement.CompanyCode != company || x.Movement.BranchCode != branch
+                    || !string.Equals(x.Movement.ItemCode, lot.ItemCode, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(x.Movement.BaseUom, lot.BaseUom, StringComparison.OrdinalIgnoreCase)
+                    || x.Movement.BaseQty <= 0m || x.Movement.TotalCost < 0m
+                    || x.Posting is null || x.Posting.SealedAtUtc is null
+                    || x.Posting.CompanyCode != company || x.Posting.BranchCode != branch
+                    || x.Posting.LedgerEpochId != epochId || x.Posting.PostingSequence <= 0
+                    || x.Posting.PostingSequence > watermark))
+                continue;
+
+            decimal quantity;
+            try
+            {
+                quantity = IvQty.Round(generation.Sum(x => ProductionBalLotSignedQty.SignedBaseQty(
+                    x.Movement.MovementType, x.Movement.BaseQty)));
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                continue; // Unrecognized or incomplete evidence is outside this comparison.
+            }
+            if (quantity != IvQty.Round(valuation.TrackedBaseQty))
+                continue;
+            candidates.Add((lot.Uid, valuation.TrackedValue, generation.Select(x => x.Movement).ToArray()));
+        }
+
+        if (candidates.Count == 0)
+            return null;
+        IReadOnlyDictionary<long, ProductionEffectiveCost> costs;
+        try
+        {
+            costs = await ProductionReplayEffectiveCostReader.ReadAsync(db, company, branch,
+                candidates.SelectMany(x => x.Movements).Select(x => x.Uid).ToArray(), cancellationToken);
+        }
+        catch (StockLedgerException error)
+        {
+            return $"Cannot close: Production movement cost evidence is invalid. {error.Message}";
+        }
+        foreach (var candidate in candidates)
+        {
+            var movementValue = StockLedgerPrecision.Money(candidate.Movements.Sum(m =>
+                ProductionBalLotSignedQty.SignedBaseQty(m.MovementType, costs[m.Uid].TotalCost)));
+            if (movementValue != candidate.Value)
+                return $"Cannot close: Production pool {candidate.PoolId} value does not reconcile to sealed movement costs.";
+        }
+        return null;
     }
 }

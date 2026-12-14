@@ -22,6 +22,7 @@ public partial class PrProductDefList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<PrProductDefListRow> _selectedRows = [];
 
     protected bool IsBootstrapping = true;
@@ -54,7 +55,7 @@ public partial class PrProductDefList : PageBase, IDisposable
     protected IReadOnlyList<IvCodeLookupRow> Warehouses { get; set; } = [];
     protected PrProductDefGridDataSource DataSource { get; private set; } = default!;
 
-    protected string TotalCountLabel => TotalCount == 1 ? "1 definition" : $"{TotalCount:N0} definitions";
+    protected string TotalCountLabel => TotalCount == 1 ? "1 setup" : $"{TotalCount:N0} setups";
 
     protected bool HasActiveFilters =>
         !string.IsNullOrWhiteSpace(SearchText)
@@ -78,14 +79,14 @@ public partial class PrProductDefList : PageBase, IDisposable
     [
         new() { Caption = "Product Code", FieldName = nameof(PrProductDefListRow.ProdCode), Width = "140px", SortIndex = 0, VisibleIndex = 1 },
         new() { Caption = "Product Description", FieldName = nameof(PrProductDefListRow.ProdDesc), VisibleIndex = 2 },
-        new() { Caption = "Definition Code", FieldName = nameof(PrProductDefListRow.DefinitionCode), Width = "130px", VisibleIndex = 3 },
-        new() { Caption = "Definition Name", FieldName = nameof(PrProductDefListRow.DefinitionName), Width = "160px", VisibleIndex = 4 },
-        new() { Caption = "Default", FieldName = nameof(PrProductDefListRow.IsDefaultDefinition), DataType = "bool", Width = "90px", VisibleIndex = 5 },
-        new() { Caption = "Active", FieldName = nameof(PrProductDefListRow.ActiveVersion), DataType = "number", Width = "90px", VisibleIndex = 6 },
-        new() { Caption = "Latest", FieldName = nameof(PrProductDefListRow.LatestVersion), DataType = "number", Width = "90px", VisibleIndex = 7 },
-        new() { Caption = "Status", FieldName = nameof(PrProductDefListRow.BomStatus), Width = "110px", VisibleIndex = 8 },
-        new() { Caption = "Mfg Type", FieldName = nameof(PrProductDefListRow.MfgType), Width = "90px", VisibleIndex = 9 },
-        new() { Caption = "BOM Item Count", FieldName = nameof(PrProductDefListRow.BomItemCount), DataType = "number", Width = "120px", VisibleIndex = 10 },
+        new() { Caption = "Setup code", FieldName = nameof(PrProductDefListRow.DefinitionCode), Width = "130px", VisibleIndex = 3 },
+        new() { Caption = "Setup name", FieldName = nameof(PrProductDefListRow.DefinitionName), Width = "160px", VisibleIndex = 4 },
+        new() { Caption = "Usual setup", FieldName = nameof(PrProductDefListRow.IsDefaultDefinition), DataType = "bool", Width = "100px", VisibleIndex = 5 },
+        new() { Caption = "Version in use", FieldName = nameof(PrProductDefListRow.ActiveVersion), DataType = "number", Width = "120px", VisibleIndex = 6 },
+        new() { Caption = "Latest version", FieldName = nameof(PrProductDefListRow.LatestVersion), DataType = "number", Width = "115px", VisibleIndex = 7 },
+        new() { Caption = "Latest status", FieldName = nameof(PrProductDefListRow.LatestStatus), Width = "120px", VisibleIndex = 8 },
+        new() { Caption = "Item supply", FieldName = nameof(PrProductDefListRow.MfgType), Width = "140px", VisibleIndex = 9 },
+        new() { Caption = "Materials", FieldName = nameof(PrProductDefListRow.BomItemCount), DataType = "number", Width = "100px", VisibleIndex = 10 },
         ..AuditColumns.For(startVisibleIndex: 11)
     ];
 
@@ -102,15 +103,15 @@ public partial class PrProductDefList : PageBase, IDisposable
 
         Buttons =
         [
-            new() { Text = "NEW", IConClass = "fas fa-plus", Style = "primary", Enabled = CanAdd },
-            new() { Text = "DELETE", IConClass = "far fa-trash-alt", Style = "danger", Enabled = CanDelete }
+            new() { Text = "New setup", IConClass = "fas fa-plus", Style = "primary", Enabled = CanAdd },
+            new() { Text = "Delete", IConClass = "far fa-trash-alt", Style = "danger", Enabled = CanDelete }
         ];
 
         ActionButtons =
         [
-            new() { Text = "VIEW", IConClass = "fa-regular fa-eye", Style = "primary", ToolTip = "View" },
-            new() { Text = "EDIT / REVISE", IConClass = "far fa-edit", Style = "primary", ToolTip = "Edit draft or create a new version", Enabled = CanEdit || CanAdd },
-            new() { Text = "EXPLODE", IConClass = "fa-solid fa-sitemap", Style = "primary", ToolTip = "Explode BOM" }
+            new() { Text = "View", IConClass = "fa-regular fa-eye", Style = "primary", ToolTip = "View production setup" },
+            new() { Text = "Edit / new version", IConClass = "far fa-edit", Style = "primary", ToolTip = "Edit a draft or copy a saved setup into a new version", Enabled = CanEdit || CanAdd },
+            new() { Text = "Materials", IConClass = "fa-solid fa-sitemap", Style = "primary", ToolTip = "View the full material list" }
         ];
 
         var warehouses = await Lookups.ListActiveWarehousesAsync();
@@ -127,6 +128,16 @@ public partial class PrProductDefList : PageBase, IDisposable
 
     protected void OnGridInstance(DxGrid gridInstance) => _grid = gridInstance;
 
+    protected void OnCustomizeCellDisplayText(GridCustomizeCellDisplayTextEventArgs args)
+    {
+        if (args.FieldName == nameof(PrProductDefListRow.LatestStatus) && args.Value is string status)
+            args.DisplayText = ProductionSetupText.Status(status);
+        else if (args.FieldName == nameof(PrProductDefListRow.MfgType) && args.Value is string mfgType)
+            args.DisplayText = ProductionSetupText.ManufacturingType(mfgType);
+        else if (args.FieldName == nameof(PrProductDefListRow.ActiveVersion) && args.Value is null)
+            args.DisplayText = "Not in use";
+    }
+
     protected void OnSelectionsEvent(List<PrProductDefListRow> list)
     {
         _selectedRows.Clear();
@@ -138,7 +149,7 @@ public partial class PrProductDefList : PageBase, IDisposable
         var mode = (info.SelectedButton.Text ?? string.Empty).ToUpperInvariant();
         switch (mode)
         {
-            case "NEW":
+            case "NEW SETUP":
                 if (!CanAdd) { StatusMessage = "Access Denied!!"; return; }
                 Navigation.NavigateTo("/planning/product-definitions/new");
                 break;
@@ -146,13 +157,13 @@ public partial class PrProductDefList : PageBase, IDisposable
                 if (!CanDelete) { StatusMessage = "Access Denied!!"; return; }
                 if (_selectedRows.Count == 0)
                 {
-                    ErrorMessage = "Select at least one product definition.";
+                    ErrorMessage = "Select at least one production setup.";
                     return;
                 }
 
                 ConfirmMessage = _selectedRows.Count == 1
-                    ? $"Delete product definition {_selectedRows[0].ProdCode}[{_selectedRows[0].DefinitionCode}]?"
-                    : $"Delete {_selectedRows.Count} product definitions?";
+                    ? $"Delete production setup {_selectedRows[0].ProdCode} [{_selectedRows[0].DefinitionCode}]?"
+                    : $"Delete {_selectedRows.Count} production setups?";
                 ConfirmVisible = true;
                 break;
         }
@@ -175,33 +186,10 @@ public partial class PrProductDefList : PageBase, IDisposable
             case "VIEW":
                 OpenDefinition("view", row.ProdCode, row.DefinitionCode);
                 break;
-            case "EDIT / REVISE":
-                if (string.Equals(row.BomStatus, PrBomStatuses.Draft, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (!CanEdit)
-                    {
-                        StatusMessage = "Access Denied!!";
-                        break;
-                    }
-                    OpenDefinition("edit", row.ProdCode, row.DefinitionCode);
-                    break;
-                }
-
-                if (!CanAdd)
-                {
-                    StatusMessage = "Add permission is required to create a new version.";
-                    break;
-                }
-                var revision = await ProductDefs.CreateNewVersionAsync(
-                    row.ProdCode, row.DefinitionCode, row.LatestVersion);
-                if (!revision.Succeeded)
-                {
-                    ErrorMessage = revision.Message ?? "Unable to create a new Product Definition version.";
-                    break;
-                }
-                OpenDefinition("edit", row.ProdCode, row.DefinitionCode);
+            case "EDIT / NEW VERSION":
+                await OpenCompactEditAsync(row);
                 break;
-            case "EXPLODE":
+            case "MATERIALS":
                 Navigation.NavigateTo(
                     $"/planning/product-definitions/explode/{Uri.EscapeDataString(row.ProdCode)}/{Uri.EscapeDataString(row.DefinitionCode)}");
                 break;
@@ -215,6 +203,39 @@ public partial class PrProductDefList : PageBase, IDisposable
 
     protected void OpenView(PrProductDefListRow row) =>
         OpenDefinition("view", row.ProdCode, row.DefinitionCode);
+
+    protected async Task OpenCompactEditAsync(PrProductDefListRow row)
+    {
+        if (string.Equals(row.LatestStatus, PrBomStatuses.Draft, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!CanEdit)
+            {
+                StatusMessage = "Access Denied!!";
+                return;
+            }
+
+            OpenDefinition("edit", row.ProdCode, row.DefinitionCode);
+            return;
+        }
+
+        if (!CanAdd)
+        {
+            StatusMessage = "Add permission is required to create a new version.";
+            return;
+        }
+
+        var fromVersion = row.LatestVersion;
+        var revision = await ProductDefs.CreateNewVersionAsync(
+            row.ProdCode, row.DefinitionCode, fromVersion);
+        if (!revision.Succeeded || revision.Data is null)
+        {
+            ErrorMessage = revision.Message ?? "Unable to create a new Product Definition version.";
+            return;
+        }
+
+        StatusMessage = $"Created Draft V{revision.Data.Version} from V{fromVersion}.";
+        OpenDefinition("edit", row.ProdCode, row.DefinitionCode);
+    }
 
     protected void OpenFilterPopup()
     {
@@ -234,6 +255,7 @@ public partial class PrProductDefList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedProdCode = NullIfEmpty(DraftProdCode);
         AppliedProdDesc = NullIfEmpty(DraftProdDesc);
         AppliedComponentCode = NullIfEmpty(DraftComponentCode);
@@ -251,27 +273,54 @@ public partial class PrProductDefList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftProdCode = DraftProdDesc = DraftComponentCode = DraftComponentDesc = string.Empty;
         DraftWarehouse = null;
         DraftActiveKey = "all";
         await ApplyFiltersAsync();
     }
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
+    }
+
     protected async Task OnSearchTextChanged(string text)
     {
         SearchText = text ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version != _searchVersion)
+            if (version != Volatile.Read(ref _searchVersion))
             {
                 return;
             }
 
-            await InvokeAsync(async () => await ReloadGridAsync());
+            await InvokeAsync(async () =>
+            {
+                if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                await ReloadGridAsync();
+            });
         };
         _searchDebounce.Start();
         await Task.CompletedTask;
@@ -312,6 +361,7 @@ public partial class PrProductDefList : PageBase, IDisposable
 
     private async Task ReloadGridAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         SyncDataSourceFilters();
         await RefreshCompactPreviewAsync();
         _grid?.Reload();
@@ -371,8 +421,11 @@ public partial class PrProductDefList : PageBase, IDisposable
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected sealed record ActiveFilterOption(string Key, string Name);

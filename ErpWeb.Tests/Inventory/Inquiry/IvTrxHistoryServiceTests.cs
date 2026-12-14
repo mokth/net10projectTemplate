@@ -88,7 +88,8 @@ internal sealed class IvHistoryTestDb : IAsyncDisposable
         string branch = Branch,
         string? refNo = null,
         int? toBalLocId = null,
-        int? fromBalLocId = null)
+        int? fromBalLocId = null,
+        decimal? exactTransferredValue = null)
     {
         await using var db = await Factory.CreateDbContextAsync();
         var row = new IvTrxHistory
@@ -117,7 +118,8 @@ internal sealed class IvHistoryTestDb : IAsyncDisposable
             ToStdUom = toStdQty is null ? null : "EA",
             IStatus = status,
             Remarks = remarks,
-            UnitPrice = unitPrice
+            UnitPrice = unitPrice,
+            ExactTransferredValue = exactTransferredValue
         };
 
         db.IvTrxHistories.Add(row);
@@ -446,15 +448,26 @@ public class IvTrxHistoryServiceTests : IAsyncLifetime
     public async Task ViewPrice_denied_nulls_the_value_on_grid_summary_and_export()
     {
         await _db.SeedHistoryAsync(toStdQty: 2m, unitPrice: 3m);
+        await _db.SeedHistoryAsync(iCode: "A101", toStdQty: 2m, unitPrice: null);
+        await _db.SeedHistoryAsync(trxType: "FG", toStdQty: 2m, unitPrice: 3m, exactTransferredValue: 6m);
 
         var service = _db.CreateService(IvHistoryTestDb.Deny(PermissionCodes.ViewPrice));
         var grid = await service.SearchAsync(Menu, Q());
+        var lotMovements = await service.SearchAsync(MenuCodes.InventoryLotInquiry, Q());
         var summary = await service.GetSummaryAsync(Menu, Q());
         var export = await service.ExportRowsAsync(Menu, Q(take: 50_000));
 
-        Assert.All(grid.Data!.Rows, r => Assert.Null(r.EstValue));
+        Assert.Equal(3, grid.Data!.Rows.Count);
+        Assert.Equal(3, lotMovements.Data!.Rows.Count);
+        Assert.Equal(3, export.Data!.Rows.Count);
+        Assert.All(grid.Data.Rows.Concat(lotMovements.Data.Rows).Concat(export.Data.Rows), r =>
+        {
+            Assert.Null(r.UnitPrice);
+            Assert.Null(r.EstValue);
+            Assert.Null(r.ExactTransferredValue);
+            Assert.Equal(2m, r.InQty);
+        });
         Assert.Null(summary.Data!.TotalValue);
-        Assert.All(export.Data!.Rows, r => Assert.Null(r.EstValue));
     }
 
     [Fact]
@@ -466,6 +479,8 @@ public class IvTrxHistoryServiceTests : IAsyncLifetime
         var result = await _db.CreateService().SearchAsync(Menu, Q());
 
         var byCode = result.Data!.Rows.ToDictionary(r => r.ICode);
+        Assert.Equal(3m, byCode["A100"].UnitPrice);
+        Assert.Equal(7m, byCode["A101"].UnitPrice);
         Assert.Equal(6m, byCode["A100"].EstValue);
         Assert.Equal(14m, byCode["A101"].EstValue);
     }
@@ -1020,13 +1035,18 @@ public class IvStockCardServiceTests : IAsyncLifetime
     public async Task ViewPrice_denied_nulls_the_card_value_but_keeps_the_quantities()
     {
         await _db.SeedHistoryAsync(toStdQty: 2m, unitPrice: 3m, trxDtTime: new DateTime(2026, 9, 1));
+        await _db.SeedHistoryAsync(toStdQty: 3m, unitPrice: 4m, trxDtTime: new DateTime(2026, 9, 11));
 
         var card = (await _db.CreateService(IvHistoryTestDb.Deny(PermissionCodes.ViewPrice))
             .GetStockCardAsync(Menu, Q())).Data!;
 
         Assert.Null(card.TotalValue);
-        Assert.All(card.Rows, r => Assert.Null(r.EstValue));
+        var row = Assert.Single(card.Rows);
+        Assert.Null(row.UnitPrice);
+        Assert.Null(row.EstValue);
+        Assert.Equal(3m, row.InQty);
         Assert.Equal(2m, card.OpeningQty);
+        Assert.Equal(4m, Assert.Single((await _db.CreateService().GetStockCardAsync(Menu, Q())).Data!.Rows).UnitPrice);
     }
 
     [Fact]

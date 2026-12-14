@@ -21,9 +21,9 @@ public sealed partial class IvPeriodCloseService
 
     /// <summary>
     /// Replays <c>IvTrxHistory</c> per 7-part stock slice and derives the closing snapshot. The replay
-    /// is the self-audit: <c>OpeningQty</c> is always recomputed from the ledger, never copied from a
-    /// prior snapshot. Leg classification is column-driven (D18): a transfer's two legs belong to two
-    /// slices, so each history row is projected into an in-leg and/or an out-leg.
+    /// is the self-audit: <c>OpeningQty</c> is recomputed from the ledger plus the first close's
+    /// recorded opening baseline, never copied from the immediately preceding snapshot. Leg
+    /// classification is column-driven (D18): each history row supplies in- and/or out-legs.
     /// </summary>
     private async Task<IvPeriodCloseSnapshotResult> BuildSnapshotAsync(
         AppDbContext db,
@@ -32,6 +32,7 @@ public sealed partial class IvPeriodCloseService
         DateTime periodFrom,
         DateTime periodTo,
         IReadOnlyDictionary<IvStockSliceKey, decimal> priorClosingBySlice,
+        IReadOnlyDictionary<IvStockSliceKey, decimal> openingBaselineBySlice,
         bool firstClose,
         CancellationToken cancellationToken)
     {
@@ -135,6 +136,8 @@ public sealed partial class IvPeriodCloseService
         foreach (var slice in openingBySlice.Keys) omega.Add(slice);
         foreach (var slice in inBySlice.Keys) omega.Add(slice);
         foreach (var slice in outBySlice.Keys) omega.Add(slice);
+        foreach (var slice in openingBaselineBySlice.Keys) omega.Add(slice);
+        foreach (var slice in priorClosingBySlice.Keys) omega.Add(slice);
 
         var lines = new List<IvPeriodCloseSnapshotLine>();
         var skippedZero = 0;
@@ -145,7 +148,8 @@ public sealed partial class IvPeriodCloseService
 
         foreach (var slice in omega)
         {
-            var opening = IvQty.Round(openingBySlice.GetValueOrDefault(slice));
+            var opening = IvQty.Round(openingBySlice.GetValueOrDefault(slice)
+                                      + openingBaselineBySlice.GetValueOrDefault(slice));
             var inQ = IvQty.Round(inBySlice.GetValueOrDefault(slice));
             var outQ = IvQty.Round(outBySlice.GetValueOrDefault(slice));
             var adjust = IvQty.Round(adjustBySlice.GetValueOrDefault(slice));

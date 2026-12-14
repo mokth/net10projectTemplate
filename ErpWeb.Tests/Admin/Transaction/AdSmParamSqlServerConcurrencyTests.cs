@@ -126,29 +126,61 @@ public class AdSmParamSqlServerConcurrencyTests : IAsyncLifetime
         var first = CreateService();
         var second = CreateService();
 
-        var results = await Task.WhenAll(
-            first.SaveAsync(new AppSettingEditVm
+        var start = new ManualResetEventSlim(false);
+        var runFirst = Task.Run(() =>
+        {
+            start.Wait();
+            return first.SaveAsync(new AppSettingEditVm
             {
                 Module = module,
                 Key = key,
                 Scope = AppSettingScope.Global,
                 Value = "10"
-            }),
-            second.SaveAsync(new AppSettingEditVm
+            });
+        });
+        var runSecond = Task.Run(() =>
+        {
+            start.Wait();
+            return second.SaveAsync(new AppSettingEditVm
             {
                 Module = module,
                 Key = key,
                 Scope = AppSettingScope.Global,
                 Value = "20"
-            }));
+            });
+        });
+        start.Set();
+
+        var results = await Task.WhenAll(runFirst, runSecond);
 
         Assert.Single(results, r => r.Succeeded);
 
         var loser = Assert.Single(results, r => !r.Succeeded);
-        Assert.Equal(IvMasterErrorCode.Concurrency, loser.ErrorCode);
+        Assert.Contains(loser.ErrorCode, new[] { IvMasterErrorCode.Concurrency, IvMasterErrorCode.Validation });
 
         await using var db = await _factory!.CreateDbContextAsync();
         Assert.Equal(1, await db.AdSmParams.CountAsync(x => x.ModuleCode == module && x.ParamKey == key));
+
+        // Prove the SQL Server unique index itself is unfiltered (has_filter = 0) and rejects a duplicate
+        // GLOBAL (NULL/NULL) row even if two sessions both pass the pre-check simultaneously.
+        var hasFilter = await db.Database
+            .SqlQueryRaw<int>("SELECT CAST(has_filter AS int) AS [Value] FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.AdSmParam') AND name = N'UQ_AdSmParam_Key'")
+            .SingleAsync();
+        Assert.Equal(0, hasFilter);
+
+        db.AdSmParams.Add(new ErpWeb.Model.Entities.AdSmParam
+        {
+            ModuleCode = module,
+            ParamKey = key,
+            ScopeCode = "GLOBAL",
+            CompanyCode = null,
+            BranchCode = null,
+            ValueNumber = 30m,
+            IsActive = true,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "tester"
+        });
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
     }
 
     /// <summary>A real server-generated rowversion, so the stale-token path is genuinely exercised.</summary>

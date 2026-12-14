@@ -6,6 +6,7 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Production;
 using ErpWeb.Core.Security;
 using ErpWeb.UI.Components.Common.DataGrid;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 using Timer = System.Timers.Timer;
@@ -20,6 +21,7 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<ProductionMaterialIssueListRow> _selectedRows = [];
 
     protected bool IsBootstrapping = true;
@@ -29,6 +31,10 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
     protected string ConfirmAction = string.Empty;
     protected string ConfirmMessage = string.Empty;
     protected string ConfirmReason = string.Empty;
+
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
     protected bool ConfirmNeedsReason =>
         string.Equals(ConfirmAction, "ROLLBACK", StringComparison.Ordinal);
     protected string ConfirmButtonText => ConfirmAction switch
@@ -79,16 +85,16 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
     ];
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Batch No", FieldName = nameof(ProductionMaterialIssueListRow.BatchNo), Width = "95px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Issue Date", FieldName = nameof(ProductionMaterialIssueListRow.IssueDate), DataType = "date", DisplayFormat = "dd MMM yyyy", Width = "115px", VisibleIndex = 2 },
-        new() { Caption = "Work Order", FieldName = nameof(ProductionMaterialIssueListRow.WorkOrderNo), Width = "135px", VisibleIndex = 3 },
-        new() { Caption = "Product", FieldName = nameof(ProductionMaterialIssueListRow.ProductCode), Width = "120px", VisibleIndex = 4 },
-        new() { Caption = "Description", FieldName = nameof(ProductionMaterialIssueListRow.ProductDescription), VisibleIndex = 5 },
-        new() { Caption = "Status", FieldName = nameof(ProductionMaterialIssueListRow.Status), Width = "100px", VisibleIndex = 6 },
-        new() { Caption = "Materials", FieldName = nameof(ProductionMaterialIssueListRow.LineCount), DataType = "number", Width = "85px", VisibleIndex = 7 },
-        new() { Caption = "Posted By", FieldName = nameof(ProductionMaterialIssueListRow.PostedBy), Width = "105px", VisibleIndex = 8 },
-        new() { Caption = "Posted Date", FieldName = nameof(ProductionMaterialIssueListRow.PostedDate), DataType = "date", DisplayFormat = "dd MMM yyyy HH:mm", Width = "145px", VisibleIndex = 9 },
-        new() { Caption = "Reversed", FieldName = nameof(ProductionMaterialIssueListRow.RollbackDate), DataType = "date", DisplayFormat = "dd MMM yyyy HH:mm", Width = "145px", VisibleIndex = 10 }
+        new() { Caption = "Batch No", FieldName = nameof(ProductionMaterialIssueListRow.BatchNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Issue Date", FieldName = nameof(ProductionMaterialIssueListRow.IssueDate), DataType = "date", DisplayFormat = "dd MMM yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Work Order", FieldName = nameof(ProductionMaterialIssueListRow.WorkOrderNo), VisibleIndex = 3, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Product", FieldName = nameof(ProductionMaterialIssueListRow.ProductCode), VisibleIndex = 4, Size = GridColumnSize.Code },
+        new() { Caption = "Description", FieldName = nameof(ProductionMaterialIssueListRow.ProductDescription), VisibleIndex = 5, Size = GridColumnSize.LongText },
+        new() { Caption = "Status", FieldName = nameof(ProductionMaterialIssueListRow.Status), VisibleIndex = 6, Size = GridColumnSize.Status },
+        new() { Caption = "Materials", FieldName = nameof(ProductionMaterialIssueListRow.LineCount), DataType = "number", Width = "85px", VisibleIndex = 7, Size = GridColumnSize.Tiny },
+        new() { Caption = "Posted By", FieldName = nameof(ProductionMaterialIssueListRow.PostedBy), VisibleIndex = 8, Size = GridColumnSize.Name },
+        new() { Caption = "Posted Date", FieldName = nameof(ProductionMaterialIssueListRow.PostedDate), DataType = "date", DisplayFormat = "dd MMM yyyy HH:mm", VisibleIndex = 9, Size = GridColumnSize.DateTime },
+        new() { Caption = "Reversed", FieldName = nameof(ProductionMaterialIssueListRow.RollbackDate), DataType = "date", DisplayFormat = "dd MMM yyyy HH:mm", VisibleIndex = 10, Size = GridColumnSize.DateTime }
     ];
     protected List<ButtonInfo> Buttons { get; private set; } = [];
     protected List<ButtonInfo> ActionButtons { get; private set; } = [];
@@ -223,6 +229,7 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
         IsApplyingAction = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
 
         try
         {
@@ -232,6 +239,7 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
             {
                 var succeeded = 0;
                 string? firstError = null;
+                var failures = new List<ErpOperatorFailureRecord>();
                 foreach (var batchNo in batchNos)
                 {
                     var rollback = await MaterialIssues.RollbackAsync(new ProductionMaterialIssueRollbackRequest
@@ -245,6 +253,8 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
                     else
                     {
                         firstError ??= FormatRollbackError(batchNo, rollback);
+                        failures.Add(new ErpOperatorFailureRecord(
+                            $"IP {batchNo}", rollback.Message, rollback.OperatorError));
                     }
                 }
 
@@ -259,12 +269,13 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
                         return;
                     }
 
-                    StatusMessage = $"Rolled back {succeeded} issue(s). Open each NEW draft to correct and re-post.";
+                    StatusMessage = $"Rolled back {succeeded} issue(s). Each NEW draft is ready for editing and reposting.";
                     await ReloadAsync();
                 }
                 else
                 {
                     ErrorMessage = firstError ?? "Unable to roll back issue(s).";
+                    OperatorFailure = ErpOperatorFailureView.FromRecords(failures, batchNos.Count);
                     ConfirmVisible = false;
                     if (succeeded > 0)
                         await ReloadAsync();
@@ -306,6 +317,12 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
                 ErrorMessage = result.Message
                     ?? result.Data?.Batches.FirstOrDefault(x => !x.Succeeded)?.Message
                     ?? $"Unable to {action.ToLowerInvariant()} issue(s).";
+                OperatorFailure = ErpOperatorFailureView.FromRecords(
+                    (result.Data?.Batches ?? [])
+                        .Where(x => !x.Succeeded)
+                        .Select(x => new ErpOperatorFailureRecord(
+                            $"IP {x.BatchNo}", x.Message, x.OperatorError)),
+                    result.Data?.Batches.Count);
                 ConfirmVisible = false;
                 if (succeededCount > 0)
                     await ReloadAsync();
@@ -332,6 +349,7 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedWorkOrderNo = NullIfEmpty(DraftWorkOrderNo);
         AppliedProductCode = NullIfEmpty(DraftProductCode);
         AppliedStatus = NullIfEmpty(DraftStatus);
@@ -344,30 +362,72 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftWorkOrderNo = DraftProductCode = DraftStatus = string.Empty;
         DraftBatchNo = null;
         DraftDateFrom = DraftDateTo = null;
         await ApplyFiltersAsync();
     }
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncFilters();
+        await ReloadAsync();
+    }
+
     protected Task OnSearchTextChanged(string value)
     {
         SearchText = value ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version == _searchVersion)
-                await InvokeAsync(ReloadAsync);
+            try
+            {
+                if (version != Volatile.Read(ref _searchVersion)) return;
+                await InvokeAsync(async () =>
+                {
+                    if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                    await ReloadAsync();
+                });
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                await InvokeAsync(() =>
+                {
+                    if (_disposed) return;
+                    ErrorMessage = "Search could not be completed.";
+                });
+            }
         };
         _searchDebounce.Start();
         return Task.CompletedTask;
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     private Task BeginDeleteAsync()
     {
@@ -497,13 +557,14 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
 
         ConfirmAction = "ROLLBACK";
         ConfirmReason = string.Empty;
-        ConfirmMessage = $"Roll back {_selectedRows.Count} selected issue(s)? Stock will be restored and the draft reopened for correction.";
+        ConfirmMessage = $"Roll back {_selectedRows.Count} selected issue(s)? Stock will be restored and the document reopened as NEW.";
         ConfirmVisible = true;
         return Task.CompletedTask;
     }
 
     private async Task ReloadAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         SyncFilters();
         await RefreshCompactAsync();
         _grid?.Reload();
@@ -565,8 +626,11 @@ public partial class PrMaterialIssueList : PageBase, IDisposable
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected sealed record FilterOption(string Key, string Name);

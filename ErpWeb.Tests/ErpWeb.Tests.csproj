@@ -8,10 +8,19 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="artifacts\**" />
+    <EmbeddedResource Remove="artifacts\**" />
+    <None Remove="artifacts\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="Moq" Version="4.20.72" />
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.12" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="8.0.5" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
@@ -22,6 +31,19 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\scripts\create-po-approval.sql"
+          Link="scripts\create-po-approval.sql"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\scripts\create-po-sourcing.sql"
+          Link="scripts\create-po-sourcing.sql"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\scripts\create-qa-followup.sql"
+          Link="scripts\create-qa-followup.sql"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ErpWeb\ErpWeb.csproj" />
     <ProjectReference Include="..\ErpWeb.Core\ErpWeb.Core.csproj" />
     <ProjectReference Include="..\ErpWeb.Model\ErpWeb.Model.csproj" />
     <ProjectReference Include="..\ErpWeb.Library\ErpWeb.Library.csproj" />

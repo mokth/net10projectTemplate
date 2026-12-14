@@ -60,12 +60,24 @@
 
         <section class="iv-card">
             <div class="iv-toolbar-row">
-                <div class="iv-toolbar-row__search">
-                    <DxTextBox Text="@SearchText"
-                               TextChanged="OnSearchTextChanged"
-                               NullText="@SearchPlaceholder"
-                               ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                               CssClass="w-100" />
+                <div class="iv-toolbar-row__search erp-inline-search">
+                    <label class="erp-inline-search__caption" for="po-sb-cdn-list-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="po-sb-cdn-list-search"
+                                   Text="@SearchText"
+                                   TextChanged="OnSearchTextChanged"
+                                   NullText="@SearchPlaceholder"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   CssClass="w-100"
+                                   TextExpression="@(() => SearchText)"
+                                   BindValueMode="BindValueMode.OnInput" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@ApplySearchAsync"
+                              aria-label="Search sub-contract credit notes"
+                              title="Search sub-contract credit notes" />
                 </div>
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                           Text="FILTER"
@@ -194,10 +206,11 @@
             @if (IsCancelAction)
             {
                 <div class="iv-einv-reason">
-                    <div class="iv-einv-reason__label">Cancellation reason (required, max 300 characters)</div>
+                    <div class="iv-einv-reason__label">Cancellation reason (required, max 300 characters) *</div>
                     <DxTextBox @bind-Text="@EInvoiceCancelReason"
                                MaxLength="300"
                                NullText="e.g. Wrong adjustment amount"
+                               InputCssClass="required-field"
                                CssClass="w-100" />
                 </div>
             }

@@ -63,12 +63,16 @@ public sealed class IvPeriodCloseHeaderRow
     public int CarryForwardMismatchSlices { get; set; }
     public bool CurrentBalanceCheckApplies { get; set; }
     public int CurrentBalanceMismatchSlices { get; set; }
-    public decimal TotalOpeningValue { get; set; }
-    public decimal TotalInValue { get; set; }
-    public decimal TotalOutValue { get; set; }
-    public decimal TotalClosingValue { get; set; }
+    public decimal? TotalOpeningValue { get; set; }
+    public decimal? TotalInValue { get; set; }
+    public decimal? TotalOutValue { get; set; }
+    /// <summary>Net value-only adjustments, or null when no sealed V2 snapshot is available.</summary>
+    public decimal? TotalAdjustmentValue { get; set; }
+    public decimal? TotalClosingValue { get; set; }
+    /// <summary>True when totals came from an active-epoch sealed valuation snapshot for this closed month.</summary>
+    public bool HasAuthoritativeValuation { get; set; }
     public int LastReopenLineCount { get; set; }
-    public decimal LastReopenClosingValue { get; set; }
+    public decimal? LastReopenClosingValue { get; set; }
     public int UnpostedBatchCount { get; set; }
     public int ReconcileFindingCount { get; set; }
     public string? Remark { get; set; }
@@ -117,8 +121,8 @@ public sealed class IvPeriodCloseBalRow
     public decimal AdjustNetQty { get; set; }
     public decimal ClosingQty { get; set; }
     public string? StdUom { get; set; }
-    public decimal UnitPrice { get; set; }
-    public decimal ClosingValue { get; set; }
+    public decimal? UnitPrice { get; set; }
+    public decimal? ClosingValue { get; set; }
     public int LegCount { get; set; }
     public bool CarryForwardOk { get; set; }
     public decimal? CurrentBalanceDelta { get; set; }

@@ -30,6 +30,10 @@
                 <span class="sdoc-titlebar__status" title="@StatusDisplay">
                     @StatusDisplay
                     <span class="sdoc-titlebar__status-extra">Revision @PoRelNoDisplay · @ModeChip</span>
+                    @if (!string.IsNullOrWhiteSpace(ApprovalBadge))
+                    {
+                        <span class="sdoc-titlebar__status-extra">@ApprovalBadge</span>
+                    }
                 </span>
                 <div class="sdoc-titlebar__kpi">
                     <span>Total</span>
@@ -60,34 +64,35 @@
             }
 
             <section class="sdoc-master">
-                <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-header-form">
+                <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-header-form erp-form-scope">
                     <DxFormLayoutGroup ColSpanMd="4">
                         <HeaderContentTemplate>Document</HeaderContentTemplate>
                         <Items>
                             <DxFormLayoutItem Caption="PO no." ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@PoNoDisplay" ReadOnly="true" />
+                                    <DxTextBox Text="@PoNoDisplay" ReadOnly="true" ValidationEnabled="false" CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Date" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Date *" ColSpanMd="12">
                                 <Template>
                                     <DxDateEdit T="DateTime?"
                                                 Date="@PoDate"
                                                 DateChanged="@((DateTime? d) => { PoDate = d?.Date; MarkDirtyOnly(); })"
                                                 DisplayFormat="dd/MM/yyyy"
                                                 Enabled="@CanEditDocument"
-                                                InputCssClass="required-field" />
+                                                CssClass="erp-form-control--md"
+                                                InputCssClass="required-field" DateExpression="@(() => PoDate)" />
                                     @FieldError("PoDate")
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Status" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@StatusDisplay" ReadOnly="true" />
+                                    <DxTextBox Text="@StatusDisplay" ReadOnly="true" ValidationEnabled="false" CssClass="erp-form-control--sm" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Prefix" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@(Prefix ?? string.Empty)" ReadOnly="true" NullText="From supplier/numbering" />
+                                    <DxTextBox Text="@(Prefix ?? string.Empty)" ReadOnly="true" NullText="From supplier/numbering" ValidationEnabled="false" CssClass="erp-form-control--sm" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -96,20 +101,22 @@
                     <DxFormLayoutGroup ColSpanMd="4">
                         <HeaderContentTemplate>Supplier</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Supplier" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Supplier *" ColSpanMd="12">
                                 <Template>
+                                    <div class="erp-form-control--xl">
                                     <PoSupplierPicker SuppCode="@VendCode"
                                                       Selected="@OnSupplierSelectedAsync"
                                                       Cleared="@OnSupplierClearedAsync"
                                                       Enabled="@CanEditSupplier"
                                                       NullText="Select supplier"
                                                       InputCssClass="w-100 required-field" />
+                                    </div>
                                     @FieldError("VendCode")
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Name" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox @bind-Text="@VendName" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" />
+                                    <DxTextBox @bind-Text="@VendName" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" CssClass="erp-form-control--xl" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="One-time" ColSpanMd="12">
@@ -123,7 +130,7 @@
                     <DxFormLayoutGroup ColSpanMd="4">
                         <HeaderContentTemplate>Terms</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Currency" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Currency *" ColSpanMd="12">
                                 <Template>
                                     <DxComboBox Data="@Currencies"
                                                 TextFieldName="@nameof(PoOrderCodeLookupRow.DisplayText)"
@@ -134,7 +141,8 @@
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
                                                 NullText="Select currency"
-                                                CssClass="w-100 required-field" />
+                                                InputCssClass="required-field"
+                                                CssClass="w-100 erp-form-control--sm" ValueExpression="@(() => CurCode)" />
                                     @FieldError("CurCode")
                                 </Template>
                             </DxFormLayoutItem>
@@ -147,7 +155,8 @@
                                                 SearchMode="ListSearchMode.AutoSearch"
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
-                                                NullText="Select" />
+                                                NullText="Select"
+                                                CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Payment term" ColSpanMd="12">
@@ -159,7 +168,8 @@
                                                 SearchMode="ListSearchMode.AutoSearch"
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
-                                                NullText="Select" />
+                                                NullText="Select"
+                                                CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -170,7 +180,7 @@
                         <Items>
                             <DxFormLayoutItem Caption="Quotation" ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="@QuatationNo" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@QuatationNo" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Project" ColSpanMd="3">
@@ -184,28 +194,28 @@
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
                                                 NullText="Select project"
-                                                CssClass="w-100" />
+                                                CssClass="w-100 erp-form-control--lg" ValueExpression="@(() => ProjId)" />
                                     @FieldError("ProjId")
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Ref 1" ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="@Ref1" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@Ref1" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Ref 2" ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="@Ref2" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@Ref2" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Ref 3" ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="@Ref3" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@Ref3" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Ref 4" ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="@Ref4" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@Ref4" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Buyer" ColSpanMd="3">
@@ -217,7 +227,8 @@
                                                 SearchMode="ListSearchMode.AutoSearch"
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
-                                                NullText="Select buyer" />
+                                                NullText="Select buyer"
+                                                CssClass="erp-form-control--md" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Department" ColSpanMd="3">
@@ -231,18 +242,20 @@
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
                                                 NullText="Select department"
-                                                CssClass="w-100" />
+                                                CssClass="w-100 erp-form-control--md" ValueExpression="@(() => DeptCode)" />
                                     @FieldError("DeptCode")
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Revision reason" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="@(IsReviseMode ? "Revision reason *" : "Revision reason")" ColSpanMd="12">
                                 <Template>
                                     <DxMemo @bind-Text="@RevisionReason"
                                             @bind-Text:after="MarkDirtyOnly"
                                             Rows="2"
                                             Enabled="@IsReviseMode"
                                             MaxLength="200"
-                                            NullText="Reason for this revision" />
+                                            NullText="Reason for this revision"
+                                            InputCssClass="@(IsReviseMode ? "required-field" : null)"
+                                            CssClass="erp-form-control--full" />
                                     @FieldError("RevisionReason")
                                 </Template>
                             </DxFormLayoutItem>
@@ -304,7 +317,7 @@
                                                         ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                         Enabled="@CanEditDocument"
                                                         NullText="Select ship-to address"
-                                                        CssClass="w-100" />
+                                                        CssClass="w-100" ValueExpression="@(() => ShipToLine)" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Ship name" ColSpanMd="6">
@@ -375,7 +388,7 @@
 
                 @FieldError("Lines")
 
-                <DxGrid Data="@Lines"
+                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Lines"
                         KeyFieldName="@nameof(PoOrderLineVm.UiKey)"
                         ShowFilterRow="false"
                         ShowGroupPanel="false"
@@ -386,7 +399,7 @@
                     <Columns>
                         @if (CanEditDocument)
                         {
-                            <DxGridCommandColumn Width="88px" Caption=" " NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (PoOrderLineVm)context.DataItem;
@@ -407,8 +420,8 @@
                                 </CellDisplayTemplate>
                             </DxGridCommandColumn>
                         }
-                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.Line)" Caption="#" Width="56px" />
-                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.ICode)" Caption="Item" Width="170px">
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.Line)" Caption="#" Width="56px" MinWidth="50" />
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.ICode)" Caption="Item" Width="170px" MinWidth="150">
                             <CellDisplayTemplate>
                                 @{
                                     var itemLine = (PoOrderLineVm)context.DataItem;
@@ -436,13 +449,13 @@
                                 </div>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PoPurQty)" Caption="Purchase qty" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PurchaseUom)" Caption="UOM" Width="70px" />
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PoPurQty)" Caption="Purchase qty" Width="110px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PurchaseUom)" Caption="UOM" Width="70px" MinWidth="65" />
                         <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PackSz)" Caption="Pack" Width="80px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.BalanceQty)" Caption="Balance" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.RecvQty)" Caption="Recv" Width="90px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.EtaDate)" Caption="ETA" Width="110px" DisplayFormat="dd/MM/yyyy" />
-                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PrNo)" Caption="PR" Width="120px" />
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.EtaDate)" Caption="ETA" Width="110px" MinWidth="105" DisplayFormat="dd/MM/yyyy" />
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PrNo)" Caption="PR" Width="120px" MinWidth="110" />
                         @if (CanViewCost)
                         {
                             <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PoUnitPrice)" Caption="Price" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
@@ -450,8 +463,8 @@
                             <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.TaxAmount)" Caption="Tax" Width="90px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                             <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.NetAmount)" Caption="Net" Width="100px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                         }
-                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.ToWarehouse)" Caption="Warehouse" Width="110px" />
-                        <DxGridDataColumn Caption="Issues" Width="220px">
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.ToWarehouse)" Caption="Warehouse" Width="110px" MinWidth="105" />
+                        <DxGridDataColumn Caption="Issues" Width="220px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @{
                                     var issuesRow = (PoOrderLineVm)context.DataItem;
@@ -515,7 +528,8 @@
                     <p class="sdoc-field-hint">Attachments become available after the draft document id is ready.</p>
                 }
 
-                <DxGrid Data="@AttachmentRows"
+                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@AttachmentRows"
+                        TextWrapEnabled="false"
                         KeyFieldName="@nameof(PoOrderAttachmentRow.DocName)"
                         ShowFilterRow="false"
                         ShowGroupPanel="false"
@@ -575,6 +589,14 @@
                         {
                             <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Edit" IconCssClass="fa-solid fa-pen" Click="@OnEditFromView" />
                         }
+                        @if (CanSubmitApproval)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Submit for approval" Click="@OnSubmitApprovalAsync" Enabled="@(!IsSubmitting)" />
+                        }
+                        @if (CanWithdrawApproval)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Withdraw" Click="@OnWithdrawApprovalAsync" Enabled="@(!IsSubmitting)" />
+                        }
                     }
                     else
                     {
@@ -584,6 +606,10 @@
                                   IconCssClass="fa-solid fa-floppy-disk"
                                   Click="@OnSaveAsync"
                                   Enabled="@CanSave" />
+                        @if (CanSubmitApproval)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Submit for approval" Click="@OnSubmitApprovalAsync" Enabled="@(!IsSubmitting)" />
+                        }
                     }
                 </div>
             </footer>
@@ -605,7 +631,7 @@
                         <p class="sdoc-field-hint">Received lines keep item, UOM, and PR reference locked. Purchase quantity can only be increased.</p>
                     }
                     <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-popup-form">
-                        <DxFormLayoutItem Caption="Item" ColSpanMd="8">
+                        <DxFormLayoutItem Caption="Item *" ColSpanMd="8">
                             <Template>
                                 <PoPurchasingItemPicker ICode="@Popup.ICode"
                                                         SecondaryName="@Popup.IDesc"
@@ -633,13 +659,13 @@
                                 <DxTextBox @bind-Text="@Popup.IDesc" Enabled="@CanEditDocument" MaxLength="200" />
                             </Template>
                         </DxFormLayoutItem>
-                        <DxFormLayoutItem Caption="Purchase qty" ColSpanMd="3">
+                        <DxFormLayoutItem Caption="Purchase qty *" ColSpanMd="3">
                             <Template>
                                 <DxSpinEdit Value="@Popup.PoPurQty"
                                             ValueChanged="@((decimal v) => { Popup.PoPurQty = v; OnPopupQtyOrPriceChanged(); })"
                                             Increment="1m"
                                             Enabled="@CanEditDocument"
-                                            InputCssClass="required-field" />
+                                            InputCssClass="required-field" ValueExpression="@(() => Popup.PoPurQty)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Pack" ColSpanMd="3">
@@ -647,10 +673,10 @@
                                 <DxSpinEdit Value="@Popup.PackSz"
                                             ValueChanged="@((decimal v) => { Popup.PackSz = v; OnPopupQtyOrPriceChanged(); })"
                                             Increment="0.0001m"
-                                            Enabled="@CanEditPopupIdentity" />
+                                            Enabled="@CanEditPopupIdentity" ValueExpression="@(() => Popup.PackSz)" />
                             </Template>
                         </DxFormLayoutItem>
-                        <DxFormLayoutItem Caption="Purchase UOM" ColSpanMd="3">
+                        <DxFormLayoutItem Caption="Purchase UOM *" ColSpanMd="3">
                             <Template>
                                 <DxTextBox @bind-Text="@Popup.PurchaseUom" Enabled="@CanEditPopupIdentity" MaxLength="10" InputCssClass="required-field" />
                             </Template>
@@ -667,7 +693,7 @@
                                     <DxSpinEdit Value="@Popup.PoUnitPrice"
                                                 ValueChanged="@((decimal v) => { Popup.PoUnitPrice = v; OnPopupQtyOrPriceChanged(); })"
                                                 Increment="0.01m"
-                                                Enabled="@CanEditDocument" />
+                                                Enabled="@CanEditDocument" ValueExpression="@(() => Popup.PoUnitPrice)" />
                                 </Template>
                             </DxFormLayoutItem>
                         }
@@ -681,14 +707,14 @@
                                             SearchMode="ListSearchMode.AutoSearch"
                                             ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                             Enabled="@CanEditDocument"
-                                            NullText="Select tax group" />
+                                            NullText="Select tax group" ValueExpression="@(() => Popup.TaxGroup)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Tax inclusive" ColSpanMd="3">
                             <Template>
                                 <DxCheckBox Checked="@Popup.IsInclusive"
                                             CheckedChanged="@((bool v) => { Popup.IsInclusive = v; OnPopupTaxChanged(); })"
-                                            Enabled="@CanEditDocument" />
+                                            Enabled="@CanEditDocument" CheckedExpression="@(() => Popup.IsInclusive)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Warehouse" ColSpanMd="3">
@@ -708,7 +734,7 @@
                                 <DxSpinEdit Value="@Popup.ItemDiscount"
                                             ValueChanged="@((decimal v) => { Popup.ItemDiscount = v; RecalcPopupDerived(); })"
                                             Increment="0.1m"
-                                            Enabled="@CanEditDocument" />
+                                            Enabled="@CanEditDocument" ValueExpression="@(() => Popup.ItemDiscount)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Disc type 1" ColSpanMd="3">
@@ -721,7 +747,7 @@
                                 <DxSpinEdit Value="@Popup.ItemDiscount1"
                                             ValueChanged="@((decimal v) => { Popup.ItemDiscount1 = v; RecalcPopupDerived(); })"
                                             Increment="0.1m"
-                                            Enabled="@CanEditDocument" />
+                                            Enabled="@CanEditDocument" ValueExpression="@(() => Popup.ItemDiscount1)" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Disc type 2" ColSpanMd="3">
@@ -731,7 +757,7 @@
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="PR ref" ColSpanMd="4">
                             <Template>
-                                <DxTextBox Text="@Popup.PrReference" ReadOnly="true" NullText="None" />
+                                <DxTextBox Text="@Popup.PrReference" ReadOnly="true" NullText="None" ValidationEnabled="false" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="CJ no." ColSpanMd="4">
@@ -750,10 +776,10 @@
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Received" ColSpanMd="3">
-                            <Template><DxSpinEdit Value="@Popup.RecvQty" ReadOnly="true" Increment="0.0001m" /></Template>
+                            <Template><DxSpinEdit Value="@Popup.RecvQty" ReadOnly="true" Increment="0.0001m" ValidationEnabled="false" /></Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Balance" ColSpanMd="3">
-                            <Template><DxSpinEdit Value="@Popup.BalanceQty" ReadOnly="true" Increment="0.0001m" /></Template>
+                            <Template><DxSpinEdit Value="@Popup.BalanceQty" ReadOnly="true" Increment="0.0001m" ValidationEnabled="false" /></Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Remarks" ColSpanMd="6">
                             <Template>
@@ -796,12 +822,24 @@
                     {
                         <p class="sdoc-popup-error">@PrPickerError</p>
                     }
-                    <div class="poorder-pr-search">
-                        <DxTextBox @bind-Text="@PrSearchText" NullText="Search PR no, requester, item…" CssClass="w-100" />
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Search" IconCssClass="fa-solid fa-search" Click="@SearchPrAsync" />
+                    <div class="erp-inline-search erp-inline-search--popup">
+                        <label class="erp-inline-search__caption" for="po-order-pr-picker-search">Search</label>
+                        <div class="erp-inline-search__editor">
+                            <DxTextBox InputId="po-order-pr-picker-search"
+                                       @bind-Text="@PrSearchText"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       NullText="Search PR no, requester, item…"
+                                       CssClass="w-100" />
+                        </div>
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  IconCssClass="fa-solid fa-magnifying-glass"
+                                  CssClass="erp-inline-search__button"
+                                  Click="@SearchPrAsync"
+                                  aria-label="Search purchase requisitions"
+                                  title="Search purchase requisitions" />
                     </div>
                     <div class="poorder-pr-picker">
-                        <DxGrid Data="@PrRows" KeyFieldName="@nameof(PoPrForPoRow.PrNo)" PageSize="8" CssClass="sdoc-line-grid">
+                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@PrRows" KeyFieldName="@nameof(PoPrForPoRow.PrNo)" PageSize="8" CssClass="sdoc-line-grid" TextWrapEnabled="false">
                             <Columns>
                                 <DxGridCommandColumn Width="70px" Caption=" ">
                                     <CellDisplayTemplate>
@@ -822,7 +860,7 @@
                             </Columns>
                         </DxGrid>
 
-                        <DxGrid Data="@PrRemainingLines" KeyFieldName="@nameof(PoPrRemainingLineVm.UiKey)" PageSize="8" CssClass="sdoc-line-grid">
+                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@PrRemainingLines" KeyFieldName="@nameof(PoPrRemainingLineVm.UiKey)" PageSize="8" CssClass="sdoc-line-grid" TextWrapEnabled="false">
                             <Columns>
                                 <DxGridCommandColumn Width="56px" Caption=" ">
                                     <CellDisplayTemplate>

@@ -154,6 +154,9 @@ public sealed class SaDoPostingItemResult
     public string? ErrorMessage { get; init; }
     public string? ReasonCode { get; init; }
 
+    /// <summary>Operator-facing explanation when the boundary could prove one. Null keeps the old text.</summary>
+    public ErpWeb.Core.Services.ErpOperatorError? OperatorError { get; init; }
+
     public static SaDoPostingItemResult Posted(string doNo) =>
         new() { DoNo = doNo, Succeeded = true, Outcome = "Posted" };
 
@@ -174,6 +177,21 @@ public sealed class SaDoPostingItemResult
             Outcome = "Failed: " + userMessage,
             ErrorMessage = userMessage,
             ReasonCode = reasonCode
+        };
+
+    /// <summary>
+    /// Same failure, plus the operator-language explanation. The technical <paramref name="reason"/>
+    /// stays in <see cref="ErrorMessage"/> for logs and for pages that have not adopted the banner.
+    /// </summary>
+    public static SaDoPostingItemResult Failed(string doNo, string reason,
+        ErpWeb.Core.Services.ErpOperatorError operatorError) =>
+        new()
+        {
+            DoNo = doNo,
+            Succeeded = false,
+            Outcome = "Failed: " + operatorError.Title,
+            ErrorMessage = reason,
+            OperatorError = operatorError
         };
 
     public static SaDoPostingItemResult NotAttempted(string doNo) =>
@@ -354,6 +372,7 @@ public sealed class SaDoDocument
 public sealed class SaDoLineDto
 {
     public int Line { get; init; }
+    public long? DeliveryRequestSourceId { get; init; }
     public string SoNo { get; init; } = string.Empty;
     public short? SoLine { get; init; }
     public short? CustRel { get; init; }
@@ -459,6 +478,7 @@ public sealed class SaDoSaveRequest
 public sealed class SaDoLineRequest
 {
     public int Line { get; set; }
+    public long? DeliveryRequestSourceId { get; set; }
     public string ICode { get; set; } = string.Empty;
     public string? IDesc { get; set; }
     public string? SoNo { get; set; }
@@ -548,8 +568,30 @@ public sealed class SaDoBillableLineDto
     public string? OverrideReason { get; init; }
 
     public string? SellingUom { get; init; }
+
+    /// <summary>
+    /// Source standard UOM for display/price inquiry only. Invoice preparation must not use this
+    /// to replace frozen pack / StdQty.
+    /// </summary>
+    public string? StdUom { get; init; }
+
     public string? FrWarehouse { get; init; }
     public bool StockControl { get; init; }
+
+    public decimal ItemDiscount { get; init; }
+    public decimal ItemDiscount2 { get; init; }
+    public decimal ItemDiscount3 { get; init; }
+    public decimal ItemDiscount4 { get; init; }
+    public decimal ItemDiscount5 { get; init; }
+    public decimal ItemDiscount6 { get; init; }
+    public decimal ItemDiscAmount { get; init; }
+    public decimal ItemDiscAmount1 { get; init; }
+    public bool IsInclusive { get; init; }
+
+    /// <summary>DO line tax group (<c>SaDoDetail.TaxGroup</c>). Mapped to invoice <c>TaxGrCode</c>.</summary>
+    public string? TaxGroup { get; init; }
+
+    public string? OrderType { get; init; }
 }
 
 public interface ISaDoService

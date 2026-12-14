@@ -142,7 +142,7 @@
                     </DxTabPage>
                     <DxTabPage Text="Addresses">
                         <div class="sa-cust-tab">
-                            <DxGrid Data="@Model.Addresses"
+                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Model.Addresses"
                                     KeyFieldName="@nameof(SaCustAddressVm.Line)"
                                     ShowFilterRow="false"
                                     ShowGroupPanel="false"
@@ -155,19 +155,19 @@
                                     <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.AddName)" Caption="Name" MinWidth="120" />
                                     <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.DeliverTo)" Caption="Deliver to" MinWidth="120" />
                                     <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Address1)" Caption="Address" MinWidth="180" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.City)" Caption="City" Width="110" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.State)" Caption="State" Width="90" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.PostalCode)" Caption="Postal" Width="90" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Country)" Caption="Country" Width="100" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Tel)" Caption="Tel" Width="110" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Fax)" Caption="Fax" Width="110" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.City)" Caption="City" Width="110px" MinWidth="100" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.State)" Caption="State" Width="90px" MinWidth="80" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.PostalCode)" Caption="Postal" Width="90px" MinWidth="80" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Country)" Caption="Country" Width="100px" MinWidth="90" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Tel)" Caption="Tel" Width="110px" MinWidth="100" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Fax)" Caption="Fax" Width="110px" MinWidth="100" />
                                 </Columns>
                             </DxGrid>
                         </div>
                     </DxTabPage>
                     <DxTabPage Text="Contacts">
                         <div class="sa-cust-tab">
-                            <DxGrid Data="@Model.Contacts"
+                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Model.Contacts"
                                     KeyFieldName="@nameof(SaCustContactVm.Line)"
                                     ShowFilterRow="false"
                                     ShowGroupPanel="false"
@@ -178,11 +178,11 @@
                                 <Columns>
                                     <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Line)" Caption="#" Width="56px" />
                                     <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactPerson)" Caption="Contact person" MinWidth="140" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Title)" Caption="Title" Width="110" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Department)" Caption="Department" Width="120" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Title)" Caption="Title" Width="110px" MinWidth="100" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Department)" Caption="Department" Width="120px" MinWidth="105" />
                                     <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactEmail)" Caption="Email" MinWidth="160" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactTelp)" Caption="Tel" Width="110" />
-                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactFax)" Caption="Fax" Width="110" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactTelp)" Caption="Tel" Width="110px" MinWidth="100" />
+                                    <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactFax)" Caption="Fax" Width="110px" MinWidth="100" />
                                 </Columns>
                             </DxGrid>
                         </div>
@@ -199,7 +199,6 @@
                                         @Detail("Currency", Model.Currency)
                                         @Detail("Group discount", FormatGroupDiscount())
                                         @Detail("Discount method", Model.DiscountMethod)
-                                        @Detail("Price method", Model.PriceMethod)
                                         @Detail("Aging type", Model.AgingType)
                                     </div>
                                 </div>
@@ -260,32 +259,35 @@
                     <h2 class="iv-card__title">Identity</h2>
                     <div class="sa-cust-identity">
                         <div class="sa-cust-identity__col">
-                            <div class="iv-form-grid iv-form-grid--single">
+                            <div class="iv-form-grid iv-form-grid--single erp-form-scope">
                                 <div class="iv-field">
-                                    <label class="iv-field__label">Customer code</label>
+                                    <label class="iv-field__label">Customer code *</label>
                                     <DxTextBox @bind-Text="@Model.CustCode"
                                                maxlength="30"
                                                ReadOnly="@(!IsNewMode)"
+                                               CssClass="erp-form-control--md"
                                                InputCssClass="required-field"
                                                NullText="Required" />
                                     @FieldError(nameof(SaCustEditVm.CustCode))
                                 </div>
                                 <div class="iv-field">
-                                    <label class="iv-field__label">Customer name</label>
-                                    <DxTextBox @bind-Text="@Model.CustName" maxlength="200" InputCssClass="required-field" NullText="Required" />
+                                    <label class="iv-field__label">Customer name *</label>
+                                    <DxTextBox @bind-Text="@Model.CustName" maxlength="200" CssClass="erp-form-control--xl" InputCssClass="required-field" NullText="Required" />
                                     @FieldError(nameof(SaCustEditVm.CustName))
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Short name</label>
-                                    <DxTextBox @bind-Text="@Model.CustShortName" maxlength="100" />
+                                    <DxTextBox @bind-Text="@Model.CustShortName" maxlength="100" CssClass="erp-form-control--lg" />
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Invoice prefix</label>
-                                    <DxTextBox @bind-Text="@Model.InvoicePrefix" maxlength="20" />
+                                    <DxTextBox @bind-Text="@Model.InvoicePrefix" maxlength="20" CssClass="erp-form-control--sm" />
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Group</label>
-                                    <IvCodeComboBox Data="@Groups" @bind-Value="@Model.CustGroupCode" NullText="Select group" />
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@Groups" @bind-Value="@Model.CustGroupCode" NullText="Select group" />
+                                    </div>
                                     @FieldError(nameof(SaCustEditVm.CustGroupCode))
                                 </div>
                                 <div class="iv-field">
@@ -296,10 +298,12 @@
                         </div>
                         <div class="sa-cust-identity__divider" aria-hidden="true"></div>
                         <div class="sa-cust-identity__col">
-                            <div class="iv-form-grid iv-form-grid--single">
+                            <div class="iv-form-grid iv-form-grid--single erp-form-scope">
                                 <div class="iv-field">
-                                    <label class="iv-field__label">Type</label>
-                                    <IvCodeComboBox Data="@Types" @bind-Value="@Model.CustType" NullText="Select type" InputCssClass="required-field" />
+                                    <label class="iv-field__label">Type *</label>
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@Types" @bind-Value="@Model.CustType" NullText="Select type" InputCssClass="required-field" />
+                                    </div>
                                     @FieldError(nameof(SaCustEditVm.CustType))
                                 </div>
                                 <div class="iv-field">
@@ -308,31 +312,43 @@
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Salesman</label>
-                                    <IvCodeComboBox Data="@SalesReps" @bind-Value="@Model.SalesmanCode" NullText="Select salesman" />
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@SalesReps" @bind-Value="@Model.SalesmanCode" NullText="Select salesman" />
+                                    </div>
                                     @FieldError(nameof(SaCustEditVm.SalesmanCode))
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Area</label>
-                                    <IvCodeComboBox Data="@Areas" @bind-Value="@Model.AreaCode" NullText="Select area" />
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@Areas" @bind-Value="@Model.AreaCode" NullText="Select area" />
+                                    </div>
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Sub group</label>
-                                    <IvCodeComboBox Data="@SubGroups" @bind-Value="@Model.SubGroupCode" NullText="Select sub group" />
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@SubGroups" @bind-Value="@Model.SubGroupCode" NullText="Select sub group" />
+                                    </div>
                                     @FieldError(nameof(SaCustEditVm.SubGroupCode))
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Industry</label>
-                                    <IvCodeComboBox Data="@Industries" @bind-Value="@Model.IndustryCode" NullText="Select industry" />
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@Industries" @bind-Value="@Model.IndustryCode" NullText="Select industry" />
+                                    </div>
                                     @FieldError(nameof(SaCustEditVm.IndustryCode))
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Channel</label>
-                                    <IvCodeComboBox Data="@Channels" @bind-Value="@Model.ChannelCode" NullText="Select channel" />
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@Channels" @bind-Value="@Model.ChannelCode" NullText="Select channel" />
+                                    </div>
                                     @FieldError(nameof(SaCustEditVm.ChannelCode))
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Source (current)</label>
-                                    <IvCodeComboBox Data="@Sources" @bind-Value="@Model.CustSource" NullText="Select source" />
+                                    <div class="erp-form-control--md">
+                                        <IvCodeComboBox Data="@Sources" @bind-Value="@Model.CustSource" NullText="Select source" />
+                                    </div>
                                     @FieldError(nameof(SaCustEditVm.CustSource))
                                 </div>
                             </div>
@@ -375,7 +391,7 @@
                                         <DxTextBox @bind-Text="@Model.PostalCode" maxlength="20" />
                                     </div>
                                     <div class="iv-field">
-                                        <label class="iv-field__label">Country <span class="sa-cust-req">*</span></label>
+                                        <label class="iv-field__label">Country *</label>
                                         <IvCodeComboBox Data="@Countries" @bind-Value="@Model.Country" NullText="Select country" InputCssClass="required-field" />
                                         @FieldError(nameof(SaCustEditVm.Country))
                                     </div>
@@ -478,7 +494,7 @@
                                             <DxTextBox @bind-Text="@Model.ShipPostalCode" maxlength="20" />
                                         </div>
                                         <div class="iv-field">
-                                            <label class="iv-field__label">Ship-to country <span class="sa-cust-req">*</span></label>
+                                            <label class="iv-field__label">Ship-to country *</label>
                                             <IvCodeComboBox Data="@Countries" @bind-Value="@Model.ShipCountry" NullText="Select country" InputCssClass="required-field" />
                                             @FieldError(nameof(SaCustEditVm.ShipCountry))
                                         </div>
@@ -511,7 +527,7 @@
                                               Click="@OnNewAddressClick"
                                               Enabled="@(!IsSubmitting)" />
                                 </div>
-                                <DxGrid Data="@Model.Addresses"
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Model.Addresses"
                                         KeyFieldName="@nameof(SaCustAddressVm.Line)"
                                         ShowFilterRow="false"
                                         ShowGroupPanel="false"
@@ -521,7 +537,7 @@
                                         CssClass="sa-cust-grid"
                                         RowDoubleClick="@OnAddressRowDoubleClick">
                                     <Columns>
-                                        <DxGridCommandColumn Width="96px" Caption=" " NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                        <DxGridCommandColumn Width="96px" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                             <CellDisplayTemplate Context="cellContext">
                                                 @{
                                                     var address = (SaCustAddressVm)cellContext.DataItem;
@@ -546,12 +562,12 @@
                                         <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.AddName)" Caption="Name" MinWidth="120" />
                                         <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.DeliverTo)" Caption="Deliver to" MinWidth="120" />
                                         <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Address1)" Caption="Address" MinWidth="180" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.City)" Caption="City" Width="110" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.State)" Caption="State" Width="90" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.PostalCode)" Caption="Postal" Width="90" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Country)" Caption="Country" Width="100" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Tel)" Caption="Tel" Width="110" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Fax)" Caption="Fax" Width="110" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.City)" Caption="City" Width="110px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.State)" Caption="State" Width="90px" MinWidth="80" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.PostalCode)" Caption="Postal" Width="90px" MinWidth="80" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Country)" Caption="Country" Width="100px" MinWidth="90" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Tel)" Caption="Tel" Width="110px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustAddressVm.Fax)" Caption="Fax" Width="110px" MinWidth="100" />
                                     </Columns>
                                 </DxGrid>
                             </div>
@@ -565,7 +581,7 @@
                                               Click="@OnNewContactClick"
                                               Enabled="@(!IsSubmitting)" />
                                 </div>
-                                <DxGrid Data="@Model.Contacts"
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Model.Contacts"
                                         KeyFieldName="@nameof(SaCustContactVm.Line)"
                                         ShowFilterRow="false"
                                         ShowGroupPanel="false"
@@ -575,7 +591,7 @@
                                         CssClass="sa-cust-grid"
                                         RowDoubleClick="@OnContactRowDoubleClick">
                                     <Columns>
-                                        <DxGridCommandColumn Width="96px" Caption=" " NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                        <DxGridCommandColumn Width="96px" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                             <CellDisplayTemplate Context="cellContext">
                                                 @{
                                                     var contact = (SaCustContactVm)cellContext.DataItem;
@@ -601,11 +617,11 @@
                                         </DxGridCommandColumn>
                                         <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Line)" Caption="#" Width="56px" />
                                         <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactPerson)" Caption="Contact person" MinWidth="140" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Title)" Caption="Title" Width="110" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Department)" Caption="Department" Width="120" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Title)" Caption="Title" Width="110px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.Department)" Caption="Department" Width="120px" MinWidth="105" />
                                         <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactEmail)" Caption="Email" MinWidth="160" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactTelp)" Caption="Tel" Width="110" />
-                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactFax)" Caption="Fax" Width="110" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactTelp)" Caption="Tel" Width="110px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(SaCustContactVm.ContactFax)" Caption="Fax" Width="110px" MinWidth="100" />
                                     </Columns>
                                 </DxGrid>
                             </div>
@@ -631,14 +647,14 @@
                                                 <DxTextBox @bind-Text="@Model.GstregNo" maxlength="50" />
                                             </div>
                                             <div class="sa-cust-pay-field">
-                                                <label class="iv-field__label">Payment term <span class="sa-cust-req">*</span></label>
+                                                <label class="iv-field__label">Payment term *</label>
                                                 <div class="sa-cust-pay-control">
                                                     <IvCodeComboBox Data="@PayCodes" @bind-Value="@Model.PayCode" NullText="Select payment term" InputCssClass="required-field" />
                                                     @FieldError(nameof(SaCustEditVm.PayCode))
                                                 </div>
                                             </div>
                                             <div class="sa-cust-pay-field">
-                                                <label class="iv-field__label">Currency <span class="sa-cust-req">*</span></label>
+                                                <label class="iv-field__label">Currency *</label>
                                                 <div class="sa-cust-pay-control">
                                                     <IvCodeComboBox Data="@Currencies" @bind-Value="@Model.Currency" NullText="Select currency" InputCssClass="required-field" />
                                                     @FieldError(nameof(SaCustEditVm.Currency))
@@ -671,25 +687,6 @@
                                                     </label>
                                                 </div>
                                             </div>
-                                            <div class="sa-cust-pay-field sa-cust-pay-field--top">
-                                                <label class="iv-field__label">Price method</label>
-                                                <div class="sa-cust-radio-box" role="radiogroup" aria-label="Price method">
-                                                    <label class="sa-cust-radio">
-                                                        <input type="radio"
-                                                               name="sa-cust-price-method"
-                                                               checked="@IsPriceSelling"
-                                                               @onchange="@(() => SetPriceMethod(SaCustPaymentOptions.PriceSelling))" />
-                                                        FOLLOW SELLING PRICE X DISCOUNT
-                                                    </label>
-                                                    <label class="sa-cust-radio">
-                                                        <input type="radio"
-                                                               name="sa-cust-price-method"
-                                                               checked="@IsPriceDealer"
-                                                               @onchange="@(() => SetPriceMethod(SaCustPaymentOptions.PriceDealer))" />
-                                                        FOLLOW DEFAULT DEALER PRICE
-                                                    </label>
-                                                </div>
-                                            </div>
                                             <div class="sa-cust-pay-field">
                                                 <label class="iv-field__label">Aging type</label>
                                                 <div class="sa-cust-radios" role="radiogroup" aria-label="Aging type">
@@ -719,7 +716,7 @@
                                                 <DxSpinEdit @bind-Value="@Model.PaidUpCapital" MinValue="0m" DisplayFormat="n2" />
                                             </div>
                                             <div class="sa-cust-pay-field">
-                                                <label class="iv-field__label">GL code <span class="sa-cust-req">*</span></label>
+                                                <label class="iv-field__label">@(IsNewMode ? "GL code *" : "GL code")</label>
                                                 <div class="sa-cust-pay-control">
                                                     <DxTextBox @bind-Text="@Model.GlCode" maxlength="20" InputCssClass="@(IsNewMode ? "required-field" : null)" />
                                                     @FieldError(nameof(SaCustEditVm.GlCode))
@@ -754,6 +751,7 @@
                                                 <IvCodeComboBox Data="@PriceGroups"
                                                                 @bind-Value="@Model.CustPriceCode"
                                                                 NullText="Select price group" />
+                                                <small>Optional customer price list. When allowed by the company's Sales Price Priority, it is checked before the customer's group price list and item selling price.</small>
                                             </div>
                                         </div>
                                     </div>

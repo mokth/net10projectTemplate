@@ -131,7 +131,8 @@ public partial class SaQt : PageBase, IDisposable
     private int _customerApplySeq;
     private int _priceApplySeq;
     private string? _priceBlockMessage;
-    private string? _priceHint;
+    private SaPriceInfoContext? _priceInfoContext;
+    private bool _priceInfoVisible;
     private (decimal P1, decimal P2, decimal A1, decimal A2)? _autoDiscountSlots;
     private int? _shipToLine;
     private IReadOnlyList<SaCustAddressVm> _shipToOptions = [];
@@ -842,6 +843,7 @@ public partial class SaQt : PageBase, IDisposable
         }
 
         _editingLine = null;
+        Interlocked.Increment(ref _priceApplySeq);
         Popup = new SaQtLineVm
         {
             // Left unset on purpose: the selected item's IvStockMaster.DefWarehouse must win, with the
@@ -852,7 +854,6 @@ public partial class SaQt : PageBase, IDisposable
         PopupDiscountIsAmount = false;
         PopupError = null;
         _priceBlockMessage = null;
-        _priceHint = null;
         _autoDiscountSlots = null;
         PopupVisible = true;
     }
@@ -865,6 +866,7 @@ public partial class SaQt : PageBase, IDisposable
         }
 
         _editingLine = line;
+        Interlocked.Increment(ref _priceApplySeq);
         Popup = line.Clone();
         // Re-opening a saved line re-establishes the override baseline. A line written before the feature
         // existed has no recorded engine price, so its stored price is the best available baseline.
@@ -872,7 +874,6 @@ public partial class SaQt : PageBase, IDisposable
         PopupDiscountIsAmount = Popup.ItemDiscAmount != 0m || Popup.ItemDiscAmount1 != 0m;
         PopupError = null;
         _priceBlockMessage = null;
-        _priceHint = null;
 
         // Re-opening a draft line deliberately does NOT re-price it: the price moves only when a
         // pricing input actually changes, so editing an unrelated field can never silently move the
@@ -898,7 +899,6 @@ public partial class SaQt : PageBase, IDisposable
     {
         Popup.ICode = string.Empty;
         Popup.IDesc = null;
-        _priceHint = null;
         return Task.CompletedTask;
     }
 
@@ -939,19 +939,37 @@ public partial class SaQt : PageBase, IDisposable
     protected async Task OnPopupQuantityChangedAsync(decimal qty)
     {
         Popup.OrderQty = qty;
-        await ResolvePopupPriceAsync(assignDiscountSlots: true);
+        await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: true);
     }
 
     protected async Task OnPopupBasisChangedAsync(bool inclusive)
     {
         Popup.IsInclusive = inclusive;
-        await ResolvePopupPriceAsync(assignDiscountSlots: false);
+        await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: false);
     }
 
     protected async Task OnPopupTaxChangedAsync(string? taxGrCode)
     {
         Popup.TaxGrCode = taxGrCode;
-        await ResolvePopupPriceAsync(assignDiscountSlots: false);
+        await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: false);
+    }
+
+    /// <summary>
+    /// Quantity, tax group, and tax basis are not live-price triggers for already-saved or
+    /// manually overridden lines. Item-code change still resolves.
+    /// </summary>
+    private async Task ResolvePopupPriceOnQtyTaxOrBasisAsync(bool assignDiscountSlots)
+    {
+        if (!SaLinePricingTrigger.AllowLiveResolve(
+                isEditingExistingLine: _editingLine is not null,
+                hasInheritedSource: false,
+                isManualOverride: IsPriceOverridden()))
+        {
+            Interlocked.Increment(ref _priceApplySeq);
+            return;
+        }
+
+        await ResolvePopupPriceAsync(assignDiscountSlots);
     }
 
     /// <summary>
@@ -968,9 +986,7 @@ public partial class SaQt : PageBase, IDisposable
 
         var seq = Interlocked.Increment(ref _priceApplySeq);
 
-        var uom = !string.IsNullOrWhiteSpace(Popup.SellingUom)
-            ? Popup.SellingUom!
-            : Popup.StdUom ?? string.Empty;
+        var uom = SaLinePricingTrigger.CommercialUom(Popup.SellingUom, Popup.StdUom);
 
         var result = await SalesRefService.ResolveLinePricingAsync(
             new SaLinePricingRequest
@@ -995,7 +1011,6 @@ public partial class SaQt : PageBase, IDisposable
 
         if (!result.Succeeded || result.Data is null)
         {
-            _priceHint = null;
             Popup.PricingSource = null;
             Popup.PricingRef = null;
             Popup.OriginalUnitPrice = null;
@@ -1014,7 +1029,6 @@ public partial class SaQt : PageBase, IDisposable
         // and any earlier reason is dropped. Without this a stale baseline would flag a false override.
         Popup.OriginalUnitPrice = priced.UnitPrice;
         Popup.OverrideReason = null;
-        _priceHint = priced.Describe();
 
         if (assignDiscountSlots && DiscountSlotsAreUntouched())
         {
@@ -1529,6 +1543,54 @@ public partial class SaQt : PageBase, IDisposable
         SaInvoiceCalc.CalculateLine(state, ResolveTaxPercent(Popup.TaxGrCode), _decPoint, _discountMethod);
         return state;
     }
+
+    protected string PopupPriceInfoTooltip => SaPriceInfoPresentation.Tooltip(BuildPriceInfo(Popup));
+
+    protected string PriceInfoTooltip(SaQtLineVm line) => SaPriceInfoPresentation.Tooltip(BuildPriceInfo(line));
+
+    protected void OpenPriceInfo(SaQtLineVm line)
+    {
+        _priceInfoContext = BuildPriceInfo(line);
+        _priceInfoVisible = true;
+    }
+
+    protected void OpenPopupPriceInfo()
+    {
+        _priceInfoContext = BuildPriceInfo(Popup);
+        _priceInfoVisible = true;
+    }
+
+    protected void OnPriceInfoVisibleChanged(bool visible) => _priceInfoVisible = visible;
+
+    private SaPriceInfoContext BuildPriceInfo(SaQtLineVm line) => new()
+    {
+        DocumentType = "Quotation",
+        DocumentNo = QtNoDisplay,
+        LineNo = line.Line > 0 ? line.Line : null,
+        CustCode = CustCode ?? string.Empty,
+        ItemCode = line.ICode,
+        ItemDescription = line.IDesc,
+        Uom = SaLinePricingTrigger.CommercialUom(line.SellingUom, line.StdUom),
+        StockUom = line.StdUom,
+        Qty = line.OrderQty,
+        DocDate = QtDate,
+        Currency = Currency,
+        UnitPrice = line.UnitPrice,
+        PricingSource = line.PricingSource,
+        PricingRef = line.PricingRef,
+        OriginalUnitPrice = line.OriginalUnitPrice,
+        OverrideReason = line.OverrideReason,
+        ItemDiscount = line.ItemDiscount,
+        ItemDiscount2 = line.ItemDiscount2,
+        ItemDiscount3 = line.ItemDiscount3,
+        ItemDiscount4 = line.ItemDiscount4,
+        ItemDiscount5 = line.ItemDiscount5,
+        ItemDiscount6 = line.ItemDiscount6,
+        ItemDiscAmount = line.ItemDiscAmount,
+        ItemDiscAmount1 = line.ItemDiscAmount1,
+        IsInclusive = line.IsInclusive,
+        TaxPercent = ResolveTaxPercent(line.TaxGrCode)
+    };
 
     private decimal ResolveTaxPercent(string? lineTax)
     {

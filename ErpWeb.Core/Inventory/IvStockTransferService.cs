@@ -2,6 +2,7 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
+using ErpWeb.Core.Subcon;
 using ErpWeb.Core.Transactions;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -301,12 +302,18 @@ public sealed class IvStockTransferService : IIvStockTransferService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize draft save with posting and month close before reading the
+        // period state; close checks for NEW batches under this same branch lock.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
+        var trxDateForValidation = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
         var validatedResult = await ValidateLinesAsync(
             db,
             request.Lines,
             context.CompanyCode!,
             context.BranchCode!,
+            trxDateForValidation,
             priorToLotNoByLine: null,
             cancellationToken);
         if (validatedResult.ErrorMessage is not null)
@@ -323,15 +330,7 @@ public sealed class IvStockTransferService : IIvStockTransferService
         var now = DateTime.UtcNow;
         var userId = Truncate(context.UserId!, 10);
         var refNo = NormalizeRefNo(request.RefNo, batchNo);
-        var (trxDate, movementDateError) = IvStockMovementRules.ResolveMovementDate(request.TrxDate, _dates.Today);
-
-        if (movementDateError is not null)
-
-        {
-
-            return IvStockTransferOperationResult.Fail(movementDateError);
-
-        }
+        var trxDate = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
 
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!, trxDate, cancellationToken) is string periodGuard)
         {
@@ -398,6 +397,10 @@ public sealed class IvStockTransferService : IIvStockTransferService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize draft edits with posting and month close before locking the
+        // receipt row; close checks for NEW batches under this same branch lock.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
         var batch = await _postingRepo.LockBatchForUpdateAsync(
             db,
@@ -423,13 +426,21 @@ public sealed class IvStockTransferService : IIvStockTransferService
             return IvStockTransferOperationResult.Fail("Only NEW stock transfers can be edited.");
         }
 
+        if (await SubconCustodyGuardService.Instance.AssertBatchNotSubconOwnedAsync(
+                db, context.CompanyCode!, context.BranchCode!, batch.Id, cancellationToken) is string subconOwnedErr)
+        {
+            return IvStockTransferOperationResult.Fail(subconOwnedErr);
+        }
+
         var existingDetails = await _postingRepo.LoadDetailsForBatchAsync(db, batch.Id, cancellationToken);
 
+        var trxDateForValidation = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
         var validatedResult = await ValidateLinesAsync(
             db,
             request.Lines,
             context.CompanyCode!,
             context.BranchCode!,
+            trxDateForValidation,
             priorToLotNoByLine: existingDetails.ToDictionary(
                 d => d.TrxLineNo,
                 d => d.ToLotNo ?? string.Empty),
@@ -441,11 +452,7 @@ public sealed class IvStockTransferService : IIvStockTransferService
 
         var now = DateTime.UtcNow;
         var userId = Truncate(context.UserId!, 10);
-        var (trxDate, movementDateError) = IvStockMovementRules.ResolveMovementDate(request.TrxDate, _dates.Today);
-        if (movementDateError is not null)
-        {
-            return IvStockTransferOperationResult.Fail(movementDateError);
-        }
+        var trxDate = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!, trxDate, cancellationToken) is string periodGuard)
         {
             return IvStockTransferOperationResult.Fail(periodGuard);
@@ -532,6 +539,12 @@ public sealed class IvStockTransferService : IIvStockTransferService
 
             if (batch.DeletedAtUtc is not null)
                 continue;
+
+            if (await SubconCustodyGuardService.Instance.AssertBatchNotSubconOwnedAsync(
+                    db, context.CompanyCode!, context.BranchCode!, batch.Id, cancellationToken) is string subconOwnedErr)
+            {
+                return IvStockTransferOperationResult.Fail($"stock transfer {no}: {subconOwnedErr}");
+            }
 
             var deleteError = await TransactionDeleteApplicator.ApplyInventoryBatchAsync(
                 db, batch, TransactionDeleteOwnerTypes.InventoryBatch, context.UserId, null, cancellationToken);
@@ -641,6 +654,7 @@ public sealed class IvStockTransferService : IIvStockTransferService
         IReadOnlyList<IvStockTransferLineRequest>? lines,
         string companyCode,
         string branchCode,
+        DateTime trxDate,
         IReadOnlyDictionary<short, string>? priorToLotNoByLine,
         CancellationToken cancellationToken)
     {
@@ -668,6 +682,7 @@ public sealed class IvStockTransferService : IIvStockTransferService
                 line,
                 companyCode,
                 branchCode,
+                trxDate,
                 lineNo,
                 priorToLotNoByLine,
                 cancellationToken);
@@ -748,6 +763,7 @@ public sealed class IvStockTransferService : IIvStockTransferService
         IvStockTransferLineRequest line,
         string companyCode,
         string branchCode,
+        DateTime trxDate,
         short lineNo,
         IReadOnlyDictionary<short, string>? priorToLotNoByLine,
         CancellationToken cancellationToken)
@@ -790,7 +806,9 @@ public sealed class IvStockTransferService : IIvStockTransferService
             return ($"Line {lineNo}: balance record does not belong to item '{iCode}'.", null);
         }
 
-        if (bal.StdQty <= 0m)
+        if (bal.StdQty <= 0m
+            && await ErpWeb.Core.StockLedger.StockReplayPhysicalAsOfReader.TryReadHistoricalAvailableQtyAsync(
+                db, companyCode, branchCode, bal.Id, trxDate, cancellationToken) <= 0m)
         {
             return ($"Line {lineNo}: no stock available for item '{iCode}'.", null);
         }
@@ -812,6 +830,11 @@ public sealed class IvStockTransferService : IIvStockTransferService
         if (warehouse is null)
         {
             return ($"Line {lineNo}: warehouse '{frWarehouse}' was not found for this branch.", null);
+        }
+
+        if (SubconCustodyGuardService.IsCustodyWarehouseType(warehouse.WarehouseType))
+        {
+            return ($"Line {lineNo}: {SubconCustodyConstants.SourceCustodyBlocked}", null);
         }
 
         var frLocation = (line.FrLocation ?? string.Empty).Trim();
@@ -953,6 +976,11 @@ public sealed class IvStockTransferService : IIvStockTransferService
         if (toWhRow is null)
         {
             return ($"Line {lineNo}: destination warehouse '{toWarehouse}' was not found for this branch.", null);
+        }
+
+        if (SubconCustodyGuardService.IsCustodyWarehouseType(toWhRow.WarehouseType))
+        {
+            return ($"Line {lineNo}: {SubconCustodyConstants.DestinationCustodyBlocked}", null);
         }
 
         var toLocation = (line.ToLocation ?? string.Empty).Trim();

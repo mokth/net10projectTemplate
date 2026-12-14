@@ -47,7 +47,8 @@ public sealed class ProductionAbsorbedCostCalculator
     public ProductionAbsorbedCostResult Calculate(
         ProductionWorkOrderOperation operation,
         decimal goodQty,
-        string? outputUom)
+        string? outputUom,
+        string? frozenRouteOutputUom = null)
     {
         ArgumentNullException.ThrowIfNull(operation);
 
@@ -56,7 +57,8 @@ public sealed class ProductionAbsorbedCostCalculator
             return ProductionAbsorbedCostResult.Success([]);
         }
 
-        var expectedUom = Normalize(operation.PlannedOutputUom);
+        var expectedUom = Normalize(operation.PlannedOutputUom)
+            ?? Normalize(frozenRouteOutputUom);
         var actualUom = Normalize(outputUom);
         if (expectedUom is null || actualUom is null || !string.Equals(expectedUom, actualUom, StringComparison.Ordinal))
         {
@@ -124,8 +126,20 @@ public sealed class ProductionAbsorbedCostCalculator
             basisQty,
             expectedUom);
 
-        return ProductionAbsorbedCostResult.Success(lines);
+        return ProductionAbsorbedCostResult.Success(lines
+            .OrderBy(x => CostTypeOrder(x.CostType))
+            .ThenBy(x => x.SourceLineKey, StringComparer.Ordinal)
+            .ToArray());
     }
+
+    private static int CostTypeOrder(string costType) => costType switch
+    {
+        ProductionConversionCostTypes.Labour => 0,
+        ProductionConversionCostTypes.Machine => 1,
+        ProductionConversionCostTypes.UtilitiesOverhead => 2,
+        ProductionConversionCostTypes.Other => 3,
+        _ => throw new InvalidOperationException("Unknown frozen conversion cost type."),
+    };
 
     private static string? AddLabourLine(
         ICollection<ProductionAbsorbedCostLine> lines,

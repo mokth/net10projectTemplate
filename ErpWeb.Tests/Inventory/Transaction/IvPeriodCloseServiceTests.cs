@@ -4,8 +4,10 @@ using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Repositories.Inventory;
+using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -24,7 +26,7 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
     private static readonly DateTime AugustTo = new(2026, 8, 31);
 
     private readonly SqliteConnection _connection;
-    private readonly IDbContextFactory<AppDbContext> _factory;
+    private IDbContextFactory<AppDbContext> _factory;
 
     public IvPeriodCloseServiceTests()
     {
@@ -168,7 +170,385 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         Assert.Contains("future", result.ErrorMessage);
     }
 
+    [Fact]
+    public async Task New_partial_month_close_does_not_close_an_open_month()
+    {
+        await SeedPileAsync("A100", 0m);
+        var result = await CreateService().CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 9, 1),
+            PeriodTo = new DateTime(2026, 9, 15)
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("last day", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Empty(await db.IvPeriodCloseHdrs.ToArrayAsync());
+        Assert.Empty(await db.IvPeriodCloseBals.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(7, 15)]
+    [InlineData(8, 31)]
+    public async Task New_period_cannot_end_early_or_span_months(int endMonth, int endDay)
+    {
+        await SeedPileAsync("A100", 0m);
+        var result = await CreateService().CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = JulyFrom,
+            PeriodTo = new DateTime(2026, endMonth, endDay)
+        });
+        Assert.False(result.Succeeded);
+        Assert.Contains("2026-07-31", result.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Empty(await db.IvPeriodCloseHdrs.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task First_period_can_start_midmonth_and_close_at_month_end()
+    {
+        await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 7, 15), PeriodTo = JulyTo
+        });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(100m, (await db.IvPeriodCloseBals.SingleAsync(x => x.Header.PeriodFrom == AugustFrom)).OpeningQty);
+    }
+
+    [Fact]
+    public async Task Existing_reopened_partial_period_keeps_original_dates()
+    {
+        await SeedPileAsync("A100", 0m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvPeriodCloseHdrs.Add(new IvPeriodCloseHdr
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", PeriodFrom = JulyFrom,
+                PeriodTo = new DateTime(2026, 7, 15), Status = IvPeriodCloseStatuses.Reopened
+            });
+            await db.SaveChangesAsync();
+        }
+        var svc = CreateService();
+        var original = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = JulyFrom, PeriodTo = new DateTime(2026, 7, 15)
+        });
+        Assert.True(original.Succeeded, original.ErrorMessage);
+        var remainder = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 7, 16), PeriodTo = JulyTo
+        });
+        Assert.True(remainder.Succeeded, remainder.ErrorMessage);
+    }
+
     // ── Carry-forward and D11 ─────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Reconciliation_uses_recorded_first_close_opening_balance()
+    {
+        var pileId = await SeedPileAsync("A100", 100m);
+        var reconciliation = CreateReconciliation();
+        var beforeClose = await reconciliation.ReconcileAsync();
+        Assert.Contains(beforeClose.Findings, f => f.Code == "UNEXPECTED_BALANCE");
+        var service = CreateService();
+        var close = await service.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = JulyFrom, PeriodTo = JulyTo
+        });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+        var result = await reconciliation.ReconcileAsync(iCode: "A100", whCode: "MAIN");
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.DoesNotContain(result.Findings, f => f.Code is "MISMATCH" or "UNEXPECTED_BALANCE");
+
+        await SeedIssueAsync(pileId, new DateTime(2026, 8, 10), 20m);
+        await SetPileQuantityAsync(pileId, 80m);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+
+        await SetPileQuantityAsync(pileId, 79m);
+        var mismatch = Assert.Single((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+        Assert.Equal((79m, -20m), (mismatch.BalLocQty, mismatch.HistoryNetQty));
+        Assert.Contains("opening 100", mismatch.Message);
+        await SetPileQuantityAsync(pileId, 80m);
+
+        var august = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        var reopened = await service.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = august.Id, RowVersion = string.Empty, ReopenReason = "Verify reconciliation"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+        var reclosed = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Reconciliation_reports_unavailable_reopened_first_close_baseline()
+    {
+        await SeedPileAsync("A100", 100m);
+        var service = CreateService();
+        var close = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+        var reopened = await service.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = close.Id, RowVersion = string.Empty, ReopenReason = "Verify baseline"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        var reconciliation = CreateReconciliation();
+        var result = await reconciliation.ReconcileAsync();
+        Assert.Contains(result.Findings, f => f.Code == "OPENING_BASELINE_UNAVAILABLE");
+        Assert.Contains(result.Findings, f => f.Code == "MISMATCH");
+        var reclosed = await service.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings,
+            f => f.Code is "OPENING_BASELINE_UNAVAILABLE" or "MISMATCH");
+    }
+
+    [Fact]
+    public async Task Reconciliation_reports_incomplete_first_close_baseline()
+    {
+        await SeedPileAsync("A100", 100m);
+        var close = await CreateService().CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.IvPeriodCloseHdrs.SingleAsync()).OpeningAdjustSlices++;
+            await db.SaveChangesAsync();
+        }
+        var result = await CreateReconciliation().ReconcileAsync();
+        Assert.Contains(result.Findings, f => f.Code == "OPENING_BASELINE_UNAVAILABLE");
+        Assert.Contains(result.Findings, f => f.Code == "MISMATCH");
+    }
+
+    [Fact]
+    public async Task Recorded_first_close_opening_balance_carries_forward_to_next_close()
+    {
+        await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var line = await db.IvPeriodCloseBals.SingleAsync(x => x.Header.PeriodFrom == AugustFrom);
+        Assert.Equal(100m, line.OpeningQty);
+        Assert.Equal(0m, line.OpeningAdjustQty);
+        Assert.Equal(100m, line.ClosingQty);
+        Assert.True(line.CarryForwardOk);
+    }
+
+    [Fact]
+    public async Task Recorded_opening_balance_survives_movements_reopen_and_reclose()
+    {
+        var balId = await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var reconciliation = CreateReconciliation();
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings,
+            f => f.Code is "MISMATCH" or "UNEXPECTED_BALANCE" or "OPENING_BASELINE_UNAVAILABLE");
+        await SeedIssueAsync(balId, new DateTime(2026, 8, 10), 20m);
+        await SetPileQuantityAsync(balId, 80m);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        var reopened = await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = august.Id, RowVersion = string.Empty, ReopenReason = "Correct August movement"
+        });
+        Assert.True(reopened.Succeeded, reopened.ErrorMessage);
+        await SeedHistoryAsync(balId, IvTrxTypes.MiscellaneousReceipt, new DateTime(2026, 8, 20), 10m, batchNo: 2);
+        await SetPileQuantityAsync(balId, 90m);
+
+        var reclosed = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(reclosed.Succeeded, reclosed.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        var original = await db.IvPeriodCloseBals.SingleAsync(x => x.Header.PeriodFrom == JulyFrom);
+        Assert.Equal(100m, original.OpeningAdjustQty);
+        var line = await db.IvPeriodCloseBals.SingleAsync(x => x.Header.PeriodFrom == AugustFrom);
+        Assert.Equal(100m, line.OpeningQty);
+        Assert.Equal(0m, line.OpeningAdjustQty);
+        Assert.Equal(10m, line.InQty);
+        Assert.Equal(20m, line.OutQty);
+        Assert.Equal(90m, line.ClosingQty);
+    }
+
+    [Fact]
+    public async Task Recorded_opening_balance_uses_first_close_across_three_periods()
+    {
+        var balId = await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var june = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 6, 1), PeriodTo = new DateTime(2026, 6, 30)
+        });
+        Assert.True(june.Succeeded, june.ErrorMessage);
+        await SeedIssueAsync(balId, new DateTime(2026, 7, 10), 20m);
+        await SetPileQuantityAsync(balId, 80m);
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        await SeedHistoryAsync(balId, IvTrxTypes.MiscellaneousReceipt, new DateTime(2026, 8, 10), 5m, batchNo: 2);
+        await SetPileQuantityAsync(balId, 85m);
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        var line = await db.IvPeriodCloseBals.SingleAsync(x => x.Header.PeriodFrom == AugustFrom);
+        Assert.Equal(80m, line.OpeningQty);
+        Assert.Equal(5m, line.InQty);
+        Assert.Equal(85m, line.ClosingQty);
+    }
+
+    [Fact]
+    public async Task Recorded_opening_balance_does_not_hide_changed_closed_history()
+    {
+        var balId = await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        await SeedHistoryAsync(balId, IvTrxTypes.MiscellaneousReceipt, new DateTime(2026, 7, 20), 5m);
+        await SetPileQuantityAsync(balId, 105m);
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.False(august.Succeeded);
+        Assert.Contains("carry-forward", august.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(1, await db.IvPeriodCloseHdrs.CountAsync());
+        Assert.Equal(100m, (await db.IvPeriodCloseBals.SingleAsync()).ClosingQty);
+    }
+
+    [Fact]
+    public async Task Recorded_opening_balance_does_not_hide_changed_current_balance()
+    {
+        var balId = await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        await SetPileQuantityAsync(balId, 95m);
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.False(august.Succeeded);
+        Assert.Contains("MISMATCH", august.ErrorMessage);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(1, await db.IvPeriodCloseHdrs.CountAsync());
+    }
+
+    [Fact]
+    public async Task Missing_first_close_opening_evidence_refuses_later_close_atomically()
+    {
+        await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            // A first-period baseline can be absent because zero-closing slices are not persisted.
+            var header = await db.IvPeriodCloseHdrs.SingleAsync();
+            header.OpeningAdjustSlices++;
+            await db.SaveChangesAsync();
+        }
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.False(august.Succeeded);
+        Assert.Contains("opening balance evidence is incomplete", august.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(1, await verify.IvPeriodCloseHdrs.CountAsync());
+        Assert.Equal(100m, (await verify.IvPeriodCloseBals.SingleAsync()).ClosingQty);
+    }
+
+    [MultiWacReceiptSqlFact]
+    [Trait(TestCategories.Name, TestCategories.SqlServer)]
+    public async Task SqlServer_opening_balance_close_is_serialized_and_save_failure_is_atomic()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)
+            ?? throw new InvalidOperationException("An isolated SQL Server connection is required.");
+        var info = new SqlConnectionStringBuilder(connectionString);
+        if (!string.Equals(info.DataSource, @".\SQLEXPRESS", StringComparison.OrdinalIgnoreCase)
+            || !System.Text.RegularExpressions.Regex.IsMatch(info.InitialCatalog,
+                @"\ACodex_ReplayNeutral_Test_[0-9a-f]{12}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("The SQL test requires a dedicated SQLEXPRESS scratch database.");
+        await using (var connection = new SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CASE WHEN DB_NAME() = @name THEN COUNT(*) ELSE -1 END FROM sys.tables";
+            command.Parameters.AddWithValue("@name", info.InitialCatalog);
+            if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 0)
+                throw new InvalidOperationException("The identity-checked scratch database must be empty.");
+        }
+
+        var failure = new FailAfterCloseSaveInterceptor();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlServer(connectionString).AddInterceptors(failure).Options;
+        _factory = new TestDbContextFactory(options);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.Database.EnsureCreatedAsync();
+        await InitializeAsync();
+        var balId = await SeedPileAsync("A100", 100m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var reconciliation = CreateReconciliation();
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings,
+            f => f.Code is "MISMATCH" or "UNEXPECTED_BALANCE" or "OPENING_BASELINE_UNAVAILABLE");
+        await SeedIssueAsync(balId, new DateTime(2026, 8, 10), 20m);
+        await SetPileQuantityAsync(balId, 80m);
+        Assert.DoesNotContain((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+        await SetPileQuantityAsync(balId, 79m);
+        Assert.Contains((await reconciliation.ReconcileAsync()).Findings, f => f.Code == "MISMATCH");
+        await SetPileQuantityAsync(balId, 80m);
+
+        IvPeriodCloseRequest AugustClose() => new() { PeriodFrom = AugustFrom, PeriodTo = AugustTo };
+        failure.Arm();
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => svc.CloseAsync(AugustClose()));
+        Assert.Contains("Injected close-save failure", error.ToString());
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(1, await db.IvPeriodCloseHdrs.CountAsync());
+            Assert.Equal(1, await db.IvPeriodCloseBals.CountAsync());
+        }
+
+        var closes = await Task.WhenAll(svc.CloseAsync(AugustClose()), svc.CloseAsync(AugustClose()));
+        Assert.Single(closes, x => x.Succeeded);
+        Assert.Single(closes, x => !x.Succeeded);
+        var header = Assert.Single((await svc.ListAsync()).ListPage!.Headers, x => x.PeriodFrom == AugustFrom);
+        var reopen = await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = header.Id, RowVersion = header.RowVersion, ReopenReason = "Verify opening balance"
+        });
+        Assert.True(reopen.Succeeded, reopen.ErrorMessage);
+        var reclose = await svc.CloseAsync(AugustClose());
+        Assert.True(reclose.Succeeded, reclose.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var line = await db.IvPeriodCloseBals.SingleAsync(x => x.Header.PeriodFrom == AugustFrom);
+            Assert.Equal(100m, line.OpeningQty);
+            Assert.Equal(20m, line.OutQty);
+            Assert.Equal(80m, line.ClosingQty);
+            Assert.Equal(0m, line.OpeningAdjustQty);
+        }
+    }
+
+    private sealed class FailAfterCloseSaveInterceptor : SaveChangesInterceptor
+    {
+        private int _armed;
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 1)
+                throw new InvalidOperationException("Injected close-save failure");
+            return ValueTask.FromResult(result);
+        }
+    }
 
     [Fact]
     public async Task Carry_forward_matches_across_two_closes()
@@ -295,11 +675,101 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
     // ── Reopen ─────────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
+    public async Task Reclose_refuses_later_period_until_earlier_reopened_period_is_closed()
+    {
+        await SeedPileAsync("A100", 0m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = august.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = july.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+
+        var outOfOrder = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.False(outOfOrder.Succeeded);
+        Assert.Contains("earlier", outOfOrder.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.All(await db.IvPeriodCloseHdrs.ToArrayAsync(), h => Assert.Equal(IvPeriodCloseStatuses.Reopened, h.Status));
+            Assert.Empty(await db.IvPeriodCloseBals.ToArrayAsync());
+        }
+
+        var julyReclose = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(julyReclose.Succeeded, julyReclose.ErrorMessage);
+        var augustReclose = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(augustReclose.Succeeded, augustReclose.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task New_period_refuses_when_all_earlier_periods_are_reopened()
+    {
+        await SeedPileAsync("A100", 0m);
+        var svc = CreateService();
+        var june = await svc.CloseAsync(new IvPeriodCloseRequest
+        {
+            PeriodFrom = new DateTime(2026, 6, 1), PeriodTo = new DateTime(2026, 6, 30)
+        });
+        Assert.True(june.Succeeded, june.ErrorMessage);
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = july.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+        Assert.True((await svc.ReopenAsync(new IvPeriodCloseRequest
+        {
+            Id = june.Id, RowVersion = string.Empty, ReopenReason = "Correct both months"
+        })).Succeeded);
+
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.False(august.Succeeded);
+        Assert.Contains("earlier", august.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(2, await db.IvPeriodCloseHdrs.CountAsync());
+        Assert.All(await db.IvPeriodCloseHdrs.ToArrayAsync(), h => Assert.Equal(IvPeriodCloseStatuses.Reopened, h.Status));
+    }
+
+    [Fact]
+    public async Task Reclose_refuses_if_a_later_period_was_left_closed()
+    {
+        await SeedPileAsync("A100", 0m);
+        var svc = CreateService();
+        var july = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(july.Succeeded, july.ErrorMessage);
+        var august = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = AugustFrom, PeriodTo = AugustTo });
+        Assert.True(august.Succeeded, august.ErrorMessage);
+        // Model an invalid state left by a previous version: July is reopened while August is closed.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.IvPeriodCloseHdrs.SingleAsync(h => h.Id == july.Id);
+            header.Status = IvPeriodCloseStatuses.Reopened;
+            await db.SaveChangesAsync();
+        }
+
+        var result = await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.False(result.Succeeded);
+        Assert.Contains("later", result.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(IvPeriodCloseStatuses.Reopened, (await verify.IvPeriodCloseHdrs.SingleAsync(h => h.Id == july.Id)).Status);
+        Assert.Equal(IvPeriodCloseStatuses.Closed, (await verify.IvPeriodCloseHdrs.SingleAsync(h => h.Id == august.Id)).Status);
+    }
+
+    [Fact]
     public async Task Reopen_clears_lines_and_reclose_regenerates()
     {
         await SeedPileAsync("A100", 100m);
         var svc = CreateService();
         Assert.True((await svc.CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo })).Succeeded);
+        var legacyHeader = Assert.Single((await svc.ListAsync()).ListPage!.Headers);
+        Assert.False(legacyHeader.HasAuthoritativeValuation);
+        Assert.Null(legacyHeader.TotalAdjustmentValue);
 
         var reopen = await svc.ReopenAsync(new IvPeriodCloseRequest
         {
@@ -396,9 +866,62 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         Assert.All(lines, l => Assert.Equal("A100", l.ICode));
     }
 
+    [Fact]
+    public async Task View_price_denied_masks_period_close_values_in_all_readers()
+    {
+        await SeedPileAsync("A100", 100m);
+        var result = await CreateService().CloseAsync(new IvPeriodCloseRequest { PeriodFrom = JulyFrom, PeriodTo = JulyTo });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.IvPeriodCloseHdrs.SingleAsync();
+            header.TotalOpeningValue = 1m;
+            header.TotalInValue = 2m;
+            header.TotalOutValue = 3m;
+            header.TotalClosingValue = 4m;
+            header.LastReopenClosingValue = 5m;
+            var line = await db.IvPeriodCloseBals.SingleAsync();
+            line.UnitPrice = 6m;
+            line.ClosingValue = 600m;
+            await db.SaveChangesAsync();
+        }
+        var restricted = CreateService(denyPrice: true);
+        void AssertMasked(IvPeriodCloseHeaderRow header)
+        {
+            Assert.Null(header.TotalOpeningValue);
+            Assert.Null(header.TotalInValue);
+            Assert.Null(header.TotalOutValue);
+            Assert.Null(header.TotalAdjustmentValue);
+            Assert.Null(header.TotalClosingValue);
+            Assert.Null(header.LastReopenClosingValue);
+        }
+        AssertMasked(Assert.Single((await restricted.ListAsync()).ListPage!.Headers));
+        AssertMasked(Assert.Single((await restricted.ListInquiryPeriodsAsync()).ListPage!.Headers));
+        var document = (await restricted.GetAsync(result.Id)).Document!;
+        AssertMasked(document.Header);
+        var documentLine = Assert.Single(document.Lines);
+        Assert.Equal(100m, documentLine.ClosingQty);
+        Assert.Null(documentLine.UnitPrice);
+        Assert.Null(documentLine.ClosingValue);
+        var inquiry = (await restricted.InquiryAsync(result.Id)).InquiryPage!;
+        AssertMasked(inquiry.Header);
+        var inquiryLine = Assert.Single(inquiry.Lines);
+        Assert.Equal(100m, inquiryLine.ClosingQty);
+        Assert.Null(inquiryLine.UnitPrice);
+        Assert.Null(inquiryLine.ClosingValue);
+    }
+
     // ── Fixture ──────────────────────────────────────────────────────────────────────────────────
 
-    private IvPeriodCloseService CreateService(bool denyInquiry = false)
+    private IvInventoryReconciliationService CreateReconciliation()
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        return new IvInventoryReconciliationService(_factory, InventoryTenantTestHelper.CreateTenantContext(), access.Object);
+    }
+
+    private IvPeriodCloseService CreateService(bool denyInquiry = false, bool denyPrice = false)
     {
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -406,6 +929,11 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         if (denyInquiry)
         {
             access.Setup(x => x.CanAsync(MenuCodes.InventoryPeriodCloseInq, PermissionCodes.Access, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(false);
+        }
+        if (denyPrice)
+        {
+            access.Setup(x => x.CanAsync(It.IsAny<string>(), PermissionCodes.ViewPrice, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(false);
         }
 
@@ -441,6 +969,27 @@ public class IvPeriodCloseServiceTests : IAsyncLifetime
         db.IvBalLocs.Add(bal);
         await db.SaveChangesAsync();
         return bal.Id;
+    }
+
+    private async Task SetPileQuantityAsync(int balLocId, decimal qty)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var bal = await db.IvBalLocs.SingleAsync(x => x.Id == balLocId);
+        bal.StdQty = qty;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SeedIssueAsync(int balLocId, DateTime date, decimal qty)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        db.IvTrxHistories.Add(new IvTrxHistory
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", BatchNo = 1, TrxLineNo = 1,
+            TrxDtTime = date, TrxType = IvTrxTypes.MiscellaneousIssue,
+            BatchStatus = IvBatchStatuses.Posted, ICode = "A100", FromBalLocId = balLocId,
+            FrWarehouse = "MAIN", FrLocation = "BIN1", FrStdQty = qty, FrStdUom = "EA", IStatus = "ACTIVE"
+        });
+        await db.SaveChangesAsync();
     }
 
     private async Task SeedHistoryAsync(

@@ -34,8 +34,8 @@
                     {
                         <span class="iv-chip">@Model.ICode</span>
                     }
-                    <span class="iv-status @(Model.IsActive ? "is-on" : "is-off")">
-                        @(Model.IsActive ? "Active" : "Inactive")
+                    <span class="iv-status @LifecycleCssClass">
+                        @LifecycleLabel
                     </span>
                 </div>
             </div>
@@ -54,20 +54,86 @@
         }
         else if (IsViewMode)
         {
-            <div class="iv-form-grid">
-                <section class="iv-card">
-                    <h2 class="iv-card__title">Basic</h2>
-                    <div class="iv-detail-grid">
-                        @Detail("Code", Model.ICode)
-                        @Detail("Description", Model.IDesc)
-                        @Detail("Barcode", Model.Barcode)
-                        @Detail("Brand", Model.Brand)
-                        @Detail("Active", Model.IsActive ? "Yes" : "No")
+            <div class="iv-stock-layout">
+                <section class="iv-card iv-stock-card iv-stock-card--identity">
+                    <div class="iv-stock-card__heading">
+                        <h2 class="iv-card__title">Item identity</h2>
+                        <span class="iv-section-kicker">Primary item profile</span>
+                    </div>
+                    <div class="iv-stock-identity__layout">
+                        <div class="iv-stock-image-panel">
+                            <div class="iv-stock-image-frame">
+                                @if (HasImagePreview)
+                                {
+                                    <img class="iv-stock-image"
+                                         src="@ImagePreviewUrl"
+                                         alt="@ImageAlt"
+                                         loading="lazy" />
+                                }
+                                else
+                                {
+                                    <div class="iv-stock-image-placeholder" aria-label="No item image">
+                                        <i class="fa-regular fa-image" aria-hidden="true"></i>
+                                        <span>No image</span>
+                                    </div>
+                                }
+                            </div>
+                            @if (_persistedImages.Count > 0)
+                            {
+                                <div class="iv-stock-image-thumbnails" role="group" aria-label="Item image gallery">
+                                    @foreach (var image in _persistedImages.Where(IsImageAvailable))
+                                    {
+                                        <button type="button"
+                                                class="@ThumbnailClass(IsSelectedImage(image), IsPrimaryImage(image.Uid))"
+                                                aria-label="@ImageThumbnailLabel(image)"
+                                                aria-pressed="@IsSelectedImage(image)"
+                                                @onclick="() => SelectExistingImage(image)">
+                                            <img src="@ThumbnailUrl(image)" alt="" loading="lazy" />
+                                            @if (IsPrimaryImage(image.Uid))
+                                            {
+                                                <span class="iv-stock-image-thumb__badge" aria-hidden="true">★</span>
+                                            }
+                                        </button>
+                                    }
+                                </div>
+                            }
+                            <span class="iv-stock-image-caption">@GalleryCountLabel</span>
+                        </div>
+                        <div class="iv-stock-fields">
+                            <div class="iv-detail-row">
+                                <span class="iv-detail-row__label">Code</span>
+                                <span class="iv-detail-row__value">@Model.ICode</span>
+                            </div>
+                            <div class="iv-detail-row iv-stock-field--wide">
+                                <span class="iv-detail-row__label">Description</span>
+                                <span class="iv-detail-row__value">@DisplayText(Model.IDesc)</span>
+                            </div>
+                            <div class="iv-detail-row">
+                                <span class="iv-detail-row__label">Supply method</span>
+                                <span class="iv-detail-row__value">@SupplyMethodDisplay</span>
+                            </div>
+                            <div class="iv-detail-row">
+                                <span class="iv-detail-row__label">Barcode</span>
+                                <span class="iv-detail-row__value">@DisplayText(Model.Barcode)</span>
+                            </div>
+                            <div class="iv-detail-row">
+                                <span class="iv-detail-row__label">Brand</span>
+                                <span class="iv-detail-row__value">@DisplayText(Model.Brand)</span>
+                            </div>
+                            <div class="iv-detail-row">
+                                <span class="iv-detail-row__label">Status</span>
+                                <span class="iv-detail-row__value">@LifecycleLabel</span>
+                            </div>
+                        </div>
                     </div>
                 </section>
-                <section class="iv-card">
-                    <h2 class="iv-card__title">Classification</h2>
-                    <div class="iv-detail-grid">
+
+                <section class="iv-card iv-stock-card">
+                    <div class="iv-stock-card__heading">
+                        <h2 class="iv-card__title">Product classification</h2>
+                        <span class="iv-section-kicker">How the item is organized</span>
+                    </div>
+                    <div class="iv-stock-fields">
                         @Detail("Type", Model.IType)
                         @Detail("Class", Model.IClassCode)
                         @Detail("Subclass", Model.ISubClassCode)
@@ -76,48 +142,65 @@
                         @Detail("Color", Model.Color)
                     </div>
                 </section>
-                <section class="iv-card">
-                    <h2 class="iv-card__title">Units</h2>
-                    <div class="iv-detail-grid">
-                        @Detail("Std UOM", Model.StdUom)
-                        @Detail("Selling UOM", Model.SellingUom)
-                        @Detail("Purchase UOM", Model.PurUom)
-                        @Detail("Std pack size", FormatDec(Model.StdPackSize))
-                        @Detail("Purchase pack size", FormatDec(Model.PurStdPackSize))
+
+                <section class="iv-card iv-stock-card">
+                    <div class="iv-stock-card__heading">
+                        <h2 class="iv-card__title">Units &amp; inventory</h2>
+                        <span class="iv-section-kicker">Stock handling and replenishment</span>
+                    </div>
+                    <div class="iv-stock-subsection">
+                        <h3>Units</h3>
+                        <div class="iv-field-grid">
+                            @Detail("Std UOM", Model.StdUom, "iv-field--lead")
+                            @Detail("Selling UOM", Model.SellingUom)
+                            @Detail("Selling factor", $"1 {SellingUomLabel} = {FormatDec(Model.StdPackSize)} {StandardUomLabel}")
+                            @Detail("Purchase UOM", Model.PurUom, "iv-field--rail-2")
+                            @Detail("Purchase factor", $"1 {PurchaseUomLabel} = {FormatDec(Model.PurStdPackSize)} {StandardUomLabel}")
+                        </div>
+                    </div>
+                    <div class="iv-stock-subsection">
+                        <h3>Inventory controls</h3>
+                        <div class="iv-field-grid">
+                            @Detail("Stock control", Model.StockControl ? "Yes" : "No")
+                            @Detail("Lot control", Model.LotControl ? "Yes" : "No")
+                            @Detail("Expiry control", ExpiryControlLabel(Model.ExpiryControl), "iv-field--lead")
+                            @Detail("Default warehouse", Model.DefWarehouse)
+                            @Detail("Default location", Model.DefLocation)
+                            @Detail("Min stock", FormatDec(Model.MinStock), "iv-field--rail-1")
+                            @Detail("Max stock", FormatDec(Model.MaxStock))
+                        </div>
                     </div>
                 </section>
-                <section class="iv-card">
-                    <h2 class="iv-card__title">Inventory</h2>
-                    <div class="iv-detail-grid">
-                        @Detail("Stock control", Model.StockControl ? "Yes" : "No")
-                        @Detail("Lot control", Model.LotControl ? "Yes" : "No")
-                        @Detail("Expiry control", ExpiryControlLabel(Model.ExpiryControl))
-                        @Detail("Default warehouse", Model.DefWarehouse)
-                        @Detail("Default location", Model.DefLocation)
-                        @Detail("Min stock", FormatDec(Model.MinStock))
-                        @Detail("Max stock", FormatDec(Model.MaxStock))
+
+                <section class="iv-card iv-stock-card">
+                    <div class="iv-stock-card__heading">
+                        <h2 class="iv-card__title">Pricing &amp; accounting</h2>
+                        <span class="iv-section-kicker">Commercial and posting defaults</span>
                     </div>
-                </section>
-                <section class="iv-card">
-                    <h2 class="iv-card__title">Pricing</h2>
-                    <div class="iv-detail-grid">
-                        @Detail("Selling price", FormatDec(Model.SellingPrice, "n4"))
-                        @Detail("Purchase price", FormatDec(Model.PurchasePrice, "n4"))
+                    <div class="iv-stock-subsection">
+                        <h3>Pricing</h3>
+                        <div class="iv-stock-fields">
+                            @Detail("Selling price", FormatDec(Model.SellingPrice, "n4"))
+                            @Detail("Purchase price", FormatDec(Model.PurchasePrice, "n4"))
+                        </div>
                     </div>
-                </section>
-                <section class="iv-card">
-                    <h2 class="iv-card__title">Accounting</h2>
-                    <div class="iv-detail-grid">
-                        @Detail("Selling GL", Model.SellingGlCode)
-                        @Detail("Purchase GL", Model.PurchaseGlCode)
-                        @Detail("Tax group", Model.TaxGroup)
-                        @Detail("Purchase tax group", Model.PurchaseTaxGroup)
+                    <div class="iv-stock-subsection">
+                        <h3>Accounting</h3>
+                        <div class="iv-stock-fields">
+                            @Detail("Selling GL", Model.SellingGlCode)
+                            @Detail("Purchase GL", Model.PurchaseGlCode)
+                            @Detail("Tax group", Model.TaxGroup)
+                            @Detail("Purchase tax group", Model.PurchaseTaxGroup)
+                        </div>
                     </div>
                 </section>
             </div>
 
-            <section class="iv-card">
-                <h2 class="iv-card__title">Audit</h2>
+            <section class="iv-card iv-stock-card">
+                <div class="iv-stock-card__heading">
+                    <h2 class="iv-card__title">Audit</h2>
+                    <span class="iv-section-kicker">Record history</span>
+                </div>
                 <div class="iv-audit">
                     <span>Created @(Model.CreatedBy ?? "—") · @FormatUtc(Model.CreatedDate)</span>
                     <span>Updated @(Model.ModifiedBy ?? "—") · @FormatUtc(Model.ModifiedDate)</span>
@@ -127,6 +210,11 @@
             <footer class="iv-footer">
                 <p class="iv-footer__hint">Read-only view</p>
                 <div class="iv-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="RETIREMENT CHECK"
+                              IconCssClass="fa-solid fa-list-check"
+                              Click="@RunRetirementPreviewAsync"
+                              Enabled="@(!RetirementPreviewBusy)" />
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                               Text="CLOSE"
                               IconCssClass="fa-solid fa-xmark"
@@ -144,54 +232,197 @@
         else
         {
             <EditForm Model="@Model" OnValidSubmit="@OnSaveAsync">
-                <div class="iv-form-grid">
-                    <section class="iv-card">
-                        <h2 class="iv-card__title">Basic</h2>
-                        <div class="iv-form-grid iv-form-grid--single">
-                            <div class="iv-field">
-                                <label class="iv-field__label">Item code</label>
-                                <DxTextBox @bind-Text="@Model.ICode"
-                                           maxlength="30"
-                                           ReadOnly="@(!IsNewMode)"
-                                           InputCssClass="required-field"
-                                           NullText="Required" />
-                                @FieldError(nameof(IvStockMasterEditVm.ICode))
+                <div class="iv-stock-layout">
+                    <section class="iv-card iv-stock-card iv-stock-card--identity">
+                        <div class="iv-stock-card__heading">
+                            <h2 class="iv-card__title">Item identity</h2>
+                            <span class="iv-section-kicker">Primary item profile</span>
+                        </div>
+                        <div class="iv-stock-identity__layout">
+                            <div class="iv-stock-image-panel">
+                                <div class="iv-stock-image-frame" aria-busy="@IsPreparingImage">
+                                    @if (HasImagePreview)
+                                    {
+                                        <img class="iv-stock-image"
+                                             src="@ImagePreviewUrl"
+                                             alt="@ImageAlt"
+                                             loading="lazy" />
+                                    }
+                                    else
+                                    {
+                                        <div class="iv-stock-image-placeholder" aria-label="No item image">
+                                            <i class="fa-regular fa-image" aria-hidden="true"></i>
+                                        <span>No image</span>
+                                        </div>
+                                    }
+                                </div>
+                            @if (GalleryCount > 0)
+                            {
+                                <div class="iv-stock-image-thumbnails" role="group" aria-label="Item image gallery">
+                                    @foreach (var image in _persistedImages.Where(IsImageAvailable))
+                                    {
+                                        <button type="button"
+                                                class="@ThumbnailClass(IsSelectedImage(image), IsPrimaryImage(image.Uid))"
+                                                aria-label="@ImageThumbnailLabel(image)"
+                                                aria-pressed="@IsSelectedImage(image)"
+                                                @onclick="() => SelectExistingImage(image)">
+                                            <img src="@ThumbnailUrl(image)" alt="" loading="lazy" />
+                                            @if (IsPrimaryImage(image.Uid))
+                                            {
+                                                <span class="iv-stock-image-thumb__badge" aria-hidden="true">★</span>
+                                            }
+                                        </button>
+                                    }
+                                    @foreach (var image in _pendingImages)
+                                    {
+                                        <button type="button"
+                                                class="@ThumbnailClass(IsSelectedImage(image.Token), IsPrimaryImage(image.Token))"
+                                                aria-label="@PendingImageThumbnailLabel(image)"
+                                                aria-pressed="@IsSelectedImage(image.Token)"
+                                                @onclick="() => SelectPendingImage(image.Token)">
+                                            <img src="@PendingThumbnailUrl(image)" alt="" />
+                                            @if (IsPrimaryImage(image.Token))
+                                            {
+                                                <span class="iv-stock-image-thumb__badge" aria-hidden="true">★</span>
+                                            }
+                                        </button>
+                                    }
+                                </div>
+                            }
+                                <div class="iv-stock-image-actions">
+                                    <label class="iv-stock-image-picker @(CanChooseImage ? string.Empty : "is-disabled")">
+                                    <i class="fa-solid fa-images" aria-hidden="true"></i>
+                                        <span>@ImageActionLabel</span>
+                                        <InputFile @key="_imageInputKey"
+                                                   OnChange="@OnImageSelectedAsync"
+                                                   accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                                               multiple
+                                                   disabled="@(!CanChooseImage)" />
+                                    </label>
+                                <button type="button"
+                                        class="iv-stock-image-action"
+                                        @onclick="SetSelectedPrimary"
+                                        disabled="@(!CanSetSelectedPrimary)">
+                                    Set primary
+                                </button>
+                                <button type="button"
+                                        class="iv-stock-image-action iv-stock-image-action--danger"
+                                        @onclick="RemoveSelectedImage"
+                                        disabled="@(!CanRemoveSelectedImage)">
+                                    Remove
+                                </button>
+                                </div>
+                                <span class="iv-stock-image-caption">
+                                @GalleryCountLabel · JPG, PNG or WebP · max @(MaxImageUploadBytes / 1024 / 1024) MB each
+                                </span>
+                            @if (HasPendingImageChange)
+                                {
+                                    <span class="iv-stock-image-caption iv-stock-image-caption--pending">
+                                    Gallery changes pending Save
+                                    </span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(ImageError))
+                                {
+                                    <p class="iv-field__error" role="alert">@ImageError</p>
+                                }
                             </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Description</label>
-                                <DxTextBox @bind-Text="@Model.IDesc" maxlength="100" NullText="Item description" InputCssClass="required-field" />
-                                @FieldError(nameof(IvStockMasterEditVm.IDesc))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Barcode</label>
-                                <DxTextBox @bind-Text="@Model.Barcode" maxlength="50" />
-                                @FieldError(nameof(IvStockMasterEditVm.Barcode))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Brand</label>
-                                <DxTextBox @bind-Text="@Model.Brand" maxlength="50" />
-                                @FieldError(nameof(IvStockMasterEditVm.Brand))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Active</label>
-                                <DxCheckBox @bind-Checked="@Model.IsActive" AllowIndeterminateState="false" />
+                            <div class="iv-stock-fields">
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Item code *</label>
+                                    <DxTextBox @bind-Text="@Model.ICode"
+                                               maxlength="30"
+                                               ReadOnly="@(!IsNewMode)"
+                                               InputCssClass="required-field"
+                                               NullText="Required" />
+                                    @FieldError(nameof(IvStockMasterEditVm.ICode))
+                                </div>
+                                <div class="iv-field iv-stock-field--wide">
+                                    <label class="iv-field__label">Description *</label>
+                                    <DxTextBox @bind-Text="@Model.IDesc"
+                                               maxlength="200"
+                                               NullText="Item description"
+                                               InputCssClass="required-field" />
+                                    @FieldError(nameof(IvStockMasterEditVm.IDesc))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Barcode</label>
+                                    <DxTextBox @bind-Text="@Model.Barcode" maxlength="50" />
+                                    @FieldError(nameof(IvStockMasterEditVm.Barcode))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Brand</label>
+                                    <DxTextBox @bind-Text="@Model.Brand" maxlength="50" />
+                                    @FieldError(nameof(IvStockMasterEditVm.Brand))
+                                </div>
+                                <div class="iv-field iv-stock-field--wide">
+                                    <label class="iv-field__label">Status</label>
+                                    <DxComboBox Data="@LifecycleOptions"
+                                                TData="IvLifecycleOption"
+                                                TValue="string"
+                                                TextFieldName="@nameof(IvLifecycleOption.Label)"
+                                                ValueFieldName="@nameof(IvLifecycleOption.Code)"
+                                                Value="@Model.LifecycleStatus"
+                                                ValueExpression="() => Model.LifecycleStatus"
+                                                ValueChanged="@OnLifecycleStatusChanged"
+                                                Enabled="@(!IsSubmitting && !IsNewMode)"
+                                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never" />
+                                    <p class="iv-field__hint">@LifecycleHint</p>
+                                    @FieldError(nameof(IvStockMasterEditVm.LifecycleStatus))
+                                </div>
+                                @if (LifecycleChangePending)
+                                {
+                                    <div class="iv-field iv-stock-field--wide iv-lifecycle-change">
+                                        <p class="iv-lifecycle-change__warning" role="note">
+                                            @LifecycleChangeWarning
+                                        </p>
+                                        <label class="iv-field__label">Reason for status change *</label>
+                                        <DxTextBox @bind-Text="@Model.LifecycleChangeReason"
+                                                   maxlength="250"
+                                                   NullText="Required: explain why this item is changing status"
+                                                   InputCssClass="required-field" />
+                                        @FieldError(nameof(IvStockMasterEditVm.LifecycleChangeReason))
+                                        @if (Model.LifecycleStatus == IvStockItemLifecycleStatusCodes.Inactive)
+                                        {
+                                            <div class="iv-lifecycle-change__actions">
+                                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                          Text="@(RetirementPreviewBusy ? "CHECKING…" : "PREVIEW RETIREMENT")"
+                                                          IconCssClass="fa-solid fa-list-check"
+                                                          Click="@RunRetirementPreviewAsync"
+                                                          Enabled="@(!RetirementPreviewBusy && !IsSubmitting)" />
+                                                <span class="iv-field__hint">The final check runs again inside the save transaction.</span>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Supply method</label>
+                                    <div class="iv-detail-row__value">@SupplyMethodDisplay</div>
+                                    <p class="iv-field__hint">Controlled by Production Definition setup.</p>
+                                </div>
                             </div>
                         </div>
                     </section>
 
-                    <section class="iv-card">
-                        <h2 class="iv-card__title">Classification</h2>
-                        <div class="iv-form-grid iv-form-grid--single">
+                    <section class="iv-card iv-stock-card">
+                        <div class="iv-stock-card__heading">
+                            <h2 class="iv-card__title">Product classification</h2>
+                            <span class="iv-section-kicker">How the item is organized</span>
+                        </div>
+                        <div class="iv-stock-fields">
                             <div class="iv-field">
                                 <label class="iv-field__label">Type</label>
-                                <IvCodeComboBox Data="@Types" @bind-Value="@Model.IType" NullText="Select type" />
+                                <IvCodeComboBox Data="@Types"
+                                                @bind-Value="@Model.IType"
+                                                NullText="Select type" />
                                 @FieldError(nameof(IvStockMasterEditVm.IType))
                             </div>
                             <div class="iv-field">
-                                <label class="iv-field__label">Class</label>
+                                <label class="iv-field__label">@(Model.StockControl ? "Class *" : "Class")</label>
                                 <IvCodeComboBox Data="@Classes"
                                                 Value="@Model.IClassCode"
+                                                ValueExpression="() => Model.IClassCode"
                                                 ValueChanged="OnClassChangedAsync"
+                                                InputCssClass="@ClassInputCssClass"
                                                 NullText="Select class" />
                                 @FieldError(nameof(IvStockMasterEditVm.IClassCode))
                             </div>
@@ -205,7 +436,7 @@
                                 @FieldError(nameof(IvStockMasterEditVm.ISubClassCode))
                             </div>
                             <div class="iv-field">
-                                <label class="iv-field__label">Classification</label>
+                                <label class="iv-field__label">Classification *</label>
                                 <IvCodeComboBox Data="@Classifications"
                                                 @bind-Value="@Model.Classification"
                                                 InputCssClass="required-field"
@@ -223,128 +454,212 @@
                         </div>
                     </section>
 
-                    <section class="iv-card">
-                        <h2 class="iv-card__title">Units</h2>
-                        <div class="iv-form-grid iv-form-grid--single">
-                            <div class="iv-field">
-                                <label class="iv-field__label">Std UOM</label>
-                                <IvCodeComboBox Data="@Uoms" @bind-Value="@Model.StdUom" NullText="Select UOM" />
-                                @FieldError(nameof(IvStockMasterEditVm.StdUom))
+                    <section class="iv-card iv-stock-card">
+                        <div class="iv-stock-card__heading">
+                            <h2 class="iv-card__title">Units &amp; inventory</h2>
+                            <span class="iv-section-kicker">Stock handling and replenishment</span>
+                        </div>
+                        <div class="iv-stock-subsection">
+                            <h3>Units</h3>
+                            @if (StructuralLocked)
+                            {
+                                <p class="iv-field__hint iv-field__hint--lock" role="note">
+                                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                                    @StructuralLockReason
+                                </p>
+                            }
+                            <div class="iv-field-grid">
+                                <div class="iv-field iv-field--lead">
+                                    <label class="iv-field__label">@(Model.StockControl ? "Std UOM *" : "Std UOM")</label>
+                                    <IvCodeComboBox Data="@Uoms"
+                                                    Value="@Model.StdUom"
+                                                    ValueExpression="() => Model.StdUom"
+                                                    ValueChanged="OnStdUomChanged"
+                                                    Enabled="@(!StructuralLocked)"
+                                                    InputCssClass="@StdUomInputCssClass"
+                                                    NullText="Select UOM" />
+                                    @FieldError(nameof(IvStockMasterEditVm.StdUom))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Selling UOM</label>
+                                    <IvCodeComboBox Data="@Uoms"
+                                                    Value="@Model.SellingUom"
+                                                    ValueExpression="() => Model.SellingUom"
+                                                    ValueChanged="OnSellingUomChanged"
+                                                    NullText="Select UOM" />
+                                </div>
+                                <div class="iv-field">
+                                    @{
+                                        var sellingPackRequired = Model.StockControl
+                                            && !string.IsNullOrWhiteSpace(Model.StdUom)
+                                            && !string.IsNullOrWhiteSpace(Model.SellingUom)
+                                            && !IsSellingIdentity;
+                                    }
+                                    <label class="iv-field__label">@(sellingPackRequired ? "Selling pack size *" : "Selling pack size")</label>
+                                    <div class="iv-pack-equation">
+                                        <span class="iv-pack-equation__lhs">1 @SellingUomLabel</span>
+                                        <span class="iv-pack-equation__eq">=</span>
+                                        <DxSpinEdit @bind-Value="@Model.StdPackSize"
+                                                    MinValue="0m"
+                                                    DisplayFormat="n4"
+                                                    Enabled="@(!IsSellingIdentity)"
+                                                    InputCssClass="@(sellingPackRequired ? "required-field" : null)" />
+                                        <span class="iv-pack-equation__rhs">@StandardUomLabel</span>
+                                    </div>
+                                    @if (IsSellingIdentity)
+                                    {
+                                        <p class="iv-field__hint">Same as the standard UOM, so the factor is 1.</p>
+                                    }
+                                    @FieldError(nameof(IvStockMasterEditVm.StdPackSize))
+                                </div>
+                                <div class="iv-field iv-field--rail-2">
+                                    <label class="iv-field__label">Purchase UOM</label>
+                                    <IvCodeComboBox Data="@Uoms"
+                                                    Value="@Model.PurUom"
+                                                    ValueExpression="() => Model.PurUom"
+                                                    ValueChanged="OnPurchaseUomChanged"
+                                                    NullText="Select UOM" />
+                                </div>
+                                <div class="iv-field">
+                                    @{
+                                        var purchasePackRequired = Model.StockControl
+                                            && !string.IsNullOrWhiteSpace(Model.StdUom)
+                                            && !string.IsNullOrWhiteSpace(Model.PurUom)
+                                            && !IsPurchaseIdentity;
+                                    }
+                                    <label class="iv-field__label">@(purchasePackRequired ? "Purchase pack size *" : "Purchase pack size")</label>
+                                    <div class="iv-pack-equation">
+                                        <span class="iv-pack-equation__lhs">1 @PurchaseUomLabel</span>
+                                        <span class="iv-pack-equation__eq">=</span>
+                                        <DxSpinEdit @bind-Value="@Model.PurStdPackSize"
+                                                    MinValue="0m"
+                                                    DisplayFormat="n4"
+                                                    Enabled="@(!IsPurchaseIdentity)"
+                                                    InputCssClass="@(purchasePackRequired ? "required-field" : null)" />
+                                        <span class="iv-pack-equation__rhs">@StandardUomLabel</span>
+                                    </div>
+                                    @if (IsPurchaseIdentity)
+                                    {
+                                        <p class="iv-field__hint">Same as the standard UOM, so the factor is 1.</p>
+                                    }
+                                    @FieldError(nameof(IvStockMasterEditVm.PurStdPackSize))
+                                </div>
                             </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Selling UOM</label>
-                                <IvCodeComboBox Data="@Uoms" @bind-Value="@Model.SellingUom" NullText="Select UOM" />
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Purchase UOM</label>
-                                <IvCodeComboBox Data="@Uoms" @bind-Value="@Model.PurUom" NullText="Select UOM" />
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Std pack size</label>
-                                <DxSpinEdit @bind-Value="@Model.StdPackSize" MinValue="0m" DisplayFormat="n4" />
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Purchase pack size</label>
-                                <DxSpinEdit @bind-Value="@Model.PurStdPackSize" MinValue="0m" DisplayFormat="n4" />
+                        </div>
+                        <div class="iv-stock-subsection">
+                            <h3>Inventory controls</h3>
+                            <div class="iv-field-grid">
+                                <div class="iv-field iv-field--toggle">
+                                    <label class="iv-field__label">Stock control</label>
+                                    <DxCheckBox Checked="@Model.StockControl"
+                                                CheckedExpression="() => Model.StockControl"
+                                                CheckedChanged="@((bool value) => OnStockControlChanged(value))"
+                                                Enabled="@(!StructuralLocked)"
+                                                AllowIndeterminateState="false" />
+                                </div>
+                                <div class="iv-field iv-field--toggle">
+                                    <label class="iv-field__label">Lot control</label>
+                                    <DxCheckBox Checked="@Model.LotControl"
+                                                CheckedExpression="() => Model.LotControl"
+                                                CheckedChanged="@((bool value) => OnLotControlChanged(value))"
+                                                Enabled="@(!StructuralLocked)"
+                                                AllowIndeterminateState="false" />
+                                    @FieldError(nameof(IvStockMasterEditVm.LotControl))
+                                </div>
+                                <div class="iv-field iv-field--lead">
+                                    <label class="iv-field__label">Expiry control</label>
+                                    <DxComboBox Data="@ExpiryControlOptions"
+                                                TData="IvExpiryControlOption"
+                                                TValue="string"
+                                                ValueExpression="() => Model.ExpiryControl"
+                                                TextFieldName="@nameof(IvExpiryControlOption.Label)"
+                                                ValueFieldName="@nameof(IvExpiryControlOption.Code)"
+                                                Value="@Model.ExpiryControl"
+                                                ValueChanged="@OnExpiryControlChanged"
+                                                Enabled="@Model.LotControl"
+                                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never" />
+                                    @if (!Model.LotControl)
+                                    {
+                                        <p class="iv-field__hint">Available when lot control is on.</p>
+                                    }
+                                    @FieldError(nameof(IvStockMasterEditVm.ExpiryControl))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Default warehouse</label>
+                                    <IvCodeComboBox Data="@Warehouses"
+                                                    Value="@Model.DefWarehouse"
+                                                    ValueExpression="() => Model.DefWarehouse"
+                                                    ValueChanged="OnWarehouseChangedAsync"
+                                                    NullText="Select warehouse" />
+                                    @FieldError(nameof(IvStockMasterEditVm.DefWarehouse))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Default location</label>
+                                    <IvCodeComboBox Data="@Locations"
+                                                    @bind-Value="@Model.DefLocation"
+                                                    IsLoading="@LocationsLoading"
+                                                    Enabled="@(!string.IsNullOrWhiteSpace(Model.DefWarehouse))"
+                                                    NullText="Select location" />
+                                    @FieldError(nameof(IvStockMasterEditVm.DefLocation))
+                                </div>
+                                <div class="iv-field iv-field--rail-1">
+                                    <label class="iv-field__label">Min stock</label>
+                                    <DxSpinEdit @bind-Value="@Model.MinStock" MinValue="0m" DisplayFormat="n4" />
+                                    @FieldError(nameof(IvStockMasterEditVm.MinStock))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Max stock</label>
+                                    <DxSpinEdit @bind-Value="@Model.MaxStock" MinValue="0m" DisplayFormat="n4" />
+                                    @FieldError(nameof(IvStockMasterEditVm.MaxStock))
+                                </div>
                             </div>
                         </div>
                     </section>
 
-                    <section class="iv-card">
-                        <h2 class="iv-card__title">Inventory</h2>
-                        <div class="iv-form-grid iv-form-grid--single">
-                            <div class="iv-field">
-                                <label class="iv-field__label">Stock control</label>
-                                <DxCheckBox @bind-Checked="@Model.StockControl" AllowIndeterminateState="false" />
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Lot control</label>
-                                <DxCheckBox Checked="@Model.LotControl"
-                                            CheckedExpression="() => Model.LotControl" 
-                                            CheckedChanged="@((bool value) => OnLotControlChanged(value))"
-                                            AllowIndeterminateState="false" />
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Expiry control</label>
-                                <DxComboBox Data="@ExpiryControlOptions"
-                                            TData="IvExpiryControlOption"
-                                            TValue="string"
-                                            ValueExpression="() => Model.ExpiryControl"
-                                            TextFieldName="@nameof(IvExpiryControlOption.Label)"
-                                            ValueFieldName="@nameof(IvExpiryControlOption.Code)"
-                                            Value="@Model.ExpiryControl"
-                                            ValueChanged="@OnExpiryControlChanged"
-                                            Enabled="@Model.LotControl"
-                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never" />
-                                @FieldError(nameof(IvStockMasterEditVm.ExpiryControl))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Default warehouse</label>
-                                <IvCodeComboBox Data="@Warehouses"
-                                                Value="@Model.DefWarehouse"
-                                                ValueChanged="OnWarehouseChangedAsync"
-                                                NullText="Select warehouse" />
-                                @FieldError(nameof(IvStockMasterEditVm.DefWarehouse))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Default location</label>
-                                <IvCodeComboBox Data="@Locations"
-                                                @bind-Value="@Model.DefLocation"
-                                                IsLoading="@LocationsLoading"
-                                                Enabled="@(!string.IsNullOrWhiteSpace(Model.DefWarehouse))"
-                                                NullText="Select location" />
-                                @FieldError(nameof(IvStockMasterEditVm.DefLocation))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Min stock</label>
-                                <DxSpinEdit @bind-Value="@Model.MinStock" MinValue="0m" DisplayFormat="n4" />
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Max stock</label>
-                                <DxSpinEdit @bind-Value="@Model.MaxStock" MinValue="0m" DisplayFormat="n4" />
+                    <section class="iv-card iv-stock-card">
+                        <div class="iv-stock-card__heading">
+                            <h2 class="iv-card__title">Pricing &amp; accounting</h2>
+                            <span class="iv-section-kicker">Commercial and posting defaults</span>
+                        </div>
+                        <div class="iv-stock-subsection">
+                            <h3>Pricing</h3>
+                            <div class="iv-stock-fields">
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Selling price</label>
+                                    <DxSpinEdit @bind-Value="@Model.SellingPrice" MinValue="0m" DisplayFormat="n4" />
+                                    @FieldError(nameof(IvStockMasterEditVm.SellingPrice))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Purchase price</label>
+                                    <DxSpinEdit @bind-Value="@Model.PurchasePrice" MinValue="0m" DisplayFormat="n4" />
+                                    @FieldError(nameof(IvStockMasterEditVm.PurchasePrice))
+                                </div>
                             </div>
                         </div>
-                    </section>
-
-                    <section class="iv-card">
-                        <h2 class="iv-card__title">Pricing</h2>
-                        <div class="iv-form-grid iv-form-grid--single">
-                            <div class="iv-field">
-                                <label class="iv-field__label">Selling price</label>
-                                <DxSpinEdit @bind-Value="@Model.SellingPrice" MinValue="0m" DisplayFormat="n4" />
-                                @FieldError(nameof(IvStockMasterEditVm.SellingPrice))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Purchase price</label>
-                                <DxSpinEdit @bind-Value="@Model.PurchasePrice" MinValue="0m" DisplayFormat="n4" />
-                                @FieldError(nameof(IvStockMasterEditVm.PurchasePrice))
-                            </div>
-                        </div>
-                    </section>
-
-                    <section class="iv-card">
-                        <h2 class="iv-card__title">Accounting</h2>
-                        <div class="iv-form-grid iv-form-grid--single">
-                            <div class="iv-field">
-                                <label class="iv-field__label">Selling GL</label>
-                                <DxTextBox @bind-Text="@Model.SellingGlCode"
-                                           maxlength="20"
-                                           InputCssClass="required-field"
-                                           NullText="Required" />
-                                @FieldError(nameof(IvStockMasterEditVm.SellingGlCode))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Purchase GL</label>
-                                <DxTextBox @bind-Text="@Model.PurchaseGlCode" maxlength="20" />
-                                @FieldError(nameof(IvStockMasterEditVm.PurchaseGlCode))
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Tax group</label>
-                                <DxTextBox @bind-Text="@Model.TaxGroup" maxlength="20" />
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label">Purchase tax group</label>
-                                <DxTextBox @bind-Text="@Model.PurchaseTaxGroup" maxlength="20" />
+                        <div class="iv-stock-subsection">
+                            <h3>Accounting</h3>
+                            <div class="iv-stock-fields">
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Selling GL *</label>
+                                    <DxTextBox @bind-Text="@Model.SellingGlCode"
+                                               maxlength="20"
+                                               InputCssClass="required-field"
+                                               NullText="Required" />
+                                    @FieldError(nameof(IvStockMasterEditVm.SellingGlCode))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Purchase GL</label>
+                                    <DxTextBox @bind-Text="@Model.PurchaseGlCode" maxlength="20" />
+                                    @FieldError(nameof(IvStockMasterEditVm.PurchaseGlCode))
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Tax group</label>
+                                    <DxTextBox @bind-Text="@Model.TaxGroup" maxlength="20" />
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Purchase tax group</label>
+                                    <DxTextBox @bind-Text="@Model.PurchaseTaxGroup" maxlength="20" />
+                                </div>
                             </div>
                         </div>
                     </section>
@@ -352,7 +667,7 @@
 
                 @if (ValidationErrors.Count > 0)
                 {
-                    <section class="iv-card">
+                    <section class="iv-card iv-stock-card">
                         <h2 class="iv-card__title">Validation</h2>
                         <ul class="iv-validation-list">
                             @foreach (var pair in ValidationErrors)
@@ -376,7 +691,7 @@
                                       Text="@(IsSubmitting ? "Saving…" : "SAVE")"
                                       IconCssClass="fa-solid fa-floppy-disk"
                                       SubmitFormOnClick="true"
-                                      Enabled="@(!IsSubmitting)" />
+                                      Enabled="@(!IsSubmitting && !IsPreparingImage)" />
                         </PermissionAuthorize>
                     </div>
                 </footer>
@@ -423,14 +738,90 @@
             </div>
         </Content>
     </DxPopup>
+
+    <DxPopup HeaderText="Retirement check"
+             CloseOnOutsideClick="false"
+             Width="640px"
+             CssClass="common-popup"
+             @bind-Visible="@RetirementPreviewVisible">
+        <Content>
+            <div class="iv-popup-body">
+                @if (RetirementPreviewBusy)
+                {
+                    <p class="iv-field__hint" aria-busy="true">Checking stock, procurement, sales and production obligations…</p>
+                }
+                else if (!string.IsNullOrWhiteSpace(RetirementPreviewError))
+                {
+                    <p class="iv-field__error" role="alert">@RetirementPreviewError</p>
+                }
+                else if (RetirementPreview is { } preview)
+                {
+                    <p class="iv-confirm__copy">
+                        @(preview.CanRetire
+                            ? "No outstanding obligation blocks retirement. Inventory and valuation history is preserved."
+                            : preview.Message ?? "Outstanding obligations block retirement.")
+                    </p>
+                    <div class="iv-stock-fields">
+                        <div class="iv-detail-row">
+                            <span class="iv-detail-row__label">On hand</span>
+                            <span class="iv-detail-row__value">@FormatDec(preview.OnHandQuantity)</span>
+                        </div>
+                        <div class="iv-detail-row">
+                            <span class="iv-detail-row__label">Stock value</span>
+                            <span class="iv-detail-row__value">@FormatDec(preview.InventoryValue)</span>
+                        </div>
+                        <div class="iv-detail-row">
+                            <span class="iv-detail-row__label">Evaluated</span>
+                            <span class="iv-detail-row__value">@FormatUtc(preview.EvaluatedAtUtc)</span>
+                        </div>
+                    </div>
+                    @if (preview.Blockers.Count > 0)
+                    {
+                        <table class="iv-lifecycle-blockers">
+                            <thead>
+                                <tr>
+                                    <th>Module</th>
+                                    <th>Reference</th>
+                                    <th>Quantity</th>
+                                    <th>Reason</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var blocker in preview.Blockers)
+                                {
+                                    <tr>
+                                        <td>@blocker.SourceModule</td>
+                                        <td>@DisplayText(blocker.ReferenceNo ?? blocker.ReferenceType)</td>
+                                        <td>@(blocker.Quantity.HasValue ? FormatDec(blocker.Quantity.Value) : "—")</td>
+                                        <td>@blocker.Reason</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                }
+            </div>
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Retry"
+                              Click="@RunRetirementPreviewAsync"
+                              Enabled="@(!RetirementPreviewBusy)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                              Text="Close"
+                              Click="@(() => RetirementPreviewVisible = false)" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
 </MenuAuthorize>
 
 @code {
-    private RenderFragment Detail(string label, string? value) => __builder =>
+    private RenderFragment Detail(string label, string? value, string? css = null) => __builder =>
     {
-        <div class="iv-detail-row">
+        <div class="@($"iv-detail-row {css}")">
             <span class="iv-detail-row__label">@label</span>
-            <span class="iv-detail-row__value">@(string.IsNullOrWhiteSpace(value) ? "—" : value)</span>
+            <span class="iv-detail-row__value">@DisplayText(value)</span>
         </div>
     };
 
@@ -441,4 +832,7 @@
             <p class="iv-field__error">@message</p>
         }
     };
+
+    private static string DisplayText(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "—" : value;
 }

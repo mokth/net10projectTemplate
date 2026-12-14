@@ -48,7 +48,7 @@ public sealed class CostingTraceService : ICostingTraceService
                 EpochCoverage = coverage,
                 Error = coverage == CostingEpochCoverage.NoActiveEpoch
                     ? "No active ledger epoch. The item trace is not authoritative."
-                    : "Retired and active epochs both contain sealed facts. The item trace stays blocked until epoch coverage is proven."
+                    : "Ledger epoch coverage is unresolved. The item trace stays blocked until it is reconciled."
             };
         }
         var facts = await db.StockValuationFacts.AsNoTracking()
@@ -56,7 +56,8 @@ public sealed class CostingTraceService : ICostingTraceService
                 && x.BranchCode == scope.BranchCode
                 && x.ItemCode == item
                 && x.StockPosting!.SealedAtUtc != null)
-            .OrderBy(x => x.StockPosting!.PostingSequence)
+            .OrderBy(x => x.EffectiveAt)
+            .ThenBy(x => x.StockPosting!.PostingSequence)
             .ThenBy(x => x.PostingLineNo)
             .ThenBy(x => x.SplitOrdinal)
             .Select(x => new FactRow(
@@ -78,6 +79,12 @@ public sealed class CostingTraceService : ICostingTraceService
                 x.ReversesValuationFactId != null))
             .ToListAsync(cancellationToken);
 
+        // Date-only picker values arrive at midnight; include the full selected date while
+        // preserving exact upper bounds when a caller supplies a non-zero time of day.
+        DateTime? toExclusive = query.To is DateTime toDate && toDate.TimeOfDay == TimeSpan.Zero
+            ? toDate.Date.AddDays(1)
+            : null;
+
         decimal qty = 0m;
         decimal value = 0m;
         var anchorQty = 0m;
@@ -86,6 +93,13 @@ public sealed class CostingTraceService : ICostingTraceService
         foreach (var fact in facts)
         {
             var beforeWindow = query.From is not null && fact.EffectiveAt < query.From.Value;
+            if (!beforeWindow)
+            {
+                if (toExclusive is DateTime exclusiveEnd && fact.EffectiveAt >= exclusiveEnd)
+                    break;
+                if (toExclusive is null && query.To is DateTime exactTo && fact.EffectiveAt > exactTo)
+                    break;
+            }
             qty = StockLedgerPrecision.Quantity(qty + (fact.Direction * fact.BaseQty));
             value = StockLedgerPrecision.Money(value + (fact.Direction * fact.CostAmount));
             if (beforeWindow)
@@ -94,8 +108,6 @@ public sealed class CostingTraceService : ICostingTraceService
                 anchorValue = value;
                 continue;
             }
-            if (query.To is not null && fact.EffectiveAt > query.To.Value)
-                continue;
 
             var average = qty == 0m ? 0m : StockLedgerPrecision.Money(value / qty);
             var displayed = string.IsNullOrWhiteSpace(query.WarehouseCode)
@@ -167,57 +179,78 @@ public sealed class CostingTraceService : ICostingTraceService
             };
         }
 
-        var rows = await (
-            from f in db.StockValuationFacts.AsNoTracking()
-            join p in db.StockPostings.AsNoTracking() on f.StockPostingId equals p.Id
-            where f.CompanyCode == scope.CompanyCode
-                  && f.BranchCode == scope.BranchCode
-                  && f.ItemCode == item
-                  && f.EffectiveAt > asOf
-                  && p.SealedAtUtc != null
-                  && p.PostingRole == "PRIMARY"
-            group new { f, p } by new { p.Id, p.EffectiveAt, p.SourceDocumentType, p.SourceDocumentNo, p.PostingRole } into g
-            select new
+        var baseQuery = db.StockPostings.AsNoTracking()
+            .Where(p => p.CompanyCode == scope.CompanyCode
+                && p.BranchCode == scope.BranchCode
+                && p.SealedAtUtc != null
+                && p.PostingRole == "PRIMARY"
+                && db.StockValuationFacts.Any(f =>
+                    f.StockPostingId == p.Id
+                    && f.CompanyCode == scope.CompanyCode
+                    && f.BranchCode == scope.BranchCode
+                    && f.ItemCode == item
+                    && f.EffectiveAt > asOf))
+            .Select(p => new
             {
-                g.Key.Id,
-                g.Key.EffectiveAt,
-                g.Key.SourceDocumentType,
-                g.Key.SourceDocumentNo,
-                g.Key.PostingRole
-            })
+                p.Id,
+                p.EffectiveAt,
+                p.SourceDocumentType,
+                p.SourceDocumentNo,
+                p.PostingRole
+            });
+
+        // Always find open (unreversed) later PRIMARY postings first so already-reversed
+        // postings cannot crowd out an open blocker beyond the 50-row display limit.
+        var openRows = await baseQuery
+            .Where(x => !db.StockPostings.Any(r =>
+                r.CompanyCode == scope.CompanyCode
+                && r.BranchCode == scope.BranchCode
+                && r.ReversesPostingId == x.Id
+                && r.SealedAtUtc != null))
             .OrderByDescending(x => x.EffectiveAt)
             .ThenByDescending(x => x.Id)
-            .Take(50)
+            .Take(51)
             .ToListAsync(cancellationToken);
+        var hasMoreOpen = openRows.Count > 50;
+        if (hasMoreOpen)
+            openRows.RemoveAt(50);
 
-        var postingIds = rows.Select(x => x.Id).ToArray();
-        var reversed = postingIds.Length == 0
-            ? new HashSet<long>()
-            : (await db.StockPostings.AsNoTracking()
-                .Where(x => x.CompanyCode == scope.CompanyCode
-                    && x.BranchCode == scope.BranchCode
-                    && x.ReversesPostingId != null
-                    && postingIds.Contains(x.ReversesPostingId.Value)
-                    && x.SealedAtUtc != null)
-                .Select(x => x.ReversesPostingId!.Value)
-                .ToListAsync(cancellationToken))
-                .ToHashSet();
+        var remaining = 50 - openRows.Count;
+        var reversedRows = remaining <= 0
+            ? []
+            : await baseQuery
+                .Where(x => db.StockPostings.Any(r =>
+                    r.CompanyCode == scope.CompanyCode
+                    && r.BranchCode == scope.BranchCode
+                    && r.ReversesPostingId == x.Id
+                    && r.SealedAtUtc != null))
+                .OrderByDescending(x => x.EffectiveAt)
+                .ThenByDescending(x => x.Id)
+                .Take(remaining)
+                .ToListAsync(cancellationToken);
 
-        var blockers = rows.Select(x => new CostingBackdateBlocker(
-            x.Id,
-            x.EffectiveAt,
-            x.SourceDocumentType,
-            x.SourceDocumentNo,
-            InventoryValuationService.FormatBlockingDocumentLabel(
-                x.SourceDocumentType, x.SourceDocumentNo, null),
-            x.PostingRole,
-            reversed.Contains(x.Id))).ToArray();
+        var blockers = openRows.Select(x => (Row: x, AlreadyReversed: false))
+            .Concat(reversedRows.Select(x => (Row: x, AlreadyReversed: true)))
+            .OrderByDescending(x => x.Row.EffectiveAt)
+            .ThenByDescending(x => x.Row.Id)
+            .Select(x => new CostingBackdateBlocker(
+                x.Row.Id,
+                x.Row.EffectiveAt,
+                x.Row.SourceDocumentType,
+                x.Row.SourceDocumentNo,
+                InventoryValuationService.FormatBlockingDocumentLabel(
+                    x.Row.SourceDocumentType, x.Row.SourceDocumentNo, null),
+                x.Row.PostingRole,
+                x.AlreadyReversed))
+            .ToArray();
 
-        var actionable = blockers.Count(x => !x.AlreadyReversed);
+        var actionable = openRows.Count;
         var asOfText = asOf.ToString("yyyy-MM-dd HH:mm");
         var guidance = actionable == 0
             ? $"No open later PRIMARY cost postings for {item} after {asOfText}. You can post a document dated on/before this time for this item."
-            : $"To post {item} on/before {asOfText}, roll back these {actionable} later document(s) newest-first (Preview rollback on each), then post, then re-post them in date order.";
+            : hasMoreOpen
+                ? $"To post {item} on/before {asOfText}, roll back at least {actionable}+ later document(s) newest-first (showing newest {actionable}; Preview rollback on each), then post, then re-post them in date order."
+                : $"To post {item} on/before {asOfText}, roll back these {actionable} later document(s) newest-first (Preview rollback on each), then post, then re-post them in date order.";
 
         return new CostingBackdateImpactPage
         {
@@ -239,18 +272,7 @@ public sealed class CostingTraceService : ICostingTraceService
         if (active.Length == 0)
             return CostingEpochCoverage.NoActiveEpoch;
 
-        var activeIds = active.Select(x => x.Id).ToArray();
-        var retiredIds = epochs
-            .Where(x => string.Equals(x.Status, StockLedgerEpochStatuses.Retired, StringComparison.OrdinalIgnoreCase))
-            .Select(x => x.Id)
-            .ToArray();
-        var retiredFacts = retiredIds.Length > 0 && await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && retiredIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        var activeFacts = await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && activeIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        return retiredFacts && activeFacts
+        return await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken)
             ? CostingEpochCoverage.UnresolvedCrossEpoch
             : CostingEpochCoverage.V2;
     }

@@ -8,6 +8,7 @@ using ErpWeb.Core.Security;
 using ErpWeb.Model.Repositories.Sales;
 using ErpWeb.UI.Components.Common;
 using ErpWeb.UI.Components.Common.DataGrid;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
@@ -25,6 +26,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<SaInvoiceListRow> _selectedRows = [];
 
     /// <summary>Token for the running refresh-all run, so Stop can interrupt it between chunks.</summary>
@@ -130,19 +132,19 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Invoice", FieldName = nameof(SaInvoiceListRow.InvNo), Width = "140px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Date", FieldName = nameof(SaInvoiceListRow.InvDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", Width = "110px", VisibleIndex = 2 },
-        new() { Caption = "Status", FieldName = nameof(SaInvoiceListRow.Status), Width = "100px", VisibleIndex = 3 },
-        new() { Caption = "E-Inv", FieldName = nameof(SaInvoiceListRow.IrbmStatus), Width = "110px", VisibleIndex = 4 },
-        new() { Caption = "Customer", FieldName = nameof(SaInvoiceListRow.CustCode), Width = "120px", VisibleIndex = 5 },
-        new() { Caption = "Name", FieldName = nameof(SaInvoiceListRow.CustName), VisibleIndex = 6 },
-        new() { Caption = "Total (incl. tax)", FieldName = nameof(SaInvoiceListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", Width = "130px", VisibleIndex = 7 },
-        new() { Caption="E-UUID"   , FieldName=nameof(SaInvoiceListRow.IrbmUuid)     ,DataType="link",VisibleIndex=8},
+        new() { Caption = "Invoice", FieldName = nameof(SaInvoiceListRow.InvNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Date", FieldName = nameof(SaInvoiceListRow.InvDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Status", FieldName = nameof(SaInvoiceListRow.Status), VisibleIndex = 3, Size = GridColumnSize.Status },
+        new() { Caption = "E-Inv", FieldName = nameof(SaInvoiceListRow.IrbmStatus), VisibleIndex = 4, Size = GridColumnSize.Status },
+        new() { Caption = "Customer", FieldName = nameof(SaInvoiceListRow.CustCode), VisibleIndex = 5, Size = GridColumnSize.Code },
+        new() { Caption = "Name", FieldName = nameof(SaInvoiceListRow.CustName), VisibleIndex = 6, Size = GridColumnSize.Name },
+        new() { Caption = "Total (incl. tax)", FieldName = nameof(SaInvoiceListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 7, Size = GridColumnSize.Amount },
+        new() { Caption="E-UUID"   , FieldName=nameof(SaInvoiceListRow.IrbmUuid)     ,DataType="link",VisibleIndex=8, Size = GridColumnSize.Reference},
         // VisibleIndex 9, not 8: two columns may not share an index, and the UUID link needs a
         // deterministic position for its click target.
-        new()  { Caption="E-Status"     , FieldName=nameof(SaInvoiceListRow.IrbmStatus)        ,DataType="string",VisibleIndex=9 },
+        new()  { Caption="E-Status"     , FieldName=nameof(SaInvoiceListRow.IrbmStatus)        ,DataType="string",VisibleIndex=9, Size = GridColumnSize.Status },
 
-        new() { Caption = "Lines", FieldName = nameof(SaInvoiceListRow.LineCount), Width = "80px", VisibleIndex = 10 },
+        new() { Caption = "Lines", FieldName = nameof(SaInvoiceListRow.LineCount), Width = "80px", VisibleIndex = 10, Size = GridColumnSize.Tiny },
         ..AuditColumns.For(startVisibleIndex: 11)
     ];
 
@@ -265,18 +267,41 @@ public partial class SaInvoiceList : PageBase, IDisposable
     protected void NavigateView(string invNo) =>
         Navigation.NavigateTo($"/sales/invoices/view/{invNo}");
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
+    }
+
     protected async Task OnSearchTextChanged(string text)
     {
         SearchText = text ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version != _searchVersion) return;
+            if (version != Volatile.Read(ref _searchVersion)) return;
             await InvokeAsync(async () =>
             {
+                if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -295,6 +320,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
@@ -305,6 +331,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -315,6 +342,10 @@ public partial class SaInvoiceList : PageBase, IDisposable
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
+
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
 
     protected async Task ConfirmActionAsync()
     {
@@ -336,6 +367,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
         IsSubmitting = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
         try
         {
             var nos = _selectedRows.Select(x => x.InvNo).ToList();
@@ -362,6 +394,12 @@ public partial class SaInvoiceList : PageBase, IDisposable
                 else
                 {
                     ErrorMessage = summary;
+                    OperatorFailure = ErpOperatorFailureView.FromRecords(
+                        result.Posting
+                            .Where(x => !x.Succeeded)
+                            .Select(x => new ErpOperatorFailureRecord(
+                                x.InvNo, x.ErrorMessage, x.OperatorError)),
+                        result.Posting.Count);
                     ConfirmVisible = false;
                     await ReloadGridAsync();
                 }
@@ -386,12 +424,20 @@ public partial class SaInvoiceList : PageBase, IDisposable
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
 
         // A refresh-all run must not outlive the component: Cancel makes the service stop at the next
         // chunk boundary instead of continuing to call MyInvois for an unrendered page.
@@ -873,6 +919,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;

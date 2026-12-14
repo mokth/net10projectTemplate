@@ -4,6 +4,8 @@ using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.Purchase;
+using ErpWeb.Model.Entities.Quality;
+using ErpWeb.Model.Entities.Subcon;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Entities.StockLedger;
 using Microsoft.EntityFrameworkCore;
@@ -14,15 +16,22 @@ public class AppDbContext : DbContext
 {
     // The FG service owns this lifecycle; generic inventory services never set this capability.
     public bool FinishedGoodReceiptWrite { get; set; }
+    public bool ProductionStockReturnWrite { get; set; }
+    public bool ProductionStockAdjustmentWrite { get; set; }
+    public bool ProductionWorkOrderTransferWrite { get; set; }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         ValidateFinishedGoodWrites();
+        ValidateProductionStockTransactionWrites();
+        ValidateProductionWorkOrderTransferWrites();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         ValidateFinishedGoodWrites();
+        ValidateProductionStockTransactionWrites();
+        ValidateProductionWorkOrderTransferWrites();
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
     private void ValidateFinishedGoodWrites()
@@ -36,9 +45,15 @@ public class AppDbContext : DbContext
                     or PurchaseReceiptCostSettlement or PurchaseCostAdjustment
                     or SalesReturnCostAllocation or SalesReturnStandardCostVariance
                     or StockFifoLayerConsumption
+                    or StockFifoReversedIssueGeneration or StockFifoReversedIssueSplit
                     or ProductionStandardCostVariance
-                    or ProductionConversionCostFact))
-                throw new InvalidOperationException("Valuation facts, financial snapshots, and costing evidence are immutable; append a linked reversal or a new revision.");
+                    or ProductionConversionCostFact
+                    or StockCountCostBasis or StockCountReplayGeneration
+                    or StockReplayRun or StockReplayEffect or ProductionCostRestatementFact
+                    or ProcurementApprovalEvent or ProcurementApprovalDecision
+                    or ProcurementApprovalCutoverExemption
+                    or PoSourcingEvent))
+                throw new InvalidOperationException("Valuation facts, financial snapshots, costing evidence, and approval audit rows are immutable; append a linked reversal or a new revision.");
             if (entry.State != EntityState.Added && entry.Entity is ProductionFinishedGoodFact or ProductionFinishedGoodLotOrigin
                 or ProductionFinishedGoodPriceSnapshot or ProductionValuationEvidence or ProductionPoolDependency)
                 throw new InvalidOperationException("Posted evidence and FG lot origin are immutable; append a linked reversal instead.");
@@ -48,12 +63,56 @@ public class AppDbContext : DbContext
         }
     }
 
+    private void ValidateProductionStockTransactionWrites()
+    {
+        ChangeTracker.DetectChanges();
+        foreach (var entry in ChangeTracker.Entries().Where(x => x.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
+        {
+            if (entry.State != EntityState.Added && entry.Entity is ProductionStockReturnFact
+                or ProductionStockReturnPriceSnapshot or ProductionStockAdjustmentFact)
+                throw new InvalidOperationException("Production stock transaction evidence is immutable; append a linked reversal.");
+
+            // Test original as well as current type so a generic writer cannot escape ownership
+            // by relabelling an existing PRTN/PADJ batch or detail before saving.
+            var type = entry.Entity switch { IvTrxBatch b => b.TrxType, IvTrxBatchDetail d => d.TrxType, _ => null };
+            var originalType = entry.Entity is IvTrxBatch or IvTrxBatchDetail
+                ? entry.OriginalValues.GetValue<string>(nameof(IvTrxBatch.TrxType)) : null;
+            if (!ProductionStockReturnWrite && (type == "PRTN" || originalType == "PRTN"
+                || entry.Entity is ProductionStockReturn or ProductionStockReturnLine or ProductionStockReturnFact or ProductionStockReturnPriceSnapshot))
+                throw new InvalidOperationException("Production Stock Return documents must be changed through their owning service.");
+            if (!ProductionStockAdjustmentWrite && (type == "PADJ" || originalType == "PADJ"
+                || entry.Entity is ProductionStockAdjustment or ProductionStockAdjustmentLine or ProductionStockAdjustmentFact))
+                throw new InvalidOperationException("Production Stock Adjustment documents must be changed through their owning service.");
+        }
+    }
+
+    private void ValidateProductionWorkOrderTransferWrites()
+    {
+        ChangeTracker.DetectChanges();
+        foreach (var entry in ChangeTracker.Entries().Where(x => x.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
+        {
+            if (entry.Entity is ProductionWorkOrderTransferFact && entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Work Order Transfer posting evidence is immutable; append a linked reversal.");
+            if (!ProductionWorkOrderTransferWrite && entry.Entity is ProductionWorkOrderTransfer or ProductionWorkOrderTransferFact)
+                throw new InvalidOperationException("Work Order Transfer documents must be changed through their owning service.");
+        }
+    }
+
     public AppDbContext(DbContextOptions<AppDbContext> options)
         : base(options)
     {
     }
 
     public DbSet<ProductionFinishedGoodReceipt> ProductionFinishedGoodReceiptRows => Set<ProductionFinishedGoodReceipt>();
+    public DbSet<ProductionStockReturn> ProductionStockReturns => Set<ProductionStockReturn>();
+    public DbSet<ProductionStockReturnLine> ProductionStockReturnLines => Set<ProductionStockReturnLine>();
+    public DbSet<ProductionStockReturnFact> ProductionStockReturnFacts => Set<ProductionStockReturnFact>();
+    public DbSet<ProductionStockReturnPriceSnapshot> ProductionStockReturnPriceSnapshots => Set<ProductionStockReturnPriceSnapshot>();
+    public DbSet<ProductionStockAdjustment> ProductionStockAdjustments => Set<ProductionStockAdjustment>();
+    public DbSet<ProductionStockAdjustmentLine> ProductionStockAdjustmentLines => Set<ProductionStockAdjustmentLine>();
+    public DbSet<ProductionStockAdjustmentFact> ProductionStockAdjustmentFacts => Set<ProductionStockAdjustmentFact>();
+    public DbSet<ProductionWorkOrderTransfer> ProductionWorkOrderTransfers => Set<ProductionWorkOrderTransfer>();
+    public DbSet<ProductionWorkOrderTransferFact> ProductionWorkOrderTransferFacts => Set<ProductionWorkOrderTransferFact>();
     public DbSet<ProductionFinishedGoodSource> ProductionFinishedGoodSourceRows => Set<ProductionFinishedGoodSource>();
     public DbSet<ProductionFinishedGoodFact> ProductionFinishedGoodFactRows => Set<ProductionFinishedGoodFact>();
     public DbSet<ProductionFinishedGoodPriceSnapshot> ProductionFinishedGoodPriceSnapshotRows => Set<ProductionFinishedGoodPriceSnapshot>();
@@ -65,6 +124,9 @@ public class AppDbContext : DbContext
     public DbSet<ProductionConversionCostFact> ProductionConversionCostFacts => Set<ProductionConversionCostFact>();
 
     public DbSet<UserLogin> UserLogins => Set<UserLogin>();
+    public DbSet<PasswordResetRequest> PasswordResetRequests => Set<PasswordResetRequest>();
+    public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
+    public DbSet<SecurityAuditEvent> SecurityAuditEvents => Set<SecurityAuditEvent>();
     public DbSet<Menu> Menus => Set<Menu>();
     public DbSet<Permission> Permissions => Set<Permission>();
     public DbSet<Role> Roles => Set<Role>();
@@ -72,6 +134,7 @@ public class AppDbContext : DbContext
     public DbSet<MenuPermission> MenuPermissions => Set<MenuPermission>();
     public DbSet<RoleMenuPermission> RoleMenuPermissions => Set<RoleMenuPermission>();
     public DbSet<Company> Companies => Set<Company>();
+    public DbSet<AdLookupValue> AdLookupValues => Set<AdLookupValue>();
     public DbSet<MsRunningNo> MsRunningNos => Set<MsRunningNo>();
     public DbSet<AdSmNum> AdSmNums => Set<AdSmNum>();
     public DbSet<AdSmNumDate> AdSmNumDates => Set<AdSmNumDate>();
@@ -89,6 +152,8 @@ public class AppDbContext : DbContext
     public DbSet<MsUom> MsUoms => Set<MsUom>();
     public DbSet<MsLhdnUom> MsLhdnUoms => Set<MsLhdnUom>();
     public DbSet<IvStockMaster> IvStockMasters => Set<IvStockMaster>();
+    public DbSet<IvStockMasterLifecycleEvent> IvStockMasterLifecycleEvents => Set<IvStockMasterLifecycleEvent>();
+    public DbSet<IvStockMasterImage> IvStockMasterImages => Set<IvStockMasterImage>();
     public DbSet<IvItemUomConversion> IvItemUomConversions => Set<IvItemUomConversion>();
     public DbSet<IvLot> IvLots => Set<IvLot>();
     public DbSet<IvBalLoc> IvBalLocs => Set<IvBalLoc>();
@@ -97,6 +162,11 @@ public class AppDbContext : DbContext
     public DbSet<IvTrxHistory> IvTrxHistories => Set<IvTrxHistory>();
     public DbSet<IvStockCountHdr> IvStockCountHdrs => Set<IvStockCountHdr>();
     public DbSet<IvStockCountLine> IvStockCountLines => Set<IvStockCountLine>();
+    public DbSet<StockCountCostBasis> StockCountCostBases => Set<StockCountCostBasis>();
+    public DbSet<StockCountReplayGeneration> StockCountReplayGenerations => Set<StockCountReplayGeneration>();
+    public DbSet<StockReplayRun> StockReplayRuns => Set<StockReplayRun>();
+    public DbSet<StockReplayEffect> StockReplayEffects => Set<StockReplayEffect>();
+    public DbSet<ProductionCostRestatementFact> ProductionCostRestatementFacts => Set<ProductionCostRestatementFact>();
     public DbSet<IvPeriodCloseHdr> IvPeriodCloseHdrs => Set<IvPeriodCloseHdr>();
     public DbSet<IvPeriodCloseBal> IvPeriodCloseBals => Set<IvPeriodCloseBal>();
     public DbSet<StockLedgerEpoch> StockLedgerEpochs => Set<StockLedgerEpoch>();
@@ -110,6 +180,8 @@ public class AppDbContext : DbContext
     public DbSet<ItemStandardCostRevision> ItemStandardCostRevisions => Set<ItemStandardCostRevision>();
     public DbSet<StockFifoLayer> StockFifoLayers => Set<StockFifoLayer>();
     public DbSet<StockFifoLayerConsumption> StockFifoLayerConsumptions => Set<StockFifoLayerConsumption>();
+    public DbSet<StockFifoReversedIssueGeneration> StockFifoReversedIssueGenerations => Set<StockFifoReversedIssueGeneration>();
+    public DbSet<StockFifoReversedIssueSplit> StockFifoReversedIssueSplits => Set<StockFifoReversedIssueSplit>();
     public DbSet<PurchaseReceiptCostSettlement> PurchaseReceiptCostSettlements => Set<PurchaseReceiptCostSettlement>();
     public DbSet<PurchaseCostAdjustment> PurchaseCostAdjustments => Set<PurchaseCostAdjustment>();
     public DbSet<StockValuationPeriodSnapshotHdr> StockValuationPeriodSnapshotHdrs => Set<StockValuationPeriodSnapshotHdr>();
@@ -139,6 +211,19 @@ public class AppDbContext : DbContext
     public DbSet<SaDoDetail> SaDoDetails => Set<SaDoDetail>();
     public DbSet<SaSo> SaSos => Set<SaSo>();
     public DbSet<SaSoDetail> SaSoDetails => Set<SaSoDetail>();
+    public DbSet<SaDeliveryRequest> SaDeliveryRequests => Set<SaDeliveryRequest>();
+    public DbSet<SaDeliveryRequestSource> SaDeliveryRequestSources => Set<SaDeliveryRequestSource>();
+    public DbSet<SaDeliveryRequestAuditEvent> SaDeliveryRequestAuditEvents => Set<SaDeliveryRequestAuditEvent>();
+    public DbSet<SaDeliveryRequestStockReservation> SaDeliveryRequestStockReservations => Set<SaDeliveryRequestStockReservation>();
+    public DbSet<SaDeliveryDriver> SaDeliveryDrivers => Set<SaDeliveryDriver>();
+    public DbSet<SaDeliveryVehicle> SaDeliveryVehicles => Set<SaDeliveryVehicle>();
+    public DbSet<SaDeliveryTrip> SaDeliveryTrips => Set<SaDeliveryTrip>();
+    public DbSet<SaDeliveryTripStop> SaDeliveryTripStops => Set<SaDeliveryTripStop>();
+    public DbSet<SaDeliveryTripStopDo> SaDeliveryTripStopDos => Set<SaDeliveryTripStopDo>();
+    public DbSet<SaDeliveryAttempt> SaDeliveryAttempts => Set<SaDeliveryAttempt>();
+    public DbSet<SaDeliveryAttemptDo> SaDeliveryAttemptDos => Set<SaDeliveryAttemptDo>();
+    public DbSet<SaDeliveryPodAttachment> SaDeliveryPodAttachments => Set<SaDeliveryPodAttachment>();
+    public DbSet<SaDeliveryExceptionReason> SaDeliveryExceptionReasons => Set<SaDeliveryExceptionReason>();
     public DbSet<SaQt> SaQts => Set<SaQt>();
     public DbSet<SaQtDetail> SaQtDetails => Set<SaQtDetail>();
     public DbSet<SaEInvoiceLog> SaEInvoiceLogs => Set<SaEInvoiceLog>();
@@ -162,9 +247,12 @@ public class AppDbContext : DbContext
     public DbSet<IvCustPrice> IvCustPrices => Set<IvCustPrice>();
     public DbSet<SaItemCust> SaItemCusts => Set<SaItemCust>();
     public DbSet<SaDisGroupItem> SaDisGroupItems => Set<SaDisGroupItem>();
+    public DbSet<SaPriceChangeBatch> SaPriceChangeBatches => Set<SaPriceChangeBatch>();
+    public DbSet<SaPriceChangeLine> SaPriceChangeLines => Set<SaPriceChangeLine>();
 
     public DbSet<PoOrder> PoOrders => Set<PoOrder>();
     public DbSet<PoOrderDetail> PoOrderDetails => Set<PoOrderDetail>();
+    public DbSet<PoDeliveryFollowUp> PoDeliveryFollowUps => Set<PoDeliveryFollowUp>();
     public DbSet<PoPr> PoPrs => Set<PoPr>();
     public DbSet<PoPrDetail> PoPrDetails => Set<PoPrDetail>();
     public DbSet<PoInvoice> PoInvoices => Set<PoInvoice>();
@@ -188,6 +276,26 @@ public class AppDbContext : DbContext
     public DbSet<PoAuthorised> PoAuthoriseds => Set<PoAuthorised>();
     public DbSet<PoAttachFile> PoAttachFiles => Set<PoAttachFile>();
     public DbSet<PoPrAttachFile> PoPrAttachFiles => Set<PoPrAttachFile>();
+    public DbSet<ProcurementApprovalPolicy> ProcurementApprovalPolicies => Set<ProcurementApprovalPolicy>();
+    public DbSet<ProcurementApprovalBand> ProcurementApprovalBands => Set<ProcurementApprovalBand>();
+    public DbSet<ProcurementApprovalLevel> ProcurementApprovalLevels => Set<ProcurementApprovalLevel>();
+    public DbSet<ProcurementApprovalLevelAssignee> ProcurementApprovalLevelAssignees => Set<ProcurementApprovalLevelAssignee>();
+    public DbSet<ProcurementApprovalInstance> ProcurementApprovalInstances => Set<ProcurementApprovalInstance>();
+    public DbSet<ProcurementApprovalAssignee> ProcurementApprovalAssignees => Set<ProcurementApprovalAssignee>();
+    public DbSet<ProcurementApprovalDecision> ProcurementApprovalDecisions => Set<ProcurementApprovalDecision>();
+    public DbSet<ProcurementApprovalEvent> ProcurementApprovalEvents => Set<ProcurementApprovalEvent>();
+    public DbSet<ProcurementApprovalCutoverExemption> ProcurementApprovalCutoverExemptions => Set<ProcurementApprovalCutoverExemption>();
+    public DbSet<PoSourcingHdr> PoSourcingHdrs => Set<PoSourcingHdr>();
+    public DbSet<PoSourcingLine> PoSourcingLines => Set<PoSourcingLine>();
+    public DbSet<PoSourcingSupplier> PoSourcingSuppliers => Set<PoSourcingSupplier>();
+    public DbSet<PoSourcingQuote> PoSourcingQuotes => Set<PoSourcingQuote>();
+    public DbSet<PoSourcingQuoteLine> PoSourcingQuoteLines => Set<PoSourcingQuoteLine>();
+    public DbSet<PoSourcingAward> PoSourcingAwards => Set<PoSourcingAward>();
+    public DbSet<PoSourcingAwardLine> PoSourcingAwardLines => Set<PoSourcingAwardLine>();
+    public DbSet<PoSourcingConversion> PoSourcingConversions => Set<PoSourcingConversion>();
+    public DbSet<PoSourcingConversionLine> PoSourcingConversionLines => Set<PoSourcingConversionLine>();
+    public DbSet<PoSourcingAttachment> PoSourcingAttachments => Set<PoSourcingAttachment>();
+    public DbSet<PoSourcingEvent> PoSourcingEvents => Set<PoSourcingEvent>();
     public DbSet<PoDesc> PoDescs => Set<PoDesc>();
 
     public DbSet<PrBomHdr> PrBomHdrs => Set<PrBomHdr>();
@@ -227,10 +335,17 @@ public class AppDbContext : DbContext
     public DbSet<PrSchWcenter> PrSchWcenters => Set<PrSchWcenter>();
 
     public DbSet<ProductionWorkOrder> ProductionWorkOrders => Set<ProductionWorkOrder>();
+    public DbSet<PrWorkOrderDemandAllocation> PrWorkOrderDemandAllocations => Set<PrWorkOrderDemandAllocation>();
     public DbSet<ProductionWorkOrderRouteStep> ProductionWorkOrderRouteSteps => Set<ProductionWorkOrderRouteStep>();
     public DbSet<ProductionWorkOrderMaterial> ProductionWorkOrderMaterials => Set<ProductionWorkOrderMaterial>();
     public DbSet<ProductionWorkOrderOperation> ProductionWorkOrderOperations => Set<ProductionWorkOrderOperation>();
     public DbSet<ProductionWorkOrderMachine> ProductionWorkOrderMachines => Set<ProductionWorkOrderMachine>();
+    public DbSet<ProductionMachineScheduleAllocation> ProductionMachineScheduleAllocations => Set<ProductionMachineScheduleAllocation>();
+    public DbSet<ProductionMachineScheduleAllocationSegment> ProductionMachineScheduleAllocationSegments => Set<ProductionMachineScheduleAllocationSegment>();
+    public DbSet<ProductionMachineScheduleSegmentSet> ProductionMachineScheduleSegmentSets => Set<ProductionMachineScheduleSegmentSet>();
+    public DbSet<ProductionMachineScheduleSegment> ProductionMachineScheduleSegments => Set<ProductionMachineScheduleSegment>();
+    public DbSet<ProductionWorkOrderScheduleHold> ProductionWorkOrderScheduleHolds => Set<ProductionWorkOrderScheduleHold>();
+    public DbSet<ProductionMachineScheduleReadinessEvidence> ProductionMachineScheduleReadinessEvidence => Set<ProductionMachineScheduleReadinessEvidence>();
     public DbSet<ProductionWorkOrderLabour> ProductionWorkOrderLabours => Set<ProductionWorkOrderLabour>();
     public DbSet<ProductionWorkOrderResource> ProductionWorkOrderResources => Set<ProductionWorkOrderResource>();
     public DbSet<ProductionAuditEvent> ProductionAuditEvents => Set<ProductionAuditEvent>();
@@ -247,6 +362,38 @@ public class AppDbContext : DbContext
     public DbSet<ProductionOutputMaterial> ProductionOutputMaterials => Set<ProductionOutputMaterial>();
     public DbSet<WipItemBalLoc> WipItemBalLocs => Set<WipItemBalLoc>();
     public DbSet<PrSchDailyProd> PrSchDailyProds => Set<PrSchDailyProd>();
+
+    public DbSet<QaPolicy> QaPolicies => Set<QaPolicy>();
+    public DbSet<QaCase> QaCases => Set<QaCase>();
+    public DbSet<QaCaseLine> QaCaseLines => Set<QaCaseLine>();
+    public DbSet<QaInspection> QaInspections => Set<QaInspection>();
+    public DbSet<QaDispositionLine> QaDispositionLines => Set<QaDispositionLine>();
+    public DbSet<QaAuditEvent> QaAuditEvents => Set<QaAuditEvent>();
+    public DbSet<QaReceiptGrant> QaReceiptGrants => Set<QaReceiptGrant>();
+    public DbSet<QaReceiptAllocation> QaReceiptAllocations => Set<QaReceiptAllocation>();
+    public DbSet<QaFgGrant> QaFgGrants => Set<QaFgGrant>();
+    public DbSet<QaFgAllocation> QaFgAllocations => Set<QaFgAllocation>();
+    public DbSet<QaLogicalHold> QaLogicalHolds => Set<QaLogicalHold>();
+    public DbSet<QaPhysicalHold> QaPhysicalHolds => Set<QaPhysicalHold>();
+    public DbSet<QaPhysicalAllocation> QaPhysicalAllocations => Set<QaPhysicalAllocation>();
+    public DbSet<QaNonGoodGrant> QaNonGoodGrants => Set<QaNonGoodGrant>();
+    public DbSet<QaNonGoodAllocation> QaNonGoodAllocations => Set<QaNonGoodAllocation>();
+    public DbSet<QaCorrectiveAction> QaCorrectiveActions => Set<QaCorrectiveAction>();
+    public DbSet<QaInspectionAttempt> QaInspectionAttempts => Set<QaInspectionAttempt>();
+
+    public DbSet<SubconPolicy> SubconPolicies => Set<SubconPolicy>();
+    public DbSet<SubconDispatch> SubconDispatches => Set<SubconDispatch>();
+    public DbSet<SubconDispatchLine> SubconDispatchLines => Set<SubconDispatchLine>();
+    public DbSet<SubconReceipt> SubconReceipts => Set<SubconReceipt>();
+    public DbSet<SubconReceiptLine> SubconReceiptLines => Set<SubconReceiptLine>();
+    public DbSet<SubconJob> SubconJobs => Set<SubconJob>();
+    public DbSet<SubconJobSourceSnapshot> SubconJobSourceSnapshots => Set<SubconJobSourceSnapshot>();
+    public DbSet<SubconJobMaterial> SubconJobMaterials => Set<SubconJobMaterial>();
+    public DbSet<SubconJobOutput> SubconJobOutputs => Set<SubconJobOutput>();
+    public DbSet<SubconSupplierAssignment> SubconSupplierAssignments => Set<SubconSupplierAssignment>();
+    public DbSet<SubconPostingLink> SubconPostingLinks => Set<SubconPostingLink>();
+    public DbSet<SubconCustodyAllocation> SubconCustodyAllocations => Set<SubconCustodyAllocation>();
+    public DbSet<SubconSupplierCustodyMap> SubconSupplierCustodyMaps => Set<SubconSupplierCustodyMap>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

@@ -53,16 +53,17 @@
 
             <section class="tr-card">
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="tr-header-form">
-                    <DxFormLayoutItem Caption="Transaction date" ColSpanMd="4">
+                    <DxFormLayoutItem Caption="Transaction date *" ColSpanMd="4">
                         <Template>
                             <DxDateEdit @bind-Date="@Header.TrxDate"
                                         DisplayFormat="dd/MM/yyyy"
-                                        Enabled="@CanEditDocument" />
+                                        Enabled="@CanEditDocument"
+                                        InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Status" ColSpanMd="4">
                         <Template>
-                            <DxTextBox Text="@BatchStatusDisplay" ReadOnly="true" />
+<DxTextBox Text="@BatchStatusDisplay" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Ref No" ColSpanMd="4">
@@ -115,7 +116,7 @@
                     <Columns>
                         @if (CanEditDocument)
                         {
-                            <DxGridCommandColumn Width="120px" Caption=" " NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <DxGridCommandColumn Width="120px" MinWidth="100" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (IvStockTransferLineVm)context.DataItem;
@@ -147,7 +148,7 @@
                             </DxGridCommandColumn>
                         }
                         <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.LineNo)" Caption="#" Width="56px" />
-                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.ICode)" Caption="Item" Width="130px">
+                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.ICode)" Caption="Item" Width="155px" MinWidth="135">
                             <CellDisplayTemplate>
                                 @{
                                     var itemLine = (IvStockTransferLineVm)context.DataItem;
@@ -186,15 +187,15 @@
                                 </div>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.Quantity)" Caption="Transfer Qty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.IStatus)" Caption="Status" Width="90px">
+                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.Quantity)" Caption="Transfer Qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.IStatus)" Caption="Status" Width="115px" MinWidth="95">
                             <CellDisplayTemplate>
                                 <span class="@StatusChipClass(((IvStockTransferLineVm)context.DataItem).IStatus)">
                                     @(((IvStockTransferLineVm)context.DataItem).IStatus)
                                 </span>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.Remarks)" Caption="Remark" MinWidth="120">
+                        <DxGridDataColumn FieldName="@nameof(IvStockTransferLineVm.Remarks)" Caption="Remark" Width="280px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvStockTransferLineVm)context.DataItem).Remarks)
                             </CellDisplayTemplate>
@@ -292,7 +293,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Item</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Item code" ColSpanMd="6">
+                            <DxFormLayoutItem Caption="Item code *" ColSpanMd="6">
                                 <Template>
                                     <IvStockMasterPicker ICode="@Popup.ICode"
                                                          Selected="OnItemSelectedAsync"
@@ -329,7 +330,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Transfer From</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Balance location (Fr Lot)" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="Balance location (Fr Lot) *" ColSpanMd="12">
                                 <Template>
                                     <IvBalLocPicker BalLocId="@Popup.FromBalLocId"
                                                     DisplayLotNo="@Popup.BalLocDisplay"
@@ -342,32 +343,32 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Warehouse" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.FrWarehouse" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.FrWarehouse" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Location" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.FrLocation" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.FrLocation" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Lot" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.FrLotNo" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.FrLotNo" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Available Qty" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.AvailableQty.ToString("n4")" ReadOnly="true" />
+<DxTextBox Text="@Popup.AvailableQty.ToString("n4")" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="UOM" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.Uom" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.Uom" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Item status" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox Text="@Popup.IStatus" ReadOnly="true" NullText="—" />
+<DxTextBox Text="@Popup.IStatus" ReadOnly="true" NullText="—" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -376,7 +377,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Transfer To</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Warehouse" ColSpanMd="6">
+                            <DxFormLayoutItem Caption="Warehouse *" ColSpanMd="6">
                                 <Template>
                                     <IvCodeComboBox Data="@Warehouses"
                                                     Value="@Popup.ToWarehouse"
@@ -385,7 +386,7 @@
                                                     NullText="Select warehouse" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Location" ColSpanMd="6">
+                            <DxFormLayoutItem Caption="@(Locations.Count > 0 ? "Location *" : "Location")" ColSpanMd="6">
                                 <Template>
                                     <IvCodeComboBox Data="@Locations"
                                                     @bind-Value="@Popup.ToLocation"
@@ -418,7 +419,7 @@
                     <DxFormLayoutGroup ColSpanMd="12">
                         <HeaderContentTemplate>Transfer Details</HeaderContentTemplate>
                         <Items>
-                            <DxFormLayoutItem Caption="Transfer Qty" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="Transfer Qty *" ColSpanMd="4">
                                 <Template>
                                     <DxSpinEdit @bind-Value="@Popup.Quantity"
                                                 Increment="1m"
@@ -491,17 +492,17 @@
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="tr-popup-form">
                     <DxFormLayoutItem Caption="Item" ColSpanMd="6">
                         <Template>
-                            <DxTextBox Text="@SplitPopup.ICode" ReadOnly="true" />
+<DxTextBox Text="@SplitPopup.ICode" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Description" ColSpanMd="6">
                         <Template>
-                            <DxTextBox Text="@SplitPopup.IDesc" ReadOnly="true" />
+<DxTextBox Text="@SplitPopup.IDesc" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Origin qty" ColSpanMd="4">
                         <Template>
-                            <DxTextBox Text="@SplitPopup.OriginQty.ToString("n4")" ReadOnly="true" />
+<DxTextBox Text="@SplitPopup.OriginQty.ToString("n4")" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Split to new record(s)" ColSpanMd="4">
@@ -514,7 +515,7 @@
                             <DxCheckBox @bind-Checked="@SplitPopup.AutoGenerate" />
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="To warehouse" ColSpanMd="6">
+                    <DxFormLayoutItem Caption="To warehouse *" ColSpanMd="6">
                         <Template>
                             <IvCodeComboBox Data="@Warehouses"
                                             Value="@SplitPopup.ToWarehouse"
@@ -522,7 +523,7 @@
                                             InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="To location" ColSpanMd="6">
+                    <DxFormLayoutItem Caption="@(Locations.Count > 0 ? "To location *" : "To location")" ColSpanMd="6">
                         <Template>
                             <IvCodeComboBox Data="@Locations"
                                             @bind-Value="@SplitPopup.ToLocation"
@@ -541,7 +542,7 @@
                     }
                     else
                     {
-                        <DxFormLayoutItem Caption="New lot no start" ColSpanMd="6">
+                        <DxFormLayoutItem Caption="New lot no start *" ColSpanMd="6">
                             <Template>
                                 <DxTextBox @bind-Text="@SplitPopup.NewLotNoStart" maxlength="50" InputCssClass="required-field" />
                             </Template>

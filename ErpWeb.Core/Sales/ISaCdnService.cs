@@ -46,19 +46,26 @@ public sealed class SaCdnOperationResult
     public IReadOnlyDictionary<string, string> ValidationErrors { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Non-blocking operator notice on a successful result. Used when Invoice→CN cannot store the
+    /// invoice's second amount-discount slot.
+    /// </summary>
+    public string? WarningMessage { get; init; }
+
     public static SaCdnOperationResult Ok() =>
         new() { Succeeded = true, ErrorKind = SaCdnErrorKind.None };
 
     public static SaCdnOperationResult OkSaved(string docNo) =>
         new() { Succeeded = true, ErrorKind = SaCdnErrorKind.None, DocNo = docNo };
 
-    public static SaCdnOperationResult OkDocument(SaCdnDocument document) =>
+    public static SaCdnOperationResult OkDocument(SaCdnDocument document, string? warningMessage = null) =>
         new()
         {
             Succeeded = true,
             ErrorKind = SaCdnErrorKind.None,
             Document = document,
-            DocNo = document.DocNo
+            DocNo = document.DocNo,
+            WarningMessage = warningMessage
         };
 
     public static SaCdnOperationResult OkList(SaCdnListPage page) =>
@@ -147,6 +154,9 @@ public sealed class SaCdnPostingItemResult
     public string? ErrorMessage { get; init; }
     public string? ReasonCode { get; init; }
 
+    /// <summary>Operator-facing explanation when the boundary could prove one. Null keeps the old text.</summary>
+    public ErpWeb.Core.Services.ErpOperatorError? OperatorError { get; init; }
+
     public static SaCdnPostingItemResult Posted(string docNo) =>
         new() { DocNo = docNo, Succeeded = true, Outcome = "Posted" };
 
@@ -164,6 +174,21 @@ public sealed class SaCdnPostingItemResult
             Outcome = "Failed: " + userMessage,
             ErrorMessage = userMessage,
             ReasonCode = reasonCode
+        };
+
+    /// <summary>
+    /// Same failure, plus the operator-language explanation. The technical <paramref name="reason"/>
+    /// stays in <see cref="ErrorMessage"/> for logs and for pages that have not adopted the banner.
+    /// </summary>
+    public static SaCdnPostingItemResult Failed(string docNo, string reason,
+        ErpWeb.Core.Services.ErpOperatorError operatorError) =>
+        new()
+        {
+            DocNo = docNo,
+            Succeeded = false,
+            Outcome = "Failed: " + operatorError.Title,
+            ErrorMessage = reason,
+            OperatorError = operatorError
         };
 
     public static SaCdnPostingItemResult NotAttempted(string docNo) =>

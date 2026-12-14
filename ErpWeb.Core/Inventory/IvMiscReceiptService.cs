@@ -306,6 +306,9 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Month close checks for NEW batches under this same branch lock.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
         var vendorResult = await ResolveActiveVendorAsync(
             db, context.CompanyCode!, context.BranchCode!, request.VendCode, cancellationToken);
@@ -320,11 +323,14 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
             return IvMiscReceiptOperationResult.Fail(doResult.ErrorMessage);
         }
 
+        var trxDate = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
+
         var validatedResult = await ValidateLinesAsync(
             db,
             request.Lines,
             context.CompanyCode!,
             context.BranchCode!,
+            trxDate,
             cancellationToken);
         if (validatedResult.ErrorMessage is not null)
         {
@@ -340,15 +346,6 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
         var now = DateTime.UtcNow;
         var userId = Truncate(context.UserId!, 10);
         var refNo = NormalizeRefNo(request.RefNo, batchNo);
-        var (trxDate, movementDateError) = IvStockMovementRules.ResolveMovementDate(request.TrxDate, _dates.Today);
-
-        if (movementDateError is not null)
-
-        {
-
-            return IvMiscReceiptOperationResult.Fail(movementDateError);
-
-        }
 
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!, trxDate, cancellationToken) is string periodGuard)
         {
@@ -426,6 +423,9 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Match posting and close: branch lock before the receipt batch row.
+        await new BranchStockTransactionLock().AcquireAsync(
+            db, context.CompanyCode!, context.BranchCode!, cancellationToken);
 
         var batch = await _postingRepo.LockBatchForUpdateAsync(
             db,
@@ -465,12 +465,18 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
         }
 
         var existingDetails = await _postingRepo.LoadDetailsForBatchAsync(db, batch.Id, cancellationToken);
+        var revisions = existingDetails.Select(d => d.DocumentRevision).Distinct().ToArray();
+        if (revisions.Length > 1)
+            return IvMiscReceiptOperationResult.Fail("Receipt lines have inconsistent posting revisions.");
+        var documentRevision = revisions.SingleOrDefault();
+        var trxDate = IvStockMovementRules.ResolveDraftMovementDate(request.TrxDate, _dates.Today);
 
         var validatedResult = await ValidateLinesAsync(
             db,
             request.Lines,
             context.CompanyCode!,
             context.BranchCode!,
+            trxDate,
             cancellationToken);
         if (validatedResult.ErrorMessage is not null)
         {
@@ -479,11 +485,6 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
 
         var now = DateTime.UtcNow;
         var userId = Truncate(context.UserId!, 10);
-        var (trxDate, movementDateError) = IvStockMovementRules.ResolveMovementDate(request.TrxDate, _dates.Today);
-        if (movementDateError is not null)
-        {
-            return IvMiscReceiptOperationResult.Fail(movementDateError);
-        }
         if (await IvPeriodCloseGuard.EnsureOpenAsync(db, context.CompanyCode!, context.BranchCode!, trxDate, cancellationToken) is string periodGuard)
         {
             return IvMiscReceiptOperationResult.Fail(periodGuard);
@@ -507,7 +508,8 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
             batch.BatchNo,
             doResult.DoNo,
             userId,
-            now);
+            now,
+            documentRevision);
 
         if (batch.DeletedAtUtc is not null)
         {
@@ -668,6 +670,7 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
         IReadOnlyList<IvMiscReceiptLineRequest>? lines,
         string companyCode,
         string branchCode,
+        DateTime trxDate,
         CancellationToken cancellationToken)
     {
         if (lines is null || lines.Count == 0)
@@ -695,6 +698,7 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
                 companyCode,
                 branchCode,
                 lineNo,
+                trxDate,
                 cancellationToken);
             if (error.ErrorMessage is not null)
             {
@@ -717,7 +721,8 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
         int batchNo,
         string? supplierDoNo,
         string approvedBy,
-        DateTime approvedAtUtc)
+        DateTime approvedAtUtc,
+        int documentRevision = 0)
     {
         short trxLineNo = 1;
         foreach (var row in validated)
@@ -727,6 +732,7 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
                 CompanyCode = companyCode,
                 BranchCode = branchCode,
                 BatchNo = batchNo,
+                DocumentRevision = documentRevision,
                 TrxLineNo = trxLineNo,
                 TrxType = IvTrxTypes.MiscellaneousReceipt,
                 ICode = row.Item.ICode,
@@ -771,6 +777,7 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
         string companyCode,
         string branchCode,
         short lineNo,
+        DateTime trxDate,
         CancellationToken cancellationToken)
     {
         var iCode = (line.ICode ?? string.Empty).Trim();
@@ -955,10 +962,9 @@ public sealed class IvMiscReceiptService : IIvMiscReceiptService
                 return ($"Line {lineNo}: expiry date is required for lot-controlled item '{item.ICode}'.", null);
             }
 
-            var today = _dates.Today.Date;
-            if (expiry.Value.Date < today)
+            if (expiry.Value.Date < trxDate.Date)
             {
-                return ($"Line {lineNo}: expiry date cannot be earlier than today.", null);
+                return ($"Line {lineNo}: expiry date cannot be earlier than the transaction date.", null);
             }
 
             toLotNo = lot;

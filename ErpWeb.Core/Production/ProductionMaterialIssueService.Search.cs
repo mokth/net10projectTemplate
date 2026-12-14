@@ -129,7 +129,7 @@ public sealed partial class ProductionMaterialIssueService
                 var basis = basisByOperation.GetValueOrDefault(row.WorkOrderOperationId, OperationBasisTotals.Empty);
                 row.PostedBasisQty = basis.Posted;
                 row.OpenDraftBasisQty = basis.OpenDraft;
-                row.RemainingBasisQty = IvQty.Round(Math.Max(row.PlannedOutputQty - basis.Posted - basis.OpenDraft, 0m));
+                row.RemainingBasisQty = IvQty.Round(Math.Max(row.PlannedOutputQty - basis.SupplyAdjustedPosted - basis.OpenDraft, 0m));
             }
             var operationIds = page.Select(x => x.WorkOrderOperationId).ToArray();
             var materials = await db.ProductionWorkOrderMaterials.AsNoTracking()
@@ -157,8 +157,7 @@ public sealed partial class ProductionMaterialIssueService
     {
         if (productionQtyThisIssue <= 0m)
             return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.Validation, "Desired output quantity must be greater than zero.");
-        if (trxDateTime > _clock.Now)
-            return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.Validation, "Transaction time cannot be in the future.");
+        var candidateDate = trxDateTime > _clock.Now ? _clock.Now : trxDateTime;
         var scope = _tenant.TryBranchScope();
         if (scope is null || string.IsNullOrWhiteSpace(scope.BranchCode))
             return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.InvalidScope, "A company and branch scope is required.");
@@ -190,7 +189,7 @@ public sealed partial class ProductionMaterialIssueService
             var availableForDate = 0m;
             if (material.CanManualIssue && material.ConversionFactorToBase > 0m)
             {
-                var candidates = await _allocation.GetStockCandidatesAsync(material.WorkOrderMaterialId, trxDateTime,
+                var candidates = await _allocation.GetStockCandidatesAsync(material.WorkOrderMaterialId, candidateDate,
                     cancellationToken, excludeInventoryBatchNo: excludeBatchNo);
                 if (candidates.Succeeded)
                     availableForDate = ProductionMaterialExecutionCalc.IssueQtyForBaseQty(

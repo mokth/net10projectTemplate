@@ -5,6 +5,7 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Security;
 using ErpWeb.UI.Components.Common.DataGrid;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 using Timer = System.Timers.Timer;
@@ -19,6 +20,7 @@ public partial class PoCdnList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<PoCdnListRow> _selectedRows = [];
     private string _type = "CN"; // resolved from the route
 
@@ -115,16 +117,16 @@ public partial class PoCdnList : PageBase, IDisposable
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Doc No.", FieldName = nameof(PoCdnListRow.DocNo), Width = "140px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Date", FieldName = nameof(PoCdnListRow.DocDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", Width = "110px", VisibleIndex = 2 },
-        new() { Caption = "Status", FieldName = nameof(PoCdnListRow.StatusDisplay), Width = "150px", VisibleIndex = 3 },
-        new() { Caption = "Vendor", FieldName = nameof(PoCdnListRow.VendorCode), Width = "120px", VisibleIndex = 4 },
-        new() { Caption = "Name", FieldName = nameof(PoCdnListRow.VendorName), VisibleIndex = 5 },
-        new() { Caption = "Invoice", FieldName = nameof(PoCdnListRow.InvNo), Width = "130px", VisibleIndex = 6 },
-        new() { Caption = "Supplier doc", FieldName = nameof(PoCdnListRow.SupplierDocNo), Width = "130px", VisibleIndex = 7 },
-        new() { Caption = "Reason", FieldName = nameof(PoCdnListRow.ReasonCode), Width = "150px", VisibleIndex = 8 },
-        new() { Caption = "Total (incl. tax)", FieldName = nameof(PoCdnListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", Width = "130px", VisibleIndex = 9 },
-        new() { Caption = "Lines", FieldName = nameof(PoCdnListRow.LineCount), Width = "80px", VisibleIndex = 10 },
+        new() { Caption = "Doc No.", FieldName = nameof(PoCdnListRow.DocNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Date", FieldName = nameof(PoCdnListRow.DocDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Status", FieldName = nameof(PoCdnListRow.StatusDisplay), Width = "150px", VisibleIndex = 3, Size = GridColumnSize.Status },
+        new() { Caption = "Vendor", FieldName = nameof(PoCdnListRow.VendorCode), VisibleIndex = 4, Size = GridColumnSize.Code },
+        new() { Caption = "Name", FieldName = nameof(PoCdnListRow.VendorName), VisibleIndex = 5, Size = GridColumnSize.Name },
+        new() { Caption = "Invoice", FieldName = nameof(PoCdnListRow.InvNo), VisibleIndex = 6, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Supplier doc", FieldName = nameof(PoCdnListRow.SupplierDocNo), VisibleIndex = 7, Size = GridColumnSize.Reference },
+        new() { Caption = "Reason", FieldName = nameof(PoCdnListRow.ReasonCode), VisibleIndex = 8, Size = GridColumnSize.Code },
+        new() { Caption = "Total (incl. tax)", FieldName = nameof(PoCdnListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 9, Size = GridColumnSize.Amount },
+        new() { Caption = "Lines", FieldName = nameof(PoCdnListRow.LineCount), Width = "80px", VisibleIndex = 10, Size = GridColumnSize.Tiny },
         ..AuditColumns.For(startVisibleIndex: 11)
     ];
 
@@ -257,18 +259,41 @@ public partial class PoCdnList : PageBase, IDisposable
 
     protected void NavigateView(string docNo) => Navigation.NavigateTo(ViewRoute(docNo));
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
+    }
+
     protected async Task OnSearchTextChanged(string text)
     {
         SearchText = text ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version != _searchVersion) return;
+            if (version != Volatile.Read(ref _searchVersion)) return;
             await InvokeAsync(async () =>
             {
+                if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -287,6 +312,7 @@ public partial class PoCdnList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
@@ -297,6 +323,7 @@ public partial class PoCdnList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -307,6 +334,10 @@ public partial class PoCdnList : PageBase, IDisposable
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
+
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
 
     protected async Task ConfirmActionAsync()
     {
@@ -320,6 +351,7 @@ public partial class PoCdnList : PageBase, IDisposable
         IsSubmitting = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
         try
         {
             var keyed = _selectedRows
@@ -359,6 +391,12 @@ public partial class PoCdnList : PageBase, IDisposable
                 else
                 {
                     ErrorMessage = summary;
+                    OperatorFailure = ErpOperatorFailureView.FromRecords(
+                        result.Posting
+                            .Where(x => !x.Succeeded)
+                            .Select(x => new ErpOperatorFailureRecord(
+                                x.DocNo, x.ErrorMessage, x.OperatorError)),
+                        result.Posting.Count);
                     ConfirmVisible = false;
                     await ReloadGridAsync();
                 }
@@ -385,12 +423,19 @@ public partial class PoCdnList : PageBase, IDisposable
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected static string StatusChipClass(string? status) =>
@@ -480,6 +525,7 @@ public partial class PoCdnList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;

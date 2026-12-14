@@ -5,6 +5,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Security;
 using ErpWeb.UI.Components.Common.DataGrid;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 using Timer = System.Timers.Timer;
@@ -19,6 +20,7 @@ public partial class IvStockCountList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<IvStockCountListRow> _selectedRows = [];
 
     protected bool IsBootstrapping = true;
@@ -47,6 +49,10 @@ public partial class IvStockCountList : PageBase, IDisposable
 
     protected string ConfirmMessage { get; set; } = string.Empty;
     protected string ConfirmAction { get; set; } = "DELETE";
+
+    /// <summary>Operator-language view of the current failed action, or null when the failure carried
+    /// no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
     protected string ConfirmReason { get; set; } = string.Empty;
     protected bool ConfirmNeedsReason => string.Equals(ConfirmAction, "ROLLBACK", StringComparison.Ordinal);
 
@@ -88,15 +94,15 @@ public partial class IvStockCountList : PageBase, IDisposable
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Count No", FieldName = nameof(IvStockCountListRow.CountNo), Width = "110px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Count Date", FieldName = nameof(IvStockCountListRow.CountDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", Width = "110px", VisibleIndex = 2 },
-        new() { Caption = "Status", FieldName = nameof(IvStockCountListRow.Status), Width = "110px", VisibleIndex = 3 },
-        new() { Caption = "Warehouse", FieldName = nameof(IvStockCountListRow.WHCode), Width = "100px", VisibleIndex = 4 },
-        new() { Caption = "Lines", FieldName = nameof(IvStockCountListRow.LineCount), DataType = "int", Width = "70px", VisibleIndex = 5 },
-        new() { Caption = "Counted", FieldName = nameof(IvStockCountListRow.CountedLines), DataType = "int", Width = "80px", VisibleIndex = 6 },
-        new() { Caption = "Batch", FieldName = nameof(IvStockCountListRow.PostedBatchNo), DataType = "int", Width = "80px", VisibleIndex = 7 },
-        new() { Caption = "Stale", FieldName = nameof(IvStockCountListRow.PostedStaleLines), DataType = "int", Width = "70px", VisibleIndex = 8 },
-        new() { Caption = "Counted By", FieldName = nameof(IvStockCountListRow.CountedBy), Width = "100px", VisibleIndex = 9 },
+        new() { Caption = "Count No", FieldName = nameof(IvStockCountListRow.CountNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Count Date", FieldName = nameof(IvStockCountListRow.CountDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Status", FieldName = nameof(IvStockCountListRow.Status), VisibleIndex = 3, Size = GridColumnSize.Status },
+        new() { Caption = "Warehouse", FieldName = nameof(IvStockCountListRow.WHCode), VisibleIndex = 4, Size = GridColumnSize.Code },
+        new() { Caption = "Lines", FieldName = nameof(IvStockCountListRow.LineCount), DataType = "int", VisibleIndex = 5, Size = GridColumnSize.Tiny },
+        new() { Caption = "Counted", FieldName = nameof(IvStockCountListRow.CountedLines), DataType = "int", Width = "80px", VisibleIndex = 6, Size = GridColumnSize.Tiny },
+        new() { Caption = "Batch", FieldName = nameof(IvStockCountListRow.PostedBatchNo), DataType = "int", VisibleIndex = 7, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Stale", FieldName = nameof(IvStockCountListRow.PostedStaleLines), DataType = "int", VisibleIndex = 8, Size = GridColumnSize.Tiny },
+        new() { Caption = "Counted By", FieldName = nameof(IvStockCountListRow.CountedBy), VisibleIndex = 9, Size = GridColumnSize.Name },
         ..AuditColumns.For(startVisibleIndex: 10)
     ];
 
@@ -231,22 +237,45 @@ public partial class IvStockCountList : PageBase, IDisposable
     protected void NavigateView(string countNo) =>
         Navigation.NavigateTo($"/inventory/stock-count/view/{countNo}");
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
+    }
+
     protected async Task OnSearchTextChanged(string text)
     {
         SearchText = text ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version != _searchVersion)
+            if (version != Volatile.Read(ref _searchVersion))
             {
                 return;
             }
 
             await InvokeAsync(async () =>
             {
+                if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -265,6 +294,7 @@ public partial class IvStockCountList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase)
             ? null
             : DraftStatusKey;
@@ -277,6 +307,7 @@ public partial class IvStockCountList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -301,11 +332,13 @@ public partial class IvStockCountList : PageBase, IDisposable
         IsSubmitting = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
 
         try
         {
             string? message;
             bool succeeded;
+            ErpOperatorFailureView? failure = null;
             var row = _selectedRows[0];
 
             switch (ConfirmAction)
@@ -314,6 +347,7 @@ public partial class IvStockCountList : PageBase, IDisposable
                 {
                     var result = await StockCount.PostAsync(row.Id);
                     succeeded = result.Succeeded;
+                    failure = ErpOperatorFailureView.FromError(result.OperatorError);
                     message = result.Succeeded
                         ? result.PostedBatchNo is int batchNo
                             ? $"Posted {row.CountNo} to batch {batchNo}."
@@ -327,6 +361,7 @@ public partial class IvStockCountList : PageBase, IDisposable
                 {
                     var result = await StockCount.RollbackAsync(row.Id, ConfirmReason);
                     succeeded = result.Succeeded;
+                    failure = ErpOperatorFailureView.FromError(result.OperatorError);
                     message = result.Succeeded
                         ? $"Rolled back {row.CountNo}. Stock restored."
                         : result.ErrorMessage ?? $"Unable to roll back {row.CountNo}.";
@@ -338,6 +373,7 @@ public partial class IvStockCountList : PageBase, IDisposable
                     var ids = _selectedRows.Select(x => x.Id).ToList();
                     var result = await StockCount.CancelAsync(ids, ConfirmReason);
                     succeeded = result.Succeeded;
+                    failure = ErpOperatorFailureView.FromError(result.OperatorError);
                     message = result.Succeeded
                         ? $"Cancelled {ids.Count} stock count(s)."
                         : result.ErrorMessage ?? "Unable to cancel the selected stock counts.";
@@ -349,6 +385,7 @@ public partial class IvStockCountList : PageBase, IDisposable
                     var ids = _selectedRows.Select(x => x.Id).ToList();
                     var result = await StockCount.DeleteAsync(ids);
                     succeeded = result.Succeeded;
+                    failure = ErpOperatorFailureView.FromError(result.OperatorError);
                     message = result.Succeeded
                         ? $"Deleted {ids.Count} stock count(s)."
                         : result.ErrorMessage ?? "Unable to delete the selected stock counts.";
@@ -366,6 +403,7 @@ public partial class IvStockCountList : PageBase, IDisposable
             else
             {
                 ErrorMessage = message;
+                OperatorFailure = failure;
                 ConfirmVisible = false;
             }
         }
@@ -376,12 +414,20 @@ public partial class IvStockCountList : PageBase, IDisposable
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected static string StatusChipClass(string? status) => status?.ToUpperInvariant() switch
@@ -551,6 +597,7 @@ public partial class IvStockCountList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;

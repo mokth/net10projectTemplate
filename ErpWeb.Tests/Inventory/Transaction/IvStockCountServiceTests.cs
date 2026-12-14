@@ -2,14 +2,17 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
+using ErpWeb.Model.Entities.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
+using ErpWeb.Tests.Procurement.Transaction;
 namespace ErpWeb.Tests.Inventory.Transaction;
 [Trait(TestCategories.Name, TestCategories.Inventory)]
 [Trait(TestCategories.Name, TestCategories.InventoryStockCount)]
@@ -646,19 +649,28 @@ public class IvStockCountServiceTests : IAsyncLifetime
     // ── Dates (D9) ───────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task CountDate_in_the_future_is_refused()
+    public async Task Future_count_date_can_be_saved_but_cannot_be_generated()
     {
         await SeedBalLocAsync("A100", 100m);
         var svc = CreateService();
 
-        var result = await svc.SaveAsync(Scope(date: Today.AddDays(1)));
+        var saved = await svc.SaveAsync(Scope(date: Today.AddDays(1)));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
 
-        Assert.False(result.Succeeded);
-        Assert.Contains("future", result.ErrorMessage);
+        var generated = await svc.GenerateAsync(saved.Id, discardCounts: false);
+        Assert.False(generated.Succeeded);
+        Assert.Contains("future", generated.ErrorMessage);
+        var counted = await svc.SaveCountsAsync(saved.Id,
+            [new IvStockCountLineCountRequest { BalLocId = 1, PhysicalQty = 1m }], null);
+        Assert.False(counted.Succeeded);
+        Assert.Contains("future", counted.ErrorMessage);
+        var preview = await svc.PreviewPostAsync(saved.Id);
+        Assert.False(preview.Succeeded);
+        Assert.Contains("future", preview.ErrorMessage);
     }
 
     [Fact]
-    public async Task CountDate_beyond_the_backdate_window_is_refused()
+    public async Task Older_open_period_count_can_be_saved_but_legacy_generate_stays_blocked()
     {
         await SeedBalLocAsync("A100", 100m);
         var svc = CreateService();
@@ -666,9 +678,11 @@ public class IvStockCountServiceTests : IAsyncLifetime
         var save = await svc.SaveAsync(Scope(date: Today.AddDays(-7)));
         Assert.True(save.Succeeded, save.ErrorMessage);
 
-        var tooOld = await svc.SaveAsync(Scope(date: Today.AddDays(-(IvStockCountLimits.MaxBackdateDays + 1))));
-        Assert.False(tooOld.Succeeded);
-        Assert.Contains("older than the allowed", tooOld.ErrorMessage);
+        var older = await svc.SaveAsync(Scope(date: Today.AddDays(-(IvStockCountLimits.MaxBackdateDays + 1))));
+        Assert.True(older.Succeeded, older.ErrorMessage);
+        var generate = await svc.GenerateAsync(older.Id, discardCounts: false);
+        Assert.False(generate.Succeeded);
+        Assert.Contains("older than the allowed", generate.ErrorMessage);
     }
 
     [Fact]
@@ -689,10 +703,33 @@ public class IvStockCountServiceTests : IAsyncLifetime
 
         Assert.False(post.Succeeded);
         Assert.Contains("older than the allowed", post.ErrorMessage);
+        // A plain guard refusal is not a ledger rejection: no structured operator error is invented.
+        Assert.Null(post.OperatorError);
 
         await using var db = await _factory.CreateDbContextAsync();
         Assert.Equal(100m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
         Assert.Equal(IvStockCountStatuses.Counted, (await db.IvStockCountHdrs.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public void Structured_failure_keeps_the_original_message_and_adds_operator_text()
+    {
+        var error = new StockLedgerError(
+            StockLedgerErrorCodes.ClosedPeriod,
+            "The date 2026-09-20 falls in a closed inventory period (closed through 2026-09-19).");
+
+        var result = IvStockCountOperationResult.Fail(
+            error.Message,
+            IvInventoryOperatorErrors.FromLedgerError(
+                error, ErpDocumentKind.StockCount, "CC-0001", ErpErrorAction.Post, "REF123"));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(error.Message, result.ErrorMessage);
+        var operatorError = Assert.IsType<ErpOperatorError>(result.OperatorError);
+        Assert.Contains("closed inventory period", operatorError.Explanation,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("2026-09-20", operatorError.Explanation);
+        Assert.Equal("REF123", operatorError.ReferenceId);
     }
 
     [Fact]
@@ -791,6 +828,45 @@ public class IvStockCountServiceTests : IAsyncLifetime
         var stored = await db.IvStockCountLines.SingleAsync();
         Assert.Equal(80m, stored.PhysicalQty);
         Assert.Equal(100m, stored.SystemQty);
+    }
+
+    [Fact]
+    public async Task Get_exposes_frozen_count_cost_without_using_snapshot_display_price()
+    {
+        await SeedBalLocAsync("A100", 100m);
+        var svc = CreateService();
+        var sheet = await NewSheetAsync(svc, Scope());
+        var line = Assert.Single(sheet.Lines);
+        Assert.True((await svc.SaveCountsAsync(sheet.Id,
+            [new IvStockCountLineCountRequest { BalLocId = line.BalLocId, PhysicalQty = 80m }],
+            null)).Succeeded);
+        Assert.True((await svc.PostAsync(sheet.Id)).Succeeded);
+
+        var approvedAt = new DateTime(2026, 9, 24, 8, 0, 0, DateTimeKind.Utc);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.StockCountCostBases.Add(new StockCountCostBasis
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ",
+                StockCountLineId = line.Id,
+                FrozenFallbackUnitCost = 1.234567m,
+                CostBasisKind = StockCountCostBasisKinds.ManualApproved,
+                CostEvidenceType = StockCountCostBasisKinds.ManualApproved,
+                CostOverrideReason = "Count manager approved",
+                CostApprovedBy = "manager", CostApprovedAtUtc = approvedAt,
+                CreatedAtUtc = approvedAt
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var loaded = await LoadAsync(svc, sheet.CountNo);
+        var evidence = Assert.Single(loaded.Lines).FrozenCostBasis;
+        Assert.NotNull(evidence);
+        Assert.Equal(1.234567m, evidence.UnitCost);
+        Assert.Equal(StockCountCostBasisKinds.ManualApproved, evidence.Kind);
+        Assert.Equal("Count manager approved", evidence.Reason);
+        Assert.Equal("manager", evidence.ApprovedBy);
+        Assert.Null(Assert.Single(loaded.Lines).ActiveAdjustment);
     }
 
     // ── Recover (D8) ─────────────────────────────────────────────────────────────────────────────
@@ -1053,7 +1129,8 @@ public class IvStockCountServiceTests : IAsyncLifetime
             postingRepo,
             new IvStockCommonRepository(_factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
 
         var service = new IvStockCountService(
             _factory,
@@ -1081,7 +1158,8 @@ public class IvStockCountServiceTests : IAsyncLifetime
             new IvStockPostingRepository(),
             new IvStockCommonRepository(_factory),
             new PoOrderRepository(),
-            NullLogger<IvInventoryPostingService>.Instance);
+            NullLogger<IvInventoryPostingService>.Instance, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance);
     }
 
     private static Mock<IAccessRightService> Access()

@@ -4,7 +4,10 @@ using ErpWeb.Core.EInvoice;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Planning;
 using ErpWeb.Core.Production;
+using ErpWeb.Core.Quality;
+using ErpWeb.Core.Subcon;
 using ErpWeb.Core.Sales;
+using ErpWeb.Core.Sales.Delivery;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
@@ -12,6 +15,7 @@ using ErpWeb.Core.Security;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.Transactions;
+using ErpWeb.Core.Traceability;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -44,6 +48,14 @@ public static class CoreServiceCollectionExtensions
 
         services.AddSingleton<IValidateOptions<MenusOptions>, MenusOptionsValidator>();
 
+        services.AddSingleton<IValidateOptions<SecurityRevalidationOptions>, SecurityRevalidationOptionsValidator>();
+
+        services.AddOptions<SecurityRevalidationOptions>()
+            .Bind(configuration.GetSection(SecurityRevalidationOptions.SectionName))
+            .ValidateOnStart();
+
+        services.AddScoped<IAuthSecurityStateValidator, AuthSecurityStateValidator>();
+
         services.AddOptions<MenusOptions>()
 
             .Bind(configuration.GetSection(MenusOptions.SectionName))
@@ -55,6 +67,14 @@ public static class CoreServiceCollectionExtensions
         services.AddOptions<AttachmentStorageOptions>()
 
             .Bind(configuration.GetSection(AttachmentStorageOptions.SectionName));
+
+        services.AddSingleton<IValidateOptions<ItemImageStorageOptions>, ItemImageStorageOptionsValidator>();
+
+        services.AddOptions<ItemImageStorageOptions>()
+
+            .Bind(configuration.GetSection(ItemImageStorageOptions.SectionName))
+
+            .ValidateOnStart();
 
 
 
@@ -90,6 +110,8 @@ public static class CoreServiceCollectionExtensions
         services.AddScoped<ICompanyCurrencyRateResolver, CompanyCurrencyRateResolver>();
         services.AddScoped<IStockValueAdjustmentWriter, StockValueAdjustmentWriter>();
         services.AddScoped<IStandardCostRevaluationService, StandardCostRevaluationService>();
+        services.AddScoped<IAuthorizedStandardCostRevaluationService, AuthorizedStandardCostRevaluationService>();
+        services.AddScoped<IAuthorizedStandardCostRevisionService, AuthorizedStandardCostRevisionService>();
         services.AddScoped<IStockCostMethodCutoverService, StockCostMethodCutoverService>();
         services.AddScoped<IPurchaseCostPostingCommandFactory, PurchaseCostPostingCommandFactory>();
         services.AddScoped<IPurchaseCostAdjustmentPostingService, PurchaseCostAdjustmentPostingService>();
@@ -133,6 +155,28 @@ public static class CoreServiceCollectionExtensions
         services.AddScoped<IUserAdminService, UserAdminService>();
 
         services.AddScoped<IRoleAdminService, RoleAdminService>();
+
+        // Generic configurable lookup master (plan: Generic Configurable Lookup Master).
+        // Company-scoped descriptive classifications only — never workflow/system states.
+        services.AddScoped<IAdLookupService, AdLookupService>();
+
+        services.AddScoped<ISecurityAuditWriter, SecurityAuditWriter>();
+
+        // Self-service password reset by email. Email delivery is best-effort: with Email:Enabled
+        // false the reset request still reaches the administrator queue and no network call is made.
+        services.AddSingleton<IValidateOptions<PasswordRecoveryOptions>, PasswordRecoveryOptionsValidator>();
+        services.AddOptions<PasswordRecoveryOptions>()
+            .Bind(configuration.GetSection(PasswordRecoveryOptions.SectionName))
+            .ValidateOnStart();
+
+        services.AddSingleton<IValidateOptions<EmailOptions>, EmailOptionsValidator>();
+        services.AddOptions<EmailOptions>()
+            .Bind(configuration.GetSection(EmailOptions.SectionName))
+            .ValidateOnStart();
+
+        services.AddSingleton<IEmailSender, SmtpEmailSender>();
+
+        services.AddScoped<IPasswordRecoveryService, PasswordRecoveryService>();
 
         services.AddScoped<IPermissionAdminService, PermissionAdminService>();
 
@@ -188,6 +232,7 @@ public static class CoreServiceCollectionExtensions
         // (plans/plan-inventoryInquirySuite.prompt.md §Phase 2).
         services.AddScoped<IIvStockAlertService, IvStockAlertService>();
         services.AddScoped<IIvLotInquiryService, IvLotInquiryService>();
+        services.AddScoped<ILotGenealogyService, LotGenealogyService>();
         services.AddScoped<IIvStockSummaryService, IvStockSummaryService>();
 
         // Inventory period close (month end) — the close/reopen workflow + stored closing balances
@@ -196,32 +241,45 @@ public static class CoreServiceCollectionExtensions
 
         services.AddScoped<IIvInventoryPostingService, IvInventoryPostingService>();
         services.AddScoped<IIvInventoryHistoryWriter, IvInventoryHistoryWriter>();
+        // Read-only explanation of a refused stock transaction (failure evidence), used only on the
+        // error path. It reads one history row and never participates in a posting decision.
+        services.AddScoped<IIvFailureEvidenceReader, IvFailureEvidenceReader>();
         services.AddScoped<IInventoryAsOfStockService, InventoryAsOfStockService>();
 
         services.AddScoped<IIvSpShipmentService, IvSpShipmentService>();
+        services.AddScoped<IInventorySoftReservationReader, InventorySoftReservationReader>();
 
         services.AddScoped<IIvInventoryReconciliationService, IvInventoryReconciliationService>();
         services.AddScoped<ISaAllocationReconciliationService, SaAllocationReconciliationService>();
         services.AddScoped<ISaDocFlowQuery, SaDocFlowQuery>();
 
+        services.AddScoped<IIvStockMasterImageService, IvStockMasterImageService>();
+        services.AddScoped<IIvStockMasterImageFileCleanup>(sp =>
+            sp.GetRequiredService<IIvStockMasterImageService>());
         services.AddScoped<IIvStockMasterService, IvStockMasterService>();
         // Single owner of item UOM conversion (Production Work Order Enhancement Plan §5.5).
         services.AddScoped<IUomConversionService, IvUomConversionService>();
 
 
         services.AddScoped<IPrProductDefService, PrProductDefService>();
+        services.AddScoped<IPrMachineDurationDiagnosticService, PrMachineDurationDiagnosticService>();
         services.AddScoped<BomExplosionService>();
         services.AddScoped<IBomExplosionService>(sp => sp.GetRequiredService<BomExplosionService>());
         services.AddScoped<IProductionWorkOrderService, ProductionWorkOrderService>();
+        services.AddScoped<ISaDeliveryRequestService, SaDeliveryRequestService>();
+        services.AddScoped<ISaDeliveryRequestFulfilmentService, SaDeliveryRequestFulfilmentService>();
         services.AddScoped<IProductionMaterialAllocationService, ProductionMaterialAllocationService>();
+        services.AddScoped<IProductionMaterialStockAvailabilityReader, ProductionMaterialStockAvailabilityReader>();
         services.AddSingleton<IProductionOperationEligibilityService, ProductionOperationEligibilityService>();
         services.AddScoped<IProductionMaterialIssueDraftReservationReader, ProductionMaterialIssueDraftReservationReader>();
         services.AddScoped<IProductionMaterialReconciliationService, ProductionMaterialReconciliationService>();
         services.AddSingleton<IProductionContributionAllocator, ProductionContributionAllocator>();
         services.AddScoped<IProductionStockWriter, ProductionStockWriter>();
         services.AddScoped<IProductionMaterialIssueService, ProductionMaterialIssueService>();
-        services.AddOptions<FinishedGoodReceiptOptions>().BindConfiguration("Production:FinishedGoodReceipt");
         services.AddScoped<IProductionFinishedGoodReceiptService, ProductionFinishedGoodReceiptService>();
+        services.AddScoped<IProductionStockReturnService, ProductionStockReturnService>();
+        services.AddScoped<IProductionStockAdjustmentService, ProductionStockAdjustmentService>();
+        services.AddScoped<IProductionWorkOrderTransferService, ProductionWorkOrderTransferService>();
         services.AddScoped<IProductionOutputService, ProductionOutputService>();
         services.AddScoped<IProductionBalanceInquiryService, ProductionBalanceInquiryService>();
         services.AddScoped<IProductionMaterialConsumeVarianceInquiryService, ProductionMaterialConsumeVarianceInquiryService>();
@@ -238,6 +296,29 @@ public static class CoreServiceCollectionExtensions
         services.Configure<ProductionWorkOrderOptions>(
             configuration.GetSection(ProductionWorkOrderOptions.SectionName));
         services.AddScoped<IProductionCalendarScheduleDataLoader, ProductionCalendarScheduleDataLoader>();
+        // Allocation-authoritative physical machine capacity (plan §9–§12). The canonical
+        // placement engine and every Release/Commit path share this reader.
+        services.AddScoped<IProductionMachineCapacityService, ProductionMachineCapacityService>();
+        services.AddScoped<IMachineSchedulePlannerService, MachineSchedulePlannerService>();
+        services.AddScoped<IMachineSchedulePlannerReadinessService, MachineSchedulePlannerReadinessService>();
+        services.AddScoped<IMachineScheduleRescheduleService, MachineScheduleRescheduleService>();
+        services.AddScoped<IMachineScheduleAdvancedPlanningService, MachineScheduleAdvancedPlanningService>();
+        services.AddScoped<IMachineScheduleSegmentBackfillService, MachineScheduleSegmentBackfillService>();
+        services.AddScoped<IMachineScheduleAllocationBackfillService, MachineScheduleAllocationBackfillService>();
+
+        services.AddScoped<ISubconCustodyGuard, SubconCustodyGuardService>();
+        services.AddScoped<ISubconInventorySourceAdapter, SubconInventoryTransferAdapter>();
+        services.AddScoped<ISubconProductionSourceAdapter, SubconBlockedProductionSourceAdapter>();
+        services.AddScoped<ISubconBomReadService, SubconBomReadService>();
+        services.AddScoped<ISubconApplicationService, SubconApplicationService>();
+
+        services.AddScoped<IQaPolicyService, QaPolicyService>();
+        services.AddScoped<IQaCaseService, QaCaseService>();
+        services.AddScoped<IQaReceiptAuthorization, QaReceiptAuthorizationService>();
+        services.AddScoped<IQaFgAuthorization, QaFgAuthorizationService>();
+        services.AddScoped<IQaLogicalHoldAuthorization, QaLogicalHoldAuthorizationService>();
+        services.AddScoped<IQaPhysicalHoldAuthorization, QaPhysicalHoldAuthorizationService>();
+        services.AddScoped<IQaNonGoodAuthorization, QaNonGoodAuthorizationService>();
 
         services.AddScoped<IPlanningMasterAccess, PlanningMasterAccess>();
         services.AddScoped<IPlanningDependencyChecker, PlanningDependencyChecker>();
@@ -281,13 +362,23 @@ public static class CoreServiceCollectionExtensions
 
         services.AddScoped<IPoMasterRefService, PoMasterRefService>();
 
-        services.AddScoped<IPoPrService, PoPrService>();
+        services.AddScoped<IProcurementApprovalService, ProcurementApprovalService>();
+        services.AddScoped<IProcurementApprovalGuard>(sp => sp.GetRequiredService<IProcurementApprovalService>());
+
+        services.AddScoped<IPurchaseSourcingFeatureGuard, PurchaseSourcingFeatureGuard>();
+
+        services.AddScoped<PoPrService>();
+        services.AddScoped<IPoPrService>(sp => sp.GetRequiredService<PoPrService>());
+        services.AddScoped<IWorkOrderMaterialProcurementTraceService, WorkOrderMaterialProcurementTraceService>();
 
         services.AddScoped<IPoPrAttachmentService, PoPrAttachmentService>();
 
-        services.AddScoped<IPoOrderService, PoOrderService>();
+        services.AddScoped<PoOrderService>();
+        services.AddScoped<IPoOrderService>(sp => sp.GetRequiredService<PoOrderService>());
 
         services.AddScoped<IPoOrderAttachmentService, PoOrderAttachmentService>();
+
+        services.AddScoped<IPoSourcingService, PoSourcingService>();
 
         services.AddScoped<IPoInvoiceService, PoInvoiceService>();
 
@@ -299,6 +390,10 @@ public static class CoreServiceCollectionExtensions
         services.AddScoped<IPoSbCdnService, PoSbCdnService>();
 
         services.AddScoped<ISaSalesRefService, SaSalesRefService>();
+        services.AddScoped<ISaPriceMaintenanceService, SaPriceMaintenanceService>();
+        services.AddScoped<ISaPriceChangeHistoryService, SaPriceChangeHistoryService>();
+        services.AddScoped<ISaDeliveryTrackingFeatureGate, SaDeliveryTrackingFeatureGate>();
+        services.AddScoped<ISaDeliveryBoardService, SaDeliveryBoardService>();
 
         services.AddScoped<ISaInvoiceService, SaInvoiceService>();
         services.AddScoped<ISaDoService, SaDoService>();
@@ -319,6 +414,8 @@ public static class CoreServiceCollectionExtensions
 
         // Purchase Inquiry — read-only operational grids (plans/Procurement-Inquiry-Assessment.md Phase 1).
         services.AddScoped<IPoPurchaseInquiryService, PoPurchaseInquiryService>();
+        services.AddScoped<IPoDeliveryFollowUpService, PoDeliveryFollowUpService>();
+        services.AddScoped<IPoProcurementKpiService, PoProcurementKpiService>();
 
         // Sales Dashboard (plan-salesReportsAndInquiries.prompt.md Phase 3).
         services.AddScoped<ISaSalesDashboardService, SaSalesDashboardService>();

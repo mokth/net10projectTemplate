@@ -13,6 +13,8 @@ public partial class SaDo : PageBase, IDisposable
 {
     [Parameter] public string Mode { get; set; } = string.Empty;
     [Parameter] public string? DoNo { get; set; }
+    [SupplyParameterFromQuery(Name = "sourceSo")]
+    public string? SourceSoNo { get; set; }
 
     [Inject] private ISaDoService Dos { get; set; } = default!;
     [Inject] private ISaSoService Sos { get; set; } = default!;
@@ -35,6 +37,8 @@ public partial class SaDo : PageBase, IDisposable
     protected string? PopupError;
     protected string? SoPickerError;
     protected bool CanEditPermission;
+    protected bool CanPostPermission;
+    protected bool CanCreateInvoicePermission;
     protected string DoNoDisplay = "AUTO";
     protected string StatusDisplay = SaDoStatuses.New;
     protected DateTime DoDate;
@@ -81,6 +85,7 @@ public partial class SaDo : PageBase, IDisposable
     protected Dictionary<string, string> ValidationErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     private SaDoLineVm? _editingLine;
+    private bool _popupAdvancedExpanded;
     private string? _loadedKey;
     private bool _isDirty;
     private bool _disposed;
@@ -134,9 +139,22 @@ public partial class SaDo : PageBase, IDisposable
     protected IReadOnlyList<SaSoLineDto> SelectedSoPickerLines { get; set; } = [];
     protected string? SelectedSourceSoNo { get; set; }
 
+    protected bool SoSourcePickerVisible;
+    protected bool SoSourceLoading;
+    protected string SoSourceSearchText = string.Empty;
+    protected string? SoSourceError;
+    protected List<SaDocSourceHeaderOption> SoSourceResults { get; set; } = [];
+    protected string? SourceBootstrapMessage;
+    protected bool ConfirmPostVisible;
+
+    private string? _sourceBootstrapAppliedFor;
+    private int _soSourceSearchSequence;
+    private CancellationTokenSource? _soSourceSearchCts;
+
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
+    protected bool IsPostedStatus => string.Equals(StatusDisplay, SaDoStatuses.Posted, StringComparison.OrdinalIgnoreCase);
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
     protected bool CanEditAddresses =>
         CanEditDocument
@@ -153,6 +171,46 @@ public partial class SaDo : PageBase, IDisposable
     protected bool HasCustomer => !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanMutateLines => CanEditDocument && HasCustomer && CurrRateValid && !IsSubmitting;
     protected bool CanOpenSoPicker => CanMutateLines && HasCustomer;
+    protected bool ShowSoSourceLauncher => IsNewMode && Lines.Count == 0 && (!HasCustomer || !string.IsNullOrWhiteSpace(SourceBootstrapMessage));
+    protected bool CanAllocateStock => !IsNewMode
+        && !string.IsNullOrWhiteSpace(DoNo)
+        && CanEditDocument
+        && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && NeedsShipment
+        && !ShipmentComplete
+        && !IsSubmitting;
+    protected bool CanPostDeliveryOrder =>
+        !string.IsNullOrWhiteSpace(DoNo)
+        && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && !_isDirty
+        && !IsSubmitting
+        && CanPostPermission
+        && (!NeedsShipment || ShipmentComplete);
+    protected bool CanCreateInvoice =>
+        !string.IsNullOrWhiteSpace(DoNo)
+        && IsPostedStatus
+        && CanCreateInvoicePermission;
+    protected bool ShowNextAction => CanAllocateStock
+        || CanPostDeliveryOrder
+        || CanCreateInvoice
+        || (!string.IsNullOrWhiteSpace(DoNo)
+            && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
+            && _isDirty
+            && CanPostPermission
+            && (!NeedsShipment || ShipmentComplete));
+    protected string NextActionText => CanCreateInvoice
+        ? "CREATE INVOICE"
+        : CanAllocateStock
+            ? (_hasShipment ? "REVIEW / REBUILD STOCK ALLOCATION" : "ALLOCATE STOCK")
+            : "POST DELIVERY ORDER";
+    protected string NextActionHint => CanCreateInvoice
+        ? "Create an invoice from the posted delivery order's remaining billable lines."
+        : CanAllocateStock
+            ? "Review the stock allocation before posting this delivery order."
+            : _isDirty
+                ? "Save changes before posting the Delivery Order."
+                : "Post the delivery order using its current stock allocation.";
+    protected bool NextActionEnabled => CanCreateInvoice || CanAllocateStock || CanPostDeliveryOrder;
     protected bool TaxGroupRequired => _taxable == true;
     protected bool CanSave =>
         CanEditDocument
@@ -163,18 +221,36 @@ public partial class SaDo : PageBase, IDisposable
         && !string.IsNullOrWhiteSpace(PayCode)
         && (!TaxGroupRequired || !string.IsNullOrWhiteSpace(TaxGrCode));
     protected bool IsEditingLine => _editingLine is not null;
+    protected bool ShowPopupAdvanced => _popupAdvancedExpanded || PopupAdvancedRequired;
+    protected bool PopupAdvancedRequired =>
+        !string.IsNullOrWhiteSpace(PopupError)
+        || !string.IsNullOrWhiteSpace(_priceBlockMessage)
+        || ValidationErrors.Keys.Any(key => key.StartsWith("Lines[", StringComparison.OrdinalIgnoreCase))
+        || (Popup.StockControl && string.IsNullOrWhiteSpace(Popup.FrWarehouse));
+    protected string PopupAdvancedToggleText => PopupAdvancedRequired
+        ? "Details expanded for review"
+        : ShowPopupAdvanced ? "Fewer details" : "More details";
     protected string PopupTitle => IsEditingLine ? "Edit line" : "Add line";
     protected string PopupPrimaryText => IsEditingLine ? "Update item" : "Add item";
+    protected bool CanEditPopupItem => CanEditDocument && !Popup.HasSource;
     protected bool PopupInclusiveLocked =>
-        Lines.Count > 1 || (_editingLine is null && Lines.Count > 0);
+        Popup.HasSource || Lines.Count > 1 || (_editingLine is null && Lines.Count > 0);
     protected SaInvoiceLineCalcState PopupCalc => BuildPopupCalc();
+
+    protected void TogglePopupAdvanced()
+    {
+        if (!PopupAdvancedRequired)
+        {
+            _popupAdvancedExpanded = !_popupAdvancedExpanded;
+        }
+    }
 
     protected override Task OnPageInitializedAsync() => Task.CompletedTask;
 
     protected override async Task OnParametersSetAsync()
     {
         await base.OnParametersSetAsync();
-        var key = $"{Mode}:{DoNo}";
+        var key = $"{Mode}:{DoNo}:{SourceSoNo}";
         if (string.Equals(_loadedKey, key, StringComparison.Ordinal))
         {
             return;
@@ -192,12 +268,14 @@ public partial class SaDo : PageBase, IDisposable
         }
 
         _disposed = true;
+        _soSourceSearchCts?.Cancel();
         _cts.Cancel();
         _cts.Dispose();
     }
 
     private async Task LoadAsync()
     {
+        _sourceBootstrapAppliedFor = null;
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
@@ -205,6 +283,7 @@ public partial class SaDo : PageBase, IDisposable
         ConfirmDiscardVisible = false;
         ConfirmCustChangeVisible = false;
         ConfirmShipOverwriteVisible = false;
+        ConfirmPostVisible = false;
         ConcurrencyVisible = false;
         DateShipmentWarning = false;
         NeedsShipment = false;
@@ -214,6 +293,8 @@ public partial class SaDo : PageBase, IDisposable
         ResetSoPicker();
 
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Edit);
+        CanPostPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Post);
+        CanCreateInvoicePermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Add);
         var lookups = await Dos.GetLookupsAsync(_cts.Token);
         if (_disposed)
         {
@@ -243,6 +324,11 @@ public partial class SaDo : PageBase, IDisposable
         if (IsNewMode)
         {
             ResetNewDocument();
+            if (!string.IsNullOrWhiteSpace(SourceSoNo))
+            {
+                await BootstrapSourceSoAsync(SourceSoNo);
+            }
+
             IsLoading = false;
             return;
         }
@@ -303,7 +389,222 @@ public partial class SaDo : PageBase, IDisposable
         _discountMethod = null;
         _decPoint = false;
         _taxable = null;
+        SourceBootstrapMessage = null;
         ResetSoPicker();
+        ResetSoSourceLookup();
+    }
+
+    protected void OpenSoSourcePicker()
+    {
+        if (!IsNewMode || !CanEditDocument)
+        {
+            return;
+        }
+
+        SoSourcePickerVisible = true;
+        SoSourceError = null;
+        SoSourceSearchText = string.Empty;
+        SoSourceResults = [];
+    }
+
+    protected void CloseSoSourcePicker()
+    {
+        SoSourcePickerVisible = false;
+        CancelSoSourceSearch();
+    }
+
+    protected void ContinueWithManualDo()
+    {
+        SourceBootstrapMessage = null;
+        CloseSoSourcePicker();
+    }
+
+    protected async Task OnSoSourceSearchTextChanged(string? value)
+    {
+        SoSourceSearchText = value ?? string.Empty;
+        await LoadSoSourceHeadersAsync(debounce: true);
+    }
+
+    protected Task SearchSoSourceHeadersAsync() => LoadSoSourceHeadersAsync(debounce: false);
+
+    protected Task ChooseSourceSoAsync(string soNo)
+    {
+        CloseSoSourcePicker();
+        return BootstrapSourceSoAsync(soNo);
+    }
+
+    private async Task BootstrapSourceSoAsync(string? soNo)
+    {
+        var requestedSoNo = (soNo ?? string.Empty).Trim();
+        if (requestedSoNo.Length == 0 || !IsNewMode || _disposed)
+        {
+            return;
+        }
+
+        var sourceKey = requestedSoNo.ToUpperInvariant();
+        if (string.Equals(_sourceBootstrapAppliedFor, sourceKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _sourceBootstrapAppliedFor = sourceKey;
+        SourceBootstrapMessage = null;
+        ErrorMessage = null;
+        StatusMessage = null;
+
+        var sourceResult = await Sos.GetAsync(requestedSoNo, _cts.Token);
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!sourceResult.Succeeded || sourceResult.Document is null)
+        {
+            SourceBootstrapMessage = sourceResult.ErrorMessage ?? $"Sales order {requestedSoNo} was not found.";
+            return;
+        }
+
+        var source = sourceResult.Document;
+        var usableStatus = string.Equals(source.Status, SaSoStatuses.New, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(source.Status, SaSoStatuses.Shipped, StringComparison.OrdinalIgnoreCase);
+        if (!source.IsCurrent || !usableStatus)
+        {
+            SourceBootstrapMessage = $"Sales order {requestedSoNo} is historical or no longer open. Choose a current NEW or SHIPPED sales order.";
+            return;
+        }
+
+        // Reuse current DO customer defaults. Do not copy the SO's address or currency snapshots;
+        // source/customer compatibility remains enforced by the existing Sales services.
+        await ApplyCustomerAsync(source.CustCode);
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!CurrRateValid)
+        {
+            SourceBootstrapMessage = "Current customer defaults do not provide a valid currency rate. Review the customer before adding source lines.";
+            return;
+        }
+
+        await OnSelectedSourceSoChangedAsync(requestedSoNo);
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (SoPickerLines.Count == 0 || SelectedSoPickerLines.Count == 0)
+        {
+            SourceBootstrapMessage = $"{requestedSoNo} has no remaining quantity available for delivery. Quantity may already be delivered, reserved by another draft, or controlled by the current Delivery Request/production workflow.";
+            return;
+        }
+
+        AddFromSo();
+        if (Lines.Count == 0)
+        {
+            SourceBootstrapMessage = SoPickerError ?? $"No eligible lines from {requestedSoNo} could be added.";
+            return;
+        }
+
+        SourceBootstrapMessage = null;
+    }
+
+    private async Task LoadSoSourceHeadersAsync(bool debounce)
+    {
+        var sequence = Interlocked.Increment(ref _soSourceSearchSequence);
+        Interlocked.Exchange(ref _soSourceSearchCts, null)?.Cancel();
+
+        var searchText = SoSourceSearchText.Trim();
+        if (searchText.Length == 0)
+        {
+            SoSourceResults = [];
+            SoSourceError = "Enter an SO no., customer code, or customer name to search.";
+            SoSourceLoading = false;
+            return;
+        }
+
+        var requestCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        Interlocked.Exchange(ref _soSourceSearchCts, requestCts)?.Cancel();
+        SoSourceLoading = true;
+        SoSourceError = null;
+        try
+        {
+            if (debounce)
+            {
+                await Task.Delay(450, requestCts.Token);
+            }
+
+            var found = new Dictionary<string, SaDocSourceHeaderOption>(StringComparer.OrdinalIgnoreCase);
+            foreach (var status in new[] { SaSoStatuses.New, SaSoStatuses.Shipped })
+            {
+                var result = await Sos.SearchAsync(new SaSoListQuery
+                {
+                    SearchText = searchText,
+                    Status = status,
+                    Skip = 0,
+                    Take = 20,
+                    SortDescending = true
+                }, requestCts.Token);
+
+                if (_disposed || requestCts.IsCancellationRequested || sequence != _soSourceSearchSequence)
+                {
+                    return;
+                }
+
+                if (!result.Succeeded || result.ListPage is null)
+                {
+                    SoSourceError = result.ErrorMessage ?? "Unable to search sales orders.";
+                    SoSourceResults = [];
+                    return;
+                }
+
+                foreach (var row in result.ListPage.Rows)
+                {
+                    found.TryAdd(row.SoNo, new SaDocSourceHeaderOption(
+                        row.SoNo, row.CustCode, row.CustName, row.SoDate, row.Status));
+                }
+            }
+
+            SoSourceResults = found.Values
+                .OrderByDescending(x => x.DocumentDate)
+                .ThenBy(x => x.DocumentNo, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            SoSourceError = SoSourceResults.Count == 0
+                ? "No matching open sales orders were found."
+                : SoSourceResults.Count >= 20
+                    ? "Showing at most 20 matches per status. Refine the search to narrow the results."
+                    : null;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (sequence == _soSourceSearchSequence)
+            {
+                SoSourceLoading = false;
+            }
+
+            Interlocked.CompareExchange(ref _soSourceSearchCts, null, requestCts);
+            requestCts.Dispose();
+        }
+    }
+
+    private void ResetSoSourceLookup()
+    {
+        SoSourcePickerVisible = false;
+        SoSourceError = null;
+        SoSourceSearchText = string.Empty;
+        SoSourceResults = [];
+        SoSourceLoading = false;
+        CancelSoSourceSearch();
+    }
+
+    private void CancelSoSourceSearch()
+    {
+        Interlocked.Increment(ref _soSourceSearchSequence);
+        Interlocked.Exchange(ref _soSourceSearchCts, null)?.Cancel();
+        SoSourceLoading = false;
     }
 
     private void ClearAddresses()
@@ -696,6 +997,8 @@ public partial class SaDo : PageBase, IDisposable
         }
 
         _editingLine = null;
+        Interlocked.Increment(ref _priceApplySeq);
+        _popupAdvancedExpanded = false;
         Popup = new SaDoLineVm
         {
             // Left unset on purpose: the selected item's IvStockMaster.DefWarehouse must win, with the
@@ -828,6 +1131,7 @@ public partial class SaDo : PageBase, IDisposable
         Renumber();
         Lines = Lines.ToList();
         RecalcDocument();
+        Interlocked.Increment(ref _priceApplySeq);
         MarkDirty();
         StatusMessage = added == 1 ? "1 sales order line added." : $"{added} sales order lines added.";
         ResetSoPicker();
@@ -841,6 +1145,8 @@ public partial class SaDo : PageBase, IDisposable
         }
 
         _editingLine = line;
+        Interlocked.Increment(ref _priceApplySeq);
+        _popupAdvancedExpanded = true;
         Popup = line.Clone();
         PopupDiscountIsAmount = Popup.ItemDiscAmount != 0m || Popup.ItemDiscAmount1 != 0m;
         PopupError = null;
@@ -869,6 +1175,11 @@ public partial class SaDo : PageBase, IDisposable
 
     protected Task OnPopupItemClearedAsync()
     {
+        if (Popup.HasSource)
+        {
+            return Task.CompletedTask;
+        }
+
         Popup.ICode = string.Empty;
         Popup.IDesc = null;
         _priceHint = null;
@@ -878,10 +1189,15 @@ public partial class SaDo : PageBase, IDisposable
     protected async Task OnPopupItemSelectedAsync(IvStockMasterLookupRow item)
     {
         ArgumentNullException.ThrowIfNull(item);
+        if (Popup.HasSource)
+        {
+            return;
+        }
 
         Popup.ICode = item.ICode;
         Popup.IDesc = item.IDesc;
         Popup.StdUom = item.StdUom;
+        Popup.SellingUom = item.SellingUom;
         Popup.StdPackSize = item.StdPackSize;
         Popup.StockControl = item.StockControl;
 
@@ -910,7 +1226,25 @@ public partial class SaDo : PageBase, IDisposable
     protected async Task OnPopupQuantityChangedAsync(decimal qty)
     {
         Popup.Qty = qty;
-        await ResolvePopupPriceAsync(assignDiscountSlots: true);
+        await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: true);
+    }
+
+    /// <summary>
+    /// Quantity is not a live-price trigger for source-inherited, already-saved, or manually
+    /// overridden lines. Item-code change still resolves. RecalcDocument still updates amounts.
+    /// </summary>
+    private async Task ResolvePopupPriceOnQtyTaxOrBasisAsync(bool assignDiscountSlots)
+    {
+        if (!SaLinePricingTrigger.AllowLiveResolve(
+                isEditingExistingLine: _editingLine is not null,
+                hasInheritedSource: Popup.HasSource,
+                isManualOverride: SaPriceOverridePolicy.IsOverride(Popup.UnitPrice, Popup.OriginalUnitPrice)))
+        {
+            Interlocked.Increment(ref _priceApplySeq);
+            return;
+        }
+
+        await ResolvePopupPriceAsync(assignDiscountSlots);
     }
 
     /// <summary>
@@ -932,7 +1266,7 @@ public partial class SaDo : PageBase, IDisposable
             {
                 CustCode = CustCode!,
                 ICode = Popup.ICode,
-                UOM = Popup.StdUom ?? string.Empty,
+                UOM = SaLinePricingTrigger.CommercialUom(Popup.SellingUom, Popup.StdUom),
                 Qty = Popup.Qty,
                 DocDate = DoDate,
                 DocumentCurrency = Currency,
@@ -1085,7 +1419,91 @@ public partial class SaDo : PageBase, IDisposable
             }
 
             _isDirty = false;
-            Navigation.NavigateTo("/sales/delivery-orders");
+            var savedDoNo = result.Document?.DoNo ?? result.DoNo ?? DoNo;
+            if (IsNewMode)
+            {
+                if (string.IsNullOrWhiteSpace(savedDoNo))
+                {
+                    ErrorMessage = "Delivery order saved, but its document number was not returned. Reload the list to continue.";
+                    return;
+                }
+
+                Navigation.NavigateTo($"/sales/delivery-orders/edit/{Uri.EscapeDataString(savedDoNo)}");
+                return;
+            }
+
+            if (result.Document is not null)
+            {
+                ApplyDocument(result.Document);
+                RecalcDocument();
+            }
+
+            StatusMessage = "Delivery order saved.";
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    protected async Task OnDoNextAction()
+    {
+        if (CanCreateInvoice)
+        {
+            Navigation.NavigateTo($"/sales/invoices/new?sourceDo={Uri.EscapeDataString(DoNo!)}");
+            return;
+        }
+
+        if (CanAllocateStock)
+        {
+            await OnAddShipmentAsync();
+            return;
+        }
+
+        if (CanPostDeliveryOrder)
+        {
+            ConfirmPostVisible = true;
+        }
+        else if (_isDirty && CanPostPermission)
+        {
+            StatusMessage = "Save changes before posting the Delivery Order.";
+        }
+    }
+
+    protected void CancelPost() => ConfirmPostVisible = false;
+
+    protected async Task ConfirmPostAsync()
+    {
+        ConfirmPostVisible = false;
+        if (!CanPostDeliveryOrder || string.IsNullOrWhiteSpace(DoNo))
+        {
+            return;
+        }
+
+        IsSubmitting = true;
+        ErrorMessage = null;
+        StatusMessage = null;
+        try
+        {
+            var result = await Dos.PostAsync(
+            [
+                new SaDoKeyedRequest
+                {
+                    DoNo = DoNo,
+                    RowVersion = _rowVersion
+                }
+            ], _cts.Token);
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (!HandleOperationResult(result, stayOnPage: true))
+            {
+                return;
+            }
+
+            Navigation.NavigateTo($"/sales/delivery-orders/view/{Uri.EscapeDataString(DoNo)}");
         }
         finally
         {
@@ -1509,6 +1927,9 @@ public sealed class SaDoLineVm
     public short? CustRel { get; set; }
     public string? CustPo { get; set; }
     public bool HasSource => !string.IsNullOrWhiteSpace(SoNo);
+    public string SourceDisplay => HasSource
+        ? $"SO {SoNo}{(SoLine is > 0 ? $" #{SoLine.Value}" : string.Empty)}"
+        : string.Empty;
     public string? SoRevDisplay => HasSource ? (CustRel is > 0 ? CustRel.Value.ToString() : "1") : null;
     public string? SoLineDisplay => SoLine is > 0 ? SoLine.Value.ToString() : null;
     public bool LinkDo { get; set; }
@@ -1518,6 +1939,8 @@ public sealed class SaDoLineVm
     public decimal Qty { get; set; } = 1m;
     public decimal? StdPackSize { get; set; }
     public string? StdUom { get; set; }
+    /// <summary>Commercial selling UOM for live price lookup. Not sent on <see cref="ToRequest"/>.</summary>
+    public string? SellingUom { get; set; }
     public string? FrWarehouse { get; set; }
     public decimal UnitPrice { get; set; }
 
@@ -1549,6 +1972,7 @@ public sealed class SaDoLineVm
     public decimal ItemDiscAmount1 { get; set; }
     public bool IsInclusive { get; set; }
     public string? TaxGrCode { get; set; }
+    public string? OrderType { get; set; }
     public decimal Amount { get; set; }
     public decimal TaxAmt { get; set; }
     public decimal NetAmount { get; set; }
@@ -1570,6 +1994,7 @@ public sealed class SaDoLineVm
         Qty = Qty,
         StdPackSize = StdPackSize,
         StdUom = StdUom,
+        SellingUom = SellingUom,
         FrWarehouse = FrWarehouse,
         UnitPrice = UnitPrice,
         PricingSource = PricingSource,
@@ -1586,6 +2011,7 @@ public sealed class SaDoLineVm
         ItemDiscAmount1 = ItemDiscAmount1,
         IsInclusive = IsInclusive,
         TaxGrCode = TaxGrCode,
+        OrderType = OrderType,
         Amount = Amount,
         TaxAmt = TaxAmt,
         NetAmount = NetAmount,
@@ -1621,6 +2047,7 @@ public sealed class SaDoLineVm
             ItemDiscAmount1 = ItemDiscAmount1,
             IsInclusive = IsInclusive,
             TaxGrCode = TaxGrCode,
+            OrderType = OrderType,
             Remarks = Remarks
         };
 
@@ -1638,7 +2065,8 @@ public sealed class SaDoLineVm
             ItemDiscount6 = ItemDiscount6,
             ItemDiscAmount = ItemDiscAmount,
             ItemDiscAmount1 = ItemDiscAmount1,
-            IsInclusive = IsInclusive
+            IsInclusive = IsInclusive,
+            OrderType = OrderType
         };
 
     public static SaDoLineVm FromDto(SaDoLineDto dto) =>
@@ -1672,6 +2100,7 @@ public sealed class SaDoLineVm
             ItemDiscAmount1 = dto.ItemDiscAmount1,
             IsInclusive = dto.IsInclusive,
             TaxGrCode = dto.TaxGroup,   // SaDoLineDto uses TaxGroup; VM uses TaxGrCode
+            OrderType = dto.OrderType,
             Amount = dto.Amount,
             TaxAmt = dto.TaxAmt,
             NetAmount = dto.NetAmount,
@@ -1694,6 +2123,7 @@ public sealed class SaDoLineVm
             Qty = dto.BalanceQty,
             StdPackSize = dto.StdPsize > 0m ? dto.StdPsize : (decimal?)null,
             StdUom = dto.StdUom,
+            SellingUom = dto.SellingUom,
             FrWarehouse = dto.Warehouse,
             UnitPrice = dto.UnitPrice,
             PricingSource = dto.PricingSource,
@@ -1714,6 +2144,7 @@ public sealed class SaDoLineVm
             ItemDiscAmount1 = dto.ItemDiscAmount1,
             IsInclusive = dto.IsInclusive,
             TaxGrCode = dto.TaxGroup,
+            OrderType = dto.OrderType,
             Amount = dto.Amount,
             TaxAmt = dto.TaxAmt,
             NetAmount = dto.NetAmount,

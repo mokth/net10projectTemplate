@@ -16,11 +16,21 @@
                 <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
             </div>
         }
-        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        @if (OperatorFailure is not null)
+        {
+            <ErpOperatorFailureBanner Failure="OperatorFailure" OnDismiss="DismissOperatorFailure" />
+        }
+        else if (!string.IsNullOrWhiteSpace(ErrorMessage))
         {
             <div class="iv-toast iv-toast--err" role="alert">
                 <span>@ErrorMessage</span>
                 <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (Document.Warnings.Count > 0)
+        {
+            <div class="iv-toast iv-toast--warn" role="status">
+                <span>@string.Join(" ", Document.Warnings)</span>
             </div>
         }
 
@@ -81,6 +91,15 @@
                               Click="@OpenPostConfirm"
                               Enabled="@CanPost" />
                 }
+                @if (CanRequestQa)
+                {
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Request QA"
+                              IconCssClass="fa-solid fa-clipboard-check"
+                              title="Inspection record only — posting approval not active"
+                              Click="@OnRequestQa"
+                              Enabled="@(!IsSubmitting)" />
+                }
                 @if (CanRollback)
                 {
                     <DxButton RenderStyle="ButtonRenderStyle.Warning"
@@ -95,14 +114,6 @@
                               Text="DELETE"
                               IconCssClass="fa-solid fa-trash"
                               Click="@OpenDeleteConfirm"
-                              Enabled="@(!IsSubmitting)" />
-                }
-                @if (CanCreateCorrection)
-                {
-                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                              Text="CREATE CORRECTION"
-                              IconCssClass="fa-solid fa-plus"
-                              Click="@CreateCorrectionAsync"
                               Enabled="@(!IsSubmitting)" />
                 }
             </div>
@@ -186,7 +197,7 @@
                             ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
                             CssClass="pr-dp-grid">
                         <Columns>
-                            <DxGridDataColumn Caption="Source" MinWidth="170">
+                            <DxGridDataColumn Caption="Source" Width="220px" MinWidth="180">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (FinishedGoodReceiptLine)context.DataItem;
@@ -261,7 +272,18 @@
                                         @{
                                             var line = (FinishedGoodReceiptLine)context.DataItem;
                                         }
-                                        <span>@(line.TotalValue?.ToString("n4") ?? "Unverified")</span>
+                                         <div class="pr-dp-value-cell">
+                                             <span class="pr-dp-value-number">@(line.TotalValue?.ToString("n4") ?? "Unverified")</span>
+                                             @if (line.TotalValue.HasValue && CanTraceCost)
+                                             {
+                                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                           RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                           IconCssClass="fa-solid fa-calculator"
+                                                           title="Trace posted cost"
+                                                           Click="@(() => OpenCostTraceAsync(line))"
+                                                           Enabled="@(!IsCostTraceLoading)" />
+                                             }
+                                         </div>
                                     </CellDisplayTemplate>
                                 </DxGridDataColumn>
                             }
@@ -274,6 +296,16 @@
             {
                 @ReadinessBlock
             }
+
+            <footer class="pr-dp-footer">
+                <div class="pr-dp-footer__actions" style="margin-inline-start: auto;">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="CLOSE"
+                              IconCssClass="fa-solid fa-xmark"
+                              Click="@BackToList"
+                              Enabled="@(!IsSubmitting)" />
+                </div>
+            </footer>
         }
         else if (EntryPermissionDenied)
         {
@@ -291,7 +323,7 @@
                 <header class="pr-dp-section-head">
                     <div>
                         <strong>Find eligible source lots</strong>
-                        <small>Select a final production lot. Non-ready sources can be added; POST is the readiness gate.</small>
+                        <small>Select a final production lot. Non-ready sources can be added; POST is the readiness gate. If finished-goods inspection is on, POST also needs an approved QA grant for the accepted quantity.</small>
                     </div>
                 </header>
 
@@ -437,7 +469,7 @@
                             ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
                             CssClass="pr-dp-grid">
                         <Columns>
-                            <DxGridDataColumn Caption="Source" MinWidth="170">
+                            <DxGridDataColumn Caption="Source" Width="220px" MinWidth="180">
                                 <CellDisplayTemplate>
                                     @{
                                         var editor = (ReceiptLineEditor)context.DataItem;
@@ -475,7 +507,7 @@
                                                 MinValue="0m"
                                                 Increment="0.0001m"
                                                 DisplayFormat="n4"
-                                                ShowSpinButtons="false" />
+                                                ShowSpinButtons="false" ValueExpression="@(() => editor.Line.Quantity)" />
                                 </CellDisplayTemplate>
                             </DxGridDataColumn>
                             <DxGridDataColumn Caption="Warehouse" Width="190px">
@@ -491,7 +523,9 @@
                                                 NullText="Required warehouse"
                                                 SearchMode="ListSearchMode.AutoSearch"
                                                 SearchFilterCondition="ListSearchFilterCondition.Contains"
-                                                Enabled="@CanEditFields" />
+                                                Enabled="@CanEditFields"
+                                                InputCssClass="@(CanEditFields ? "required-field" : null)"
+                                                ValueExpression="@(() => editor.Line.Warehouse)" />
                                 </CellDisplayTemplate>
                             </DxGridDataColumn>
                             <DxGridDataColumn Caption="Location" Width="180px">
@@ -509,7 +543,7 @@
                                                     ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                     SearchMode="ListSearchMode.AutoSearch"
                                                     SearchFilterCondition="ListSearchFilterCondition.Contains"
-                                                    Enabled="@(CanEditFields && !string.IsNullOrWhiteSpace(editor.Line.Warehouse))" />
+                                                    Enabled="@(CanEditFields && !string.IsNullOrWhiteSpace(editor.Line.Warehouse))" ValueExpression="@(() => editor.Line.Location)" />
                                     </div>
                                 </CellDisplayTemplate>
                             </DxGridDataColumn>
@@ -538,7 +572,7 @@
                                         <DxDateEdit Date="@editor.Line.ExpiryDate"
                                                     DateChanged="@((DateTime? value) => editor.Line.ExpiryDate = value)"
                                                     Enabled="@CanEditFields"
-                                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" DateExpression="@(() => editor.Line.ExpiryDate)" />
                                     }
                                     else
                                     {
@@ -565,7 +599,7 @@
                                     </CellDisplayTemplate>
                                 </DxGridDataColumn>
                             }
-                            <DxGridDataColumn Caption="" Width="110px">
+                            <DxGridDataColumn Caption="" Width="110px" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left">
                                 <CellDisplayTemplate>
                                     @{
                                         var editor = (ReceiptLineEditor)context.DataItem;
@@ -695,14 +729,10 @@
              Closed="@(() => PostConfirmationVisible = false)">
         <BodyContentTemplate>
             <p>Post finished good receipt <strong>FG @Document.BatchNo</strong>?</p>
-            @if (!Document.PostingEnabled)
-            {
-                <p>FG posting is disabled pending release acceptance.</p>
-            }
         </BodyContentTemplate>
         <FooterContentTemplate>
             <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => PostConfirmationVisible = false)" Enabled="@(!IsSubmitting)" />
-            <DxButton Text="Post" RenderStyle="ButtonRenderStyle.Success" Click="@PostAsync" Enabled="@(!IsSubmitting && Document.PostingEnabled)" />
+            <DxButton Text="Post" RenderStyle="ButtonRenderStyle.Success" Click="@PostAsync" Enabled="@(!IsSubmitting)" />
         </FooterContentTemplate>
     </DxPopup>
 
@@ -729,7 +759,10 @@
              Closed="@(() => RollbackConfirmVisible = false)">
         <BodyContentTemplate>
             <p>Enter a reason to roll back this posted document.</p>
-            <DxMemo @bind-Text="@RollbackReason" Rows="3" maxlength="500" CssClass="w-100" />
+            <div class="iv-field">
+                <label class="iv-field__label">Reason *</label>
+                <DxMemo @bind-Text="@RollbackReason" Rows="3" maxlength="500" CssClass="w-100" InputCssClass="required-field" />
+            </div>
         </BodyContentTemplate>
         <FooterContentTemplate>
             <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => RollbackConfirmVisible = false)" Enabled="@(!IsSubmitting)" />
@@ -749,6 +782,197 @@
         <FooterContentTemplate>
             <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => ChangeWorkOrderVisible = false)" Enabled="@(!IsSubmitting)" />
             <DxButton Text="Change" RenderStyle="ButtonRenderStyle.Warning" Click="@ChangeWorkOrderAsync" Enabled="@(!IsSubmitting)" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup Visible="@CostTraceVisible"
+             HeaderText="Posted cost trace"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             ShowFooter="true"
+             Width="95vw"
+             MaxWidth="1180px"
+             MaxHeight="90vh"
+             CssClass="common-popup pr-dp-cost-trace-dialog"
+             Closed="@CloseCostTrace">
+        <BodyContentTemplate>
+            <div class="pr-dp-cost-trace">
+                @if (IsCostTraceLoading)
+                {
+                    <div class="pr-dp-trace-state" role="status" aria-live="polite">
+                        <span class="pr-dp-trace-state__icon" aria-hidden="true"><i class="fa-solid fa-spinner fa-spin"></i></span>
+                        <strong>Reconstructing posted cost trace…</strong>
+                        <p>Reading the immutable posting, valuation evidence, and historical pool movements.</p>
+                    </div>
+                }
+                else if (!string.IsNullOrWhiteSpace(CostTraceError))
+                {
+                    <div class="pr-dp-trace-state pr-dp-trace-state--error" role="alert">
+                        <span class="pr-dp-trace-state__icon" aria-hidden="true"><i class="fa-solid fa-triangle-exclamation"></i></span>
+                        <strong>Cost trace unavailable</strong>
+                        <p>@CostTraceError</p>
+                    </div>
+                }
+                else if (CostTrace is { } trace)
+                {
+                    <div class="pr-dp-trace-summary">
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Trace status</span>
+                            <strong class="pr-dp-pill">@trace.TraceStatus</strong>
+                        </div>
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Receipt</span>
+                            <strong class="code-style">FG @trace.BatchNo</strong>
+                            <small>@trace.DocumentStatus</small>
+                        </div>
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Work Order</span>
+                            <strong class="code-style">@trace.WorkOrderNo</strong>
+                        </div>
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Item / Source Lot</span>
+                            <strong>@trace.ItemCode</strong>
+                            <small>@(string.IsNullOrWhiteSpace(trace.SourceLot) ? "—" : trace.SourceLot)</small>
+                        </div>
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Source quantity</span>
+                            <strong>@trace.SourceQty.ToString("n4") @trace.SourceUom</strong>
+                        </div>
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Destination quantity</span>
+                            <strong>@trace.DestinationQty.ToString("n4") @trace.DestinationUom</strong>
+                        </div>
+                        <div class="pr-dp-trace-summary__item pr-dp-trace-summary__item--emphasis">
+                            <span class="iv-field__label">Exact posted company-base value</span>
+                            <strong>@trace.ExactPostedValue.ToString("n6")</strong>
+                        </div>
+                        <div class="pr-dp-trace-summary__item pr-dp-trace-summary__item--emphasis">
+                            <span class="iv-field__label">Effective line unit cost</span>
+                            <strong>@trace.EffectiveLineUnitCost.ToString("n6")</strong>
+                        </div>
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Posted destination price</span>
+                            <strong>@(trace.DestinationPostedUnitPrice?.ToString("n4") ?? "—")</strong>
+                        </div>
+                        <div class="pr-dp-trace-summary__item">
+                            <span class="iv-field__label">Valuation generation</span>
+                            <strong>@trace.ValuationGeneration</strong>
+                            <small>@trace.BreakdownBasis</small>
+                        </div>
+                    </div>
+
+                    <div class="pr-dp-trace-note" role="note">
+                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                        Posted value is authoritative. Component amounts are a reconciled trace derived from frozen posting evidence.
+                    </div>
+
+                    @if (string.Equals(trace.DocumentStatus, "REVERSED", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <div class="pr-dp-trace-note" role="status">
+                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                            Showing the original posted cost. The reversal posting is linked to the original posting and does not replace its cost evidence.
+                        </div>
+                    }
+
+                    @if (string.Equals(trace.TraceStatus, "INCONSISTENT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <div class="pr-dp-trace-warning" role="alert">
+                            <strong>Evidence consistency check failed.</strong>
+                            <span>The exact frozen FG value remains authoritative; the component breakdown is intentionally withheld.</span>
+                        </div>
+                    }
+                    else
+                    {
+                        <section class="pr-dp-trace-section" aria-labelledby="pr-dp-trace-components">
+                            <div class="pr-dp-trace-section__head">
+                                <div>
+                                    <p class="iv-eyebrow">Breakdown</p>
+                                    <h3 id="pr-dp-trace-components">Pooled cost components</h3>
+                                </div>
+                                <span class="pr-dp-count">Company-base amount · 6 decimals</span>
+                            </div>
+                            <div class="pr-dp-trace-table-wrap">
+                                <table class="pr-dp-trace-table">
+                                    <thead>
+                                        <tr><th>Component</th><th class="pr-dp-trace-table__amount">Amount</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var component in trace.Components)
+                                        {
+                                            <tr>
+                                                <td>@component.Label</td>
+                                                <td class="pr-dp-trace-table__amount">@component.Amount.ToString("n6")</td>
+                                            </tr>
+                                        }
+                                        <tr class="pr-dp-trace-table__total">
+                                            <td><strong>Total</strong></td>
+                                            <td class="pr-dp-trace-table__amount"><strong>@trace.ExactPostedValue.ToString("n6")</strong></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+
+                        <section class="pr-dp-trace-section" aria-labelledby="pr-dp-trace-details">
+                            <div class="pr-dp-trace-section__head">
+                                <div>
+                                    <p class="iv-eyebrow">Evidence</p>
+                                    <h3 id="pr-dp-trace-details">Source detail</h3>
+                                </div>
+                                <span class="pr-dp-count">Historical posting order · read only</span>
+                            </div>
+                            <div class="pr-dp-trace-table-wrap pr-dp-trace-table-wrap--details">
+                                <table class="pr-dp-trace-table pr-dp-trace-table--details">
+                                    <thead>
+                                        <tr>
+                                            <th>Type</th><th>Source</th><th>Origin</th><th>Item / Lot</th>
+                                            <th class="pr-dp-trace-table__amount">Qty</th><th class="pr-dp-trace-table__amount">Rate</th>
+                                            <th class="pr-dp-trace-table__amount">Amount</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var detail in trace.Details)
+                                        {
+                                            <tr>
+                                                <td><strong>@detail.ComponentType</strong><small>@detail.ValuationSource</small></td>
+                                                <td><span class="code-style">@detail.SourceDocumentType</span><small>@detail.SourceDocumentNo</small></td>
+                                                <td><span>@(detail.OriginDocumentType ?? "—")</span><small>@(detail.OriginDocumentNo ?? "")</small></td>
+                                                <td><span>@(string.IsNullOrWhiteSpace(detail.ItemCode) ? "—" : detail.ItemCode)</span><small>@(detail.Lot ?? "")</small></td>
+                                                <td class="pr-dp-trace-table__amount">@(detail.Quantity?.ToString("n4") ?? "—")<small>@(detail.Uom ?? "")</small></td>
+                                                <td class="pr-dp-trace-table__amount">@(detail.Rate?.ToString("n6") ?? "—")</td>
+                                                <td class="pr-dp-trace-table__amount">@detail.Amount.ToString("n6")</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+                    }
+
+                    <section class="pr-dp-trace-evidence" aria-label="Posting identities">
+                        <div><span class="iv-field__label">Original posting</span><strong class="code-style">@trace.OriginalPostingId</strong></div>
+                        <div><span class="iv-field__label">Production movement</span><strong class="code-style">@trace.ProductionMovementId</strong></div>
+                        <div><span class="iv-field__label">Reversal posting</span><strong class="code-style">@(trace.ReversalPostingId?.ToString() ?? "—")</strong></div>
+                        <div><span class="iv-field__label">Pool before posting</span><strong>@trace.PoolBaseQtyBeforePosting.ToString("n4") / @trace.PoolValueBeforePosting.ToString("n6")</strong></div>
+                    </section>
+
+                    @if (trace.Warnings.Count > 0)
+                    {
+                        <div class="pr-dp-trace-warning pr-dp-trace-warning--muted">
+                            <strong>Trace notes</strong>
+                            <ul>
+                                @foreach (var warning in trace.Warnings)
+                                {
+                                    <li>@warning</li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                }
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Close" RenderStyle="ButtonRenderStyle.Secondary" Click="@CloseCostTrace" />
         </FooterContentTemplate>
     </DxPopup>
 </MenuAuthorize>
@@ -893,10 +1117,6 @@
             @if (Document.Id == 0)
             {
                 <p class="pr-dp-readiness__copy">Save the draft before posting checks are available.</p>
-            }
-            else if (!Document.PostingEnabled)
-            {
-                <p class="pr-dp-readiness__copy">FG posting is disabled pending release acceptance.</p>
             }
             else if (Document.ReadinessErrors.Count > 0)
             {

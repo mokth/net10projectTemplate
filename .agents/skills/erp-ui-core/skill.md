@@ -125,9 +125,10 @@ Prefer:
 - `var(--navy)`
 - `var(--danger)`
 - `var(--field-label)`
+- `var(--required-field-bg)`
 - existing module aliases derived from those variables
 
-Required fields should use the existing `required-field` pattern when the field is genuinely mandatory.
+Required fields must follow `.agents/skills/erp-required-field-standard/skill.md`: apply `required-field` on the input (`--required-field-bg`) **and** end the field caption/label with ` *` in the same color as the caption text.
 
 Do not:
 
@@ -206,6 +207,8 @@ The `iv-*` prefix on list pages is an existing shared implementation detail. Do 
 
 Place free-text search above the grid.
 
+**Markup and layout:** follow `.agents/skills/erp-inline-search-standard/skill.md` (one row: caption + input + icon-only magnifier; global `inventory-chrome.css`). Do not invent page-specific search styling.
+
 Use:
 
 - meaningful placeholder naming real searchable fields;
@@ -264,6 +267,25 @@ Use:
 - right alignment for numeric values;
 - stable key field;
 - audit columns where the surrounding module does so.
+
+## 8.1 Grid readability and resizing standard
+
+Shared list columns use `GridColumnSize` semantic sizing from
+`ErpWeb.UI/Components/Common/DataGrid/GridColumnSizing.cs`. Explicit `Width` and
+`MinWidth` values override the semantic preset; rendered `MinWidth` values are integer
+pixels. Shared grids remain dense (`TextWrapEnabled="false"`), resizable, and must use a
+stable explicit `GridKey`.
+
+The shared layout contract uses the legacy `erp-grid-layout:{grid-key}` key only as a
+one-time migration source. The active layout is stored under `{grid-key}:v2`; the first
+migration removes stale widths, and `CommonDataGridEx` also removes non-persisted filter
+criteria. Subsequent loads preserve user-resized widths. Reset clears both keys.
+
+Direct desktop `DxGrid` entry, lookup, inquiry, and workflow grids should use
+`ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"`, keep text wrapping disabled
+unless a page-specific reason exists, use CSS units on `Width`, and give important item,
+document, reference, name, description, status, and amount columns useful `MinWidth`
+values. Do not add a new persistence subsystem to direct grids unless one already exists.
 
 ---
 

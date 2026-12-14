@@ -6,40 +6,19 @@ using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Moq;
 
 namespace ErpWeb.Tests.Procurement.Master;
 /// <summary>
 /// SQL Server concurrency tests for Supplier Profile. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with GlCode applied.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with GlCode applied.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Purchase)]
 [Trait(TestCategories.Name, TestCategories.PurchaseMasters)]
 [Trait(TestCategories.Name, TestCategories.SqlServer)]
 public class PoSupplierSqlServerConcurrencyTests
 {
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -75,13 +54,11 @@ public class PoSupplierSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_B_saves_header_then_A_stale_fails_ZeroChildMutation()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -120,13 +97,11 @@ public class PoSupplierSqlServerConcurrencyTests
         await CleanupAsync(factory, code);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_B_address_only_then_A_stale_fails()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;

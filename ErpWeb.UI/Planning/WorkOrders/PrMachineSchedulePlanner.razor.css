@@ -1,0 +1,1502 @@
+.pr-machine-schedule-page {
+    display: grid;
+    gap: 1rem;
+}
+
+.pr-machine-schedule-mode,
+.pr-machine-schedule-readonly,
+.pr-machine-schedule-feedback,
+.pr-machine-schedule-loading,
+.pr-machine-schedule-empty {
+    border: 1px solid var(--line);
+    border-radius: .75rem;
+    background: var(--surface);
+    color: var(--text);
+}
+
+.pr-machine-schedule-mode {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    gap: .5rem;
+    padding: .55rem .8rem;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-hero-meta {
+    display: grid;
+    justify-items: end;
+    align-self: center;
+    gap: .35rem;
+}
+
+.pr-machine-schedule-period-chip {
+    padding: .3rem .65rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: .8rem;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-capacity-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: .8rem;
+    padding: .8rem 1rem;
+    border: 1px solid var(--danger);
+    border-left: 4px solid var(--danger);
+    border-radius: .75rem;
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+
+.pr-machine-schedule-capacity-warning i {
+    padding-top: .15rem;
+    color: var(--danger);
+}
+
+.pr-machine-schedule-capacity-warning div {
+    display: grid;
+    gap: .15rem;
+}
+
+.pr-machine-schedule-capacity-warning span {
+    color: var(--muted);
+}
+
+.pr-machine-schedule-period-note {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .6rem;
+    padding: .7rem 1rem;
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    border-radius: .65rem;
+    background: var(--surface);
+    color: var(--muted);
+}
+
+.pr-machine-schedule-period-note > i {
+    color: var(--accent);
+}
+
+.pr-machine-schedule-idle-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    min-height: 2.1rem;
+    color: var(--text);
+    font-size: .85rem;
+    font-weight: 500;
+}
+
+.pr-machine-schedule-mode i,
+.pr-machine-schedule-readonly > i {
+    color: var(--accent);
+}
+
+.pr-machine-schedule-feedback {
+    padding: .75rem 1rem;
+    border-color: var(--danger);
+}
+
+.pr-machine-schedule-feedback--info {
+    border-color: var(--line);
+}
+
+.pr-machine-schedule-readonly {
+    display: flex;
+    align-items: flex-start;
+    gap: .85rem;
+    padding: .8rem 1rem;
+    border-left: 4px solid var(--accent);
+}
+
+.pr-machine-schedule-readonly > i {
+    padding-top: .15rem;
+}
+
+.pr-machine-schedule-readonly div {
+    display: grid;
+    gap: .15rem;
+}
+
+.pr-machine-schedule-readonly span {
+    color: var(--muted);
+}
+
+.pr-machine-schedule-readonly__details {
+    margin-top: .35rem;
+    color: var(--muted);
+}
+
+.pr-machine-schedule-readonly__details summary {
+    width: fit-content;
+    cursor: pointer;
+}
+
+.pr-machine-schedule-readonly__details ul {
+    margin: .4rem 0 0;
+    padding-left: 1.2rem;
+}
+
+.pr-machine-schedule-toolbar {
+    display: grid;
+    gap: .9rem;
+    padding: .85rem;
+}
+
+.pr-machine-schedule-toolbar__top,
+.pr-machine-schedule-toolbar__nav,
+.pr-machine-schedule-toolbar__views,
+.pr-machine-schedule-toolbar__zoom {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+
+.pr-machine-schedule-nav-stepper {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: .35rem;
+    padding: .2rem .25rem;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface-2);
+}
+
+.pr-machine-schedule-step-days {
+    display: inline-flex;
+    align-items: center;
+    gap: .32rem;
+    padding: .18rem .5rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: .78rem;
+    line-height: 1.2;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color .14s ease, box-shadow .14s ease;
+}
+
+.pr-machine-schedule-step-days:hover {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.pr-machine-schedule-step-days:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.pr-machine-schedule-step-days__label,
+.pr-machine-schedule-step-days__unit {
+    color: var(--muted);
+    font-size: .74rem;
+    font-weight: 650;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-step-days__input {
+    width: 3.1rem;
+    padding: .14rem .25rem;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: .84rem;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    outline: none;
+}
+
+.pr-machine-schedule-step-days__input:focus {
+    border-color: var(--accent);
+    background: var(--surface);
+}
+
+.pr-machine-schedule-toolbar__top {
+    justify-content: space-between;
+    row-gap: .65rem;
+}
+
+.pr-machine-schedule-toolbar__zoom > span {
+    margin-right: .15rem;
+    color: var(--muted);
+    font-size: .85rem;
+}
+
+.pr-machine-schedule-toolbar__filters {
+    display: flex;
+    align-items: end;
+    flex-wrap: wrap;
+    gap: .65rem .75rem;
+}
+
+.pr-machine-schedule-filter {
+    display: grid;
+    flex: 0 1 175px;
+    min-width: 145px;
+    gap: .3rem;
+}
+
+.pr-machine-schedule-filter > span {
+    color: var(--muted);
+    font-size: .76rem;
+    font-weight: 650;
+}
+
+.pr-machine-schedule-filter--centre,
+.pr-machine-schedule-filter--process {
+    flex-basis: 175px;
+}
+
+.pr-machine-schedule-filter--machine {
+    flex-basis: 205px;
+}
+
+.pr-machine-schedule-filter--workorder,
+.pr-machine-schedule-filter--product {
+    flex-basis: 210px;
+}
+
+.pr-machine-schedule-filter--status {
+    flex-basis: 135px;
+}
+
+.pr-machine-schedule-filter--idle {
+    flex-basis: 175px;
+}
+
+.pr-machine-schedule-filter--search {
+    display: block;
+    flex: 0 1 300px;
+    min-width: 240px;
+}
+
+/* The search cell hosts the shared inline row: caption, editor and magnifier on one line. */
+.pr-machine-schedule-filter--search .erp-inline-search {
+    inline-size: 100%;
+}
+
+.pr-machine-schedule-filter-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: .45rem;
+    margin-left: auto;
+}
+
+.pr-machine-schedule-period {
+    min-width: 190px;
+    font-weight: 650;
+    text-align: center;
+}
+
+.pr-machine-schedule-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .6rem;
+    color: var(--muted);
+}
+
+.pr-machine-schedule-summary span {
+    padding: .35rem .7rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+}
+
+.pr-machine-schedule-summary strong {
+    color: var(--text);
+}
+
+.pr-machine-schedule-summary__warning,
+.pr-machine-schedule-summary__warning strong {
+    color: var(--danger) !important;
+}
+
+.pr-machine-schedule-board {
+    min-width: 0;
+    overflow-x: auto;
+    padding: .5rem;
+}
+
+.pr-machine-schedule-board ::deep .dxbl-sc-apt {
+    border: none;
+    background: transparent !important;
+    box-shadow: none;
+}
+
+.pr-machine-schedule-board ::deep .dxbl-sc-apt-content {
+    height: 100%;
+    padding: 1px 2px;
+}
+
+.pr-machine-schedule-board ::deep .dxbl-sc-tl-cell {
+    min-height: 2.85rem;
+}
+
+.pr-machine-schedule-board ::deep .dxbl-sc-time-scale-cell,
+.pr-machine-schedule-board ::deep .dxbl-sc-header-cell {
+    padding: 1px 2px;
+}
+
+.pr-machine-schedule-tip {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    margin-bottom: .5rem;
+    padding: .42rem .7rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+    border-radius: .45rem;
+    background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+    color: var(--text);
+    font-size: .82rem;
+    line-height: 1.35;
+}
+
+.pr-machine-schedule-tip > i {
+    flex: 0 0 auto;
+    color: var(--accent);
+}
+
+.pr-machine-schedule-wo-legend {
+    display: grid;
+    gap: .45rem;
+    margin-bottom: .6rem;
+    padding: .55rem .7rem;
+    border: 1px solid var(--line);
+    border-radius: .55rem;
+    background: color-mix(in srgb, var(--surface) 94%, var(--text));
+}
+
+.pr-machine-schedule-wo-legend__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem .75rem;
+}
+
+.pr-machine-schedule-wo-legend__title {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    color: var(--muted);
+    font-size: .78rem;
+    font-weight: 650;
+}
+
+.pr-machine-schedule-wo-legend__title > i {
+    color: var(--accent);
+}
+
+.pr-machine-schedule-wo-legend__clear {
+    padding: .18rem .55rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: .74rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.pr-machine-schedule-wo-legend__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem .55rem;
+}
+
+.pr-machine-schedule-wo-card {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    max-width: 100%;
+    padding: .28rem .55rem .28rem .32rem;
+    border: 1px solid var(--line);
+    border-radius: .45rem;
+    background: var(--surface);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .12s ease, box-shadow .12s ease;
+}
+
+.pr-machine-schedule-wo-card:hover {
+    border-color: var(--accent);
+}
+
+.pr-machine-schedule-wo-card--selected {
+    border-color: var(--text);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 75%, transparent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+
+.pr-machine-schedule-wo-card__tag {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.85rem;
+    padding: .16rem .38rem;
+    border-radius: .32rem;
+    color: #ffffff;
+    font-size: .74rem;
+    font-weight: 800;
+    letter-spacing: .02em;
+    text-shadow: 0 1px 1px rgb(15 23 42 / 26%);
+}
+
+.pr-machine-schedule-wo-card__body {
+    display: grid;
+    min-width: 0;
+    line-height: 1.22;
+}
+
+.pr-machine-schedule-wo-card__body > strong {
+    font-size: .8rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-wo-card__body > small {
+    overflow: hidden;
+    max-width: 24rem;
+    color: var(--muted);
+    font-size: .72rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-wo-card__lock {
+    color: var(--danger);
+    font-size: .72rem;
+}
+
+.pr-machine-schedule-wo-card__late {
+    padding: .08rem .32rem;
+    border-radius: .25rem;
+    background: color-mix(in srgb, var(--warning, #d97706) 22%, var(--surface));
+    color: var(--text);
+    font-size: .64rem;
+    font-weight: 750;
+}
+
+.pr-machine-schedule-date-header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    padding: .18rem .2rem;
+    border-radius: .28rem;
+    border-bottom: 2px solid transparent;
+    color: var(--text);
+    font-size: .75rem;
+    font-weight: 650;
+    line-height: 1.15;
+    text-align: center;
+}
+
+.pr-machine-schedule-date-header--two-row {
+    flex-direction: column;
+    gap: .08rem;
+    padding: .2rem .15rem;
+}
+
+.pr-machine-schedule-date-header__dow {
+    color: var(--muted);
+    font-size: .68rem;
+    font-weight: 600;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-date-header__day {
+    color: var(--text);
+    font-size: .82rem;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-date-header__hour {
+    font-size: .71rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-date-header__tag {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.pr-machine-schedule-date-header--working {
+    border-bottom-color: color-mix(in srgb, var(--line) 80%, transparent);
+}
+
+.pr-machine-schedule-date-header--off {
+    background: repeating-linear-gradient(
+        -45deg,
+        color-mix(in srgb, var(--muted) 16%, var(--surface)),
+        color-mix(in srgb, var(--muted) 16%, var(--surface)) 6px,
+        color-mix(in srgb, var(--muted) 26%, var(--surface)) 6px,
+        color-mix(in srgb, var(--muted) 26%, var(--surface)) 12px);
+    border-bottom: 3px solid color-mix(in srgb, var(--muted) 75%, var(--text));
+    color: var(--text);
+}
+
+.pr-machine-schedule-date-header--off .pr-machine-schedule-date-header__tag {
+    background: color-mix(in srgb, var(--muted) 30%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--muted) 55%, var(--line));
+    color: var(--text);
+}
+
+.pr-machine-schedule-date-header--partial-off {
+    background: color-mix(in srgb, var(--warning, #d97706) 10%, var(--surface));
+    border-bottom: 3px dashed color-mix(in srgb, var(--warning, #d97706) 72%, var(--line));
+}
+
+.pr-machine-schedule-date-header--partial-off .pr-machine-schedule-date-header__tag {
+    background: color-mix(in srgb, var(--warning, #d97706) 22%, var(--surface));
+    color: var(--text);
+}
+
+.pr-machine-schedule-date-header--holiday {
+    background: color-mix(in srgb, #e11d48 16%, var(--surface));
+    border-bottom: 3px solid #e11d48;
+}
+
+.pr-machine-schedule-date-header--holiday .pr-machine-schedule-date-header__tag {
+    background: #be123c;
+    color: #ffffff;
+}
+
+.pr-machine-schedule-date-header--break {
+    background: color-mix(in srgb, var(--warning, #d97706) 18%, var(--surface));
+    border-bottom: 3px solid var(--warning, #d97706);
+}
+
+.pr-machine-schedule-date-header--break .pr-machine-schedule-date-header__tag {
+    background: color-mix(in srgb, var(--warning, #d97706) 26%, var(--surface));
+    color: var(--text);
+}
+
+.pr-machine-schedule-date-header--maintenance {
+    background: color-mix(in srgb, var(--danger) 16%, var(--surface));
+    border-bottom: 3px solid var(--danger);
+}
+
+.pr-machine-schedule-date-header--maintenance .pr-machine-schedule-date-header__tag {
+    background: var(--danger);
+    color: #ffffff;
+}
+
+.pr-machine-schedule-resource {
+    display: grid;
+    gap: .1rem;
+    min-width: 0;
+    padding: .2rem .35rem;
+    line-height: 1.2;
+}
+
+.pr-machine-schedule-resource strong,
+.pr-machine-schedule-resource span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-resource span {
+    color: var(--muted);
+    font-size: .75rem;
+}
+
+.pr-machine-schedule-details {
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+}
+
+.pr-machine-schedule-details__toggle {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: .85rem 1rem;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+}
+
+.pr-machine-schedule-details__toggle > span {
+    display: grid;
+    min-width: 0;
+    gap: .15rem;
+}
+
+.pr-machine-schedule-details__toggle strong,
+.pr-machine-schedule-details__toggle small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-details__toggle small {
+    color: var(--muted);
+}
+
+.pr-machine-schedule-details__toggle > i {
+    color: var(--muted);
+}
+
+.pr-machine-schedule-details__body {
+    padding: 0 1rem 1rem;
+    border-top: 1px solid var(--line);
+}
+
+.pr-machine-schedule-details__head {
+    display: grid;
+    gap: .3rem;
+    padding: .8rem 0;
+}
+
+.pr-machine-schedule-details__head h2 {
+    margin: 0;
+    font-size: 1.15rem;
+    color: var(--text);
+}
+
+.pr-machine-schedule-details__eyebrow {
+    color: var(--muted);
+    font-size: .75rem;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+}
+
+.pr-machine-schedule-status {
+    color: var(--muted);
+    font-size: .82rem;
+}
+
+.pr-machine-schedule-details dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+    gap: .75rem 1rem;
+    margin: .2rem 0 .9rem;
+}
+
+.pr-machine-schedule-details dl > div {
+    display: grid;
+    min-width: 0;
+    gap: .1rem;
+}
+
+.pr-machine-schedule-details dt {
+    color: var(--muted);
+    font-size: .76rem;
+}
+
+.pr-machine-schedule-details dd {
+    margin: 0;
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+.pr-machine-schedule-lock-reason {
+    padding: .65rem;
+    border-radius: .55rem;
+    background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+    color: var(--danger);
+    font-size: .85rem;
+}
+
+.pr-machine-schedule-segments {
+    margin: .2rem 0 .9rem;
+    overflow-x: auto;
+}
+
+.pr-machine-schedule-segments h3 {
+    margin: 0 0 .4rem;
+    color: var(--text);
+    font-size: .88rem;
+}
+
+.pr-machine-schedule-segments table {
+    width: 100%;
+    border-collapse: collapse;
+    color: var(--text);
+    font-size: .8rem;
+}
+
+.pr-machine-schedule-segments th,
+.pr-machine-schedule-segments td {
+    padding: .35rem .45rem;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    white-space: nowrap;
+}
+
+.pr-machine-schedule-segments th {
+    color: var(--muted);
+    font-weight: 600;
+}
+
+.pr-machine-schedule-details__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding-top: .65rem;
+    border-top: 1px solid var(--line);
+}
+
+.pr-machine-schedule-details__actions > span {
+    color: var(--muted);
+    font-size: .84rem;
+}
+
+.pr-machine-schedule-details__empty,
+.pr-machine-schedule-loading,
+.pr-machine-schedule-empty {
+    display: grid;
+    justify-items: center;
+    gap: .5rem;
+    padding: 2rem 1rem;
+    color: var(--muted);
+    text-align: center;
+}
+
+.pr-machine-schedule-empty strong,
+.pr-machine-schedule-details__empty strong {
+    color: var(--text);
+}
+
+.pr-machine-schedule-empty > i,
+.pr-machine-schedule-details__empty > i {
+    font-size: 1.4rem;
+    color: var(--accent);
+}
+
+.pr-machine-schedule-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+    padding: .45rem .65rem;
+    border: 1px solid var(--line);
+    border-radius: .65rem;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: .82rem;
+}
+
+.pr-machine-schedule-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.pr-machine-schedule-legend__icon {
+    color: var(--danger);
+    font-size: .78rem;
+}
+
+.pr-machine-schedule-legend__swatch {
+    width: .85rem;
+    height: .85rem;
+    border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+    border-radius: .22rem;
+}
+
+.pr-machine-schedule-legend__swatch--wo-multi {
+    background: conic-gradient(#2563eb 0 90deg, #0f766e 90deg 180deg, #b45309 180deg 270deg, #15803d 270deg 360deg);
+}
+
+.pr-machine-schedule-legend__swatch--scheduled {
+    background: var(--accent);
+}
+
+.pr-machine-schedule-legend__swatch--locked,
+.pr-machine-schedule-legend__swatch--attention {
+    background: var(--danger);
+}
+
+.pr-machine-schedule-legend__swatch--late {
+    background: #eab308;
+}
+
+.pr-machine-schedule-legend__swatch--external {
+    background: repeating-linear-gradient(
+        -45deg,
+        #475569,
+        #475569 3px,
+        #64748b 3px,
+        #64748b 6px);
+}
+
+.pr-machine-schedule-legend__swatch--urgent {
+    background: #b91c1c;
+}
+
+.pr-machine-schedule-legend__swatch--maintenance {
+    background: var(--muted);
+}
+
+.pr-machine-schedule-legend__swatch--working {
+    background: var(--surface);
+}
+
+.pr-machine-schedule-legend__swatch--break {
+    background: repeating-linear-gradient(
+        -45deg,
+        var(--surface),
+        var(--surface) 3px,
+        color-mix(in srgb, var(--warning, #d97706) 45%, var(--surface)) 3px,
+        color-mix(in srgb, var(--warning, #d97706) 45%, var(--surface)) 6px);
+}
+
+.pr-machine-schedule-legend__swatch--off {
+    background: repeating-linear-gradient(
+        -45deg,
+        color-mix(in srgb, var(--muted) 22%, var(--surface)),
+        color-mix(in srgb, var(--muted) 22%, var(--surface)) 3px,
+        color-mix(in srgb, var(--muted) 38%, var(--surface)) 3px,
+        color-mix(in srgb, var(--muted) 38%, var(--surface)) 6px);
+}
+
+.pr-machine-schedule-legend__swatch--holiday {
+    background: color-mix(in srgb, #e11d48 28%, var(--surface));
+    border-color: #e11d48;
+}
+
+.pr-machine-schedule-spinner {
+    width: 1.1rem;
+    height: 1.1rem;
+    border: 2px solid var(--line);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: pr-machine-schedule-spin .8s linear infinite;
+}
+
+.pr-machine-schedule-cell--working {
+    background: var(--surface);
+}
+
+.pr-machine-schedule-cell--has-break {
+    background: repeating-linear-gradient(
+        -45deg,
+        var(--surface),
+        var(--surface) 6px,
+        color-mix(in srgb, var(--warning, #d97706) 11%, var(--surface)) 6px,
+        color-mix(in srgb, var(--warning, #d97706) 11%, var(--surface)) 12px);
+}
+
+.pr-machine-schedule-cell--break {
+    background: color-mix(in srgb, var(--warning, #d97706) 16%, var(--surface));
+}
+
+.pr-machine-schedule-cell--holiday {
+    background: color-mix(in srgb, #e11d48 13%, var(--surface));
+}
+
+.pr-machine-schedule-cell--off {
+    background: repeating-linear-gradient(
+        -45deg,
+        color-mix(in srgb, var(--muted) 12%, var(--surface)),
+        color-mix(in srgb, var(--muted) 12%, var(--surface)) 7px,
+        color-mix(in srgb, var(--muted) 22%, var(--surface)) 7px,
+        color-mix(in srgb, var(--muted) 22%, var(--surface)) 14px);
+}
+
+.pr-machine-schedule-cell--maintenance {
+    background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+}
+
+.pr-machine-schedule-cell--breakdown {
+    background: color-mix(in srgb, var(--danger) 22%, var(--surface));
+}
+
+.pr-machine-schedule-bar {
+    display: flex;
+    align-items: center;
+    gap: .24rem;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    padding: .15rem .34rem;
+    border-radius: .34rem;
+    border: 1px solid rgb(15 23 42 / 22%);
+    background: var(--accent, #2563eb);
+    color: #ffffff;
+    font-size: .75rem;
+    line-height: 1.2;
+    text-shadow: 0 1px 1px rgb(15 23 42 / 24%);
+    overflow: hidden;
+    transition: box-shadow .12s ease, opacity .12s ease;
+}
+
+.pr-machine-schedule-bar__icon {
+    flex: 0 0 auto;
+    font-size: .68rem;
+    opacity: .95;
+}
+
+.pr-machine-schedule-bar__primary {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 700;
+    letter-spacing: .01em;
+}
+
+.pr-machine-schedule-bar__secondary {
+    flex: 1 1 2rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    opacity: .9;
+}
+
+.pr-machine-schedule-bar__time {
+    flex: 0 0 auto;
+    font-size: .71rem;
+    font-variant-numeric: tabular-nums;
+    opacity: .88;
+}
+
+.pr-machine-schedule-bar__qty {
+    flex: 0 0 auto;
+    padding: .05rem .32rem;
+    border-radius: .25rem;
+    background: rgb(255 255 255 / 20%);
+    font-size: .7rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.pr-machine-schedule-bar__badge {
+    flex: 0 0 auto;
+    padding: .05rem .32rem;
+    border-radius: .25rem;
+    background: rgb(15 23 42 / 42%);
+    font-size: .65rem;
+    font-weight: 750;
+    letter-spacing: .04em;
+}
+
+/* Curated per-Work-Order color palette (12 distinct high-contrast shop-floor tones). */
+.pr-machine-schedule-bar--wo-0 { background: #2563eb; }
+.pr-machine-schedule-bar--wo-1 { background: #0f766e; }
+.pr-machine-schedule-bar--wo-2 { background: #b45309; }
+.pr-machine-schedule-bar--wo-3 { background: #6d28d9; }
+.pr-machine-schedule-bar--wo-4 { background: #15803d; }
+.pr-machine-schedule-bar--wo-5 { background: #be185d; }
+.pr-machine-schedule-bar--wo-6 { background: #0369a1; }
+.pr-machine-schedule-bar--wo-7 { background: #9a3412; }
+.pr-machine-schedule-bar--wo-8 { background: #4338ca; }
+.pr-machine-schedule-bar--wo-9 { background: #047857; }
+.pr-machine-schedule-bar--wo-10 { background: #a21caf; }
+.pr-machine-schedule-bar--wo-11 { background: #1e40af; }
+
+.pr-machine-schedule-bar--scheduled { background: var(--accent, #2563eb); }
+.pr-machine-schedule-bar--locked { background: var(--danger, #dc2626); }
+.pr-machine-schedule-bar--maintenance {
+    background: repeating-linear-gradient(
+        -45deg,
+        #64748b,
+        #64748b 6px,
+        #475569 6px,
+        #475569 12px);
+}
+.pr-machine-schedule-bar--late { background: #b45309; }
+.pr-machine-schedule-bar--external {
+    background: repeating-linear-gradient(
+        -45deg,
+        #475569,
+        #475569 6px,
+        #334155 6px,
+        #334155 12px);
+    border-style: dashed;
+    border-color: rgb(255 255 255 / 45%);
+}
+.pr-machine-schedule-bar--split { background: #0891b2; }
+.pr-machine-schedule-bar--urgent { background: #b91c1c; }
+.pr-machine-schedule-bar--resume { background: #1d4ed8; }
+.pr-machine-schedule-bar--hold-resume { background: #9333ea; }
+.pr-machine-schedule-bar--maintenance-resume { background: #475569; }
+.pr-machine-schedule-bar--remaining { background: #047857; }
+
+.pr-machine-schedule-bar--is-locked {
+    border-left: 5px solid #fecaca;
+}
+
+.pr-machine-schedule-bar--is-late {
+    border-left: 5px solid #fde047;
+}
+
+.pr-machine-schedule-bar--is-urgent {
+    border-left: 5px solid #fca5a5;
+}
+
+.pr-machine-schedule-bar--selected {
+    box-shadow: 0 0 0 2px var(--text), 0 4px 12px rgb(15 23 42 / 28%);
+}
+
+.pr-machine-schedule-bar--dimmed {
+    opacity: .42;
+}
+
+.pr-machine-schedule-bar--draft {
+    border-style: dashed;
+    border-width: 1.5px;
+    border-color: var(--on-accent, #ffffff);
+}
+
+.pr-machine-schedule-bar--conflict {
+    outline: 2px solid var(--danger, #dc2626);
+    outline-offset: -1px;
+}
+
+.pr-machine-schedule-segment--selected {
+    background: color-mix(in srgb, var(--accent, #2563eb) 12%, var(--surface));
+    font-weight: 600;
+}
+
+.pr-machine-schedule-label--scheduled {
+    background: var(--accent) !important;
+}
+
+.pr-machine-schedule-label--locked {
+    background: var(--danger) !important;
+}
+
+.pr-machine-schedule-label--maintenance {
+    background: var(--muted) !important;
+}
+
+.pr-machine-schedule-label--late {
+    background: #d97706 !important;
+}
+
+.pr-machine-schedule-label--external {
+    background: #7c3aed !important;
+}
+
+.pr-machine-schedule-label--split {
+    background: #0891b2 !important;
+}
+
+.pr-machine-schedule-label--urgent {
+    background: #b91c1c !important;
+}
+
+.pr-machine-schedule-label--resume {
+    background: #1d4ed8 !important;
+}
+
+.pr-machine-schedule-label--hold-resume {
+    background: #9333ea !important;
+}
+
+.pr-machine-schedule-label--maintenance-resume {
+    background: #475569 !important;
+}
+
+.pr-machine-schedule-label--remaining {
+    background: #047857 !important;
+}
+
+.pr-machine-schedule-label__text {
+    color: #fff !important;
+}
+
+.pr-machine-schedule-dialog-backdrop {
+    position: fixed;
+    z-index: 1100;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    padding: 1rem;
+    background: rgb(15 23 42 / 58%);
+}
+
+.pr-machine-schedule-dialog {
+    display: grid;
+    width: min(760px, 100%);
+    max-height: min(88vh, 900px);
+    gap: 1rem;
+    overflow: auto;
+    padding: 1rem;
+    box-shadow: 0 1.5rem 4rem rgb(15 23 42 / 28%);
+}
+
+.pr-machine-schedule-dialog__header,
+.pr-machine-schedule-dialog__actions {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: .75rem;
+}
+
+.pr-machine-schedule-dialog__header h2 {
+    margin: .15rem 0;
+    font-size: 1.15rem;
+}
+
+.pr-machine-schedule-dialog__header p {
+    margin: 0;
+    color: var(--muted);
+}
+
+.pr-machine-schedule-dialog__note {
+    display: flex;
+    align-items: flex-start;
+    gap: .5rem;
+    padding: .6rem .75rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+    border-radius: .5rem;
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    color: var(--text);
+    font-size: .86rem;
+    line-height: 1.4;
+}
+
+.pr-machine-schedule-dialog__note > i {
+    margin-top: .18rem;
+    color: var(--accent);
+}
+
+.pr-machine-schedule-dialog__close {
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 1.3rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.pr-machine-schedule-dialog__inputs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .75rem;
+}
+
+.pr-machine-schedule-dialog__inputs label {
+    display: grid;
+    gap: .3rem;
+}
+
+.pr-machine-schedule-dialog__inputs label > span,
+.pr-machine-schedule-preview__summary strong,
+.pr-machine-schedule-preview__changes > strong,
+.pr-machine-schedule-preview__messages > strong {
+    color: var(--text);
+    font-size: .84rem;
+    font-weight: 650;
+}
+
+.pr-machine-schedule-dialog__inputs input,
+.pr-machine-schedule-dialog__inputs textarea {
+    width: 100%;
+    min-width: 0;
+    padding: .55rem .65rem;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+}
+
+.pr-machine-schedule-dialog__reason {
+    grid-column: 1 / -1;
+}
+
+.pr-machine-schedule-dialog__actions {
+    justify-content: flex-end;
+    align-items: center;
+    padding-top: .75rem;
+    border-top: 1px solid var(--line);
+}
+
+.pr-machine-schedule-preview {
+    display: grid;
+    gap: .7rem;
+    padding: .85rem;
+    border: 1px solid var(--line);
+    border-radius: .65rem;
+    background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+}
+
+.pr-machine-schedule-preview__summary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .35rem .8rem;
+}
+
+.pr-machine-schedule-preview__changes ul,
+.pr-machine-schedule-preview__messages ul {
+    margin: .35rem 0 0;
+    padding-left: 1.2rem;
+}
+
+.pr-machine-schedule-preview__changes li {
+    display: grid;
+    gap: .12rem;
+    margin: .35rem 0;
+}
+
+.pr-machine-schedule-preview__changes small {
+    color: var(--muted);
+}
+
+.pr-machine-schedule-preview__finding--blocked > span,
+.pr-machine-schedule-preview__finding--blocked > small {
+    color: var(--danger);
+}
+
+.pr-machine-schedule-backfill-clear {
+    margin: 0;
+    padding: .75rem;
+    border-radius: .5rem;
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+
+.pr-machine-schedule-preview__messages {
+    color: var(--muted);
+}
+
+.pr-machine-schedule-preview__advisory span {
+    color: #d97706;
+    font-weight: 600;
+}
+
+.pr-machine-schedule-external-note {
+    margin: 0 0 .9rem;
+    padding: .75rem;
+    border-radius: .55rem;
+    background: color-mix(in srgb, #7c3aed 10%, var(--surface));
+    color: var(--text);
+    font-size: .88rem;
+}
+
+.pr-machine-schedule-diagnostics {
+    padding: 0;
+    overflow: hidden;
+}
+
+.pr-machine-schedule-diagnostics > summary {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding: .8rem 1rem;
+    color: var(--text);
+    cursor: pointer;
+}
+
+.pr-machine-schedule-diagnostics > summary small {
+    color: var(--muted);
+}
+
+.pr-machine-schedule-diagnostics__body {
+    display: grid;
+    gap: .75rem;
+    padding: 0 1rem 1rem;
+    border-top: 1px solid var(--line);
+}
+
+.pr-machine-schedule-diagnostics__status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+    padding-top: .75rem;
+    color: var(--muted);
+    font-size: .84rem;
+}
+
+.pr-machine-schedule-diagnostics__reasons {
+    margin: 0;
+    padding-left: 1.2rem;
+    color: var(--muted);
+    font-size: .84rem;
+}
+
+.pr-machine-schedule-diagnostics__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+
+.pr-machine-schedule-preview__messages--blocked {
+    color: var(--danger);
+}
+
+.pr-machine-schedule-toolbar__draft {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.pr-machine-schedule-draft-bar {
+    display: grid;
+    gap: .65rem;
+    padding: .75rem 1rem;
+    border: 1px solid var(--accent, #2563eb);
+    border-left: 4px solid var(--accent, #2563eb);
+    background: var(--surface);
+    color: var(--text);
+}
+
+.pr-machine-schedule-draft-bar--conflict {
+    border-color: var(--danger);
+    border-left-color: var(--danger);
+}
+
+.pr-machine-schedule-draft-bar__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem 1rem;
+}
+
+.pr-machine-schedule-draft-bar__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem 1rem;
+    font-size: .88rem;
+}
+
+.pr-machine-schedule-draft-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: .2rem .55rem;
+    border-radius: 999px;
+    border: 1px solid var(--accent, #2563eb);
+    font-size: .74rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+}
+
+.pr-machine-schedule-draft-conflict-count {
+    color: var(--danger);
+    font-weight: 600;
+}
+
+.pr-machine-schedule-draft-bar__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .45rem;
+}
+
+.pr-machine-schedule-draft-bar__conflicts {
+    padding-top: .45rem;
+    border-top: 1px solid var(--line);
+    color: var(--danger);
+    font-size: .84rem;
+}
+
+.pr-machine-schedule-draft-bar__conflicts ul {
+    margin: .3rem 0 0;
+    padding-left: 1.25rem;
+}
+
+@keyframes pr-machine-schedule-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (max-width: 1120px) {
+    .pr-machine-schedule-toolbar__top {
+        justify-content: flex-start;
+    }
+
+    .pr-machine-schedule-toolbar__filters {
+        gap: .65rem;
+    }
+
+    .pr-machine-schedule-filter {
+        flex-basis: min(45%, 220px);
+        min-width: min(45%, 170px);
+    }
+
+    .pr-machine-schedule-filter-actions {
+        margin-left: 0;
+    }
+}
+
+@media (max-width: 620px) {
+    .pr-machine-schedule-mode {
+        align-self: start;
+    }
+
+    .pr-machine-schedule-hero-meta {
+        justify-items: start;
+    }
+
+    .pr-machine-schedule-toolbar__nav,
+    .pr-machine-schedule-toolbar__views,
+    .pr-machine-schedule-toolbar__zoom {
+        width: 100%;
+    }
+
+    .pr-machine-schedule-period {
+        flex: 1;
+        min-width: 0;
+        order: -1;
+    }
+
+    .pr-machine-schedule-filter {
+        flex: 1 1 100%;
+        min-width: 0;
+    }
+
+    .pr-machine-schedule-filter-actions {
+        width: 100%;
+    }
+
+    .pr-machine-schedule-dialog__inputs {
+        grid-template-columns: 1fr;
+    }
+
+    .pr-machine-schedule-dialog__reason {
+        grid-column: auto;
+    }
+
+    .pr-machine-schedule-dialog__actions {
+        align-items: stretch;
+        flex-direction: column-reverse;
+    }
+}

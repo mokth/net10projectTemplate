@@ -7,39 +7,18 @@ using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Sales;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Moq;
 
 namespace ErpWeb.Tests.Admin.Transaction;
 /// <summary>
 /// SQL Server race tests for numbering admin vs invoice allocation.
-/// Skipped unless ConnectionStrings:DefaultConnection points at SQL Server.
+/// Skipped unless ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Admin)]
 [Trait(TestCategories.Name, TestCategories.SqlServer)]
 public class AdSmNumAdminSqlServerConcurrencyTests
 {
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -61,13 +40,11 @@ public class AdSmNumAdminSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_admin_save_vs_invoice_insert_same_invno()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var numCd = "T" + Guid.NewGuid().ToString("N")[..7].ToUpperInvariant();
@@ -155,13 +132,11 @@ public class AdSmNumAdminSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_delete_then_allocator_sees_not_configured()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var numCd = "D" + Guid.NewGuid().ToString("N")[..7].ToUpperInvariant();

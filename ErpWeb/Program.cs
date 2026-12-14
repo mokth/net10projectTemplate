@@ -1,9 +1,12 @@
 using ErpWeb.Authentication;
 using ErpWeb.Components;
+using ErpWeb.Hosting;
 using ErpWeb.Core;
+using ErpWeb.Core.Authentication;
 using ErpWeb.Core.Menus;
 using ErpWeb.Inventory;
 using ErpWeb.Purchase;
+using ErpWeb.Quality;
 using ErpWeb.Sales;
 using ErpWeb.Model;
 using ErpWeb.UI;
@@ -12,9 +15,11 @@ using ErpWeb.UI.Services;
 using ErpWeb.UI.Services.Theme;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Serilog;
+using System.Threading.RateLimiting;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -25,8 +30,8 @@ try
     var builder = WebApplication.CreateBuilder(args);
 
     // Machine/deployment overrides that must never be committed. appsettings.local.json is
-    // git-ignored and is where the MyInvois credentials live (see the "Einvoice" section);
-    // environment variables (Einvoice__EInv_SecretID, ...) override it in deployed environments.
+    // git-ignored and can hold local credentials (see the "Einvoice" section). It is loaded
+    // after the default providers, so matching values here override environment variables.
     builder.Configuration.AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: true);
 
     builder.Host.UseSerilog((context, services, configuration) => configuration
@@ -41,18 +46,17 @@ try
 
     builder.Services.AddCascadingAuthenticationState();
     builder.Services.AddHttpContextAccessor();
+
+    // Replace the default ServerAuthenticationStateProvider with a revalidating provider that re-checks
+    // the live DB security state on an interval and refreshes the permission cache.
+    builder.Services.AddScoped<AuthenticationStateProvider, ErpRevalidatingAuthenticationStateProvider>();
     builder.Services.AddDevExpressBlazor(options =>
     {
         options.SizeMode = DevExpress.Blazor.SizeMode.Medium;
     });
     builder.Services.AddMvc();
 
-    // Configure Data Protection to persist keys to file system
-    // This prevents antiforgery token errors when the application restarts
-    var keysFolder = Path.Combine(builder.Environment.ContentRootPath, "DataProtection-Keys");
-    builder.Services.AddDataProtection()
-        .PersistKeysToFileSystem(new DirectoryInfo(keysFolder))
-        .SetApplicationName("ErpWeb");
+    builder.Services.AddErpWebDataProtection(builder.Configuration, builder.Environment);
 
     var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
         ?? throw new InvalidOperationException("Connection string 'DefaultConnection' is missing.");
@@ -60,6 +64,7 @@ try
     builder.Services.AddErpWebModel(connectionString);
     builder.Services.AddErpWebCore(builder.Configuration);
     builder.Services.AddScoped<ICookieSignInService, CookieSignInService>();
+    builder.Services.AddScoped<CookieSecurityRevalidationEvents>();
     builder.Services.AddScoped<CookiesService>();
     builder.Services.AddScoped<ThemeService>();
     builder.Services.AddScoped<PageNavigationGuard>();
@@ -93,6 +98,7 @@ try
             options.AccessDeniedPath = "/unauthorized";
             options.ExpireTimeSpan = TimeSpan.FromHours(8);
             options.SlidingExpiration = true;
+            options.EventsType = typeof(CookieSecurityRevalidationEvents);
         });
 
     builder.Services.AddAuthorization(options =>
@@ -100,9 +106,57 @@ try
         options.FallbackPolicy = new AuthorizationPolicyBuilder()
             .RequireAuthenticatedUser()
             .Build();
+
+        // Normal ERP access requires the forced-password-change gate to be cleared. A user with
+        // change_password = "true" is authenticated but must not reach business pages/endpoints.
+        options.AddPolicy(ErpAuthPolicies.ErpAccess, policy =>
+            policy.RequireAuthenticatedUser()
+                  .RequireAssertion(ctx =>
+                      !string.Equals(
+                          ctx.User.FindFirst(AppClaimTypes.ChangePassword)?.Value,
+                          "true",
+                          StringComparison.OrdinalIgnoreCase)));
+    });
+
+    // Rate limiting for the anonymous auth/recovery endpoints only. Limits are deliberately not
+    // extremely low because SME users may share a NAT/public IP, and there is no permanent lockout.
+    builder.Services.AddRateLimiter(options =>
+    {
+        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+        options.AddPolicy("auth-login", context =>
+            RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 60,
+                    Window = TimeSpan.FromMinutes(1)
+                }));
+
+        options.AddPolicy("auth-recovery", context =>
+            RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 10,
+                    Window = TimeSpan.FromMinutes(1)
+                }));
+
+        // Submitting a reset token is a credential-bearing operation, so it is throttled like login
+        // rather than like the request form.
+        options.AddPolicy("auth-reset", context =>
+            RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 20,
+                    Window = TimeSpan.FromMinutes(1)
+                }));
     });
 
     var app = builder.Build();
+
+    DataProtectionKeyRing.LogStartupDiagnostics(app.Services, builder.Configuration, app.Environment);
 
     // Deployment base path. When the app is hosted below the site root - an IIS sub-application such as
     // https://host/erpweb - the request path arrives carrying that prefix (ANCM passes it through), so
@@ -142,6 +196,7 @@ try
     app.UseAuthentication();
     app.UseAuthorization();
     app.UseAntiforgery();
+    app.UseRateLimiter();
 
     app.MapAccountEndpoints();
     app.MapMenuAdminEndpoints();
@@ -153,13 +208,18 @@ try
     app.MapIvStockSummaryExportEndpoints();
     app.MapIvStockCountVarianceExportEndpoints();
     app.MapIvStockValueExportEndpoints();
+    app.MapIvStockMasterImageEndpoints();
     app.MapSaCustExportEndpoints();
     app.MapPoSupplierExportEndpoints();
     app.MapPoMasterRefExportEndpoints();
     app.MapSaMasterRefExportEndpoints();
     app.MapSaAnalysisExportEndpoints();
     app.MapSaInquiryExportEndpoints();
+    app.MapSaPriceMaintenanceExportEndpoints();
+    app.MapSaPriceChangeHistoryExportEndpoints();
     app.MapPoInquiryExportEndpoints();
+    app.MapQaInquiryExportEndpoints();
+    app.MapPoProcurementKpiEndpoints();
     app.MapSaItemFamilyExportEndpoints();
     app.MapPoSupplierAttachmentEndpoints();
     app.MapPoPrAttachmentEndpoints();

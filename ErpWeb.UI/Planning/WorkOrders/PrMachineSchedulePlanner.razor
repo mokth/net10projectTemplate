@@ -1,0 +1,1215 @@
+@page "/planning/work-orders/machine-schedule"
+@using DevExpress.Blazor
+@using ErpWeb.Core.Menus
+@using ErpWeb.Core.Production
+@using ErpWeb.Model.Entities.Production
+@using ErpWeb.UI.Components.Pages
+@inherits PageBase
+<PageTitle>Machine Schedule</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PlanningMachineSchedulePlanner">
+    <div class="iv-page pr-machine-schedule-page" aria-busy="@IsLoading">
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-calendar-week"></i></div>
+            <div class="iv-hero__copy">
+                <span class="iv-hero__eyebrow">Planning · Production</span>
+                <h1>Machine Schedule</h1>
+                <p>Review machine load, Work Order timing and maintenance. Move eligible jobs only after schedule preview.</p>
+            </div>
+            <div class="pr-machine-schedule-hero-meta">
+                <div class="pr-machine-schedule-mode" role="status">
+                    <i class="fa-solid @(CanDragAppointments ? "fa-calendar-check" : "fa-lock")" aria-hidden="true"></i>
+                    <span>@ScheduleModeText</span>
+                </div>
+                <span class="pr-machine-schedule-period-chip">@PeriodLabel</span>
+            </div>
+            <div class="iv-hero__kpi">
+                <span>Late vs DR date</span>
+                <strong>@(Board?.LateWorkOrderCount.ToString("N0") ?? "—")</strong>
+            </div>
+        </header>
+
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="pr-machine-schedule-feedback" role="alert">@ErrorMessage</div>
+        }
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="pr-machine-schedule-feedback pr-machine-schedule-feedback--info" role="status">@StatusMessage</div>
+        }
+
+        @if (!CanDragAppointments)
+        {
+            <section class="pr-machine-schedule-readonly" role="status">
+                <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                <div>
+                    <strong>Schedule changes are currently disabled</strong>
+                    <span>You can still review machine load, reserved time and Work Order timing.</span>
+                    <span>@ViewOnlyReason</span>
+                </div>
+            </section>
+        }
+
+        @if (Board is { NeedsCapacityAttention: true })
+        {
+            <section class="pr-machine-schedule-capacity-warning" role="alert">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <div>
+                    <strong>Machine capacity data needs attention</strong>
+                    <span>Some reserved time may be incomplete; schedule changes remain disabled until verification passes.</span>
+                </div>
+            </section>
+        }
+
+        <section class="iv-card pr-machine-schedule-toolbar" aria-label="Schedule planner controls">
+            <div class="pr-machine-schedule-toolbar__top">
+                <div class="pr-machine-schedule-toolbar__nav">
+                    <div class="pr-machine-schedule-nav-stepper" role="group" aria-label="Step schedule period by days">
+                        <DxButton Text="Previous"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Title="@($"Move backward {NavigationStepDays} {(NavigationStepDays == 1 ? "day" : "days")}")"
+                                  Click="PreviousPeriodAsync" />
+                        <label class="pr-machine-schedule-step-days"
+                               for="pr-machine-schedule-step-days-input"
+                               title="Number of days Previous and Next move backward or forward (1–90 days, default 5)">
+                            <span class="pr-machine-schedule-step-days__label">Step</span>
+                            <input id="pr-machine-schedule-step-days-input"
+                                   class="pr-machine-schedule-step-days__input"
+                                   type="number"
+                                   min="1"
+                                   max="90"
+                                   step="1"
+                                   value="@NavigationStepDays"
+                                   aria-label="Number of days for Previous and Next navigation"
+                                   @onchange="OnNavigationStepDaysChanged" />
+                            <span class="pr-machine-schedule-step-days__unit">@(NavigationStepDays == 1 ? "day" : "days")</span>
+                        </label>
+                        <DxButton Text="Next"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Title="@($"Move forward {NavigationStepDays} {(NavigationStepDays == 1 ? "day" : "days")}")"
+                                  Click="NextPeriodAsync" />
+                    </div>
+                    <DxButton Text="Today" RenderStyle="ButtonRenderStyle.Secondary" Click="TodayAsync" />
+                    <span class="pr-machine-schedule-period">@PeriodLabel</span>
+                </div>
+                <div class="pr-machine-schedule-toolbar__views" role="group" aria-label="Timeline range">
+                    <DxButton Text="Day" RenderStyle="@ViewButtonStyle(PlannerView.Day)" Click="@(() => ChangeViewAsync(PlannerView.Day))" />
+                    <DxButton Text="Week" RenderStyle="@ViewButtonStyle(PlannerView.Week)" Click="@(() => ChangeViewAsync(PlannerView.Week))" />
+                    <DxButton Text="Month" RenderStyle="@ViewButtonStyle(PlannerView.Month)" Click="@(() => ChangeViewAsync(PlannerView.Month))" />
+                </div>
+                <div class="pr-machine-schedule-toolbar__zoom" role="group" aria-label="Timeline zoom">
+                    <span>Zoom</span>
+                    <DxButton Text="−" Title="Zoom out" RenderStyle="ButtonRenderStyle.Secondary" Click="ZoomOut" Enabled="@(ZoomLevel > MinimumZoomLevel)" />
+                    <DxButton Text="+" Title="Zoom in" RenderStyle="ButtonRenderStyle.Secondary" Click="ZoomIn" Enabled="@(ZoomLevel < 3)" />
+                    <DxButton Text="Reset" RenderStyle="ButtonRenderStyle.Secondary" Click="ResetZoom" Enabled="@(ZoomLevel != 0)" />
+                </div>
+                @if (CanUseDraftMode)
+                {
+                    <div class="pr-machine-schedule-toolbar__draft" role="group" aria-label="Draft reschedule mode">
+                        <DxButton Text="@(DraftWorkspace.IsActive ? "Exit Draft Mode" : "Draft Mode")"
+                                  RenderStyle="@(DraftWorkspace.IsActive ? ButtonRenderStyle.Warning : ButtonRenderStyle.Secondary)"
+                                  Click="ToggleDraftMode"
+                                  Enabled="@(!IsLoading && !IsDraftCommitBusy)" />
+                    </div>
+                }
+            </div>
+
+            <div class="pr-machine-schedule-toolbar__filters" aria-label="Schedule filters">
+                <div class="pr-machine-schedule-filter pr-machine-schedule-filter--search">
+                    <div class="erp-inline-search">
+                        <label class="erp-inline-search__caption" for="pr-machine-schedule-search">Search</label>
+                        <div class="erp-inline-search__editor">
+                            <DxTextBox InputId="pr-machine-schedule-search"
+                                       Text="@SearchText"
+                                       TextChanged="@OnSearchTextChangedAsync"
+                                       TextExpression="@(() => SearchText)"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       NullText="WO, DR, product or process"
+                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </div>
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  IconCssClass="fa-solid fa-magnifying-glass"
+                                  CssClass="erp-inline-search__button"
+                                  Click="@ApplySearchAsync"
+                                  aria-label="Search the machine schedule"
+                                  title="Search the machine schedule" />
+                    </div>
+                </div>
+                <label class="pr-machine-schedule-filter pr-machine-schedule-filter--centre">
+                    <span>Work Centre</span>
+                    <DxComboBox TData="MachineSchedulePlannerLookupOption" TValue="string"
+                                CustomData="@LoadWorkCentreOptionsAsync"
+                                TextFieldName="@nameof(MachineSchedulePlannerLookupOption.DisplayText)"
+                                ValueFieldName="@nameof(MachineSchedulePlannerLookupOption.Key)"
+                                @bind-Value="SelectedWorkCentre" @bind-Value:after="ReloadAsync"
+                                NullText="All work centres" SearchMode="ListSearchMode.AutoSearch"
+                                ListRenderMode="ListRenderMode.Virtual"
+                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                </label>
+                <label class="pr-machine-schedule-filter pr-machine-schedule-filter--machine">
+                    <span>Machine</span>
+                    <DxComboBox TData="MachineSchedulePlannerLookupOption" TValue="string"
+                                CustomData="@LoadMachineOptionsAsync"
+                                TextFieldName="@nameof(MachineSchedulePlannerLookupOption.DisplayText)"
+                                ValueFieldName="@nameof(MachineSchedulePlannerLookupOption.Key)"
+                                @bind-Value="SelectedMachine" @bind-Value:after="ReloadAsync"
+                                NullText="All machines" SearchMode="ListSearchMode.AutoSearch"
+                                ListRenderMode="ListRenderMode.Virtual"
+                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                </label>
+                <label class="pr-machine-schedule-filter pr-machine-schedule-filter--workorder">
+                    <span>Work Order</span>
+                    <DxComboBox TData="MachineSchedulePlannerLookupOption" TValue="string"
+                                CustomData="@LoadWorkOrderOptionsAsync"
+                                TextFieldName="@nameof(MachineSchedulePlannerLookupOption.DisplayText)"
+                                ValueFieldName="@nameof(MachineSchedulePlannerLookupOption.Key)"
+                                @bind-Value="SelectedWorkOrder" @bind-Value:after="OnWorkOrderSelectionChangedAsync"
+                                NullText="Search Work Order" SearchMode="ListSearchMode.AutoSearch"
+                                ListRenderMode="ListRenderMode.Virtual"
+                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                </label>
+                <label class="pr-machine-schedule-filter pr-machine-schedule-filter--idle">
+                    <span>Idle machines</span>
+                    <span class="pr-machine-schedule-idle-toggle">
+                        <DxCheckBox Checked="ShowIdleMachines" CheckedChanged="@((bool value) => OnShowIdleMachinesChanged(value))"
+                                    AllowIndeterminateState="false" />
+                        <span>Show idle machines</span>
+                    </span>
+                </label>
+                <div class="pr-machine-schedule-filter-actions">
+                    <DxButton Text="@MoreFiltersText" RenderStyle="ButtonRenderStyle.Secondary" Click="OpenMoreFilters" />
+                    <DxButton Text="Refresh" RenderStyle="ButtonRenderStyle.Primary" Click="ReloadAsync" Enabled="@(!IsLoading)" />
+                </div>
+            </div>
+        </section>
+
+        @if (IsLoading && Board is null)
+        {
+            <section class="iv-card pr-machine-schedule-loading" role="status">
+                <span class="pr-machine-schedule-spinner" aria-hidden="true"></span>
+                <span>Loading the visible machine schedule…</span>
+            </section>
+        }
+        else if (Board is { } board)
+        {
+            <div class="pr-machine-schedule-summary" aria-label="Schedule summary">
+                <span><strong>@board.Machines.Count</strong> machines</span>
+                <span><strong>@board.Jobs.Count</strong> scheduled operations</span>
+                <span><strong>@board.LockedJobCount</strong> locked by execution state</span>
+                <span><strong>@board.LateWorkOrderCount</strong> late vs DR date</span>
+                <span title="Distinct Work Orders whose active DR required date falls inside this period."><strong>@board.DueThisWindowWorkOrderCount</strong> DR due this period</span>
+                <span><strong>@board.VisibleMaintenanceMachineCount</strong> machines with maintenance</span>
+                <span><strong>@board.ExternalCapacityMachineCount</strong> machines reserved by other branches</span>
+                @if (board.AttentionCountsArePartial)
+                {
+                    <span class="pr-machine-schedule-summary__warning">Counts are based on loaded operations.</span>
+                }
+                @if (board.HasMoreJobsThanLimit)
+                {
+                    <span class="pr-machine-schedule-summary__warning">Showing the first 3,000 operations; narrow the date range or filters.</span>
+                }
+                @if (board.HasMoreIdleMachinesThanLimit)
+                {
+                    <span class="pr-machine-schedule-summary__warning">More than 500 idle machines exist; scheduled machines in this window remain included.</span>
+                }
+                @if (board.UnverifiedJobCount > 0)
+                {
+                    <span class="pr-machine-schedule-summary__warning"><strong>@board.UnverifiedJobCount</strong> scheduled operation(s) could not be verified against the current machine calendar.</span>
+                }
+                @if (board.UnscheduledRemainingWorkOrderCount > 0)
+                {
+                    <span class="pr-machine-schedule-summary__warning"><strong>@board.UnscheduledRemainingWorkOrderCount</strong> held Work Order(s) have unscheduled remaining quantity; completion is unknown.</span>
+                }
+            </div>
+
+            @if (DraftWorkspace.IsActive)
+            {
+                <section class="iv-card pr-machine-schedule-draft-bar @(DraftWorkspace.ConflictCount > 0 ? "pr-machine-schedule-draft-bar--conflict" : string.Empty)"
+                         aria-label="Rescheduling draft workspace" role="region">
+                    <div class="pr-machine-schedule-draft-bar__row">
+                        <div class="pr-machine-schedule-draft-bar__meta">
+                            <span class="pr-machine-schedule-draft-badge">RESCHEDULING DRAFT</span>
+                            <span>Pending changes: <strong>@DraftWorkspace.PendingCount</strong></span>
+                            <span class="@(DraftWorkspace.ConflictCount > 0 ? "pr-machine-schedule-draft-conflict-count" : string.Empty)">
+                                Conflicts: <strong>@DraftWorkspace.ConflictCount</strong>
+                            </span>
+                        </div>
+                        <div class="pr-machine-schedule-draft-bar__actions">
+                            <DxButton Text="Undo" RenderStyle="ButtonRenderStyle.Secondary" Click="UndoDraft"
+                                      Enabled="@(DraftWorkspace.CanUndo && !IsDraftCommitBusy)" />
+                            <DxButton Text="Redo" RenderStyle="ButtonRenderStyle.Secondary" Click="RedoDraft"
+                                      Enabled="@(DraftWorkspace.CanRedo && !IsDraftCommitBusy)" />
+                            <DxButton Text="Reset All" RenderStyle="ButtonRenderStyle.Secondary" Click="ResetDraft"
+                                      Enabled="@(DraftWorkspace.PendingCount > 0 && !IsDraftCommitBusy)" />
+                            <DxButton Text="Preview Changes" RenderStyle="ButtonRenderStyle.Primary" Click="OpenDraftPreviewDialogAsync"
+                                      Enabled="@(DraftWorkspace.PendingCount > 0 && !IsDraftCommitBusy)" />
+                            <DxButton Text="Exit Draft" RenderStyle="ButtonRenderStyle.Secondary" Click="ToggleDraftMode"
+                                      Enabled="@(!IsDraftCommitBusy)" />
+                        </div>
+                    </div>
+                    @if (DraftWorkspace.Conflicts.Count > 0)
+                    {
+                        <div class="pr-machine-schedule-draft-bar__conflicts" role="alert">
+                            <strong>Resolve overlaps before committing:</strong>
+                            <ul>
+                                @foreach (var conflict in DraftWorkspace.Conflicts)
+                                {
+                                    <li>@conflict.Message</li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                </section>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(SelectedWorkOrder) && !IsSelectedWorkOrderVisibleInPeriod)
+            {
+                <section class="pr-machine-schedule-period-note" role="status">
+                    <i class="fa-regular fa-calendar" aria-hidden="true"></i>
+                    <span>Selected Work Order is not scheduled in this period.</span>
+                    <DxButton Text="Go to WO schedule" RenderStyle="ButtonRenderStyle.Secondary" Click="GoToWorkOrderScheduleAsync" />
+                </section>
+            }
+
+            @if (board.Machines.Count == 0)
+            {
+                <section class="iv-card pr-machine-schedule-empty" role="status">
+                    <i class="fa-regular fa-calendar-xmark" aria-hidden="true"></i>
+                    <strong>No machines are visible for this scope</strong>
+                    <span>Clear the current filters, enable idle machines, or choose another date range.</span>
+                </section>
+            }
+            else
+            {
+                @if (board.Jobs.Count == 0)
+                {
+                    <section class="pr-machine-schedule-period-note" role="status">
+                        <i class="fa-regular fa-rectangle-list" aria-hidden="true"></i>
+                        <span>@NoJobsInPeriodMessage</span>
+                    </section>
+                }
+
+                <section class="iv-card pr-machine-schedule-board" aria-label="Machine timeline">
+                    <div class="pr-machine-schedule-tip" role="note">
+                        <i class="fa-regular fa-lightbulb" aria-hidden="true"></i>
+                        <span>@TimelineQuickTip</span>
+                    </div>
+                    @if (WorkOrderLegend.Count > 0)
+                    {
+                        <div class="pr-machine-schedule-wo-legend" role="region" aria-label="Work Order color legend">
+                            <div class="pr-machine-schedule-wo-legend__header">
+                                <span class="pr-machine-schedule-wo-legend__title">
+                                    <i class="fa-solid fa-swatchbook" aria-hidden="true"></i>
+                                    Work Order Color Legend (@WorkOrderLegend.Count) — click any Work Order to highlight its bars on the timeline:
+                                </span>
+                                @if (SelectedJob is not null)
+                                {
+                                    <button type="button" class="pr-machine-schedule-wo-legend__clear" @onclick="ClearSelectedAppointment">
+                                        Show all / clear highlight
+                                    </button>
+                                }
+                            </div>
+                            <div class="pr-machine-schedule-wo-legend__list">
+                                @foreach (var item in WorkOrderLegend)
+                                {
+                                    var isSelected = string.Equals(SelectedJob?.WorkOrderNo, item.WorkOrderNo, StringComparison.OrdinalIgnoreCase);
+                                    <button type="button"
+                                            class="pr-machine-schedule-wo-card @(isSelected ? "pr-machine-schedule-wo-card--selected" : string.Empty)"
+                                            title="@($"{item.TagText} · {item.WorkOrderNo} · {item.ProductCode} {item.ProductDescription} ({item.EarliestStart:dd MMM HH:mm} – {item.LatestCompletion:dd MMM HH:mm})")"
+                                            @onclick="@(() => SelectWorkOrderFromLegend(item))">
+                                        <span class="pr-machine-schedule-wo-card__tag pr-machine-schedule-bar--wo-@item.PaletteIndex">@item.TagText</span>
+                                        <span class="pr-machine-schedule-wo-card__body">
+                                            <strong>@item.WorkOrderNo</strong>
+                                            <small>@item.ProductCode @DescriptionSuffix(item.ProductDescription) · @($"{item.PlannedQuantity:0.##} {item.OutputUom}".Trim()) · @item.MachineSummary</small>
+                                        </span>
+                                        @if (item.IsLocked)
+                                        {
+                                            <i class="fa-solid fa-lock pr-machine-schedule-wo-card__lock" title="Execution locked" aria-label="Execution locked"></i>
+                                        }
+                                        @if (item.IsLate)
+                                        {
+                                            <span class="pr-machine-schedule-wo-card__late">LATE</span>
+                                        }
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                    <DxScheduler DataStorage="@DataStorage"
+                                 StartDate="@board.WindowStart"
+                                 ActiveViewType="SchedulerViewType.Timeline"
+                                 GroupType="SchedulerGroupType.Resource"
+                                 AllowCreateAppointment="false"
+                                 AllowDeleteAppointment="false"
+                                 AllowEditAppointment="@CanDragAppointments"
+                                 AllowDragAppointment="@CanDragAppointments"
+                                 AllowDragAppointmentBetweenResources="false"
+                                 AllowResizeAppointment="false"
+                                 AppointmentDragMode="SchedulerAppointmentDragMode.Server"
+                                 AppointmentStartDragging="OnAppointmentStartDragging"
+                                 AppointmentUpdating="OnAppointmentUpdating"
+                                 AppointmentFormShowing="OnAppointmentFormShowing"
+                                 HtmlCellDecoration="DecorateCalendarCell"
+                                 @bind-SelectedAppointment="SelectedAppointment"
+                                 @bind-SelectedAppointment:after="OnAppointmentSelectedAsync">
+                        <DxSchedulerTimelineView Duration="@ViewDuration" CellMinWidth="@TimelineCellWidth" VerticalResourceCellWidth="200">
+                            <Scales>
+                                @if (CurrentView == PlannerView.Month)
+                                {
+                                    <DxSchedulerTimeScale Unit="SchedulerTimeScaleUnit.Week" UnitCount="1" />
+                                    <DxSchedulerTimeScale Unit="SchedulerTimeScaleUnit.Day" UnitCount="1" />
+                                }
+                                else if (CurrentView == PlannerView.Day)
+                                {
+                                    <DxSchedulerTimeScale Unit="SchedulerTimeScaleUnit.Day" UnitCount="1" />
+                                    <DxSchedulerTimeScale Unit="SchedulerTimeScaleUnit.Hour" UnitCount="1" />
+                                }
+                                else
+                                {
+                                    <DxSchedulerTimeScale Unit="SchedulerTimeScaleUnit.Day" UnitCount="1" />
+                                    <DxSchedulerTimeScale Unit="SchedulerTimeScaleUnit.Hour" UnitCount="6" />
+                                }
+                            </Scales>
+                            <DateHeaderCellTemplate>
+                                @{
+                                    var headerState = GetDateHeaderState(context.Interval.Start, context.Interval.End, context.Scale.Unit);
+                                    var headerBadge = CurrentView == PlannerView.Month
+                                        ? headerState.CompactBadgeText
+                                        : headerState.BadgeText;
+                                }
+                                <div class="@headerState.CssClass @(context.Scale.Unit == SchedulerTimeScaleUnit.Day ? "pr-machine-schedule-date-header--two-row" : string.Empty)"
+                                     title="@headerState.Tooltip">
+                                    @if (context.Scale.Unit == SchedulerTimeScaleUnit.Hour)
+                                    {
+                                        <span class="pr-machine-schedule-date-header__hour">@context.Interval.Start.ToString("HH:mm")</span>
+                                    }
+                                    else if (context.Scale.Unit == SchedulerTimeScaleUnit.Week)
+                                    {
+                                        <span>@context.Interval.Start.ToString("dd MMM yyyy")</span>
+                                    }
+                                    else if (context.Scale.Unit == SchedulerTimeScaleUnit.Month)
+                                    {
+                                        <span>@context.Interval.Start.ToString("MMMM yyyy")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="pr-machine-schedule-date-header__dow">@context.Interval.Start.ToString("ddd")</span>
+                                        <span class="pr-machine-schedule-date-header__day">@context.Interval.Start.ToString("dd")</span>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(headerBadge))
+                                    {
+                                        <small class="pr-machine-schedule-date-header__tag">@headerBadge</small>
+                                    }
+                                </div>
+                            </DateHeaderCellTemplate>
+                            <ResourceHeaderCellTemplate>
+                                @{
+                                    var machineCode = context.Resource.Id?.ToString();
+                                    var resourceMachine = board.Machines.FirstOrDefault(x =>
+                                        string.Equals(x.MachineCode, machineCode, StringComparison.OrdinalIgnoreCase));
+                                }
+                                @if (resourceMachine is null)
+                                {
+                                    <div class="pr-machine-schedule-resource" title="@context.Resource.Caption">
+                                        <strong>@context.Resource.Caption</strong>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="pr-machine-schedule-resource" title="@resourceMachine.DisplayName">
+                                        <strong>@resourceMachine.MachineCode</strong>
+                                        @if (!string.IsNullOrWhiteSpace(resourceMachine.MachineDescription))
+                                        {
+                                            <span>@resourceMachine.MachineDescription</span>
+                                        }
+                                    </div>
+                                }
+                            </ResourceHeaderCellTemplate>
+                            <HorizontalAppointmentTemplate>
+                                @{
+                                    var appt = ResolveAppointmentViewModel(context);
+                                    var bar = BuildAppointmentBarDisplay(context, appt);
+                                }
+                                <div class="@AppointmentBarCssClass(context, appt)"
+                                     title="@AppointmentTooltipText(context, appt)">
+                                    @if (bar.IsLocked)
+                                    {
+                                        <i class="fa-solid fa-lock pr-machine-schedule-bar__icon" aria-label="Execution locked"></i>
+                                    }
+                                    <span class="pr-machine-schedule-bar__primary">@bar.PrimaryText</span>
+                                    @if (!string.IsNullOrWhiteSpace(bar.SecondaryText))
+                                    {
+                                        <span class="pr-machine-schedule-bar__secondary">@bar.SecondaryText</span>
+                                    }
+                                    @if (!string.IsNullOrEmpty(bar.TimeRangeText))
+                                    {
+                                        <span class="pr-machine-schedule-bar__time">@bar.TimeRangeText</span>
+                                    }
+                                    @if (!string.IsNullOrEmpty(bar.QtyText))
+                                    {
+                                        <span class="pr-machine-schedule-bar__qty">@bar.QtyText</span>
+                                    }
+                                    @if (!string.IsNullOrEmpty(bar.StatusBadgeText))
+                                    {
+                                        <span class="pr-machine-schedule-bar__badge">@bar.StatusBadgeText</span>
+                                    }
+                                </div>
+                            </HorizontalAppointmentTemplate>
+                        </DxSchedulerTimelineView>
+                    </DxScheduler>
+                </section>
+
+                <section class="iv-card pr-machine-schedule-details" aria-label="Selected schedule details">
+                    <button class="pr-machine-schedule-details__toggle" type="button"
+                            aria-expanded="@IsDetailsOpen" @onclick="ToggleDetails">
+                        <span>
+                            <strong>@DetailsHeading</strong>
+                            <small>@DetailsSubheading</small>
+                        </span>
+                        <i class="fa-solid @(IsDetailsOpen ? "fa-chevron-up" : "fa-chevron-down")" aria-hidden="true"></i>
+                    </button>
+                    @if (IsDetailsOpen)
+                    {
+                        @if (SelectedJob is { } job)
+                        {
+                            <div class="pr-machine-schedule-details__body">
+                                <div class="pr-machine-schedule-details__head">
+                                    <span class="pr-machine-schedule-details__eyebrow">@(CanOpenReschedule ? "Selected operation · Change allowed" : "Selected operation · View only")</span>
+                                    <h2>@job.WorkOrderNo</h2>
+                                    <span class="pr-machine-schedule-status">@job.WorkOrderStatus · @job.ExecutionStatus</span>
+                                </div>
+                                <dl>
+                                    <div><dt>Product</dt><dd>@job.ProductCode @DescriptionSuffix(job.ProductDescription)</dd></div>
+                                    <div><dt>Work Order status</dt><dd>@job.WorkOrderStatus</dd></div>
+                                    <div><dt>Execution status</dt><dd>@job.ExecutionStatus</dd></div>
+                                    <div><dt>Demand source</dt><dd>@DemandSourceText(job)</dd></div>
+                                    <div><dt>DR No</dt><dd>@(job.DeliveryRequestNo ?? "—")</dd></div>
+                                    <div><dt>DR header status</dt><dd>@(job.DeliveryRequestStatus ?? "—")</dd></div>
+                                    <div><dt>Current DR Required Date</dt><dd>@(job.RequiredDate?.ToString("dd MMM yyyy") ?? "—")</dd></div>
+                                    <div><dt>Current Priority</dt><dd>@(job.Priority ?? "—")</dd></div>
+                                    <div><dt>Project</dt><dd>@(job.ProjectCode ?? "—")</dd></div>
+                                    <div><dt>WO planned start</dt><dd>@job.WorkOrderPlannedStart.ToString("dd MMM yyyy HH:mm")</dd></div>
+                                    <div><dt>WO planned completion</dt><dd>@job.WorkOrderPlannedCompletion.ToString("dd MMM yyyy HH:mm")</dd></div>
+                                    <div><dt>Late vs DR date</dt><dd>@LateText(job)</dd></div>
+                                    <div><dt>Work Centre</dt><dd>@job.WorkCentreCode @DescriptionSuffix(job.WorkCentreDescription)</dd></div>
+                                    <div><dt>Operation</dt><dd>@job.OperationCode @DescriptionSuffix(job.OperationDescription)</dd></div>
+                                    <div><dt>Machine</dt><dd>@job.MachineCode @DescriptionSuffix(job.MachineDescription)</dd></div>
+                                    <div><dt>Planned quantity</dt><dd>@job.PlannedQuantity.ToString("n4") @job.OutputUom</dd></div>
+                                    <div><dt>Remaining quantity</dt><dd>@job.RemainingQuantity.ToString("n4") @job.OutputUom</dd></div>
+                                    @if (job.HasSegmentData || job.NeedsRemainingReplan)
+                                    {
+                                        <div><dt>Future planned quantity</dt><dd>@job.FuturePlannedQty.ToString("n4") @job.OutputUom</dd></div>
+                                    }
+                                    @if (job.HasActiveHold)
+                                    {
+                                        <div><dt>Schedule hold</dt><dd>@(job.ActiveHoldType ?? "Active")@(job.ResumeNotBefore is { } resume ? $" · resume not before {resume:dd MMM yyyy HH:mm}" : " · completion unknown")</dd></div>
+                                    }
+                                    @if (job.HasUnscheduledRemaining)
+                                    {
+                                        <div><dt>Forecast completion</dt><dd>Unknown — remaining quantity is not scheduled.</dd></div>
+                                    }
+                                    <div><dt>Productive duration</dt><dd>@job.ProductiveDurationMinutes.ToString("n1") min</dd></div>
+                                    <div><dt>Operation planned start</dt><dd>@job.PlannedStart.ToString("dd MMM yyyy HH:mm")</dd></div>
+                                    <div><dt>Operation planned completion</dt><dd>@job.PlannedCompletion.ToString("dd MMM yyyy HH:mm")</dd></div>
+                                </dl>
+                                @{
+                                    var jobSegments = board.Segments
+                                        .Where(x => x.OperationId == job.OperationId)
+                                        .OrderBy(x => x.SegmentSequence)
+                                        .ToList();
+                                }
+                                @if (jobSegments.Count > 0)
+                                {
+                                    <div class="pr-machine-schedule-segments" aria-label="Scheduled business segments">
+                                        <h3>Scheduled segments</h3>
+                                        <table>
+                                            <thead>
+                                                <tr>
+                                                    <th scope="col">Part</th>
+                                                    <th scope="col">Kind</th>
+                                                    <th scope="col">Qty</th>
+                                                    <th scope="col">Cycles</th>
+                                                    <th scope="col">Start</th>
+                                                    <th scope="col">Completion</th>
+                                                    <th scope="col">Status</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var segment in jobSegments)
+                                                {
+                                                    <tr class="@(SelectedSegmentId == segment.SegmentId ? "pr-machine-schedule-segment--selected" : null)">
+                                                        <td>@segment.SegmentSequence</td>
+                                                        <td>@($"{segment.Label} ({segment.SegmentKind})".Trim())</td>
+                                                        <td>@segment.PlannedOutputQty.ToString("n4") @segment.OutputUom</td>
+                                                        <td>@segment.Cycles.ToString("n0")</td>
+                                                        <td>@segment.Start.ToString("dd MMM HH:mm")</td>
+                                                        <td>@segment.Completion.ToString("dd MMM HH:mm")</td>
+                                                        <td>@segment.SegmentStatus</td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                }
+                                @if ((job.IsLocked || job.NeedsRemainingReplan) && !string.IsNullOrWhiteSpace(job.LockReason))
+                                {
+                                    <p class="pr-machine-schedule-lock-reason"><i class="fa-solid fa-lock" aria-hidden="true"></i> @job.LockReason</p>
+                                }
+                                <div class="pr-machine-schedule-details__actions">
+                                    <DxButton Text="Open Work Order" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => OpenWorkOrder(job))" Enabled="@CanOpenWorkOrders" />
+                                    <DxButton Text="Change Schedule" RenderStyle="ButtonRenderStyle.Primary"
+                                              Click="OpenRescheduleDialog" Enabled="@CanOpenReschedule" />
+                                    @if (!CanOpenReschedule)
+                                    {
+                                        <span>@RescheduleUnavailableReason</span>
+                                    }
+                                </div>
+                                <div class="pr-machine-schedule-details__actions" aria-label="Advanced schedule actions">
+                                    <DxButton Text="Insert / Split Job" RenderStyle="ButtonRenderStyle.Secondary"
+                                              Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.InsertSplit))"
+                                              Enabled="@CanInsertSplit" />
+                                    @if (job.HasActiveHold)
+                                    {
+                                        <DxButton Text="Resume" RenderStyle="ButtonRenderStyle.Primary"
+                                                  Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.ReleaseHold))"
+                                                  Enabled="@CanResumeJob" />
+                                    }
+                                    else
+                                    {
+                                        <DxButton Text="Hold" RenderStyle="ButtonRenderStyle.Secondary"
+                                                  Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.Hold))"
+                                                  Enabled="@CanHoldJob" />
+                                    }
+                                    <DxButton Text="Replan Remaining" RenderStyle="ButtonRenderStyle.Secondary"
+                                              Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.ReplanRemaining))"
+                                              Enabled="@CanReplanRemaining" />
+                                    <DxButton Text="Replan after maintenance" RenderStyle="ButtonRenderStyle.Secondary"
+                                              Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.MaintenanceReplan))"
+                                              Enabled="@CanReplanMaintenance" />
+                                </div>
+                                @if (!AdvancedActionsEnabled)
+                                {
+                                    <p class="pr-machine-schedule-lock-reason">
+                                        <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                                        Advanced split, hold and replan actions are disabled by the company setting or planner readiness.
+                                    </p>
+                                }
+                            </div>
+                        }
+                        else if (SelectedExternalCapacityAppointment is { } external)
+                        {
+                            <div class="pr-machine-schedule-details__body">
+                                <div class="pr-machine-schedule-details__head">
+                                    <span class="pr-machine-schedule-details__eyebrow">Reserved capacity · other branch</span>
+                                    <h2>Reserved · other branch</h2>
+                                    <span class="pr-machine-schedule-status">@external.ResourceId · @external.Start.ToString("dd MMM yyyy HH:mm") → @external.End.ToString("dd MMM yyyy HH:mm")</span>
+                                </div>
+                                <p class="pr-machine-schedule-external-note">
+                                    This physical machine capacity is already reserved outside the current branch.
+                                    Another branch owns this time; its Work Order, product, customer and quantity are not shown here.
+                                </p>
+                                <div class="pr-machine-schedule-details__actions">
+                                    <span>This reserved capacity cannot be opened or changed from this branch.</span>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="pr-machine-schedule-details__empty">
+                                <i class="fa-regular fa-hand-pointer" aria-hidden="true"></i>
+                                <strong>Select a schedule bar</strong>
+                                <span>Work Order, operation, machine and execution details will appear here.</span>
+                            </div>
+                        }
+                    }
+                </section>
+            }
+
+            <section class="pr-machine-schedule-legend" aria-label="Timeline legend">
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--wo-multi"></i>Each color = distinct Work Order</span>
+                <span><i class="fa-solid fa-lock pr-machine-schedule-legend__icon" aria-hidden="true"></i>Execution locked</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--late"></i>Late vs DR date</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--urgent"></i>Urgent insert</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--maintenance"></i>Preventive maintenance</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--external"></i>Reserved · other branch</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--working"></i>Working shift</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--break"></i>Break</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--off"></i>Off day</span>
+                <span><i class="pr-machine-schedule-legend__swatch pr-machine-schedule-legend__swatch--holiday"></i>Public holiday</span>
+            </section>
+
+            <details class="iv-card pr-machine-schedule-diagnostics">
+                <summary>
+                    <span>Planner diagnostics</span>
+                    <small>Readiness evidence, allocation verification and backfill maintenance.</small>
+                </summary>
+                <div class="pr-machine-schedule-diagnostics__body">
+                    <div class="pr-machine-schedule-diagnostics__status">
+                        <span>Runtime readiness: <strong>@(board.Readiness.IsWriteReady ? "Write ready" : "View only")</strong></span>
+                        <span>Write setting: <strong>@(board.Readiness.WriteSettingEnabled ? "Enabled" : "Disabled")</strong></span>
+                        <span>Allocation schema: <strong>@(board.Readiness.AllocationSchemaReady ? "Ready" : "Not ready")</strong></span>
+                        <span>Missing allocations: <strong>@board.Readiness.UnverifiedActiveAllocations</strong></span>
+                        <span>Stale provenance: <strong>@board.Readiness.StaleAllocations</strong></span>
+                        <span>Unexplained overlaps: <strong>@board.Readiness.UnexplainedActiveMachineOverlaps</strong></span>
+                    </div>
+                    @if (board.Readiness.BlockingReasons.Count > 0)
+                    {
+                        <ul class="pr-machine-schedule-diagnostics__reasons">
+                            @foreach (var reason in board.Readiness.BlockingReasons)
+                            {
+                                <li>@reason</li>
+                            }
+                        </ul>
+                    }
+                    <div class="pr-machine-schedule-diagnostics__actions">
+                        @if (CanManageAllocationBackfill)
+                        {
+                            <DxButton Text="Dry-run allocations" RenderStyle="ButtonRenderStyle.Secondary"
+                                      Click="PreviewAllocationBackfillAsync" Enabled="@(!IsBackfillBusy)" />
+                        }
+                        @if (CanRefreshReadinessEvidence)
+                        {
+                            <DxButton Text="Refresh readiness evidence" RenderStyle="ButtonRenderStyle.Secondary"
+                                      Click="RefreshReadinessEvidenceAsync" Enabled="@(!IsBackfillBusy && !IsLoading)" />
+                        }
+                    </div>
+                </div>
+            </details>
+
+            @if (IsRescheduleDialogOpen && RescheduleDialogJob is { } rescheduleJob)
+            {
+                <div class="pr-machine-schedule-dialog-backdrop">
+                    <section class="pr-machine-schedule-dialog iv-card" role="dialog" aria-modal="true"
+                             aria-labelledby="pr-machine-schedule-dialog-title">
+                        <header class="pr-machine-schedule-dialog__header">
+                            <div>
+                                <span class="iv-hero__eyebrow">Schedule preview</span>
+                                <h2 id="pr-machine-schedule-dialog-title">Change @rescheduleJob.WorkOrderNo · @rescheduleJob.OperationCode</h2>
+                                <p>@rescheduleJob.MachineCode · @rescheduleJob.PlannedStart.ToString("dd MMM yyyy HH:mm") to @rescheduleJob.PlannedCompletion.ToString("dd MMM yyyy HH:mm")</p>
+                            </div>
+                            <button type="button" class="pr-machine-schedule-dialog__close" aria-label="Close" @onclick="CloseRescheduleDialog" disabled="@IsRescheduleBusy">×</button>
+                        </header>
+
+                        @if (!string.IsNullOrWhiteSpace(RescheduleDragNote))
+                        {
+                            <div class="pr-machine-schedule-dialog__note" role="status">
+                                <i class="fa-solid fa-arrows-left-right" aria-hidden="true"></i>
+                                <span>@RescheduleDragNote</span>
+                            </div>
+                        }
+
+                        <div class="pr-machine-schedule-dialog__inputs">
+                            <label>
+                                <span>Requested date *</span>
+                                <input type="date" class="required-field" value="@RequestedDateText" @onchange="OnRequestedDateChanged" disabled="@IsRescheduleBusy" />
+                            </label>
+                            <label>
+                                <span>Requested time *</span>
+                                <input type="time" class="required-field" step="60" value="@RequestedTimeText" @onchange="OnRequestedTimeChanged" disabled="@IsRescheduleBusy" />
+                            </label>
+                            <label class="pr-machine-schedule-dialog__reason">
+                                <span>Reason *</span>
+                                <textarea class="required-field" maxlength="500" rows="3" @bind="RescheduleReason" @bind:after="InvalidateReschedulePreview"
+                                          placeholder="Why does this schedule need to change?" disabled="@IsRescheduleBusy"></textarea>
+                            </label>
+                        </div>
+
+                        @if (ReschedulePreview is { } preview)
+                        {
+                            <div class="pr-machine-schedule-preview" aria-live="polite">
+                                <div class="pr-machine-schedule-preview__summary">
+                                    <strong>Target operation</strong>
+                                    <span>@(preview.ProposedStart?.ToString("dd MMM yyyy HH:mm") ?? "—") → @(preview.ProposedCompletion?.ToString("dd MMM yyyy HH:mm") ?? "—")</span>
+                                </div>
+                                <div class="pr-machine-schedule-preview__summary">
+                                    <strong>Work Order window</strong>
+                                    <span>@preview.WorkOrderStartBefore.ToString("dd MMM HH:mm") – @preview.WorkOrderCompletionBefore.ToString("dd MMM HH:mm")
+                                        → @(preview.WorkOrderStartAfter?.ToString("dd MMM HH:mm") ?? "—") – @(preview.WorkOrderCompletionAfter?.ToString("dd MMM HH:mm") ?? "—")</span>
+                                </div>
+                                @if (RescheduleDemandAdvisory is { } advisory)
+                                {
+                                    <div class="pr-machine-schedule-preview__summary pr-machine-schedule-preview__advisory">
+                                        <strong>DR required date comparison</strong>
+                                        <span>@advisory</span>
+                                    </div>
+                                }
+                                @if (preview.Changes.Count > 0)
+                                {
+                                    <div class="pr-machine-schedule-preview__changes">
+                                        <strong>Operations affected (@preview.Changes.Count)</strong>
+                                        <ul>
+                                            @foreach (var change in preview.Changes)
+                                            {
+                                                <li>
+                                                    <span>@change.OperationCode @DescriptionSuffix(change.OperationDescription) · @change.MachineCode</span>
+                                                    <small>@change.BeforeStart.ToString("dd MMM HH:mm") – @change.BeforeCompletion.ToString("dd MMM HH:mm") → @change.AfterStart.ToString("dd MMM HH:mm") – @change.AfterCompletion.ToString("dd MMM HH:mm")</small>
+                                                </li>
+                                            }
+                                        </ul>
+                                    </div>
+                                }
+                                @if (preview.Warnings.Count > 0)
+                                {
+                                    <div class="pr-machine-schedule-preview__messages">
+                                        <strong>Warnings</strong>
+                                        <ul>@foreach (var warning in preview.Warnings) { <li>@warning</li> }</ul>
+                                    </div>
+                                }
+                                @if (preview.Blockers.Count > 0)
+                                {
+                                    <div class="pr-machine-schedule-preview__messages pr-machine-schedule-preview__messages--blocked">
+                                        <strong>Cannot commit</strong>
+                                        <ul>@foreach (var blocker in preview.Blockers) { <li>@blocker</li> }</ul>
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <footer class="pr-machine-schedule-dialog__actions">
+                            <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="CloseRescheduleDialog" Enabled="@(!IsRescheduleBusy)" />
+                            @if (!DraftWorkspace.IsActive)
+                            {
+                                <DxButton Text="Preview" RenderStyle="ButtonRenderStyle.Primary" Click="PreviewRescheduleAsync" Enabled="@(!IsRescheduleBusy && CanEditRescheduleDialog)" />
+                                <DxButton Text="Commit schedule" RenderStyle="ButtonRenderStyle.Primary" Click="CommitRescheduleAsync"
+                                          Enabled="@(!IsRescheduleBusy && CanEditRescheduleDialog && ReschedulePreview?.CanCommit == true)" />
+                            }
+                            else
+                            {
+                                <DxButton Text="Preview" RenderStyle="ButtonRenderStyle.Secondary" Click="PreviewRescheduleAsync" Enabled="@(!IsRescheduleBusy && CanEditRescheduleDialog)" />
+                                <DxButton Text="Stage in draft" RenderStyle="ButtonRenderStyle.Primary" Click="StageRescheduleDraft"
+                                          Enabled="@(!IsRescheduleBusy && CanEditRescheduleDialog)" />
+                            }
+                        </footer>
+                    </section>
+                </div>
+            }
+        }
+
+        @if (IsAdvancedDialogOpen && AdvancedDialogJob is { } advancedJob)
+        {
+            <div class="pr-machine-schedule-dialog-backdrop">
+                <section class="pr-machine-schedule-dialog iv-card" role="dialog" aria-modal="true"
+                         aria-labelledby="pr-machine-schedule-advanced-title">
+                    <header class="pr-machine-schedule-dialog__header">
+                        <div>
+                            <span class="iv-hero__eyebrow">@AdvancedEyebrow · server preview</span>
+                            <h2 id="pr-machine-schedule-advanced-title">@AdvancedTitle · @advancedJob.WorkOrderNo · @advancedJob.OperationCode</h2>
+                            <p>@advancedJob.MachineCode · @advancedJob.PlannedStart.ToString("dd MMM yyyy HH:mm") @(advancedJob.HasUnscheduledRemaining ? "· completion unknown" : $"to {advancedJob.PlannedCompletion:dd MMM yyyy HH:mm}")</p>
+                        </div>
+                        <button type="button" class="pr-machine-schedule-dialog__close" aria-label="Close"
+                                @onclick="CloseAdvancedDialog" disabled="@IsAdvancedBusy">×</button>
+                    </header>
+
+                    <div class="pr-machine-schedule-preview__summary">
+                        <strong>Remaining quantity</strong>
+                        <span>@advancedJob.RemainingQuantity.ToString("n4") @advancedJob.OutputUom · planned @advancedJob.PlannedQuantity.ToString("n4")</span>
+                    </div>
+
+                    <div class="pr-machine-schedule-dialog__inputs">
+                        @if (AdvancedNeedsStart)
+                        {
+                            <label>
+                                <span>Requested start date *</span>
+                                <input type="date" class="required-field" value="@AdvancedDateText" @onchange="OnAdvancedDateChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                            <label>
+                                <span>Requested start time *</span>
+                                <input type="time" class="required-field" step="60" value="@AdvancedTimeText" @onchange="OnAdvancedTimeChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                        }
+                        @if (AdvancedNeedsQuantity)
+                        {
+                            <label>
+                                <span>Partial quantity (blank = scheduled remaining)</span>
+                                <input type="number" min="0" step="any" value="@AdvancedPartialQuantityText"
+                                       @onchange="OnAdvancedPartialQuantityChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                        }
+                        @if (AdvancedNeedsHoldType)
+                        {
+                            <label>
+                                <span>Hold type *</span>
+                                <select class="required-field" value="@AdvancedHoldType" @onchange="@((ChangeEventArgs e) => { AdvancedHoldType = e.Value?.ToString() ?? ProductionScheduleHoldTypes.Other; InvalidateAdvancedPreview(); })" disabled="@IsAdvancedBusy">
+                                    <option value="@ProductionScheduleHoldTypes.MaterialShortage">Material shortage</option>
+                                    <option value="@ProductionScheduleHoldTypes.QualityHold">Quality hold</option>
+                                    <option value="@ProductionScheduleHoldTypes.CustomerHold">Customer hold</option>
+                                    <option value="@ProductionScheduleHoldTypes.Other">Other</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span>Resume not before date (optional)</span>
+                                <input type="date" value="@AdvancedResumeDateText" @onchange="OnAdvancedResumeDateChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                            <label>
+                                <span>Resume not before time (optional)</span>
+                                <input type="time" step="60" value="@AdvancedResumeTimeText" @onchange="OnAdvancedResumeTimeChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                        }
+                        @if (AdvancedNeedsDowntime)
+                        {
+                            <label>
+                                <span>Downtime start date *</span>
+                                <input type="date" class="required-field" value="@AdvancedDowntimeStartDateText" @onchange="OnAdvancedDowntimeStartDateChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                            <label>
+                                <span>Downtime start time *</span>
+                                <input type="time" class="required-field" step="60" value="@AdvancedDowntimeStartTimeText" @onchange="OnAdvancedDowntimeStartTimeChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                            <label>
+                                <span>Downtime end date (blank = open-ended)</span>
+                                <input type="date" value="@AdvancedDowntimeEndDateText" @onchange="OnAdvancedDowntimeEndDateChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                            <label>
+                                <span>Downtime end time</span>
+                                <input type="time" step="60" value="@AdvancedDowntimeEndTimeText" @onchange="OnAdvancedDowntimeEndTimeChanged" disabled="@IsAdvancedBusy" />
+                            </label>
+                            <label>
+                                <span>Maintenance type</span>
+                                <input type="text" maxlength="40" value="@AdvancedMaintenanceType"
+                                       @onchange="@((ChangeEventArgs e) => { AdvancedMaintenanceType = e.Value?.ToString() ?? "BREAKDOWN"; InvalidateAdvancedPreview(); })"
+                                       disabled="@IsAdvancedBusy" />
+                            </label>
+                        }
+                        @if (AdvancedAction is MachineScheduleAdvancedAction.InsertSplit
+                            or MachineScheduleAdvancedAction.Hold
+                            or MachineScheduleAdvancedAction.ReplanRemaining
+                            or MachineScheduleAdvancedAction.MaintenanceReplan)
+                        {
+                            <label>
+                                <span>Include restart setup</span>
+                                <span class="pr-machine-schedule-idle-toggle">
+                                    <DxCheckBox Checked="AdvancedIncludeRestartSetup"
+                                                CheckedChanged="@((bool value) => { AdvancedIncludeRestartSetup = value; InvalidateAdvancedPreview(); })"
+                                                AllowIndeterminateState="false" />
+                                    <span>Repeat setup and conversion after the break</span>
+                                </span>
+                            </label>
+                        }
+                        <label class="pr-machine-schedule-dialog__reason">
+                            <span>@(AdvancedNeedsReason ? "Reason *" : "Reason (optional)")</span>
+                            <textarea class="@(AdvancedNeedsReason ? "required-field" : null)" maxlength="500" rows="3" value="@AdvancedReason" @onchange="OnAdvancedReasonChanged"
+                                      placeholder="Why does this advanced schedule change need to happen?" disabled="@IsAdvancedBusy"></textarea>
+                        </label>
+                    </div>
+
+                    @if (AdvancedPreview is { } advancedPreview)
+                    {
+                        <div class="pr-machine-schedule-preview" aria-live="polite">
+                            <div class="pr-machine-schedule-preview__summary">
+                                <strong>@advancedPreview.TargetOperationCode · @advancedPreview.MachineCode</strong>
+                                <span>@advancedPreview.CurrentStart.ToString("dd MMM HH:mm") – @advancedPreview.CurrentCompletion.ToString("dd MMM HH:mm")
+                                    → @(advancedPreview.ProposedStart?.ToString("dd MMM HH:mm") ?? "—") – @(advancedPreview.ProposedCompletion?.ToString("dd MMM HH:mm") ?? "completion unknown")</span>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(advancedPreview.SplitExplanation))
+                            {
+                                <div class="pr-machine-schedule-preview__summary">
+                                    <strong>Split boundary</strong>
+                                    <span>@advancedPreview.SplitExplanation</span>
+                                </div>
+                            }
+                            @if (AdvancedAction is MachineScheduleAdvancedAction.InsertSplit)
+                            {
+                                <div class="pr-machine-schedule-preview__summary">
+                                    <strong>Quantity</strong>
+                                    <span>Requested @advancedPreview.RequestedQty.ToString("n4") · scheduled @advancedPreview.ScheduledQty.ToString("n4")
+                                        · @advancedPreview.CycleCount.ToString("n0") cycles · restart @advancedPreview.RestartOverheadSeconds.ToString("n0") s</span>
+                                </div>
+                            }
+                            @if (advancedPreview.HasUnscheduledRemaining)
+                            {
+                                <div class="pr-machine-schedule-preview__summary pr-machine-schedule-preview__advisory">
+                                    <strong>Completion unknown</strong>
+                                    <span>@advancedPreview.UnscheduledMessage</span>
+                                </div>
+                            }
+                            @if (AdvancedDemandAdvisory is { } advisory)
+                            {
+                                <div class="pr-machine-schedule-preview__summary pr-machine-schedule-preview__advisory">
+                                    <strong>DR required date comparison</strong>
+                                    <span>@advisory</span>
+                                </div>
+                            }
+                            @if (advancedPreview.Segments.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__changes">
+                                    <strong>Segments (@advancedPreview.Segments.Count)</strong>
+                                    <ul>
+                                        @foreach (var segment in advancedPreview.Segments)
+                                        {
+                                            <li>
+                                                <span>@(segment.IsExisting ? "Existing" : "Proposed") · @segment.Kind · @segment.MachineCode · @segment.WorkOrderNo</span>
+                                                <small>@segment.Start.ToString("dd MMM HH:mm") – @segment.Completion.ToString("dd MMM HH:mm")
+                                                    · qty @segment.PlannedOutputQty.ToString("n4") · @segment.CycleCount.ToString("n0") cycles</small>
+                                            </li>
+                                        }
+                                    </ul>
+                                </div>
+                            }
+                            @if (advancedPreview.AffectedWorkOrders.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__changes">
+                                    <strong>Affected Work Orders (@advancedPreview.AffectedWorkOrders.Count)</strong>
+                                    <ul>
+                                        @foreach (var affected in advancedPreview.AffectedWorkOrders)
+                                        {
+                                            <li>
+                                                <span>@affected.WorkOrderNo · @affected.Priority</span>
+                                                <small>@affected.StartBefore.ToString("dd MMM HH:mm") – @affected.CompletionBefore.ToString("dd MMM HH:mm")
+                                                    → @(affected.StartAfter?.ToString("dd MMM HH:mm") ?? "—") – @(affected.CompletionAfter?.ToString("dd MMM HH:mm") ?? "completion unknown")</small>
+                                            </li>
+                                        }
+                                    </ul>
+                                </div>
+                            }
+                            @if (advancedPreview.Warnings.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__messages">
+                                    <strong>Warnings</strong>
+                                    <ul>@foreach (var warning in advancedPreview.Warnings) { <li>@warning</li> }</ul>
+                                </div>
+                            }
+                            @if (advancedPreview.Blockers.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__messages pr-machine-schedule-preview__messages--blocked">
+                                    <strong>Cannot commit</strong>
+                                    <ul>@foreach (var blocker in advancedPreview.Blockers) { <li>@blocker</li> }</ul>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    <footer class="pr-machine-schedule-dialog__actions">
+                        <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="CloseAdvancedDialog" Enabled="@(!IsAdvancedBusy)" />
+                        <DxButton Text="Preview" RenderStyle="@(DraftWorkspace.IsActive ? ButtonRenderStyle.Secondary : ButtonRenderStyle.Primary)"
+                                  Click="PreviewAdvancedActionAsync" Enabled="@(!IsAdvancedBusy)" />
+                        @if (DraftWorkspace.IsActive)
+                        {
+                            <DxButton Text="Stage in draft" RenderStyle="ButtonRenderStyle.Primary" Click="StageAdvancedDraft"
+                                      Enabled="@(!IsAdvancedBusy && AdvancedPreview is not null)" />
+                        }
+                        else
+                        {
+                            <DxButton Text="Commit change" RenderStyle="ButtonRenderStyle.Primary" Click="CommitAdvancedActionAsync"
+                                      Enabled="@(!IsAdvancedBusy && AdvancedPreview?.CanCommit == true)" />
+                        }
+                    </footer>
+                </section>
+            </div>
+        }
+
+        @if (IsDraftPreviewDialogOpen)
+        {
+            <div class="pr-machine-schedule-dialog-backdrop">
+                <section class="pr-machine-schedule-dialog iv-card" role="dialog" aria-modal="true"
+                         aria-labelledby="pr-machine-schedule-draft-preview-title">
+                    <header class="pr-machine-schedule-dialog__header">
+                        <div>
+                            <span class="iv-hero__eyebrow">Draft workspace · whole-set validation</span>
+                            <h2 id="pr-machine-schedule-draft-preview-title">Preview &amp; Commit Draft Changes</h2>
+                            <p>@DraftWorkspace.PendingCount staged change(s) ready for server-side verification and atomic commit.</p>
+                        </div>
+                        <button type="button" class="pr-machine-schedule-dialog__close" aria-label="Close"
+                                @onclick="CloseDraftPreviewDialog" disabled="@IsDraftCommitBusy">×</button>
+                    </header>
+
+                    @if (IsDraftCommitBusy && DraftWorkspace.LastServerPreview is null)
+                    {
+                        <div class="pr-machine-schedule-loading" role="status">Validating staged draft schedule changes on the server…</div>
+                    }
+                    else if (DraftWorkspace.LastServerPreview is { } draftPreview)
+                    {
+                        <div class="pr-machine-schedule-preview" aria-live="polite">
+                            <div class="pr-machine-schedule-preview__summary">
+                                <strong>Resulting segments</strong>
+                                <span>@draftPreview.ResultingSegments.Count segment(s) across @draftPreview.AffectedWorkOrders.Count Work Order(s)</span>
+                            </div>
+
+                            @if (draftPreview.AffectedWorkOrders.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__changes">
+                                    <strong>Affected Work Orders (@draftPreview.AffectedWorkOrders.Count)</strong>
+                                    <ul>
+                                        @foreach (var affected in draftPreview.AffectedWorkOrders)
+                                        {
+                                            <li>
+                                                <span>@affected.WorkOrderNo · @affected.Priority</span>
+                                                <small>@affected.StartBefore.ToString("dd MMM HH:mm") – @affected.CompletionBefore.ToString("dd MMM HH:mm")
+                                                    → @(affected.StartAfter?.ToString("dd MMM HH:mm") ?? "—") – @(affected.CompletionAfter?.ToString("dd MMM HH:mm") ?? "completion unknown")</small>
+                                            </li>
+                                        }
+                                    </ul>
+                                </div>
+                            }
+
+                            @if (draftPreview.Conflicts.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__messages pr-machine-schedule-preview__messages--blocked">
+                                    <strong>Overlapping intervals (@draftPreview.Conflicts.Count) — commit blocked</strong>
+                                    <ul>
+                                        @foreach (var conflict in draftPreview.Conflicts)
+                                        {
+                                            <li>@conflict.Message</li>
+                                        }
+                                    </ul>
+                                </div>
+                            }
+
+                            @if (draftPreview.Warnings.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__messages">
+                                    <strong>Warnings</strong>
+                                    <ul>@foreach (var warning in draftPreview.Warnings) { <li>@warning</li> }</ul>
+                                </div>
+                            }
+
+                            @if (draftPreview.Blockers.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__messages pr-machine-schedule-preview__messages--blocked">
+                                    <strong>Cannot commit</strong>
+                                    <ul>@foreach (var blocker in draftPreview.Blockers) { <li>@blocker</li> }</ul>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    <footer class="pr-machine-schedule-dialog__actions">
+                        <DxButton Text="Close" RenderStyle="ButtonRenderStyle.Secondary" Click="CloseDraftPreviewDialog" Enabled="@(!IsDraftCommitBusy)" />
+                        <DxButton Text="Re-preview" RenderStyle="ButtonRenderStyle.Secondary" Click="OpenDraftPreviewDialogAsync" Enabled="@(!IsDraftCommitBusy && DraftWorkspace.PendingCount > 0)" />
+                        <DxButton Text="Commit All Changes" RenderStyle="ButtonRenderStyle.Primary" Click="CommitDraftAsync"
+                                  Enabled="@(!IsDraftCommitBusy && DraftWorkspace.LastServerPreview?.CanCommit == true)" />
+                    </footer>
+                </section>
+            </div>
+        }
+
+        @if (IsBackfillDialogOpen && BackfillReport is { } backfill)
+        {
+            <div class="pr-machine-schedule-dialog-backdrop">
+                <section class="pr-machine-schedule-dialog iv-card" role="dialog" aria-modal="true"
+                         aria-labelledby="pr-machine-schedule-backfill-title">
+                    <header class="pr-machine-schedule-dialog__header">
+                        <div>
+                            <span class="iv-hero__eyebrow">Maintenance command · dry-run first</span>
+                            <h2 id="pr-machine-schedule-backfill-title">Allocation backfill</h2>
+                            <p>Verified fragments reserve existing schedules. This does not change Work Order dates.</p>
+                        </div>
+                        <button type="button" class="pr-machine-schedule-dialog__close" aria-label="Close"
+                                @onclick="CloseBackfillDialog" disabled="@IsBackfillBusy">×</button>
+                    </header>
+
+                    <div class="pr-machine-schedule-preview__summary">
+                        <strong>Active machine operations in this branch</strong>
+                        <span>@backfill.ActiveMachineOperationCount</span>
+                    </div>
+                    <div class="pr-machine-schedule-preview__summary">
+                        <strong>Already verified</strong>
+                        <span>@backfill.AlreadyVerifiedCount</span>
+                    </div>
+                    <div class="pr-machine-schedule-preview__summary">
+                        <strong>Missing allocations eligible for backfill</strong>
+                        <span>@backfill.MissingAllocationCount</span>
+                    </div>
+                    <div class="pr-machine-schedule-preview__summary">
+                        <strong>Unverified / overlapping</strong>
+                        <span>@backfill.UnverifiedCount / @backfill.OverlappingMachineCount machine(s)</span>
+                    </div>
+
+                    @if (backfill.Findings.Count > 0)
+                    {
+                        <div class="pr-machine-schedule-preview__changes">
+                            <strong>Dry-run findings</strong>
+                            <ul>
+                                @foreach (var finding in backfill.Findings)
+                                {
+                                    <li class="@(finding.IsBlocking ? "pr-machine-schedule-preview__finding--blocked" : string.Empty)">
+                                        <span><strong>@finding.Code</strong>@(finding.WorkOrderNo is null ? string.Empty : $" · {finding.WorkOrderNo}")@(finding.MachineCode is null ? string.Empty : $" · {finding.MachineCode}")</span>
+                                        <small>@finding.Message</small>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                    else
+                    {
+                        <p class="pr-machine-schedule-backfill-clear">All active schedules in this company scope are reproducible and allocation fragments match.</p>
+                    }
+
+                    <footer class="pr-machine-schedule-dialog__actions">
+                        <DxButton Text="Close" RenderStyle="ButtonRenderStyle.Secondary" Click="CloseBackfillDialog" Enabled="@(!IsBackfillBusy)" />
+                        <DxButton Text="Apply verified fragments" RenderStyle="ButtonRenderStyle.Primary"
+                                  Click="ApplyAllocationBackfillAsync"
+                                  Enabled="@(!IsBackfillBusy && backfill.CanApply && backfill.MissingAllocationCount > 0)" />
+                    </footer>
+                </section>
+            </div>
+        }
+    </div>
+
+    <DxPopup HeaderText="More filters"
+             CloseOnOutsideClick="false"
+             Width="520px"
+             CssClass="common-popup"
+             @bind-Visible="@IsMoreFiltersOpen">
+        <Content>
+            <div class="iv-popup-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Process" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox TData="MachineSchedulePlannerLookupOption" TValue="string"
+                                        CustomData="@LoadProcessOptionsAsync"
+                                        TextFieldName="@nameof(MachineSchedulePlannerLookupOption.DisplayText)"
+                                        ValueFieldName="@nameof(MachineSchedulePlannerLookupOption.Key)"
+                                        @bind-Value="DraftProcess"
+                                        NullText="All processes" SearchMode="ListSearchMode.AutoSearch"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Product" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox TData="MachineSchedulePlannerLookupOption" TValue="string"
+                                        CustomData="@LoadProductOptionsAsync"
+                                        TextFieldName="@nameof(MachineSchedulePlannerLookupOption.DisplayText)"
+                                        ValueFieldName="@nameof(MachineSchedulePlannerLookupOption.Key)"
+                                        @bind-Value="DraftProduct"
+                                        NullText="All products" SearchMode="ListSearchMode.AutoSearch"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="WO status" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@StatusOptions" TData="PlannerFilterOption" TValue="string"
+                                        TextFieldName="@nameof(PlannerFilterOption.Name)"
+                                        ValueFieldName="@nameof(PlannerFilterOption.Key)"
+                                        @bind-Value="DraftStatus"
+                                        NullText="All statuses" SearchMode="ListSearchMode.AutoSearch"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Priority" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@PriorityOptions" TData="PlannerFilterOption" TValue="string"
+                                        TextFieldName="@nameof(PlannerFilterOption.Name)"
+                                        ValueFieldName="@nameof(PlannerFilterOption.Key)"
+                                        @bind-Value="DraftPriority"
+                                        NullText="All priorities" SearchMode="ListSearchMode.AutoSearch"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Attention" ColSpanMd="12">
+                        <Template>
+                            <DxCheckBox Checked="DraftLateOnly" CheckedChanged="@((bool value) => { DraftLateOnly = value; })"
+                                        AllowIndeterminateState="false">Late vs DR date only</DxCheckBox>
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="ClearMoreFiltersAsync" Enabled="@(!IsLoading)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="CancelMoreFilters" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="ApplyMoreFiltersAsync" Enabled="@(!IsLoading)" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+</MenuAuthorize>

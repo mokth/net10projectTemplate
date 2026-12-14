@@ -1,12 +1,15 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Lookups;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Planning;
 using ErpWeb.Core.Production;
+using ErpWeb.Core.Sales;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
+using ErpWeb.Model.Entities.Sales;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Moq;
@@ -106,6 +109,484 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
 
         await using var db = await _factory.CreateDbContextAsync();
         Assert.False(await db.ProductionWorkOrders.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Delivery_request_creation_uses_snapshot_pipeline_and_persists_one_demand_allocation()
+    {
+        await SeedManualCurrentRouteAsync();
+
+        long deliveryRequestId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var so = new SaSo
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                SoNo = "SO-WO-DR-001",
+                CustRel = 1,
+                IsCurrent = true,
+                LastCustRel = 1,
+                SoDate = new DateTime(2026, 9, 1),
+                Status = SaSoStatuses.New,
+                FulfillmentStatus = "NONE",
+                BillingStatus = "NONE",
+                CustCode = "CUST01",
+                CurrRate = 1m,
+                RowVersion = [1]
+            };
+            so.Details.Add(new SaSoDetail
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                SoNo = so.SoNo,
+                CustRel = 1,
+                Line = 1,
+                ICode = "FG001",
+                IDesc = "Finished Good",
+                StdQty = 10m,
+                StdUom = "PCS",
+                DeliveryDate = new DateTime(2026, 10, 1)
+            });
+
+            var request = new SaDeliveryRequest
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                DeliveryRequestNo = "DR-WO-001",
+                ProductCode = "FG001",
+                ProductDescription = "Finished Good",
+                ProductionUom = "PCS",
+                RequestedQty = 10m,
+                RequiredDate = new DateTime(2026, 10, 1),
+                DefinitionCode = PrProductDefinitionCodes.Standard,
+                Status = SaDeliveryRequestStatuses.Released,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "admin",
+                RowVersion = [1]
+            };
+            request.Sources.Add(new SaDeliveryRequestSource
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                SoNo = so.SoNo,
+                CustRel = 1,
+                SoLine = 1,
+                ProductCode = "FG001",
+                SourceUom = "PCS",
+                ProductionUom = "PCS",
+                SourceQty = 10m,
+                AllocatedProductionQty = 10m,
+                IsActive = true,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "admin"
+            });
+
+            db.SaSos.Add(so);
+            db.SaDeliveryRequests.Add(request);
+            await db.SaveChangesAsync();
+            deliveryRequestId = request.Uid;
+        }
+
+        var result = await CreateSut().CreateDraftFromDeliveryRequestAsync(
+            new ProductionWorkOrderDeliveryRequestRequest
+            {
+                DeliveryRequestId = deliveryRequestId,
+                PlannedQty = 10m,
+                PlannedStartDate = new DateTime(2026, 10, 1),
+                PlannedCompletionDate = new DateTime(2026, 10, 3),
+                SchedulingDirection = ProductionSchedulingDirections.Forward
+            });
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(ProductionSourceTypes.DeliveryRequest, result.Data!.SourceType);
+        Assert.Equal("DR-WO-001", result.Data.DeliveryRequestNo);
+        Assert.Equal(10m, result.Data.DemandAllocatedQty);
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var workOrder = await check.ProductionWorkOrders.SingleAsync();
+        var allocation = await check.PrWorkOrderDemandAllocations.SingleAsync();
+        Assert.Equal(workOrder.Uid, allocation.WorkOrderId);
+        Assert.Equal(deliveryRequestId, allocation.DeliveryRequestId);
+        Assert.True(allocation.IsActive);
+        var auditTypes = await check.SaDeliveryRequestAuditEvents
+            .Where(x => x.DeliveryRequestId == deliveryRequestId)
+            .Select(x => x.EventType)
+            .ToListAsync();
+        Assert.Contains(SaDeliveryRequestAuditEventTypes.WorkOrderCreated, auditTypes);
+        Assert.Contains(SaDeliveryRequestAuditEventTypes.AllocationChanged, auditTypes);
+    }
+
+    [Fact]
+    public async Task Delivery_request_lookup_returns_only_reconciled_eligible_rows_with_source_summary()
+    {
+        var firstId = await SeedDeliveryRequestWithSourceAsync(
+            "DR-WO-LOOKUP-001", "SO-WO-LOOKUP-001", "CUST-LOOKUP-001", requestedQty: 10m);
+        var secondId = await SeedDeliveryRequestWithSourceAsync(
+            "DR-WO-LOOKUP-002", "SO-WO-LOOKUP-002", "CUST-LOOKUP-002", requestedQty: 20m,
+            status: SaDeliveryRequestStatuses.InProduction);
+        var exhaustedId = await SeedDeliveryRequestAsync("DR-WO-LOOKUP-003", 30m);
+        var facts = new Dictionary<long, SaDeliveryRequestFulfilmentFacts>
+        {
+            [firstId] = new()
+            {
+                DeliveryRequestId = firstId,
+                ActiveWoAllocatedQty = 2m,
+                ProductionUnplannedQty = 8m
+            },
+            [secondId] = new()
+            {
+                DeliveryRequestId = secondId,
+                ActiveWoAllocatedQty = 20m,
+                ProductionUnplannedQty = 0m
+            },
+            [exhaustedId] = new()
+            {
+                DeliveryRequestId = exhaustedId,
+                ActiveWoAllocatedQty = 30m,
+                ProductionUnplannedQty = 0m
+            }
+        };
+        var fulfilment = new Mock<ISaDeliveryRequestFulfilmentService>();
+        fulfilment.Setup(x => x.GetFactsBatchAsync(
+                It.IsAny<IReadOnlyCollection<long>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(IvMasterOperationResult<IReadOnlyDictionary<long, SaDeliveryRequestFulfilmentFacts>>.Ok(facts));
+
+        var result = await CreateSut(deliveryRequestFulfilment: fulfilment.Object)
+            .SearchEligibleDeliveryRequestsAsync(new LargeLookupSearchRequest { Take = 20 });
+
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.Equal(1, result.TotalCount);
+        var row = Assert.Single(result.Rows);
+        Assert.Equal(firstId, row.DeliveryRequestId);
+        Assert.Equal("DR-WO-LOOKUP-001", row.DeliveryRequestNo);
+        Assert.Equal(2m, row.WoAllocatedQty);
+        Assert.Equal(8m, row.ProductionUnplannedQty);
+        Assert.Equal("SO-WO-LOOKUP-001", row.PrimarySoNo);
+        Assert.Equal(1, row.ActiveSoCount);
+        Assert.Equal("CUST-LOOKUP-001", row.PrimaryCustomerCode);
+        Assert.Equal(1, row.ActiveCustomerCount);
+    }
+
+    [Fact]
+    public async Task Delivery_request_preview_uses_fresh_reconciled_unplanned_quantity()
+    {
+        await SeedManualCurrentRouteAsync();
+        var deliveryRequestId = await SeedDeliveryRequestAsync("DR-WO-PREVIEW-RECONCILED", 10m);
+        var fulfilment = new Mock<ISaDeliveryRequestFulfilmentService>();
+        fulfilment.Setup(x => x.ReconcileAsync(
+                deliveryRequestId,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(IvMasterOperationResult<SaDeliveryRequestFulfilmentFacts>.Ok(new()
+            {
+                DeliveryRequestId = deliveryRequestId,
+                ProductionRequiredQty = 4m,
+                ProductionUnplannedQty = 4m
+            }));
+
+        var result = await CreateSut(deliveryRequestFulfilment: fulfilment.Object)
+            .PreviewFromDeliveryRequestAsync(DeliveryRequestRequest(deliveryRequestId, 4m));
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(4m, result.Data!.DeliveryRequestUnplannedQty);
+        Assert.Equal(4m, result.Data.PlannedQty);
+    }
+
+    [Fact]
+    public async Task Delivery_request_draft_resize_uses_outstanding_supply_formula()
+    {
+        await SeedManualCurrentRouteAsync();
+        var deliveryRequestId = await SeedDeliveryRequestAsync("DR-WO-RESIZE-FACTS", 20m);
+        var fulfilment = new Mock<ISaDeliveryRequestFulfilmentService>();
+        fulfilment.Setup(x => x.ReconcileInTransactionAsync(
+                It.IsAny<AppDbContext>(),
+                deliveryRequestId,
+                It.IsAny<InventoryTenantScope>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SaDeliveryRequestFulfilmentFacts
+            {
+                DeliveryRequestId = deliveryRequestId,
+                OutstandingWoSupplyQty = 7m,
+                ProductionRequiredQty = 10m,
+                ProductionUnplannedQty = 10m
+            });
+
+        var sut = CreateSut(deliveryRequestFulfilment: fulfilment.Object);
+        var created = await sut.CreateDraftFromDeliveryRequestAsync(
+            DeliveryRequestRequest(deliveryRequestId, 4m));
+        Assert.True(created.Succeeded, created.Message);
+
+        var resized = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
+        {
+            WorkOrderNo = created.Data!.WorkOrderNo,
+            PlannedQty = 8m,
+            SchedulingDirection = created.Data.SchedulingDirection,
+            ScheduleAnchorDateTime = created.Data.ScheduleAnchorDateTime,
+            RowVersion = created.Data.RowVersion
+        });
+
+        Assert.False(resized.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, resized.ErrorCode);
+        Assert.Contains("7.0000", resized.Message, StringComparison.Ordinal);
+        await using var db = await _factory.CreateDbContextAsync();
+        var allocation = await db.PrWorkOrderDemandAllocations.SingleAsync();
+        Assert.Equal(4m, allocation.AllocatedQty);
+    }
+
+    [Fact]
+    public async Task Delivery_request_release_revalidates_current_fulfilment_formula()
+    {
+        await SeedManualCurrentRouteAsync();
+        var deliveryRequestId = await SeedDeliveryRequestAsync("DR-WO-RELEASE-FACTS", 20m);
+        var reconcileCalls = 0;
+        var fulfilment = new Mock<ISaDeliveryRequestFulfilmentService>();
+        fulfilment.Setup(x => x.ReconcileInTransactionAsync(
+                It.IsAny<AppDbContext>(),
+                deliveryRequestId,
+                It.IsAny<InventoryTenantScope>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                var maxAllowed = Interlocked.Increment(ref reconcileCalls) == 1 ? 7m : 6m;
+                return new SaDeliveryRequestFulfilmentFacts
+                {
+                    DeliveryRequestId = deliveryRequestId,
+                    OutstandingWoSupplyQty = 10m,
+                    ProductionRequiredQty = maxAllowed + 3m,
+                    ProductionUnplannedQty = maxAllowed + 3m
+                };
+            });
+
+        var sut = CreateSut(deliveryRequestFulfilment: fulfilment.Object);
+        var created = await sut.CreateDraftFromDeliveryRequestAsync(
+            DeliveryRequestRequest(deliveryRequestId, 7m));
+        Assert.True(created.Succeeded, created.Message);
+
+        var released = await sut.UpdateAndReleaseAsync(new ProductionWorkOrderUpdateAndReleaseRequest
+        {
+            WorkOrderNo = created.Data!.WorkOrderNo,
+            PlannedQty = 7m,
+            SchedulingDirection = created.Data.SchedulingDirection,
+            ScheduleAnchorDateTime = created.Data.ScheduleAnchorDateTime,
+            RowVersion = created.Data.RowVersion,
+            SnapshotRevision = created.Data.SnapshotRevision,
+            SnapshotHash = created.Data.SnapshotHash,
+            SourceProductDefinitionRevisionId = created.Data.SourceProductDefinitionRevisionId
+        });
+
+        Assert.False(released.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, released.ErrorCode);
+        Assert.Contains("6.0000", released.Message, StringComparison.Ordinal);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(
+            ProductionWorkOrderStatuses.Draft,
+            (await db.ProductionWorkOrders.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Delivery_request_work_order_release_fails_closed_when_relational_allocation_is_missing()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var deliveryRequestId = await SeedDeliveryRequestAsync("DR-WO-MISSING-RELEASE", 10m);
+        var created = await sut.CreateDraftFromDeliveryRequestAsync(DeliveryRequestRequest(deliveryRequestId, 10m));
+        Assert.True(created.Succeeded, created.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var allocation = await db.PrWorkOrderDemandAllocations.SingleAsync();
+            db.PrWorkOrderDemandAllocations.Remove(allocation);
+            await db.SaveChangesAsync();
+        }
+
+        var release = await sut.ReleaseAsync(created.Data!.WorkOrderNo, created.Data.RowVersion);
+
+        Assert.False(release.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, release.ErrorCode);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(
+            ProductionWorkOrderStatuses.Draft,
+            (await check.ProductionWorkOrders.SingleAsync()).Status);
+        Assert.Equal(
+            SaDeliveryRequestStatuses.Released,
+            (await check.SaDeliveryRequests.SingleAsync(x => x.Uid == deliveryRequestId)).Status);
+    }
+
+    [Fact]
+    public async Task Delivery_request_work_order_cancellation_fails_closed_when_relational_allocation_is_missing()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var deliveryRequestId = await SeedDeliveryRequestAsync("DR-WO-MISSING-CANCEL", 10m);
+        var created = await sut.CreateDraftFromDeliveryRequestAsync(DeliveryRequestRequest(deliveryRequestId, 10m));
+        Assert.True(created.Succeeded, created.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var allocation = await db.PrWorkOrderDemandAllocations.SingleAsync();
+            db.PrWorkOrderDemandAllocations.Remove(allocation);
+            await db.SaveChangesAsync();
+        }
+
+        var cancel = await sut.CancelDraftAsync(
+            created.Data!.WorkOrderNo,
+            created.Data.RowVersion,
+            "Corrupt demand bridge");
+
+        Assert.False(cancel.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, cancel.ErrorCode);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(
+            ProductionWorkOrderStatuses.Draft,
+            (await check.ProductionWorkOrders.SingleAsync()).Status);
+        Assert.Equal(
+            SaDeliveryRequestStatuses.Released,
+            (await check.SaDeliveryRequests.SingleAsync(x => x.Uid == deliveryRequestId)).Status);
+    }
+
+    [Fact]
+    public async Task Reopening_last_delivery_request_work_order_restores_released_status_without_releasing_allocation()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var (deliveryRequestId, released) = await CreateReleasedDeliveryRequestAsync(
+            sut, "DR-WO-REOPEN-LAST", requestedQty: 10m, plannedQty: 10m);
+
+        var reopened = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Correct planned quantity"
+        });
+
+        Assert.True(reopened.Succeeded, reopened.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reopened.Data!.Status);
+        await using var check = await _factory.CreateDbContextAsync();
+        var deliveryRequest = await check.SaDeliveryRequests.SingleAsync(x => x.Uid == deliveryRequestId);
+        var allocation = await check.PrWorkOrderDemandAllocations.SingleAsync();
+        Assert.Equal(SaDeliveryRequestStatuses.Released, deliveryRequest.Status);
+        Assert.True(allocation.IsActive);
+        Assert.Equal(0m, deliveryRequest.RequestedQty - allocation.AllocatedQty);
+    }
+
+    [Fact]
+    public async Task Reopening_one_of_multiple_delivery_request_work_orders_keeps_in_production_status()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var (deliveryRequestId, first) = await CreateReleasedDeliveryRequestAsync(
+            sut, "DR-WO-REOPEN-MULTI", requestedQty: 20m, plannedQty: 10m);
+        var second = await CreateAndReleaseDeliveryRequestWorkOrderAsync(
+            sut, deliveryRequestId, plannedQty: 10m);
+
+        var reopened = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = first.WorkOrderNo,
+            RowVersion = first.RowVersion,
+            Reason = "Correct first Work Order"
+        });
+
+        Assert.True(reopened.Succeeded, reopened.Message);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(
+            SaDeliveryRequestStatuses.InProduction,
+            (await check.SaDeliveryRequests.SingleAsync(x => x.Uid == deliveryRequestId)).Status);
+        Assert.Equal(2, await check.PrWorkOrderDemandAllocations.CountAsync(x => x.IsActive));
+        Assert.Equal(ProductionWorkOrderStatuses.Released,
+            (await check.ProductionWorkOrders.SingleAsync(x => x.Uid == second.Uid)).Status);
+    }
+
+    [Fact]
+    public async Task Reconciliation_does_not_overwrite_cancelled_delivery_request_status()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var (deliveryRequestId, released) = await CreateReleasedDeliveryRequestAsync(
+            sut, "DR-WO-CANCELLED", requestedQty: 10m, plannedQty: 10m);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var deliveryRequest = await db.SaDeliveryRequests
+                .SingleAsync(x => x.Uid == deliveryRequestId);
+            deliveryRequest.Status = SaDeliveryRequestStatuses.Cancelled;
+            await db.SaveChangesAsync();
+        }
+
+        var reopened = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Verify cancelled status protection"
+        });
+
+        Assert.True(reopened.Succeeded, reopened.Message);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(
+            SaDeliveryRequestStatuses.Cancelled,
+            (await check.SaDeliveryRequests.SingleAsync(x => x.Uid == deliveryRequestId)).Status);
+        Assert.True(await check.PrWorkOrderDemandAllocations
+            .AnyAsync(x => x.DeliveryRequestId == deliveryRequestId && x.IsActive));
+    }
+
+    [Fact]
+    public async Task Cancelling_last_delivery_request_work_order_allocation_restores_status_and_unplanned_quantity()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var deliveryRequestId = await SeedDeliveryRequestAsync("DR-WO-CANCEL-LAST", 10m);
+        var created = await sut.CreateDraftFromDeliveryRequestAsync(DeliveryRequestRequest(deliveryRequestId, 10m));
+        Assert.True(created.Succeeded, created.Message);
+
+        var cancel = await sut.CancelDraftAsync(
+            created.Data!.WorkOrderNo,
+            created.Data.RowVersion,
+            "No longer required");
+
+        Assert.True(cancel.Succeeded, cancel.Message);
+        await using var check = await _factory.CreateDbContextAsync();
+        var deliveryRequest = await check.SaDeliveryRequests.SingleAsync(x => x.Uid == deliveryRequestId);
+        var allocation = await check.PrWorkOrderDemandAllocations.SingleAsync();
+        Assert.False(allocation.IsActive);
+        Assert.Equal(SaDeliveryRequestStatuses.Released, deliveryRequest.Status);
+        Assert.Equal(10m, deliveryRequest.RequestedQty
+            - await check.PrWorkOrderDemandAllocations
+                .Where(x => x.DeliveryRequestId == deliveryRequestId && x.IsActive)
+                .SumAsync(x => x.AllocatedQty));
+    }
+
+    [Fact]
+    public async Task Cancelling_one_delivery_request_work_order_keeps_status_when_another_is_production_active()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var (deliveryRequestId, first) = await CreateReleasedDeliveryRequestAsync(
+            sut, "DR-WO-CANCEL-MULTI", requestedQty: 20m, plannedQty: 10m);
+        var second = await CreateAndReleaseDeliveryRequestWorkOrderAsync(
+            sut, deliveryRequestId, plannedQty: 10m);
+
+        var reopened = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = first.WorkOrderNo,
+            RowVersion = first.RowVersion,
+            Reason = "Cancel first Work Order"
+        });
+        Assert.True(reopened.Succeeded, reopened.Message);
+
+        var cancelled = await sut.CancelDraftAsync(
+            reopened.Data!.WorkOrderNo,
+            reopened.Data.RowVersion,
+            "Cancel first Work Order");
+
+        Assert.True(cancelled.Succeeded, cancelled.Message);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(
+            SaDeliveryRequestStatuses.InProduction,
+            (await check.SaDeliveryRequests.SingleAsync(x => x.Uid == deliveryRequestId)).Status);
+        Assert.False(await check.PrWorkOrderDemandAllocations
+            .AnyAsync(x => x.WorkOrderId == first.Uid && x.IsActive));
+        Assert.True(await check.PrWorkOrderDemandAllocations
+            .AnyAsync(x => x.WorkOrderId == second.Uid && x.IsActive));
     }
 
     [Fact]
@@ -490,13 +971,14 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Save_reload_and_master_change_preserve_snapshot()
     {
+        await SeedManualCurrentRouteAsync();
         var sut = CreateSut();
         var save = await sut.SaveDraftAsync(Request(10m));
 
         Assert.True(save.Succeeded, save.Message);
         Assert.Equal("WO00000001", save.Data!.WorkOrderNo);
         Assert.Equal(ProductionWorkOrderStatuses.Draft, save.Data.Status);
-        Assert.Equal(4.4m, Assert.Single(save.Data.Materials).RequiredQty);
+        Assert.Equal(0.88m, Assert.Single(save.Data.Materials).RequiredQty);
         Assert.Equal(ProductionAuditEventTypes.Created, Assert.Single(save.Data.AuditEvents).EventType);
 
         await using (var db = await _factory.CreateDbContextAsync())
@@ -509,7 +991,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
 
         var reload = await sut.GetAsync(save.Data.WorkOrderNo);
         Assert.True(reload.Succeeded, reload.Message);
-        Assert.Equal(4.4m, Assert.Single(reload.Data!.Materials).RequiredQty);
+        Assert.Equal(0.88m, Assert.Single(reload.Data!.Materials).RequiredQty);
         Assert.Equal(save.Data.SnapshotHash, reload.Data.SnapshotHash);
     }
 
@@ -533,6 +1015,9 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 StdQty = 1m,
                 StdUom = "BOX",
                 SeqNo = 2,
+                BomDefault = true,
+                SupplySource = PrMaterialSupplySources.SeparateProductDefinition,
+                ComponentDefinitionCode = PrProductDefinitionCodes.Standard,
                 Warehouse = "WH01",
                 BranchCode = "HQ",
                 LocationCode = "SITE",
@@ -543,6 +1028,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             {
                 CompanyCode = "DEMO",
                 ProdCode = "PH001",
+                DefinitionCode = PrProductDefinitionCodes.Standard,
                 Version = 7,
                 Status = PrBomStatuses.Active,
                 EffectiveFrom = new DateTime(2026, 1, 1),
@@ -561,6 +1047,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 StdQty = 3m,
                 StdUom = "L",
                 SeqNo = 1,
+                BomDefault = true,
                 ScrapPercent = 5m,
                 Tolerance = 0.1m,
                 Warehouse = "WH02",
@@ -572,20 +1059,22 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
+        await SeedManualCurrentRouteAsync();
         var workOrders = CreateSut();
         var save = await workOrders.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
 
-        var nested = Assert.Single(save.Data!.Materials, x => x.ComponentCode == "RM002");
-        Assert.Equal(7, nested.SourceBomVersion);
-        Assert.Equal(2m, nested.BomOutputQty);
-        Assert.Equal("BOX", nested.BomOutputUom);
-        Assert.Equal("PH001", nested.ParentProductCode);
-        Assert.Equal("Nested material snapshot", nested.ComponentDescription);
-        Assert.Equal("L", nested.RequiredUom);
-        Assert.Equal("WH02", nested.WarehouseCode);
-        Assert.Equal("BIN-A", nested.LocationCode);
-        Assert.Equal(3.15m, nested.RequiredQty);
+        // Format-3 WorkOrderSnapshotBuilder freezes the SEPARATE child definition identity on the
+        // parent Work Order without merging the child BOM lines into the parent snapshot.
+        var phantomLine = Assert.Single(save.Data!.Materials, x => x.ComponentCode == "PH001");
+        Assert.Equal(PrMaterialSupplySources.SeparateProductDefinition, phantomLine.SupplySource);
+        Assert.Equal(PrProductDefinitionCodes.Standard, phantomLine.ComponentDefinitionCode);
+        Assert.Equal("Phantom snapshot", phantomLine.ComponentDescription);
+        Assert.Equal("BOX", phantomLine.RequiredUom);
+        Assert.Equal("WH01", phantomLine.WarehouseCode);
+        Assert.Equal("SITE", phantomLine.LocationCode);
+        Assert.Equal(0.40m, phantomLine.RequiredQty);
+        Assert.DoesNotContain(save.Data.Materials, x => x.ComponentCode == "RM002");
 
         var productDefinitions = CreateProductDefinitionSut();
         var deleteCheck = await productDefinitions.CanDeleteAsync([new PrProductDefinitionKey { ProdCode = "PH001", DefinitionCode = PrProductDefinitionCodes.Standard }]);
@@ -596,6 +1085,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Release_freezes_snapshot_and_has_no_inventory_side_effect()
     {
+        await SeedManualCurrentRouteAsync();
         var sut = CreateSut();
         var save = await sut.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
@@ -622,6 +1112,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Draft_cancel_requires_reason_and_blocks_release()
     {
+        await SeedManualCurrentRouteAsync();
         var sut = CreateSut();
         var save = await sut.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
@@ -1091,7 +1582,8 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 OutputLotNo = "",
                 SnapshotRevision = order.SnapshotRevision,
                 SnapshotHash = order.SnapshotHash,
-                PostingRequestId = "POST-DELETE-TEST",
+                CreateRequestId = Guid.NewGuid().ToString("N"),
+                CreateRequestFingerprint = new string('A', 64),
                 CreatedDate = DateTime.UtcNow,
                 CreatedBy = "tester",
                 RowVersion = [1]
@@ -1245,21 +1737,30 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Stale_row_version_is_rejected()
     {
+        await SeedManualCurrentRouteAsync();
         var sut = CreateSut();
         var save = await sut.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
         var staleToken = save.Data!.RowVersion.ToArray();
 
-        var firstEdit = Request(12m);
-        firstEdit.WorkOrderNo = save.Data.WorkOrderNo;
-        firstEdit.RowVersion = staleToken;
-        var first = await sut.SaveDraftAsync(firstEdit);
+        var first = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
+        {
+            WorkOrderNo = save.Data.WorkOrderNo,
+            PlannedQty = 12m,
+            SchedulingDirection = save.Data.SchedulingDirection,
+            ScheduleAnchorDateTime = save.Data.ScheduleAnchorDateTime,
+            RowVersion = staleToken
+        });
         Assert.True(first.Succeeded, first.Message);
 
-        var staleEdit = Request(14m);
-        staleEdit.WorkOrderNo = save.Data.WorkOrderNo;
-        staleEdit.RowVersion = staleToken;
-        var second = await sut.SaveDraftAsync(staleEdit);
+        var second = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
+        {
+            WorkOrderNo = save.Data.WorkOrderNo,
+            PlannedQty = 14m,
+            SchedulingDirection = save.Data.SchedulingDirection,
+            ScheduleAnchorDateTime = save.Data.ScheduleAnchorDateTime,
+            RowVersion = staleToken
+        });
 
         Assert.False(second.Succeeded);
         Assert.Equal(IvMasterErrorCode.Concurrency, second.ErrorCode);
@@ -1268,6 +1769,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Release_detects_snapshot_tampering_even_when_header_token_is_current()
     {
+        await SeedManualCurrentRouteAsync();
         var sut = CreateSut();
         var save = await sut.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
@@ -1282,13 +1784,14 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
 
         var release = await sut.ReleaseAsync(save.Data!.WorkOrderNo, save.Data.RowVersion);
         Assert.False(release.Succeeded);
-        Assert.Equal(IvMasterErrorCode.Concurrency, release.ErrorCode);
-        Assert.Contains("integrity hash", release.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(IvMasterErrorCode.Validation, release.ErrorCode);
+        Assert.Contains("recomputed snapshot hash", release.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public async Task Release_detects_case_only_snapshot_text_tampering()
     {
+        await SeedManualCurrentRouteAsync();
         var sut = CreateSut();
         var save = await sut.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
@@ -1296,19 +1799,20 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
         {
             var order = await db.ProductionWorkOrders.SingleAsync();
-            order.ProductDescription = order.ProductDescription!.ToUpperInvariant();
+            order.Remark = order.Remark!.ToUpperInvariant();
             await db.SaveChangesAsync();
         }
 
         var release = await sut.ReleaseAsync(save.Data!.WorkOrderNo, save.Data.RowVersion);
         Assert.False(release.Succeeded);
-        Assert.Equal(IvMasterErrorCode.Concurrency, release.ErrorCode);
-        Assert.Contains("integrity hash", release.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(IvMasterErrorCode.Validation, release.ErrorCode);
+        Assert.Contains("recomputed snapshot hash", release.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public async Task Branch_scope_cannot_read_another_branch_work_order()
     {
+        await SeedManualCurrentRouteAsync();
         var hq = CreateSut(branch: "HQ");
         var save = await hq.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
@@ -1333,6 +1837,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Save_normalizes_quantity_and_rejects_unimplemented_source_types()
     {
+        await SeedManualCurrentRouteAsync();
         var sut = CreateSut();
         var rounded = await sut.SaveDraftAsync(Request(1.23456m));
         Assert.True(rounded.Succeeded, rounded.Message);
@@ -1350,6 +1855,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Release_requires_approve_permission_server_side()
     {
+        await SeedManualCurrentRouteAsync();
         var creator = CreateSut();
         var save = await creator.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
@@ -1526,6 +2032,230 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.Equal(ProductionSnapshotHashVersions.Current, stored.SnapshotHashVersion);
         Assert.False(await db.IvTrxBatches.AnyAsync());
         Assert.False(await db.IvTrxHistories.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Release_reserves_machine_capacity_and_rejects_an_overlapping_work_order()
+    {
+        await SeedMachineCurrentRouteAsync();
+        var sut = CreateSut();
+
+        var first = await sut.CreateAndReleaseAsync(Request(10m));
+        Assert.True(first.Succeeded, first.Message);
+
+        var secondDraft = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(secondDraft.Succeeded, secondDraft.Message);
+        var secondRelease = await ReleaseCurrentAsync(sut, secondDraft.Data!);
+
+        Assert.False(secondRelease.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, secondRelease.ErrorCode);
+        Assert.Contains(ProductionReleaseErrorCodes.MachineCapacityStale, secondRelease.Message, StringComparison.Ordinal);
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var firstStored = await verify.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == first.Data!.WorkOrderNo);
+        var secondStored = await verify.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == secondDraft.Data!.WorkOrderNo);
+        var allocations = await verify.ProductionMachineScheduleAllocations.ToListAsync();
+        Assert.Equal(ProductionWorkOrderStatuses.Released, firstStored.Status);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, secondStored.Status);
+        Assert.Single(allocations.Where(x => x.WorkOrderId == firstStored.Uid));
+        Assert.Empty(allocations.Where(x => x.WorkOrderId == secondStored.Uid));
+    }
+
+    [Fact]
+    public async Task Release_persists_exactly_the_plan_the_draft_capacity_engine_validates()
+    {
+        // Plan §26: for the same saved Draft and the same capacity evidence, the canonical Draft
+        // plan must equal the Release revalidation plan for start/completion, selected machine,
+        // source hash and total consumed productive time.
+        await SeedMachineCurrentRouteAsync();
+        var sut = CreateSut();
+
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var draft = created.Data!;
+
+        var scheduler = new WorkOrderScheduleCalculator(new AlwaysOpenWorkOrderCalendarProvider());
+        var capacity = new ProductionMachineCapacityService(_factory);
+
+        Dictionary<long, (DateTime? Start, DateTime? Completion, string? Hash)> savedPlacement;
+        Dictionary<long, DateTime?> savedOperationStarts;
+        Dictionary<string, List<TimeInterval>> previewConsumed;
+        DateTime previewStart;
+        DateTime previewCompletion;
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var aggregate = await LoadAggregateForTestAsync(db, draft.WorkOrderNo);
+            Assert.NotNull(aggregate);
+            var selectedMachines = aggregate!.RouteSteps
+                .SelectMany(step => step.Operations)
+                .SelectMany(operation => operation.Machines)
+                .Where(machine => machine.IsSelected)
+                .ToList();
+            var selectedMachine = Assert.Single(selectedMachines);
+            var operation = aggregate.RouteSteps
+                .SelectMany(step => step.Operations)
+                .Single(x => x.Machines.Any(m => m.Uid == selectedMachine.Uid));
+
+            savedPlacement = new Dictionary<long, (DateTime?, DateTime?, string?)>
+            {
+                [selectedMachine.Uid] =
+                    (selectedMachine.PlannedStartDateTime, selectedMachine.PlannedCompletionDateTime,
+                        selectedMachine.ScheduleSourceHash)
+            };
+            savedOperationStarts = new Dictionary<long, DateTime?>
+            {
+                [operation.Uid] = operation.PlannedStartDateTime
+            };
+
+            var provider = new PreviewMachineCapacityWindowProvider(
+                capacity, "DEMO", excludedWorkOrderId: aggregate.Uid);
+            var preview = await scheduler.ScheduleAsync(aggregate, provider);
+            Assert.True(preview.Succeeded, preview.FailureMessage);
+
+            previewStart = selectedMachine.PlannedStartDateTime!.Value;
+            previewCompletion = selectedMachine.PlannedCompletionDateTime!.Value;
+            previewConsumed = preview.ConsumedByOperation
+                .GroupBy(pair => pair.Key.Machines.Single(m => m.IsSelected).MachineCode, StringComparer.Ordinal)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.SelectMany(pair => pair.Value).OrderBy(x => x.Start).ToList(),
+                    StringComparer.Ordinal);
+
+            // The saved Draft must already equal the engine's deterministic placement.
+            Assert.Equal(
+                (savedPlacement[selectedMachine.Uid].Start, savedPlacement[selectedMachine.Uid].Completion),
+                (previewStart, previewCompletion));
+            Assert.Equal(savedOperationStarts[operation.Uid], operation.PlannedStartDateTime);
+        }
+
+        var released = await ReleaseCurrentAsync(sut, draft);
+        Assert.True(released.Succeeded, released.Message);
+
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            var stored = await LoadAggregateForTestAsync(verify, draft.WorkOrderNo);
+            Assert.NotNull(stored);
+            var machine = stored!.RouteSteps
+                .SelectMany(step => step.Operations)
+                .SelectMany(operation => operation.Machines)
+                .Single(x => x.IsSelected);
+
+            Assert.Equal(previewStart, machine.PlannedStartDateTime);
+            Assert.Equal(previewCompletion, machine.PlannedCompletionDateTime);
+            Assert.Equal(savedPlacement[machine.Uid].Hash, machine.ScheduleSourceHash);
+
+            var allocations = await verify.ProductionMachineScheduleAllocations
+                .Where(x => x.WorkOrderId == stored.Uid)
+                .OrderBy(x => x.MachineCode)
+                .ThenBy(x => x.FragmentNo)
+                .ToListAsync();
+            Assert.NotEmpty(allocations);
+            Assert.All(allocations, allocation =>
+            {
+                Assert.Equal("MC-CAPACITY", allocation.MachineCode);
+                Assert.Equal(machine.ScheduleSourceHash, allocation.ScheduleSourceHash);
+                Assert.True(allocation.EndDateTime > allocation.StartDateTime);
+            });
+
+            var allocationIntervals = allocations
+                .Select(x => new TimeInterval(x.StartDateTime, x.EndDateTime))
+                .OrderBy(x => x.Start)
+                .ToList();
+            var expected = previewConsumed["MC-CAPACITY"];
+            Assert.Equal(expected, allocationIntervals);
+
+            var expectedTicks = expected.Sum(interval => (interval.End - interval.Start).Ticks);
+            var actualTicks = allocationIntervals.Sum(interval => (interval.End - interval.Start).Ticks);
+            Assert.Equal(expectedTicks, actualTicks);
+        }
+    }
+
+    [Fact]
+    public async Task Release_after_capacity_changes_keeps_the_draft_and_writes_no_allocations()
+    {
+        // Plan §26: if capacity changed since the Draft was saved, Release must leave the Work
+        // Order in Draft with no partial allocations and tell the user to recalculate.
+        await SeedMachineCurrentRouteAsync();
+        var sut = CreateSut();
+
+        var blocker = await sut.CreateAndReleaseAsync(Request(10m));
+        Assert.True(blocker.Succeeded, blocker.Message);
+
+        var staleDraft = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(staleDraft.Succeeded, staleDraft.Message);
+
+        // Free the machine, then allocate it again from another Work Order so the stale Draft's
+        // saved placement cannot be reproduced under revalidation.
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = blocker.Data!.WorkOrderNo,
+            RowVersion = blocker.Data.RowVersion,
+            Reason = "simulate capacity change after stale draft"
+        });
+        Assert.True(reopen.Succeeded, reopen.Message);
+
+        var replacement = await sut.CreateAndReleaseAsync(Request(10m));
+        Assert.True(replacement.Succeeded, replacement.Message);
+
+        var rejected = await ReleaseCurrentAsync(sut, staleDraft.Data!);
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, rejected.ErrorCode);
+        Assert.Contains(ProductionReleaseErrorCodes.MachineCapacityStale, rejected.Message, StringComparison.Ordinal);
+        Assert.Contains("Recalculate", rejected.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var staleOrder = await verify.ProductionWorkOrders
+            .SingleAsync(x => x.WorkOrderNo == staleDraft.Data!.WorkOrderNo);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, staleOrder.Status);
+        Assert.Empty(await verify.ProductionMachineScheduleAllocations
+            .Where(x => x.WorkOrderId == staleOrder.Uid)
+            .ToListAsync());
+        Assert.Single(await verify.ProductionMachineScheduleAllocations
+            .Where(x => x.WorkOrderId != staleOrder.Uid)
+            .ToListAsync());
+    }
+
+    [Fact]
+    public async Task Reopen_releases_machine_allocations_and_frees_capacity_for_another_work_order()
+    {
+        await SeedMachineCurrentRouteAsync();
+        var sut = CreateSut();
+
+        var first = await sut.CreateAndReleaseAsync(Request(10m));
+        Assert.True(first.Succeeded, first.Message);
+
+        long firstWorkOrderId;
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            firstWorkOrderId = await verify.ProductionWorkOrders
+                .Where(x => x.WorkOrderNo == first.Data!.WorkOrderNo)
+                .Select(x => x.Uid)
+                .SingleAsync();
+            Assert.NotEmpty(await verify.ProductionMachineScheduleAllocations
+                .Where(x => x.WorkOrderId == firstWorkOrderId)
+                .ToListAsync());
+        }
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = first.Data!.WorkOrderNo,
+            RowVersion = first.Data.RowVersion,
+            Reason = "Free the machine for another order"
+        });
+        Assert.True(reopen.Succeeded, reopen.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reopen.Data!.Status);
+
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            Assert.Empty(await verify.ProductionMachineScheduleAllocations
+                .Where(x => x.WorkOrderId == firstWorkOrderId)
+                .ToListAsync());
+        }
+
+        var second = await sut.CreateAndReleaseAsync(Request(10m));
+        Assert.True(second.Succeeded, second.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, second.Data!.Status);
     }
 
     [Fact]
@@ -1774,6 +2504,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     [Fact]
     public async Task Work_order_snapshot_blocks_product_definition_delete()
     {
+        await SeedManualCurrentRouteAsync();
         var workOrders = CreateSut();
         var save = await workOrders.SaveDraftAsync(Request(10m));
         Assert.True(save.Succeeded, save.Message);
@@ -1820,7 +2551,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.Equal(ProductionWorkOrderStatuses.Draft, after.Status);
         Assert.Null(after.ReleasedDate);
         Assert.Null(after.ReleasedBy);
-        Assert.Equal(snapshotRevision, after.SnapshotRevision);
+        Assert.Equal(snapshotRevision + 1, after.SnapshotRevision);
         Assert.Equal(snapshotHash, after.SnapshotHash);
         Assert.Equal(definitionCode, after.SourceDefinitionCode);
         Assert.Equal(scheduleAnchor, after.ScheduleAnchorDateTime);
@@ -1837,6 +2568,80 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.Equal(ProductionWorkOrderStatuses.Released, reopenAudit.FromStatus);
         Assert.Equal(ProductionWorkOrderStatuses.Draft, reopenAudit.ToStatus);
         Assert.Contains(after.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_blocks_when_released_snapshot_facts_changed()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == released.WorkOrderNo);
+            order.PlannedQty += 1m;
+            await db.SaveChangesAsync();
+        }
+
+        var reopened = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Changed manufacturing quantity"
+        });
+
+        Assert.False(reopened.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, reopened.ErrorCode);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(ProductionWorkOrderStatuses.Released,
+            (await verify.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == released.WorkOrderNo)).Status);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_blocks_advanced_plan_before_removing_allocations()
+    {
+        await SeedMachineCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var machine = await db.ProductionWorkOrderMachines
+                .Include(x => x.Operation).ThenInclude(x => x.WorkOrder)
+                .FirstAsync(x => x.Operation!.WorkOrder!.WorkOrderNo == released.WorkOrderNo && x.IsSelected);
+            db.ProductionMachineScheduleSegments.Add(new ProductionMachineScheduleSegment
+            {
+                CompanyCode = machine.Operation!.WorkOrder!.CompanyCode,
+                BranchCode = machine.Operation.WorkOrder.BranchCode,
+                WorkOrderId = machine.Operation.WorkOrder.Uid,
+                WorkOrderOperationId = machine.OperationId,
+                WorkOrderMachineId = machine.Uid,
+                MachineCode = machine.MachineCode,
+                SegmentSequence = 2,
+                SegmentKind = ProductionMachineScheduleSegmentKinds.ManualSplit,
+                PlannedOutputQty = 1m,
+                PlannedStartDateTime = machine.PlannedStartDateTime!.Value,
+                PlannedCompletionDateTime = machine.PlannedCompletionDateTime!.Value,
+                MachineScheduleRevision = machine.ScheduleRevision,
+                RowVersion = [1]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var reopened = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Attempt advanced reopen"
+        });
+
+        Assert.False(reopened.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, reopened.ErrorCode);
+        Assert.Contains("Advanced-scheduled", reopened.Message, StringComparison.Ordinal);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(ProductionWorkOrderStatuses.Released,
+            (await verify.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == released.WorkOrderNo)).Status);
+        Assert.True(await verify.ProductionMachineScheduleAllocations
+            .AnyAsync(x => x.WorkOrderId == released.Uid));
     }
 
     [Theory]
@@ -2151,7 +2956,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             Reason = "Qty correction"
         });
         Assert.True(reopen.Succeeded, reopen.Message);
-        Assert.Equal(beforeRevision, reopen.Data!.SnapshotRevision);
+        Assert.Equal(beforeRevision + 1, reopen.Data!.SnapshotRevision);
         Assert.Equal(beforeHash, reopen.Data.SnapshotHash);
 
         var updated = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
@@ -2182,6 +2987,146 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.True(released.Succeeded, released.Message);
         return released.Data!;
     }
+
+    private async Task<(long DeliveryRequestId, ProductionWorkOrderDetail WorkOrder)>
+        CreateReleasedDeliveryRequestAsync(
+            ProductionWorkOrderService sut,
+            string deliveryRequestNo,
+            decimal requestedQty,
+            decimal plannedQty)
+    {
+        var deliveryRequestId = await SeedDeliveryRequestAsync(deliveryRequestNo, requestedQty);
+        var workOrder = await CreateAndReleaseDeliveryRequestWorkOrderAsync(
+            sut, deliveryRequestId, plannedQty);
+        return (deliveryRequestId, workOrder);
+    }
+
+    private async Task<ProductionWorkOrderDetail> CreateAndReleaseDeliveryRequestWorkOrderAsync(
+        ProductionWorkOrderService sut,
+        long deliveryRequestId,
+        decimal plannedQty)
+    {
+        var result = await sut.CreateAndReleaseFromDeliveryRequestAsync(
+            DeliveryRequestRequest(deliveryRequestId, plannedQty));
+        Assert.True(result.Succeeded, result.Message);
+        return result.Data!;
+    }
+
+    private async Task<long> SeedDeliveryRequestAsync(
+        string deliveryRequestNo,
+        decimal requestedQty,
+        string status = SaDeliveryRequestStatuses.Released)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var request = new SaDeliveryRequest
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            DeliveryRequestNo = deliveryRequestNo,
+            ProductCode = "FG001",
+            ProductDescription = "Finished Good",
+            ProductionUom = "PCS",
+            RequestedQty = requestedQty,
+            RequiredDate = new DateTime(2026, 10, 1),
+            DefinitionCode = PrProductDefinitionCodes.Standard,
+            Status = status,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "admin",
+            RowVersion = [1]
+        };
+        db.SaDeliveryRequests.Add(request);
+        await db.SaveChangesAsync();
+        return request.Uid;
+    }
+
+    private async Task<long> SeedDeliveryRequestWithSourceAsync(
+        string deliveryRequestNo,
+        string soNo,
+        string customerCode,
+        decimal requestedQty,
+        string status = SaDeliveryRequestStatuses.Released)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var so = new SaSo
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            SoNo = soNo,
+            CustRel = 1,
+            IsCurrent = true,
+            LastCustRel = 1,
+            SoDate = new DateTime(2026, 9, 1),
+            Status = SaSoStatuses.New,
+            FulfillmentStatus = "NONE",
+            BillingStatus = "NONE",
+            CustCode = customerCode,
+            CurrRate = 1m,
+            RowVersion = [1]
+        };
+        so.Details.Add(new SaSoDetail
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            SoNo = soNo,
+            CustRel = 1,
+            Line = 1,
+            ICode = "FG001",
+            IDesc = "Finished Good",
+            StdQty = requestedQty,
+            StdUom = "PCS",
+            DeliveryDate = new DateTime(2026, 10, 1)
+        });
+
+        var request = new SaDeliveryRequest
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            DeliveryRequestNo = deliveryRequestNo,
+            ProductCode = "FG001",
+            ProductDescription = "Finished Good",
+            ProductionUom = "PCS",
+            RequestedQty = requestedQty,
+            RequiredDate = new DateTime(2026, 10, 1),
+            DefinitionCode = PrProductDefinitionCodes.Standard,
+            Status = status,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "admin",
+            RowVersion = [1]
+        };
+        request.Sources.Add(new SaDeliveryRequestSource
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            SoNo = soNo,
+            CustRel = 1,
+            SoLine = 1,
+            ProductCode = "FG001",
+            SourceUom = "PCS",
+            ProductionUom = "PCS",
+            SourceQty = requestedQty,
+            AllocatedProductionQty = requestedQty,
+            CustomerCode = customerCode,
+            IsActive = true,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "admin"
+        });
+
+        db.SaSos.Add(so);
+        db.SaDeliveryRequests.Add(request);
+        await db.SaveChangesAsync();
+        return request.Uid;
+    }
+
+    private static ProductionWorkOrderDeliveryRequestRequest DeliveryRequestRequest(
+        long deliveryRequestId,
+        decimal plannedQty) => new()
+        {
+            DeliveryRequestId = deliveryRequestId,
+            PlannedQty = plannedQty,
+            PlannedStartDate = new DateTime(2026, 10, 1),
+            PlannedCompletionDate = new DateTime(2026, 10, 3),
+            SchedulingDirection = ProductionSchedulingDirections.Forward
+        };
 
     private static Task<IvMasterOperationResult<ProductionWorkOrderDetail>> ReleaseCurrentAsync(
         ProductionWorkOrderService sut,
@@ -2376,11 +3321,37 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.DoesNotContain(reload.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.DraftUpdated);
     }
 
+    private static async Task<ProductionWorkOrder?> LoadAggregateForTestAsync(
+        AppDbContext db,
+        string workOrderNo,
+        bool tracking = false)
+    {
+        IQueryable<ProductionWorkOrder> query = db.ProductionWorkOrders
+            .Include(x => x.Materials).ThenInclude(x => x.ProducingRouteStep)
+            .Include(x => x.Materials).ThenInclude(x => x.WorkOrderOperation)
+            .Include(x => x.Operations).ThenInclude(x => x.Resources)
+            .Include(x => x.Operations).ThenInclude(x => x.Machines).ThenInclude(x => x.Labours)
+            .Include(x => x.Operations).ThenInclude(x => x.Labours)
+            .Include(x => x.Operations).ThenInclude(x => x.Materials)
+            .Include(x => x.RouteSteps).ThenInclude(x => x.Operations).ThenInclude(x => x.Machines).ThenInclude(x => x.Labours)
+            .Include(x => x.RouteSteps).ThenInclude(x => x.Operations).ThenInclude(x => x.Labours)
+            .Include(x => x.RouteSteps).ThenInclude(x => x.Operations).ThenInclude(x => x.Materials)
+            .AsSplitQuery()
+            .Where(x => x.CompanyCode == "DEMO" && x.BranchCode == "HQ" && x.WorkOrderNo == workOrderNo);
+        if (!tracking)
+        {
+            query = query.AsNoTracking();
+        }
+
+        return await query.SingleOrDefaultAsync();
+    }
+
     private ProductionWorkOrderService CreateSut(
         string branch = "HQ",
         string? deniedPermission = null,
         bool releaseEnabled = true,
-        IWorkOrderReadinessValidator? readiness = null)
+        IWorkOrderReadinessValidator? readiness = null,
+        ISaDeliveryRequestFulfilmentService? deliveryRequestFulfilment = null)
     {
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(
@@ -2410,7 +3381,8 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             quantities,
             new WorkOrderScheduleCalculator(new AlwaysOpenWorkOrderCalendarProvider()),
             readiness ?? new WorkOrderReadinessValidator(),
-            Microsoft.Extensions.Options.Options.Create(new ProductionWorkOrderOptions { ReleaseEnabled = releaseEnabled }));
+            Microsoft.Extensions.Options.Options.Create(new ProductionWorkOrderOptions { ReleaseEnabled = releaseEnabled }),
+            deliveryRequestFulfilment: deliveryRequestFulfilment);
     }
 
     private async Task SeedManualCurrentRouteAsync(AppDbContext? db = null, PrBomHdr? header = null)
@@ -2471,6 +3443,61 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 await db.DisposeAsync();
             }
         }
+    }
+
+    private async Task SeedMachineCurrentRouteAsync()
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var header = await db.PrBomHdrs
+            .Include(x => x.Lines)
+            .Include(x => x.RouteSteps)
+            .Include(x => x.Operations)
+            .SingleAsync(x => x.ProdCode == "FG001");
+
+        var operation = new PrBomOperation
+        {
+            CompanyCode = "DEMO",
+            WorkCentreCode = "WC01",
+            OutputItemCode = "FG001",
+            CentralSequence = 10,
+            OutputBaseQty = 1m,
+            OutputUom = "PCS",
+            OperationCode = "MACHINE-OP",
+            ProcessSequence = 10,
+            ProcessType = PrProcessTypes.Machine,
+            IsFinalOperation = true,
+            RowVersion = [1],
+            Machines =
+            [
+                new PrBomMachineOption
+                {
+                    MachineCode = "MC-CAPACITY",
+                    MachineDescription = "Capacity test machine",
+                    IsPrimary = true,
+                    Priority = 1,
+                    CycleSeconds = 30m,
+                    OutputPerCycle = 1m,
+                    ParallelMachineCount = 1,
+                    RowVersion = [1]
+                }
+            ]
+        };
+        var step = new PrBomRouteStep
+        {
+            CompanyCode = "DEMO",
+            WorkCentreCode = "WC01",
+            StageSequence = 10,
+            OutputItemCode = "FG001",
+            OutputType = PrRouteOutputTypes.FinishedGoods,
+            StandardOutputQty = 1m,
+            OutputUom = "PCS",
+            RowVersion = [1],
+            Operations = { operation }
+        };
+        header.RouteSteps.Add(step);
+        header.Operations.Add(operation);
+        header.Lines.Single().Operation = operation;
+        await db.SaveChangesAsync();
     }
 
     private static ProductionWorkOrderDraftRequest Request(decimal quantity) => new()

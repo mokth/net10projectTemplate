@@ -2,7 +2,7 @@ namespace ErpWeb.Model.Entities.Inventory;
 
 public class IvTrxHistory
 {
-    // Exact FG value is independent of rounded unit prices. Null preserves legacy semantics.
+    // Exact Production-to-Inventory value is independent of rounded unit prices. Null preserves legacy semantics.
     public decimal? ExactTransferredValue { get; set; }
     public string? ValuationStatus { get; set; }
     public decimal? EvidenceBaseQty { get; set; }
@@ -13,6 +13,7 @@ public class IvTrxHistory
     public string? CostOverrideReason { get; set; }
     public string? CostApprovedBy { get; set; }
     public DateTime? CostApprovedAtUtc { get; set; }
+    public long? StockCountCostBasisId { get; set; }
     public int Id { get; set; }
     public int? FromBalLocId { get; set; }
     public int? ToBalLocId { get; set; }

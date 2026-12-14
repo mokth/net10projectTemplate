@@ -2,7 +2,9 @@ using System.Text.Json;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Production;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
@@ -14,6 +16,8 @@ namespace ErpWeb.UI.Planning.WorkOrders;
 public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
 {
     [Parameter] public int Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "qaCase")] public string? QueryQaCase { get; set; }
     [Inject] private IProductionFinishedGoodReceiptService Receipts { get; set; } = default!;
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
     [Inject] private IAccessRightService Access { get; set; } = default!;
@@ -25,6 +29,8 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
     private string? _loadedKey;
     private bool _navigating;
     private FinishedGoodReceiptCommand? _pending;
+    private CancellationTokenSource? _costTraceCts;
+    private long _costTraceRequestVersion;
 
     protected FinishedGoodReceiptDocument Document = new();
     protected List<ReceiptLineEditor> Editors { get; set; } = [];
@@ -37,6 +43,10 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
     protected string SearchProcess = string.Empty;
     protected string SearchItem = string.Empty;
     protected string RollbackReason = string.Empty;
+
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
     protected string RefNo
     {
         get => Document.RefNo ?? "";
@@ -57,6 +67,10 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
     protected bool DeleteConfirmationVisible;
     protected bool RollbackConfirmVisible;
     protected bool ChangeWorkOrderVisible;
+    protected bool CostTraceVisible;
+    protected bool IsCostTraceLoading;
+    protected string? CostTraceError;
+    protected FinishedGoodCostTrace? CostTrace;
     protected bool CanAdd;
     protected bool CanEdit;
     protected bool CanDeleteAccess;
@@ -116,11 +130,11 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         Id > 0
         && string.Equals(Document.Status, "NEW", StringComparison.OrdinalIgnoreCase)
         && CanPostAccess;
-    protected bool CanPost =>
-        ShowPost
-        && Document.PostingEnabled
-        && !Dirty
-        && !IsSubmitting;
+    protected bool CanPost => ShowPost && !IsSubmitting;
+    protected bool CanRequestQa =>
+        !LoadFailed
+        && !EntryPermissionDenied
+        && HasLockedWorkOrder;
     protected bool CanRollback =>
         Id > 0
         && string.Equals(Document.Status, "POSTED", StringComparison.OrdinalIgnoreCase)
@@ -129,10 +143,6 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         Id > 0
         && string.Equals(Document.Status, "NEW", StringComparison.OrdinalIgnoreCase)
         && CanDeleteAccess;
-    protected bool CanCreateCorrection =>
-        Id > 0
-        && string.Equals(Document.Status, "REVERSED", StringComparison.OrdinalIgnoreCase)
-        && CanAdd;
     protected bool CanOpenEditFromView =>
         IsViewMode
         && string.Equals(Document.Status, "NEW", StringComparison.OrdinalIgnoreCase)
@@ -157,6 +167,11 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
     protected string PermissionDeniedCopy => IsNewMode
         ? "You do not have permission to create a finished good receipt."
         : "You do not have permission to edit this finished good receipt.";
+    protected bool CanTraceCost =>
+        IsViewMode
+        && Document.CanViewCost
+        && (string.Equals(Document.Status, "POSTED", StringComparison.OrdinalIgnoreCase)
+            || Document.PostingId is not null);
 
     protected override async Task OnParametersSetAsync()
     {
@@ -171,6 +186,7 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         _pending = null;
         MoreFiltersVisible = false;
         SourcePickerVisible = false;
+        CloseCostTrace();
 
         CanAdd = await Access.CanAsync(MenuCodes.PlanningFinishedGoodReceipt, PermissionCodes.Add);
         CanEdit = await Access.CanAsync(MenuCodes.PlanningFinishedGoodReceipt, PermissionCodes.Edit);
@@ -211,7 +227,7 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         }
         else
         {
-            Document = new() { EffectiveDate = Clock.Now, Status = "NEW", PostingEnabled = false };
+            Document = new() { EffectiveDate = Clock.Now, Status = "NEW" };
         }
 
         if (CanEditFields)
@@ -229,6 +245,11 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         }
 
         _saved = JsonSerializer.Serialize(ToRequest());
+        if (IsNewMode && string.IsNullOrWhiteSpace(StatusMessage) && string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            StatusMessage = QaOpenedFromCase.Banner(QueryQaCase);
+        }
+
         IsBootstrapping = false;
     }
 
@@ -375,12 +396,6 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
             return;
         }
 
-        if (!Document.PostingEnabled)
-        {
-            StatusMessage = "FG posting is disabled pending release acceptance.";
-            return;
-        }
-
         if (Dirty)
         {
             ErrorMessage = "Save the draft before posting.";
@@ -398,6 +413,22 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
 
     protected void OpenDeleteConfirm() => DeleteConfirmationVisible = true;
     protected void OpenChangeWorkOrderConfirm() => ChangeWorkOrderVisible = true;
+
+    protected void OnRequestQa()
+    {
+        var line = Editors.FirstOrDefault()?.Line ?? Document.Lines.FirstOrDefault();
+        var returnUrl = IsNewMode
+            ? "/planning/finished-good-receipts/new"
+            : IsEditMode
+                ? $"/planning/finished-good-receipts/{Id}/edit"
+                : $"/planning/finished-good-receipts/{Id}/view";
+        var href =
+            $"/quality/cases/new?source={Uri.EscapeDataString(QaSourceTypes.FgStagingLot)}"
+            + $"&workOrderNo={Uri.EscapeDataString(Document.WorkOrderNo ?? string.Empty)}"
+            + (line is null || line.ProductionBalLotId <= 0 ? string.Empty : $"&lotId={line.ProductionBalLotId}")
+            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
+        Navigation.NavigateTo(href);
+    }
 
     protected void OpenEdit()
     {
@@ -463,31 +494,6 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         }
     }
 
-    protected async Task CreateCorrectionAsync()
-    {
-        if (IsSubmitting || Id <= 0)
-            return;
-
-        IsSubmitting = true;
-        ErrorMessage = null;
-        try
-        {
-            var result = await Receipts.CreateCorrectionAsync(Id);
-            if (!result.Succeeded || result.Data is null)
-            {
-                ErrorMessage = result.Message ?? "Unable to create a correction.";
-                return;
-            }
-
-            _navigating = true;
-            Navigation.NavigateTo($"/planning/finished-good-receipts/{result.Data.Id}/edit");
-        }
-        finally
-        {
-            IsSubmitting = false;
-        }
-    }
-
     protected async Task ChangeWorkOrderAsync()
     {
         Editors.Clear();
@@ -510,13 +516,77 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
     protected void DismissStatus() => StatusMessage = null;
     protected void DismissError() => ErrorMessage = null;
 
+    protected async Task OpenCostTraceAsync(FinishedGoodReceiptLine line)
+    {
+        if (!CanTraceCost || line.TotalValue is null || line.SourceId <= 0)
+            return;
+
+        var requestVersion = ++_costTraceRequestVersion;
+        CancelCostTrace();
+        var cts = new CancellationTokenSource();
+        _costTraceCts = cts;
+        CostTraceVisible = true;
+        IsCostTraceLoading = true;
+        CostTraceError = null;
+        CostTrace = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Receipts.GetCostTraceAsync(Document.Id, line.SourceId, cts.Token);
+            if (requestVersion != _costTraceRequestVersion || cts.IsCancellationRequested)
+                return;
+
+            if (result.Succeeded && result.Data is not null)
+                CostTrace = result.Data;
+            else
+                CostTraceError = result.Message ?? "Unable to load the posted cost trace.";
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (requestVersion == _costTraceRequestVersion)
+                CostTraceError = ex.Message;
+        }
+        finally
+        {
+            if (requestVersion == _costTraceRequestVersion)
+            {
+                IsCostTraceLoading = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    protected void CloseCostTrace()
+    {
+        ++_costTraceRequestVersion;
+        CancelCostTrace();
+        CostTraceVisible = false;
+        IsCostTraceLoading = false;
+        CostTraceError = null;
+        CostTrace = null;
+    }
+
+    private void CancelCostTrace()
+    {
+        if (_costTraceCts is null)
+            return;
+
+        _costTraceCts.Cancel();
+        _costTraceCts.Dispose();
+        _costTraceCts = null;
+    }
+
     protected async Task BeforeNavigate(LocationChangingContext context)
     {
         if (!_navigating && Dirty && !await Js.InvokeAsync<bool>("confirm", "Discard unsaved receipt changes?"))
             context.PreventNavigation();
     }
 
-    public void Dispose() { }
+    public void Dispose() => CloseCostTrace();
 
     private async Task ApplyCommandAsync(string action, string? reason = null)
     {
@@ -525,6 +595,7 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
 
         IsSubmitting = true;
         ErrorMessage = null;
+        OperatorFailure = null;
         try
         {
             _pending ??= new(Id, Document.RowVersion, Guid.NewGuid(), reason);
@@ -534,6 +605,7 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
             if (!result.Succeeded || result.Data is null)
             {
                 ErrorMessage = result.Message ?? $"Unable to {action.ToLowerInvariant()} the receipt.";
+                OperatorFailure = ErpOperatorFailureView.FromError(result.OperatorError);
                 _pending = null;
                 return;
             }
@@ -542,7 +614,9 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
             Editors = [];
             _saved = JsonSerializer.Serialize(ToRequest());
             _pending = null;
-            StatusMessage = action == "POST" ? "Posted the finished good receipt." : "Rolled back the finished good receipt.";
+            StatusMessage = action == "POST"
+                ? "Posted the finished good receipt."
+                : "The finished good receipt was reopened as NEW after rollback.";
         }
         catch (Exception)
         {
@@ -552,6 +626,12 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         {
             IsSubmitting = false;
         }
+    }
+
+    protected void DismissOperatorFailure()
+    {
+        OperatorFailure = null;
+        ErrorMessage = null;
     }
 
     private async Task SearchSourcesAsync()

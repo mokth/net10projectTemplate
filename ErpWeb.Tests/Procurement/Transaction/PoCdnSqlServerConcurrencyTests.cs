@@ -18,6 +18,7 @@ using Moq;
 // alias is required for the name to resolve. (The duplication is worth collapsing in the product code.)
 using PoCdnStatuses = ErpWeb.Core.Purchase.PoCdnStatuses;
 
+using ErpWeb.Tests.Procurement.Transaction;
 namespace ErpWeb.Tests.Procurement.Transaction;
 /// <summary>
 /// Captures logged exceptions so a failing test can explain itself.
@@ -207,6 +208,7 @@ public class PoCdnSqlServerConcurrencyTests : IAsyncLifetime
         await DeleteByCompanyAsync<IvLocation>(db);
         await DeleteByCompanyAsync<IvWarehouse>(db);
         await DeleteByCompanyAsync<IvStatus>(db);
+        await DeleteByCompanyAsync<ErpWeb.Model.Entities.Company>(db);
     }
 
     /// <summary>
@@ -244,6 +246,15 @@ public class PoCdnSqlServerConcurrencyTests : IAsyncLifetime
 
         if (!await db.IvWarehouses.AnyAsync(x => x.CompanyCode == _company))
         {
+            if (!await db.Companies.AnyAsync(x => x.CompanyCode == _company))
+            {
+                db.Companies.Add(new ErpWeb.Model.Entities.Company
+                {
+                    CompanyCode = _company, CompanyName = _company, CurrencyCode = "MYR",
+                    IsActive = true, CreatedDate = DateTime.UtcNow, CreatedBy = "test"
+                });
+            }
+
             db.IvWarehouses.Add(new IvWarehouse
             {
                 CompanyCode = _company, BranchCode = "HQ", WarehouseCode = "MAIN", IsActive = true
@@ -401,7 +412,8 @@ public class PoCdnSqlServerConcurrencyTests : IAsyncLifetime
             common,
             new IvInventoryPostingService(
                 _factory!, tenant, access.Object, new IvStockPostingRepository(),
-                common, new PoOrderRepository(), _postLog),
+                common, new PoOrderRepository(), _postLog, currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance),
             _cdnLog);
     }
 

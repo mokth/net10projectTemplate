@@ -16,7 +16,7 @@ public sealed class ProductionMaterialMovementConfiguration : IEntityTypeConfigu
             table.HasCheckConstraint("CK_PrMaterialMovement_Cost", "[UnitCost] >= 0 AND [TotalCost] >= 0");
             table.HasCheckConstraint(
                 "CK_PrMaterialMovement_Type",
-                "[MovementType] IN ('ISSUE', 'ISSUE_REVERSAL', 'RETURN', 'CONSUME', 'CONSUME_REVERSAL', 'ADJUST')");
+                "[MovementType] IN ('ISSUE', 'ISSUE_REVERSAL', 'RETURN', 'RETURN_REVERSAL', 'CONSUME', 'CONSUME_REVERSAL', 'ADJUST')");
         });
 
         builder.HasKey(x => x.Uid);
@@ -81,6 +81,8 @@ public sealed class ProductionMaterialMovementConfiguration : IEntityTypeConfigu
         builder.HasIndex(x => new { x.WorkOrderMaterialId, x.MovementType }).HasDatabaseName("IX_PrMaterialMovement_Material_Type");
         builder.HasIndex(x => new { x.WorkOrderOperationId, x.MovementDate }).HasDatabaseName("IX_PrMaterialMovement_Operation_Date");
         builder.HasIndex(x => new { x.CompanyCode, x.BranchCode, x.InventoryBatchNo }).HasDatabaseName("IX_PrMaterialMovement_InventoryBatch");
+        builder.HasIndex(x => new { x.CompanyCode, x.BranchCode, x.InventoryHistoryId })
+            .HasDatabaseName("IX_PrMaterialMovement_InventoryHistory");
         builder.HasIndex(x => x.OriginalMovementId).HasDatabaseName("IX_PrMaterialMovement_OriginalMovement");
         builder.HasIndex(x => new { x.PostingLinkId, x.InventoryBatchDetailId, x.MovementType })
             .IsUnique()

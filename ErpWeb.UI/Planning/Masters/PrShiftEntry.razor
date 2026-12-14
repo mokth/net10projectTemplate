@@ -25,30 +25,26 @@
     <section class="iv-card">
         <header class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
             <h2 class="iv-card__title mb-0">WORK SHIFT</h2>
-            <div class="iv-toolbar-row mb-0">
-                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="SAVE" IconCssClass="fa-solid fa-floppy-disk" Click="@SaveAsync" />
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="CANCEL" IconCssClass="fa-solid fa-arrow-left" Click="@(() => Nav.NavigateTo("/planning/shifts"))" />
-            </div>
         </header>
 
         <DxFormLayout SizeMode="SizeMode.Small" CssClass="shift-entry-form">
-            <DxFormLayoutItem CaptionCssClass="code-style" Caption="Shift Code" ColSpanMd="4">
+            <DxFormLayoutItem CaptionCssClass="code-style" Caption="@(_vm.IsNew ? "Shift Code *" : "Shift Code")" ColSpanMd="4">
                 <Template>
-                    <DxTextBox @bind-Text="@_vm.ShiftCd" maxlength="10" ReadOnly="@(!_vm.IsNew)" InputCssClass="required-field code-style" />
+                    <DxTextBox @bind-Text="@_vm.ShiftCd" maxlength="10" ReadOnly="@(!_vm.IsNew)" InputCssClass="@(_vm.IsNew ? "required-field code-style" : "code-style")" />
                 </Template>
             </DxFormLayoutItem>
-            <DxFormLayoutItem CaptionCssClass="code-style" Caption="Description" ColSpanMd="6" BeginRow="true">
+            <DxFormLayoutItem CaptionCssClass="code-style" Caption="Description *" ColSpanMd="6" BeginRow="true">
                 <Template>
                     <DxTextBox @bind-Text="@_vm.ShiftDes" maxlength="30" InputCssClass="required-field" />
                 </Template>
             </DxFormLayoutItem>
 
-            <DxFormLayoutItem CaptionCssClass="code-style" Caption="Start Time" ColSpanMd="3" BeginRow="true">
+            <DxFormLayoutItem CaptionCssClass="code-style" Caption="Start Time *" ColSpanMd="3" BeginRow="true">
                 <Template>
                     <DxTextBox @bind-Text="@_startText" NullText="HH:mm" InputCssClass="required-field code-style" />
                 </Template>
             </DxFormLayoutItem>
-            <DxFormLayoutItem CaptionCssClass="code-style" Caption="End Time" ColSpanMd="3">
+            <DxFormLayoutItem CaptionCssClass="code-style" Caption="End Time *" ColSpanMd="3">
                 <Template>
                     <DxTextBox @bind-Text="@_endText" NullText="HH:mm" InputCssClass="required-field code-style" />
                 </Template>
@@ -81,13 +77,13 @@
                                            TextChanged="@(v => row.FromText = v)"
                                            NullText="From HH:mm"
                                            CssClass="shift-breaks__input"
-                                           InputCssClass="code-style" />
+                                           InputCssClass="code-style" TextExpression="@(() => row.FromText)" />
                                 <span class="shift-breaks__to">TO</span>
                                 <DxTextBox Text="@row.ToText"
                                            TextChanged="@(v => row.ToText = v)"
                                            NullText="To HH:mm"
                                            CssClass="shift-breaks__input"
-                                           InputCssClass="code-style" />
+                                           InputCssClass="code-style" TextExpression="@(() => row.ToText)" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                                           IconCssClass="fa-solid fa-trash"
                                           CssClass="shift-breaks__remove"
@@ -115,6 +111,13 @@
             </DxFormLayoutItem>
         </DxFormLayout>
     </section>
+
+    <footer class="iv-footer">
+        <div class="iv-footer__actions" style="margin-inline-start: auto;">
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="CANCEL" IconCssClass="fa-solid fa-xmark" Click="@(() => Nav.NavigateTo("/planning/shifts"))" />
+            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="SAVE" IconCssClass="fa-solid fa-floppy-disk" Click="@SaveAsync" />
+        </div>
+    </footer>
 </div>
 </MenuAuthorize>
 

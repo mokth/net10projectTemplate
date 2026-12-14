@@ -5,40 +5,19 @@ using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Purchase;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Moq;
 
 namespace ErpWeb.Tests.Procurement.Master;
 /// <summary>
 /// SQL Server RowVersion concurrency for Purchase Category. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with POCategory present.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with POCategory present.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Purchase)]
 [Trait(TestCategories.Name, TestCategories.PurchaseMasters)]
 [Trait(TestCategories.Name, TestCategories.SqlServer)]
 public class PoMasterRefSqlServerConcurrencyTests
 {
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -74,13 +53,11 @@ public class PoMasterRefSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_Category_CaseInsensitiveDuplicate_Rejected()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;
@@ -121,13 +98,11 @@ public class PoMasterRefSqlServerConcurrencyTests
         }
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_Category_StaleRowVersion_Rejected()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var cs = GetSqlServerConnectionString()!;
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(cs).Options;

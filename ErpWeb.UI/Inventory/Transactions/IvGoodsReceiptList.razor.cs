@@ -5,6 +5,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Security;
 using ErpWeb.UI.Components.Common.DataGrid;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 using Timer = System.Timers.Timer;
@@ -19,6 +20,7 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
     private DxGrid? _grid;
     private Timer? _searchDebounce;
     private int _searchVersion;
+    private bool _disposed;
     private readonly List<IvGoodsReceiptListRow> _selectedRows = [];
 
     protected bool IsBootstrapping = true;
@@ -59,6 +61,10 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
         _ => ButtonRenderStyle.Danger
     };
 
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
+
     protected IvGoodsReceiptGridDataSource DataSource { get; private set; } = default!;
 
     protected string TotalCountLabel => TotalCount == 1 ? "1 batch" : $"{TotalCount:N0} batches";
@@ -79,14 +85,14 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
 
     protected List<GridColumnData> Columns { get; } =
     [
-        new() { Caption = "Batch No", FieldName = nameof(IvGoodsReceiptListRow.BatchNo), Width = "100px", SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Date", FieldName = nameof(IvGoodsReceiptListRow.TrxDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", Width = "110px", VisibleIndex = 2 },
-        new() { Caption = "Type", FieldName = nameof(IvGoodsReceiptListRow.TrxType), Width = "72px", VisibleIndex = 3 },
-        new() { Caption = "Status", FieldName = nameof(IvGoodsReceiptListRow.BatchStatus), Width = "100px", VisibleIndex = 4 },
-        new() { Caption = "Ref No", FieldName = nameof(IvGoodsReceiptListRow.RefNo), Width = "120px", VisibleIndex = 5 },
-        new() { Caption = "Remarks", FieldName = nameof(IvGoodsReceiptListRow.Remarks), VisibleIndex = 6 },
-        new() { Caption = "Lines", FieldName = nameof(IvGoodsReceiptListRow.LineCount), Width = "80px", VisibleIndex = 7 },
-        new() { Caption = "Total", FieldName = nameof(IvGoodsReceiptListRow.TotalAmount), DataType = "decimal", DisplayFormat = "n2", Width = "110px", VisibleIndex = 8 },
+        new() { Caption = "Batch No", FieldName = nameof(IvGoodsReceiptListRow.BatchNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Date", FieldName = nameof(IvGoodsReceiptListRow.TrxDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+        new() { Caption = "Type", FieldName = nameof(IvGoodsReceiptListRow.TrxType), Width = "72px", VisibleIndex = 3, Size = GridColumnSize.Tiny },
+        new() { Caption = "Status", FieldName = nameof(IvGoodsReceiptListRow.BatchStatus), VisibleIndex = 4, Size = GridColumnSize.Status },
+        new() { Caption = "Ref No", FieldName = nameof(IvGoodsReceiptListRow.RefNo), VisibleIndex = 5, Size = GridColumnSize.Reference },
+        new() { Caption = "Remarks", FieldName = nameof(IvGoodsReceiptListRow.Remarks), VisibleIndex = 6, Size = GridColumnSize.LongText },
+        new() { Caption = "Lines", FieldName = nameof(IvGoodsReceiptListRow.LineCount), Width = "80px", VisibleIndex = 7, Size = GridColumnSize.Tiny },
+        new() { Caption = "Total", FieldName = nameof(IvGoodsReceiptListRow.TotalAmount), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 8, Size = GridColumnSize.Amount },
         ..AuditColumns.For(startVisibleIndex: 9)
     ];
 
@@ -197,22 +203,45 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
     protected void NavigateView(int batchNo) =>
         Navigation.NavigateTo($"/inventory/goods-receipts/view/{batchNo}");
 
+    /// <summary>
+    /// Invalidates a pending debounced search and any in-flight response so the
+    /// newest filter set owns the grid state.
+    /// </summary>
+    private void CancelPendingSearch()
+    {
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
+    }
+
+    /// <summary>
+    /// Explicit magnifier action: applies the latest text once and cancels the
+    /// pending debounce so no second reload follows the click.
+    /// </summary>
+    protected async Task ApplySearchAsync()
+    {
+        CancelPendingSearch();
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
+    }
+
     protected async Task OnSearchTextChanged(string text)
     {
         SearchText = text ?? string.Empty;
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
-        var version = Interlocked.Increment(ref _searchVersion);
+        var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
         {
-            if (version != _searchVersion)
+            if (version != Volatile.Read(ref _searchVersion))
             {
                 return;
             }
 
             await InvokeAsync(async () =>
             {
+                if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -231,6 +260,7 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase)
             ? null
             : DraftStatusKey;
@@ -243,6 +273,7 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        CancelPendingSearch();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -268,6 +299,7 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
         IsSubmitting = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
 
         try
         {
@@ -294,6 +326,7 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
             else
             {
                 ErrorMessage = result.ErrorMessage ?? $"Unable to {ConfirmAction.ToLowerInvariant()} receipt(s).";
+                OperatorFailure = ErpOperatorFailureView.From(result.Posting);
                 ConfirmVisible = false;
                 if (result.SucceededCount > 0)
                 {
@@ -308,12 +341,20 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     public void Dispose()
     {
-        _searchDebounce?.Stop();
-        _searchDebounce?.Dispose();
+        _disposed = true;
+        Interlocked.Increment(ref _searchVersion);
+        var timer = Interlocked.Exchange(ref _searchDebounce, null);
+        timer?.Stop();
+        timer?.Dispose();
     }
 
     protected static string StatusChipClass(string? status)
@@ -455,6 +496,7 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;

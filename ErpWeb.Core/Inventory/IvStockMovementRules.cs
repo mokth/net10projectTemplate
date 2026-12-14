@@ -39,14 +39,21 @@ internal static class IvStockMovementRules
                $"A transaction dated {documentDate:dd/MM/yyyy} cannot modify this stock balance.";
     }
 
-    public static string RollbackLaterMovementMessage(int batchNo, int balLocId, DateTime laterDate) =>
-        $"Batch {batchNo} cannot be rolled back because stock balance {balLocId} " +
+    public static string RollbackLaterMovementMessage(int batchNo, DateTime laterDate) =>
+        $"Batch {batchNo} cannot be rolled back because this stock balance " +
         $"has a later posted movement dated {laterDate:dd/MM/yyyy}. Roll back the later transaction first.";
 
     public static string EnsureValidMovementDate(DateTime documentDate, DateTime businessDate) =>
         IvStockDateRules.IsFutureMovementDate(documentDate, businessDate)
             ? IvStockDateRules.FutureMovementMessage(documentDate, businessDate)
             : string.Empty;
+
+    /// <summary>
+    /// Normalizes a document date for a NEW inventory draft without applying posting-date
+    /// eligibility. A future date is valid while the document remains unposted.
+    /// </summary>
+    public static DateTime ResolveDraftMovementDate(DateTime requestedDate, DateTime businessDate) =>
+        requestedDate == default ? businessDate.Date : requestedDate.Date;
 
     /// <summary>
     /// Defaults a missing document date to the business date, then rejects future movement dates.

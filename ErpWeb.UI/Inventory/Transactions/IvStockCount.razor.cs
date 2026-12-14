@@ -2,6 +2,8 @@ using DevExpress.Blazor;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Security;
+using ErpWeb.Core.StockLedger;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 
@@ -24,6 +26,10 @@ public partial class IvStockCount : PageBase
     protected bool IsLoading = true;
     protected bool IsSubmitting;
     protected string? StatusMessage;
+
+    /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
+    /// carried no structured error (then the existing message is shown unchanged).</summary>
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
 
     protected bool CanAdd;
     protected bool CanEditPermission;
@@ -52,6 +58,12 @@ public partial class IvStockCount : PageBase
     protected bool PreviewVisible;
     protected IvStockCountPostPreview? Preview;
     protected bool StaleAcknowledged;
+    protected bool FifoCostApprovalVisible;
+    protected int? PendingCostApprovalLineId;
+    protected decimal? FifoApprovedUnitCost;
+    protected string FifoApprovalReason = string.Empty;
+    protected string? FifoApprovalError;
+    private readonly Dictionary<int, StockCountCostApprovalRequest> _approvedLineCosts = [];
 
     protected bool RollbackVisible;
     protected string RollbackReason = string.Empty;
@@ -134,6 +146,12 @@ public partial class IvStockCount : PageBase
         _loadedKey = key;
         IsLoading = true;
         ErrorMessage = null;
+        FifoCostApprovalVisible = false;
+        PendingCostApprovalLineId = null;
+        FifoApprovedUnitCost = null;
+        FifoApprovalReason = string.Empty;
+        FifoApprovalError = null;
+        _approvedLineCosts.Clear();
         try
         {
             if (NormalizedMode == "new" || string.IsNullOrWhiteSpace(CountNo))
@@ -393,6 +411,7 @@ public partial class IvStockCount : PageBase
             IsSubmitting = true;
             ErrorMessage = null;
             StatusMessage = null;
+            OperatorFailure = null;
             try
             {
                 if (NormalizedMode == "edit")
@@ -412,6 +431,7 @@ public partial class IvStockCount : PageBase
                 if (!result.Succeeded)
                 {
                     ErrorMessage = result.ErrorMessage;
+                    OperatorFailure = ErpOperatorFailureView.FromError(result.OperatorError);
                     return;
                 }
 
@@ -575,12 +595,25 @@ public partial class IvStockCount : PageBase
         {
             IsSubmitting = true;
             ErrorMessage = null;
+            OperatorFailure = null;
             try
             {
-                var result = await StockCount.PreviewPostAsync(_id);
+                var result = await StockCount.PreviewPostAsync(_id,
+                    costApprovals: CurrentFifoCostApprovals());
                 if (!result.Succeeded || result.Preview is null)
                 {
+                    if (Header.Status == IvStockCountStatuses.Counted
+                        && TryResolveLineNeedingCostApproval(result.ErrorMessage) is { } approvalLine)
+                    {
+                        PendingCostApprovalLineId = approvalLine.Id;
+                        FifoApprovedUnitCost = null;
+                        FifoApprovalReason = string.Empty;
+                        FifoApprovalError = null;
+                        FifoCostApprovalVisible = true;
+                        return;
+                    }
                     ErrorMessage = result.ErrorMessage;
+                    OperatorFailure = ErpOperatorFailureView.FromError(result.OperatorError);
                     return;
                 }
 
@@ -595,6 +628,85 @@ public partial class IvStockCount : PageBase
         }
     }
 
+    protected async Task OnFifoCostApprovedAsync()
+    {
+        if (IsSubmitting)
+        {
+            return;
+        }
+        if (FifoApprovedUnitCost is null || FifoApprovedUnitCost < 0m
+            || string.IsNullOrWhiteSpace(FifoApprovalReason))
+        {
+            FifoApprovalError = "Enter a non-negative fallback unit cost and a reason.";
+            return;
+        }
+        var targetLine = Lines.FirstOrDefault(l => l.Id == PendingCostApprovalLineId && l.PhysicalQty > 0m)
+            ?? Lines.FirstOrDefault(l => l.PhysicalQty > 0m && !_approvedLineCosts.ContainsKey(l.Id))
+            ?? Lines.FirstOrDefault(l => l.PhysicalQty > 0m);
+        if (targetLine is not null)
+        {
+            var unitCost = FifoApprovedUnitCost.Value;
+            _approvedLineCosts[targetLine.Id] = new StockCountCostApprovalRequest(
+                targetLine.Id,
+                unitCost == 0m ? "ZERO_COST_APPROVED" : "MANUAL_APPROVED",
+                unitCost,
+                FifoApprovalReason.Trim());
+        }
+        PendingCostApprovalLineId = null;
+        FifoApprovalError = null;
+        FifoCostApprovalVisible = false;
+        await OnPreviewPostAsync();
+    }
+
+    private IvStockCountLineVm? TryResolveLineNeedingCostApproval(string? errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(errorMessage)
+            || !errorMessage.Contains("requires verified FIFO layer cost evidence or explicit approval", StringComparison.OrdinalIgnoreCase)
+            && !errorMessage.Contains("has no consistent original FIFO evidence", StringComparison.OrdinalIgnoreCase)
+            && !errorMessage.Contains("has no approved positive original FIFO state", StringComparison.OrdinalIgnoreCase)
+            && !errorMessage.Contains("has no consistent original WAC evidence", StringComparison.OrdinalIgnoreCase)
+            && !errorMessage.Contains("has no approved positive original WAC state", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        foreach (var line in Lines.Where(l => l.PhysicalQty > 0m))
+        {
+            if (errorMessage.Contains($"Count line {line.Id} ", StringComparison.OrdinalIgnoreCase)
+                || errorMessage.Contains($" line {line.LineNumber} ", StringComparison.OrdinalIgnoreCase))
+            {
+                return line;
+            }
+        }
+
+        return Lines.FirstOrDefault(l => l.PhysicalQty > 0m && !_approvedLineCosts.ContainsKey(l.Id));
+    }
+
+    private IReadOnlyCollection<StockCountCostApprovalRequest> CurrentFifoCostApprovals()
+    {
+        if (Header.Status != IvStockCountStatuses.Counted)
+            return [];
+        var approvals = new Dictionary<int, StockCountCostApprovalRequest>(_approvedLineCosts);
+        var positiveLines = Lines.Where(l => l.PhysicalQty > 0m).ToArray();
+        if (FifoApprovedUnitCost is decimal unitCost && !string.IsNullOrWhiteSpace(FifoApprovalReason))
+        {
+            var target = positiveLines.FirstOrDefault(l => l.Id == PendingCostApprovalLineId)
+                ?? (positiveLines.Length == 1 ? positiveLines[0] : null);
+            if (target is not null)
+            {
+                approvals[target.Id] = new StockCountCostApprovalRequest(
+                    target.Id,
+                    unitCost == 0m ? "ZERO_COST_APPROVED" : "MANUAL_APPROVED",
+                    unitCost,
+                    FifoApprovalReason.Trim());
+            }
+        }
+        return approvals.Values
+            .Where(a => positiveLines.Any(l => l.Id == a.StockCountLineId))
+            .OrderBy(a => a.StockCountLineId)
+            .ToArray();
+    }
+
     protected async Task OnPostConfirmedAsync()
     {
         PreviewVisible = false;
@@ -604,12 +716,15 @@ public partial class IvStockCount : PageBase
             IsSubmitting = true;
             ErrorMessage = null;
             StatusMessage = null;
+            OperatorFailure = null;
             try
             {
-                var result = await StockCount.PostAsync(_id);
+                var result = await StockCount.PostAsync(_id,
+                    costApprovals: CurrentFifoCostApprovals());
                 if (!result.Succeeded)
                 {
                     ErrorMessage = result.ErrorMessage;
+                    OperatorFailure = ErpOperatorFailureView.FromError(result.OperatorError);
                     return;
                 }
 
@@ -619,6 +734,10 @@ public partial class IvStockCount : PageBase
                     : "No variance found. The sheet is POSTED with no batch.";
 
                 await LoadDocumentAsync(_countNo!);
+                PendingCostApprovalLineId = null;
+                FifoApprovedUnitCost = null;
+                FifoApprovalReason = string.Empty;
+                _approvedLineCosts.Clear();
             }
             finally
             {
@@ -642,12 +761,14 @@ public partial class IvStockCount : PageBase
             IsSubmitting = true;
             ErrorMessage = null;
             StatusMessage = null;
+            OperatorFailure = null;
             try
             {
                 var result = await StockCount.RollbackAsync(_id, RollbackReason);
                 if (!result.Succeeded)
                 {
                     ErrorMessage = result.ErrorMessage;
+                    OperatorFailure = ErpOperatorFailureView.FromError(result.OperatorError);
                     return;
                 }
 
@@ -715,7 +836,11 @@ public partial class IvStockCount : PageBase
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
 
     private IvStockCountSaveRequest BuildRequest() => new()
     {
@@ -791,6 +916,8 @@ public sealed class IvStockCountLineVm
     public decimal? Variance { get; set; }
     public string? Direction { get; set; }
     public bool IsStale { get; set; }
+    public IvStockCountCostBasisDto? FrozenCostBasis { get; set; }
+    public IvStockCountActiveAdjustmentDto? ActiveAdjustment { get; set; }
 
     public string UiKey => BalLocId.ToString();
 
@@ -798,6 +925,29 @@ public sealed class IvStockCountLineVm
         $"{WHCode ?? "—"}/{(string.IsNullOrWhiteSpace(LocCode) ? "—" : LocCode)}/{(string.IsNullOrWhiteSpace(LotNo) ? "—" : LotNo)}";
 
     public string StaleText => PhysicalQty is null ? string.Empty : IsStale ? "moved" : "ok";
+
+    public string FrozenCostText => FrozenCostBasis is null
+        ? string.Empty
+        : $"{FrozenCostBasis.Kind}: {FrozenCostBasis.UnitCost:n6}";
+
+    public string ActiveAdjustmentText => ActiveAdjustment is null
+        ? string.Empty
+        : ActiveAdjustment.IsRemoval ? "Removed"
+        : $"{ActiveAdjustment.SignedQuantity:+0.0000;-0.0000;0.0000}"
+            + (ActiveAdjustment.BatchNo is int batch ? $" (batch {batch})" : string.Empty);
+
+    public string FrozenCostEvidence => FrozenCostBasis is null
+        ? string.Empty
+        : string.Join(" · ", new[]
+        {
+            FrozenCostBasis.Reason,
+            FrozenCostBasis.ApprovedBy is null ? null
+                : $"Approved by {FrozenCostBasis.ApprovedBy} at {FrozenCostBasis.ApprovedAtUtc:yyyy-MM-dd HH:mm} UTC",
+            FrozenCostBasis.StandardCostRevisionId is null ? null
+                : $"Standard revision {FrozenCostBasis.StandardCostRevisionId}",
+            FrozenCostBasis.Watermark is null ? null
+                : $"V2 watermark {FrozenCostBasis.Watermark}; hash {FrozenCostBasis.EvidenceHash}"
+        }.Where(s => !string.IsNullOrWhiteSpace(s)));
 
     public static IvStockCountLineVm FromDto(IvStockCountLineDto dto) => new()
     {
@@ -817,7 +967,9 @@ public sealed class IvStockCountLineVm
         LiveQty = dto.LiveQty,
         Variance = dto.Variance,
         Direction = dto.Direction,
-        IsStale = dto.IsStale
+        IsStale = dto.IsStale,
+        FrozenCostBasis = dto.FrozenCostBasis,
+        ActiveAdjustment = dto.ActiveAdjustment
     };
 
     /// <summary>Recomputes the live columns after the operator edits the counted quantity.</summary>

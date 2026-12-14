@@ -1,4 +1,6 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Quality;
+using ErpWeb.Core.Services;
 using ErpWeb.Core.Transactions;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.StockLedger.Costing;
@@ -27,10 +29,22 @@ public sealed partial class ProductionOutputService
             return Fail("Rollback reason is required.");
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var executionWorkOrderId = await db.ProductionOutputs.AsNoTracking()
+            .Where(x => x.Uid == request.OutputId
+                && x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode)
+            .Select(x => (long?)x.WorkOrderId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (executionWorkOrderId is null)
+            return Fail("Production output was not found.", IvMasterErrorCode.NotFound);
+
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        string? documentNo = null;
         try
         {
             await new ErpWeb.Core.StockLedger.BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+            await ProductionWorkOrderExecutionLock.AcquireAsync(
+                db, scope.CompanyCode, scope.BranchCode!, executionWorkOrderId.Value, cancellationToken);
             var replay = await LockOutputRollbackLinkAsync(
                 db, scope.CompanyCode, scope.BranchCode!, request.PostingRequestId, cancellationToken);
             if (replay is not null)
@@ -47,17 +61,33 @@ public sealed partial class ProductionOutputService
 
             var output = await LockOutputAsync(db, scope.CompanyCode, scope.BranchCode!, request.OutputId, cancellationToken);
             if (output is null) return Fail("Production output was not found.", IvMasterErrorCode.NotFound);
+            documentNo = output.DocumentNo;
+            if (output.WorkOrderId != executionWorkOrderId.Value)
+                return Fail("The Daily Production Work Order changed while rolling back; reload and retry.", IvMasterErrorCode.Concurrency);
             if (output.DeletedAtUtc is not null)
                 return Fail(TransactionLifecycleGuard.ArchivedError(output.DeletedAtUtc, "This production output")!);
-            if (output.Status == ProductionOutputStatuses.Reversed)
-                return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
             if (output.Status != ProductionOutputStatuses.Posted)
                 return Fail("Only POSTED Daily Production documents can be rolled back.");
+            var qaRestore = await _qaNonGood.RestoreDailyProductionAsync(
+                db, scope.CompanyCode, scope.BranchCode!, output.Uid, cancellationToken);
+            if (qaRestore is not null)
+                return Fail(qaRestore);
+            if (output.PostingId is not long originalPostingId)
+                return Fail("The current PRIMARY posting pointer is missing.");
+
+            var generationError = await ProductionPostingGenerationGuard.ValidateRollbackTargetAsync(
+                db, originalPostingId, scope.CompanyCode, scope.BranchCode!, "PRODUCTION",
+                ProductionDocumentTypes.ProductionOutput, output.Uid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                output.DocumentRevision, cancellationToken);
+            if (generationError is not null)
+                return Fail(generationError);
 
             var postLink = await LockOutputPostLinkAsync(
-                db, scope.CompanyCode, scope.BranchCode!, output.PostingRequestId, cancellationToken);
+                db, scope.CompanyCode, scope.BranchCode!, output.Uid, output.DocumentRevision, cancellationToken);
             if (postLink is null || postLink.Status != ProductionPostingLinkStatuses.Succeeded)
                 return Fail("Original OUTPUT_POST link was not found or is not SUCCEEDED.");
+            if (postLink.DocumentRevision != output.DocumentRevision || postLink.ProductionDocumentLineId != output.Uid)
+                return Fail("Original OUTPUT_POST link does not match the current generation.");
 
             var order = await LockWorkOrderAsync(db, output.WorkOrderId, cancellationToken);
             if (order is null) return Fail("Work Order was not found.", IvMasterErrorCode.NotFound);
@@ -114,6 +144,7 @@ public sealed partial class ProductionOutputService
                 ProductionDocumentType = ProductionDocumentTypes.ProductionOutput,
                 ProductionDocumentNo = output.DocumentNo,
                 ProductionDocumentLineId = output.Uid,
+                DocumentRevision = output.DocumentRevision,
                 OriginalPostingLinkId = postLink.Uid,
                 SnapshotRevision = order.SnapshotRevision,
                 SnapshotHash = order.SnapshotHash,
@@ -125,22 +156,18 @@ public sealed partial class ProductionOutputService
             await db.SaveChangesAsync(cancellationToken);
 
             StockPostingContext? ledgerContext = null;
-            var originalPostingId = await db.ProductionBalLotMovements.AsNoTracking()
-                .Where(x => x.ProductionOutputId == output.Uid && x.PostingLinkId == postLink.Uid && x.StockPostingId != null)
-                .Select(x => x.StockPostingId)
-                .FirstOrDefaultAsync(cancellationToken);
+            var currentMaterialRows = await db.ProductionOutputMaterials.AsNoTracking()
+                .Where(x => x.ProductionOutputId == output.Uid && x.DocumentRevision == output.DocumentRevision)
+                .OrderBy(x => x.IsHandoff).ThenBy(x => x.WorkOrderMaterialId).ToListAsync(cancellationToken);
             var command = BuildOutputPostingCommand(
-                output, reversal: true, _clock.Now, request.PostingRequestId, originalPostingId, rollbackLink.Uid);
+                output, reversal: true, _clock.Now, request.PostingRequestId, originalPostingId, rollbackLink.Uid, currentMaterialRows);
             var ledger = await _stockCoordinator.BeginInTransactionAsync(db, command, cancellationToken);
             if (ledger.Error is not null)
                 return Fail(ledger.Error.Message);
-            if (!ledger.LedgerEnabled && await db.ProductionConversionCostFacts.AnyAsync(
-                    x => x.ProductionOutputId == output.Uid && x.ReversesFactId == null,
-                    cancellationToken))
-            {
-                return Fail("Rollback of absorbed conversion costing requires an active V2 stock ledger.");
-            }
+            if (!ledger.LedgerEnabled || ledger.Context is null)
+                return Fail("Daily Production rollback requires an active V2 stock ledger.");
             ledgerContext = ledger.Context;
+            await using var postingScope = new StockPostingAbortScope(_stockCoordinator, ledger.Context);
 
             // Prefix-balance guard for PRODUCE before mutating.
             var produceMovements = await db.ProductionBalLotMovements
@@ -151,6 +178,7 @@ public sealed partial class ProductionOutputService
                 .ToListAsync(cancellationToken);
             var originalConversionFacts = await db.ProductionConversionCostFacts
                 .Where(x => x.ProductionOutputId == output.Uid
+                    && x.StockPostingId == originalPostingId
                     && produceMovements.Select(m => m.Uid).Contains(x.ProductionMovementId)
                     && x.ReversesFactId == null)
                 .OrderBy(x => x.Id)
@@ -160,6 +188,34 @@ public sealed partial class ProductionOutputService
 
             if (await ProductionPoolValuationService.HasActiveDependentsAsync(db, produceMovements.Select(x => x.Uid).ToArray(), cancellationToken))
                 return Fail("Rollback is blocked by an active pooled-value dependency. Reverse downstream production/FG receipts first.");
+
+            // A corrected FG receipt can already have been reversed. Removing the
+            // output before its active source receipt would require replaying both
+            // reversal pairs, which this bounded route does not yet support.
+            var outputPoolIds = produceMovements.Select(m => m.ProductionBalLotId).Distinct().ToArray();
+            var reversedFinishedIds = await db.ProductionBalLotMovements.AsNoTracking()
+                .Where(m => outputPoolIds.Contains(m.ProductionBalLotId)
+                    && m.MovementType == ProductionBalLotMovementTypes.FgReceiptOut
+                    && m.OriginalMovementId == null
+                    && db.ProductionBalLotMovements.Any(r => r.OriginalMovementId == m.Uid
+                        && r.MovementType == ProductionBalLotMovementTypes.FgReceiptReversal))
+                .Select(m => m.Uid).ToArrayAsync(cancellationToken);
+            if (reversedFinishedIds.Length != 0)
+            {
+                var finishedCosts = await ProductionReplayEffectiveCostReader.ReadAsync(db,
+                    scope.CompanyCode, scope.BranchCode!, reversedFinishedIds, cancellationToken);
+                var correctionIds = finishedCosts.Values.Where(c => c.RestatementFactId.HasValue)
+                    .Select(c => c.RestatementFactId!.Value).ToArray();
+                if (correctionIds.Length != 0 && await (from correction in db.ProductionCostRestatementFacts.AsNoTracking()
+                    join source in db.StockPostings.AsNoTracking() on correction.ReplayStockPostingId equals source.Id
+                    where correctionIds.Contains(correction.Id) && source.SourceModule == "INVENTORY"
+                        && (source.SourceDocumentType == IvTrxTypes.MiscellaneousReceipt
+                            || source.SourceDocumentType == IvTrxTypes.GoodsReceive)
+                        && source.PostingRole == "PRIMARY" && source.SealedAtUtc != null
+                        && !db.StockPostings.Any(r => r.ReversesPostingId == source.Id && r.SealedAtUtc != null)
+                    select source.Id).AnyAsync(cancellationToken))
+                    return Fail("Reverse the backdated source receipt before reversing this Production output.");
+            }
 
             foreach (var produce in produceMovements)
             {
@@ -184,6 +240,38 @@ public sealed partial class ProductionOutputService
                 .OrderBy(x => x.Uid)
                 .ToListAsync(cancellationToken);
 
+            var outputMovements = consumeBal.Concat(produceMovements).ToArray();
+            var effectiveCosts = await ProductionReplayEffectiveCostReader.ReadAsync(db,
+                scope.CompanyCode, scope.BranchCode!,
+                outputMovements.Select(m => m.Uid).ToArray(), cancellationToken);
+            if (effectiveCosts.Values.Any(c => c.RestatementFactId is not null))
+            {
+                if (produceMovements.Count != 1
+                    || outputMovements.Any(m => m.StockPostingId != originalPostingId
+                        || m.BaseQty <= 0m || effectiveCosts[m.Uid].TotalCost < 0m
+                        || effectiveCosts[m.Uid].UnitCost != StockLedgerPrecision.Money(
+                            effectiveCosts[m.Uid].TotalCost / m.BaseQty))
+                    || originalConversionFacts.Any(f => f.ProductionMovementId != produceMovements[0].Uid)
+                    || effectiveCosts[produceMovements[0].Uid].TotalCost != StockLedgerPrecision.Money(
+                        consumeBal.Sum(m => effectiveCosts[m.Uid].TotalCost)
+                        + originalConversionFacts.Sum(f => f.CostAmount)))
+                    return Fail("Corrected Production output cost does not reconcile to its inputs and conversion cost.");
+                foreach (var source in consumeMaterial)
+                {
+                    var movement = consumeBal.SingleOrDefault(m => m.Uid == source.ProductionBalLotMovementId);
+                    if (movement is null || source.ProductionBalLotId != movement.ProductionBalLotId
+                        || source.BaseQty != movement.BaseQty || source.TotalCost != movement.TotalCost
+                        || source.UnitCost != movement.UnitCost)
+                        return Fail("Corrected Production output has inconsistent original material evidence.");
+                }
+                foreach (var lotId in outputMovements.Select(m => m.ProductionBalLotId).Distinct())
+                {
+                    var lot = await db.ProductionBalLots.AsNoTracking().SingleAsync(l => l.Uid == lotId, cancellationToken);
+                    if (await ProductionCostReadiness.PoolValuationError(db, lot, cancellationToken) is { } poolError)
+                        return Fail(poolError);
+                }
+            }
+
             var balById = consumeBal.ToDictionary(x => x.Uid);
             var materialBalIds = consumeMaterial
                 .Where(x => x.ProductionBalLotMovementId.HasValue)
@@ -200,10 +288,11 @@ public sealed partial class ProductionOutputService
 
                 var originalBal = balById.GetValueOrDefault(consume.ProductionBalLotMovementId.Value);
                 if (originalBal is null) return Fail("Bal-lot consume movement was not found.");
+                var effective = effectiveCosts[originalBal.Uid];
 
                 lot.Qty = IvQty.Round(lot.Qty + originalBal.Qty);
                 lot.BaseQty = IvQty.Round(lot.BaseQty + originalBal.BaseQty);
-                lot.TotalCost = StockLedgerPrecision.Money(lot.TotalCost + originalBal.TotalCost);
+                lot.TotalCost = StockLedgerPrecision.Money(lot.TotalCost + effective.TotalCost);
                 lot.AverageUnitCost = lot.BaseQty > 0m ? StockLedgerPrecision.Money(lot.TotalCost / lot.BaseQty) : 0m;
 
                 var balRev = new ProductionBalLotMovement
@@ -214,8 +303,8 @@ public sealed partial class ProductionOutputService
                     Uom = originalBal.Uom,
                     BaseQty = originalBal.BaseQty,
                     BaseUom = originalBal.BaseUom,
-                    UnitCost = originalBal.UnitCost,
-                    TotalCost = originalBal.TotalCost,
+                    UnitCost = effective.UnitCost,
+                    TotalCost = effective.TotalCost,
                     WorkOrderId = order.Uid,
                     WorkOrderMaterialId = consume.WorkOrderMaterialId,
                     WorkOrderOperationId = operation.Uid,
@@ -252,8 +341,8 @@ public sealed partial class ProductionOutputService
                     LotNo = consume.LotNo,
                     FromBalLocId = consume.FromBalLocId,
                     ItemStatus = consume.ItemStatus,
-                    UnitCost = consume.UnitCost,
-                    TotalCost = consume.TotalCost,
+                    UnitCost = effective.UnitCost,
+                    TotalCost = effective.TotalCost,
                     PostingLinkId = rollbackLink.Uid,
                     OriginalMovementId = consume.Uid,
                     ProductionBalLotId = lot.Uid,
@@ -279,10 +368,11 @@ public sealed partial class ProductionOutputService
             {
                 var lot = await LockBalLotByIdAsync(db, handoffConsume.ProductionBalLotId, cancellationToken);
                 if (lot is null) return Fail("Previous-process balance lot was not found.");
+                var effective = effectiveCosts[handoffConsume.Uid];
 
                 lot.Qty = IvQty.Round(lot.Qty + handoffConsume.Qty);
                 lot.BaseQty = IvQty.Round(lot.BaseQty + handoffConsume.BaseQty);
-                lot.TotalCost = StockLedgerPrecision.Money(lot.TotalCost + handoffConsume.TotalCost);
+                lot.TotalCost = StockLedgerPrecision.Money(lot.TotalCost + effective.TotalCost);
                 lot.AverageUnitCost = lot.BaseQty > 0m ? StockLedgerPrecision.Money(lot.TotalCost / lot.BaseQty) : 0m;
 
                 var balRev = new ProductionBalLotMovement
@@ -293,8 +383,8 @@ public sealed partial class ProductionOutputService
                     Uom = handoffConsume.Uom,
                     BaseQty = handoffConsume.BaseQty,
                     BaseUom = handoffConsume.BaseUom,
-                    UnitCost = handoffConsume.UnitCost,
-                    TotalCost = handoffConsume.TotalCost,
+                    UnitCost = effective.UnitCost,
+                    TotalCost = effective.TotalCost,
                     WorkOrderId = order.Uid,
                     WorkOrderOperationId = operation.Uid,
                     RouteStepId = routeStep.Uid,
@@ -320,12 +410,17 @@ public sealed partial class ProductionOutputService
             {
                 var lot = await LockBalLotByIdAsync(db, produce.ProductionBalLotId, cancellationToken);
                 if (lot is null) return Fail("WIP production balance lot was not found.");
+                var effective = effectiveCosts[produce.Uid];
 
                 var nextQty = IvQty.Round(lot.Qty - produce.Qty);
                 var nextBaseQty = IvQty.Round(lot.BaseQty - produce.BaseQty);
-                var nextCost = StockLedgerPrecision.Money(lot.TotalCost - produce.TotalCost);
+                var nextCost = StockLedgerPrecision.Money(lot.TotalCost - effective.TotalCost);
                 if (nextQty < 0m || nextBaseQty < 0m || nextCost < 0m)
                     return Fail($"Reversing output would make production balance lot {lot.Uid} negative.");
+                var holdError = await AssertHoldAllowsRemainingAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, lot.Uid, nextBaseQty, cancellationToken);
+                if (holdError is not null)
+                    return Fail(holdError);
                 lot.Qty = nextQty;
                 lot.BaseQty = nextBaseQty;
                 lot.TotalCost = nextCost;
@@ -339,8 +434,8 @@ public sealed partial class ProductionOutputService
                     Uom = produce.Uom,
                     BaseQty = produce.BaseQty,
                     BaseUom = produce.BaseUom,
-                    UnitCost = produce.BaseQty > 0m ? StockLedgerPrecision.Money(produce.TotalCost / produce.BaseQty) : 0m,
-                    TotalCost = produce.TotalCost,
+                    UnitCost = effective.UnitCost,
+                    TotalCost = effective.TotalCost,
                     WorkOrderId = order.Uid,
                     WorkOrderOperationId = operation.Uid,
                     RouteStepId = routeStep.Uid,
@@ -447,15 +542,64 @@ public sealed partial class ProductionOutputService
                 db, materials.Select(x => x.Uid).ToList(), output.Uid,
                 ProductionOutputProjectionTransition.ExcludeCurrentRollback, cancellationToken);
 
-            output.Status = ProductionOutputStatuses.Reversed;
+            output.Status = ProductionOutputStatuses.New;
+            output.PostingId = originalPostingId;
+            output.ReversalPostingId = ledgerContext.Posting.Id;
+            output.ReversalReason = Truncate(request.Reason, 500);
+            output.DocumentRevision = checked(output.DocumentRevision + 1);
             output.ReversedDate = now;
             output.ReversedBy = user;
-            postLink.Status = ProductionPostingLinkStatuses.Reversed;
-            postLink.ResultMessage = $"Reversed by {request.PostingRequestId}.";
             rollbackLink.Status = ProductionPostingLinkStatuses.Succeeded;
             rollbackLink.ResultCode = "OK";
             rollbackLink.ResultMessage = Truncate(request.Reason, 250);
             rollbackLink.CompletedDate = now;
+
+            foreach (var fact in currentMaterialRows)
+            {
+                db.ProductionOutputMaterials.Add(new ProductionOutputMaterial
+                {
+                    CompanyCode = fact.CompanyCode,
+                    BranchCode = fact.BranchCode,
+                    ProductionOutputId = output.Uid,
+                    DocumentRevision = output.DocumentRevision,
+                    WorkOrderMaterialId = fact.WorkOrderMaterialId,
+                    IsHandoff = fact.IsHandoff,
+                    HandoffFromOperationId = fact.HandoffFromOperationId,
+                    ComponentCode = fact.ComponentCode,
+                    RequiredUom = fact.RequiredUom,
+                    SupplySource = fact.SupplySource,
+                    IssueMethod = fact.IssueMethod,
+                    TolerancePercent = fact.TolerancePercent,
+                    WoBomRequiredQty = fact.WoBomRequiredQty,
+                    ConversionFactorToBase = fact.ConversionFactorToBase,
+                    BaseUom = fact.BaseUom,
+                    StandardQty = fact.StandardQty,
+                    ConsumeQty = fact.ConsumeQty,
+                    VarianceQty = fact.VarianceQty,
+                    VarianceReasonCode = fact.VarianceReasonCode,
+                    VarianceReasonText = fact.VarianceReasonText,
+                    CreatedDate = now,
+                    CreatedBy = user,
+                });
+            }
+
+            db.ProductionPostingLinks.Add(new ProductionPostingLink
+            {
+                CompanyCode = scope.CompanyCode,
+                BranchCode = scope.BranchCode!,
+                CommandType = ProductionPostingCommandTypes.OutputPost,
+                PostingRequestId = Guid.NewGuid().ToString("N"),
+                DocumentRevision = output.DocumentRevision,
+                WorkOrderId = output.WorkOrderId,
+                ProductionDocumentType = ProductionDocumentTypes.ProductionOutput,
+                ProductionDocumentNo = output.DocumentNo,
+                ProductionDocumentLineId = output.Uid,
+                SnapshotRevision = output.SnapshotRevision,
+                SnapshotHash = output.SnapshotHash,
+                Status = ProductionPostingLinkStatuses.Draft,
+                CreatedDate = now,
+                CreatedBy = user,
+            });
 
             db.ProductionAuditEvents.Add(new ProductionAuditEvent
             {
@@ -477,6 +621,7 @@ public sealed partial class ProductionOutputService
                 await ProductionPostingInvariant.AssertOutputRollbackVerifiedAsync(
                     ledgerContext, output.Uid, postLink.Uid, rollbackLink.Uid, cancellationToken);
                 await _stockCoordinator.CompleteInTransactionAsync(ledgerContext, cancellationToken);
+                postingScope.MarkCompleted();
             }
             await tx.CommitAsync(cancellationToken);
             return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
@@ -490,12 +635,21 @@ public sealed partial class ProductionOutputService
         catch (ProductionPostingInvariantException ex)
         {
             await tx.RollbackAsync(CancellationToken.None);
-            return Fail(ex.Message);
+            return Fail(ex.Message, IvMasterErrorCode.Validation,
+                ProductionOperatorErrorLog.Reconciliation(_logger, ex, ErpDocumentKind.DailyProduction,
+                    documentNo, ErpErrorAction.Rollback, "Daily Production rollback"));
         }
         catch (StockLedgerException ex)
         {
             await tx.RollbackAsync(CancellationToken.None);
-            return Fail(ex.Error.Message);
+            return Fail(ex.Error.Message, IvMasterErrorCode.Validation,
+                ProductionOperatorErrorLog.Ledger(_logger, ex, ex.Error, ErpDocumentKind.DailyProduction,
+                    documentNo, ErpErrorAction.Rollback, "Daily Production rollback"));
+        }
+        catch (ProductionWorkOrderExecutionLockException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return Fail(ex.Message, IvMasterErrorCode.Concurrency);
         }
     }
 

@@ -1,3 +1,6 @@
+using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
+
 namespace ErpWeb.Core.Inventory;
 
 /// <summary>
@@ -8,6 +11,10 @@ public sealed class IvStockCountOperationResult
 {
     public bool Succeeded { get; init; }
     public string? ErrorMessage { get; init; }
+
+    /// <summary>Operator-facing explanation added next to the technical message on a ledger refusal.
+    /// Null for every failure that is not a stock-ledger decision.</summary>
+    public ErpOperatorError? OperatorError { get; init; }
 
     public int Id { get; init; }
     public string? CountNo { get; init; }
@@ -70,8 +77,8 @@ public sealed class IvStockCountOperationResult
     public static IvStockCountOperationResult OkVarianceSummary(IvStockCountVarianceSummary summary) =>
         new() { Succeeded = true, VarianceSummary = summary };
 
-    public static IvStockCountOperationResult Fail(string message) =>
-        new() { Succeeded = false, ErrorMessage = message };
+    public static IvStockCountOperationResult Fail(string message, ErpOperatorError? operatorError = null) =>
+        new() { Succeeded = false, ErrorMessage = message, OperatorError = operatorError };
 }
 
 public sealed class IvStockCountListQuery
@@ -183,6 +190,12 @@ public sealed class IvStockCountLineDto
     public string? CountedBy { get; init; }
     public DateTime? CountedOn { get; init; }
 
+    /// <summary>Immutable V2 cost authority captured at the first count POST, when present.</summary>
+    public IvStockCountCostBasisDto? FrozenCostBasis { get; init; }
+
+    /// <summary>The active V2 count correction leaf, when this sheet has replay generations.</summary>
+    public IvStockCountActiveAdjustmentDto? ActiveAdjustment { get; init; }
+
     /// <summary>Live quantity for the count / preview screens (not part of the stored evidence).</summary>
     public decimal? LiveQty { get; init; }
 
@@ -197,6 +210,21 @@ public sealed class IvStockCountLineDto
 
     public byte[] RowVersion { get; init; } = [];
 }
+
+public sealed record IvStockCountCostBasisDto(
+    string Kind,
+    decimal UnitCost,
+    long? StandardCostRevisionId,
+    long? Watermark,
+    string? EvidenceHash,
+    string? Reason,
+    string? ApprovedBy,
+    DateTime? ApprovedAtUtc);
+
+public sealed record IvStockCountActiveAdjustmentDto(
+    decimal SignedQuantity,
+    int? BatchNo,
+    bool IsRemoval);
 
 public sealed class IvStockCountSaveRequest
 {
@@ -235,8 +263,10 @@ public sealed class IvStockCountPreviewLine
     public string? Uom { get; init; }
     public decimal SystemQty { get; init; }
     public decimal? LiveQty { get; init; }
+    public decimal? HistoricalPreCountQty { get; init; }
     public decimal? PhysicalQty { get; init; }
     public decimal? Variance { get; init; }
+    public decimal? ProjectedFinalQty { get; init; }
     public string? Direction { get; init; }
     public bool IsStale { get; init; }
     public decimal? SnapshotUnitPrice { get; init; }
@@ -343,11 +373,13 @@ public interface IIvStockCountService
 
     Task<IvStockCountOperationResult> PreviewPostAsync(
         int id,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<StockCountCostApprovalRequest>? costApprovals = null);
 
     Task<IvStockCountOperationResult> PostAsync(
         int id,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<StockCountCostApprovalRequest>? costApprovals = null);
 
     Task<IvStockCountOperationResult> RollbackAsync(
         int id,

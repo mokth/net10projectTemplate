@@ -114,6 +114,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
             await RejectBackdatedPoolsAsync(context, itemCodes, cancellationToken);
 
         var detailEvidence = await LoadDetailEvidenceAsync(context, histories, cancellationToken);
+        var countFrozenCosts = await LoadCountFrozenCostsAsync(
+            context, histories, detailEvidence, cancellationToken);
         var baseCurrency = await db.Companies.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode)
             .Select(x => x.CurrencyCode)
@@ -153,7 +155,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
             else if (history.ToBalLocId is not null && (history.ToStdQty ?? 0m) > 0m)
             {
                 await AppendReceiptWithResolvedCostAsync(
-                    context, history, detail, states, result, baseCurrency, cancellationToken);
+                    context, history, detail, states, result, baseCurrency, cancellationToken,
+                    countFrozenCosts.GetValueOrDefault(history.Id));
             }
 
             history.ValuationStatus = StockValuationStatuses.Valued;
@@ -216,6 +219,7 @@ public sealed class InventoryValuationService : IInventoryValuationService
             await RejectBackdatedPoolsAsync(context, itemCodes, cancellationToken);
 
         var detailEvidence = await LoadDetailEvidenceAsync(context, histories, cancellationToken);
+        await LoadCountFrozenCostsAsync(context, histories, detailEvidence, cancellationToken);
         var baseCurrency = await db.Companies.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode)
             .Select(x => x.CurrencyCode)
@@ -373,7 +377,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
         IvTrxHistory history,
         StockValuationFact inventoryFact)
     {
-        if (!string.Equals(history.TrxType, IvTrxTypes.FinishedGoods, StringComparison.OrdinalIgnoreCase)
+        if (!(string.Equals(history.TrxType, IvTrxTypes.FinishedGoods, StringComparison.OrdinalIgnoreCase)
+              || string.Equals(history.TrxType, IvTrxTypes.ProductionStockReturn, StringComparison.OrdinalIgnoreCase))
             || history.ExactTransferredValue is not decimal actual)
             return;
         if (actual < 0m)
@@ -584,6 +589,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
         foreach (var itemCode in itemCodes)
             layersByItem.TryAdd(itemCode, []);
         var detailEvidence = await LoadDetailEvidenceAsync(context, histories, cancellationToken);
+        var countFrozenCosts = await LoadCountFrozenCostsAsync(
+            context, histories, detailEvidence, cancellationToken);
         var baseCurrency = await db.Companies.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode)
             .Select(x => x.CurrencyCode)
@@ -623,6 +630,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
                         result, baseCurrency);
                     // Transfers are value-neutral in the branch/item financial pool. The receipt
                     // fact restores quantity/value but deliberately does not create a new layer.
+                    EnsureFifoStateReconciles(history.ICode,
+                        states[history.ICode], layersByItem[history.ICode]);
                 }
             }
             else if (history.ToBalLocId is not null && (history.ToStdQty ?? 0m) > 0m)
@@ -646,9 +655,17 @@ public sealed class InventoryValuationService : IInventoryValuationService
                     }
                     else
                     {
-                        var unitCost = ResolveFifoReceiptUnitCost(history, detail, states);
+                        var fallback = countFrozenCosts.GetValueOrDefault(history.Id);
+                        var useFallback = fallback is not null
+                            && (!states.TryGetValue(history.ICode, out var countState)
+                                || countState.OnHandBaseQty <= 0m);
+                        var unitCost = useFallback
+                            ? fallback!.UnitCost
+                            : ResolveFifoReceiptUnitCost(history, detail, states);
                         forcedAmount = RoundMoney(quantity * unitCost);
                         forcedUnitCost = unitCost;
+                        if (useFallback)
+                            source = fallback!.Source;
                     }
                     var fact = AppendReceipt(
                         context, history, detail, states, splitOrdinal: 0,
@@ -695,6 +712,12 @@ public sealed class InventoryValuationService : IInventoryValuationService
         var remaining = quantity;
         var ordinal = 0;
         var facts = new List<StockValuationFact>();
+        var isTransfer = history.ToBalLocId is not null
+            && (history.ToStdQty ?? 0m) > 0m;
+        var layerBeforeTransfer = isTransfer
+            ? layers.Select(l => (Layer: l, l.RemainingQty,
+                l.RemainingValue, l.CurrentUnitCost, l.Status)).ToArray()
+            : [];
         foreach (var layer in layers
                      .Where(x => x.Status == StockFifoLayerStatuses.Open && x.RemainingQty > Epsilon)
                      .OrderBy(x => x.ReceiptEffectiveAt)
@@ -745,6 +768,19 @@ public sealed class InventoryValuationService : IInventoryValuationService
 
         var amount = RoundMoney(facts.Sum(x => x.CostAmount));
         ApplyOutbound(state, quantity, amount, facts[^1], context.Posting.PostingSequence);
+        if (isTransfer)
+        {
+            // The OUT split records which layers funded the transfer. Its IN
+            // fact restores the same item pool, so these allocations do not
+            // deplete financial layers. Keep the immutable consumption audit.
+            foreach (var prior in layerBeforeTransfer)
+            {
+                prior.Layer.RemainingQty = prior.RemainingQty;
+                prior.Layer.RemainingValue = prior.RemainingValue;
+                prior.Layer.CurrentUnitCost = prior.CurrentUnitCost;
+                prior.Layer.Status = prior.Status;
+            }
+        }
         await Task.CompletedTask;
         return facts;
     }
@@ -808,12 +844,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 "A FIFO history reversal must identify the original history row.");
 
-        var originals = await context.Db.StockValuationFacts.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
-                        && x.InventoryHistoryId == historyId)
-            .OrderBy(x => x.SplitOrdinal)
-            .ToListAsync(cancellationToken);
+        var originals = await ReadActiveHistoryValuationAsync(
+            context, historyId, cancellationToken);
         if (originals.Count == 0)
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 $"History {historyId} has no authoritative FIFO valuation to reverse.");
@@ -842,6 +874,51 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                     $"Item '{itemCode}' has no FIFO layers for exact reversal.");
 
+            var returnAllocations = original.MovementCode == "SALE_RETURN_IN"
+                ? await ReadActiveFifoReturnAllocationsAsync(context, original, cancellationToken)
+                : [];
+            var historicalAdjustedReturn = false;
+            if (original.MovementCode is "SALE_RETURN_IN" or "PRODUCTION_STOCK_RETURN_IN")
+            {
+                var returnLayer = layers.SingleOrDefault(l => l.OriginValuationFactId == original.Id);
+                if (returnLayer is null)
+                    throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                        $"FIFO return fact {original.Id} has no originating layer.");
+                if (!await StockReplayFifoSalesReturnValueAdjustment.HasOnlyReversedConsumptionsAsync(
+                        context.Db, original, returnLayer.Id, cancellationToken))
+                    throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                        $"FIFO return fact {original.Id} has active or inconsistent consumption evidence.");
+                if (returnLayer.AccumulatedAdjustment != 0m)
+                {
+                    if (await IvPeriodCloseGuard.EnsureOpenAsync(context.Db, context.CompanyCode,
+                            context.BranchCode, original.EffectiveAt, cancellationToken) is string closed)
+                        throw LedgerError(StockLedgerErrorCodes.ReversalDependency, closed);
+                    if (returnLayer.RemainingQty != original.BaseQty
+                        || returnLayer.RemainingValue != RoundMoney(original.CostAmount + returnLayer.AccumulatedAdjustment))
+                        throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                            $"FIFO return fact {original.Id} has a consumed or inconsistent adjusted layer.");
+                    var adjustment = -returnLayer.AccumulatedAdjustment;
+                    if (RoundMoney(state.InventoryValue + adjustment) < 0m
+                        || reversalHistory.PostingLineNo is not int line)
+                        throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                            $"FIFO return fact {original.Id} cannot reverse its value adjustment.");
+                    var delta = original.MovementCode == "SALE_RETURN_IN"
+                        ? StockReplayFifoSalesReturnValueAdjustment.Create(
+                            context, original, adjustment, line, checked(original.SplitOrdinal + 1))
+                        : StockReplayFifoProductionReturnValueAdjustment.Create(
+                            context, original, adjustment, line, checked(original.SplitOrdinal + 1));
+                    historicalAdjustedReturn = true;
+                    returnLayer.RemainingValue = original.CostAmount;
+                    returnLayer.AccumulatedAdjustment = 0m;
+                    returnLayer.CurrentUnitCost = RoundMoney(original.CostAmount / original.BaseQty);
+                    state.InventoryValue = RoundMoney(state.InventoryValue + adjustment);
+                    state.AverageUnitCost = state.OnHandBaseQty == 0m ? 0m
+                        : RoundMoney(state.InventoryValue / state.OnHandBaseQty);
+                    state.CurrentUnitCost = state.AverageUnitCost;
+                    result.Add(delta);
+                }
+            }
+
             var reversalFact = NewFact(
                 context, reversalHistory, original.SplitOrdinal, -original.Direction,
                 original.BaseQty, original.UnitCost, original.CostAmount,
@@ -849,6 +926,12 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 baseCurrency ?? original.BaseCurrency,
                 original.TransactionCurrency, original.TransactionCostAmount, original.ExchangeRate,
                 original.OriginalValuationFactId ?? original.Id, original.Id);
+            if (historicalAdjustedReturn)
+            {
+                reversalFact.EffectiveAt = original.EffectiveAt;
+                reversalFact.BusinessDate = original.BusinessDate;
+                reversalFact.PeriodKey = original.PeriodKey;
+            }
 
             if (original.Direction < 0)
             {
@@ -863,12 +946,15 @@ public sealed class InventoryValuationService : IInventoryValuationService
                     if (layer is null)
                         throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                             $"FIFO layer {consumption.FifoLayerId} was not found for issue fact {original.Id}.");
-                    layer.RemainingQty = RoundQuantity(layer.RemainingQty + consumption.ConsumedQty);
-                    layer.RemainingValue = RoundMoney(layer.RemainingValue + consumption.ConsumedValue);
-                    layer.CurrentUnitCost = layer.RemainingQty <= Epsilon
-                        ? 0m
-                        : RoundMoney(layer.RemainingValue / layer.RemainingQty);
-                    layer.Status = StockFifoLayerStatuses.Open;
+                    if (original.MovementCode != "TRANSFER_OUT")
+                    {
+                        layer.RemainingQty = RoundQuantity(layer.RemainingQty + consumption.ConsumedQty);
+                        layer.RemainingValue = RoundMoney(layer.RemainingValue + consumption.ConsumedValue);
+                        layer.CurrentUnitCost = layer.RemainingQty <= Epsilon
+                            ? 0m
+                            : RoundMoney(layer.RemainingValue / layer.RemainingQty);
+                        layer.Status = StockFifoLayerStatuses.Open;
+                    }
                     context.Db.StockFifoLayerConsumptions.Add(new StockFifoLayerConsumption
                     {
                         CompanyCode = context.CompanyCode,
@@ -911,11 +997,6 @@ public sealed class InventoryValuationService : IInventoryValuationService
             }
 
             result.Add(reversalFact);
-            var returnAllocations = await context.Db.SalesReturnCostAllocations.AsNoTracking()
-                .Where(x => x.ReturnValuationFactId == original.Id
-                            && x.CompanyCode == context.CompanyCode
-                            && x.BranchCode == context.BranchCode)
-                .ToListAsync(cancellationToken);
             foreach (var allocation in returnAllocations)
             {
                 context.Db.SalesReturnCostAllocations.Add(new SalesReturnCostAllocation
@@ -940,6 +1021,117 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 });
             }
         }
+    }
+
+    private static async Task<IReadOnlyList<SalesReturnCostAllocation>> ReadActiveFifoReturnAllocationsAsync(
+        StockPostingContext context, StockValuationFact original, CancellationToken cancellationToken)
+    {
+        var db = context.Db;
+        var roots = await db.SalesReturnCostAllocations.AsNoTracking()
+            .Where(a => a.CompanyCode == context.CompanyCode && a.BranchCode == context.BranchCode
+                && a.ReturnValuationFactId == original.Id && a.ReversesAllocationId == null)
+            .ToArrayAsync(cancellationToken);
+        var rootIds = roots.Select(a => a.Id).ToArray();
+        var children = await db.SalesReturnCostAllocations.AsNoTracking()
+            .Where(a => a.ReversesAllocationId.HasValue && rootIds.Contains(a.ReversesAllocationId.Value))
+            .ToArrayAsync(cancellationToken);
+        if (roots.GroupBy(a => a.StockPostingId).Any(g => g.Count() > 1))
+        {
+            var activeGroup = roots.Where(root => !children.Any(c => c.ReversesAllocationId == root.Id)).ToArray();
+            var firstSale = await db.StockValuationFacts.AsNoTracking().SingleOrDefaultAsync(f =>
+                f.Id == roots[0].OriginalValuationFactId, cancellationToken);
+            var sale = firstSale?.InventoryHistoryId is int saleId
+                ? await db.IvTrxHistories.AsNoTracking().SingleOrDefaultAsync(h => h.Id == saleId, cancellationToken)
+                : null;
+            if (activeGroup.Length == 0 || sale is null
+                || !await IvInventoryPostingService.HasExactFifoSalesReturnGroupedLineageAsync(
+                    db, roots.Concat(children).ToArray(), sale, original, activeGroup[0].Id,
+                    false, cancellationToken))
+                throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                    $"FIFO return fact {original.Id} has inconsistent grouped allocation history.");
+            return activeGroup;
+        }
+        var ownerIds = children.Select(a => a.StockPostingId).Distinct().ToArray();
+        var owners = await db.StockPostings.AsNoTracking().Where(p => ownerIds.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id, cancellationToken);
+        var saleFactIds = roots.Select(a => a.OriginalValuationFactId).Distinct().ToArray();
+        var saleFacts = await db.StockValuationFacts.AsNoTracking()
+            .Where(f => saleFactIds.Contains(f.Id)).ToDictionaryAsync(f => f.Id, cancellationToken);
+        var saleReversals = await db.StockValuationFacts.AsNoTracking()
+            .Where(f => f.ReversesValuationFactId.HasValue
+                && saleFactIds.Contains(f.ReversesValuationFactId.Value))
+            .ToArrayAsync(cancellationToken);
+        var adjustments = await StockReplayFifoSalesReturnValueAdjustment.ReadVerifiedAsync(
+            db, original, cancellationToken);
+        var usedAdjustments = new HashSet<long>();
+        bool MatchesAdjustment(long postingId, decimal signedValue)
+        {
+            var rows = adjustments.Where(f => f.StockPostingId == postingId).ToArray();
+            if (signedValue == 0m)
+                return rows.Length == 0;
+            return rows.Length == 1 && rows[0].SignedValue == signedValue
+                && usedAdjustments.Add(rows[0].Id);
+        }
+        var byId = roots.ToDictionary(a => a.Id);
+        var childrenIds = children.Select(a => a.Id).ToArray();
+        if (roots.Length == 0 || roots.Length > 100
+            || children.GroupBy(a => a.ReversesAllocationId).Any(g => g.Count() != 1)
+            || await db.SalesReturnCostAllocations.AsNoTracking().AnyAsync(a =>
+                a.ReversesAllocationId.HasValue && childrenIds.Contains(a.ReversesAllocationId.Value), cancellationToken)
+            || children.Any(child =>
+            {
+                var root = byId[child.ReversesAllocationId!.Value];
+                var next = roots.Where(a => a.StockPostingId == child.StockPostingId
+                    && a.OriginalValuationFactId != root.OriginalValuationFactId
+                    && a.ReturnDocumentType == root.ReturnDocumentType
+                    && a.ReturnDocumentNo == root.ReturnDocumentNo
+                    && a.ReturnDocumentLine == root.ReturnDocumentLine
+                    && a.ReturnCostingRevision == root.ReturnCostingRevision
+                    && a.OriginalOwnerType == root.OriginalOwnerType
+                    && a.OriginalOwnerDocumentNo == root.OriginalOwnerDocumentNo
+                    && a.OriginalOwnerDocumentLine == root.OriginalOwnerDocumentLine
+                    && a.ReturnedBaseQty == root.ReturnedBaseQty).ToArray();
+                return child.CompanyCode != root.CompanyCode || child.BranchCode != root.BranchCode
+                    || child.ReturnDocumentType != root.ReturnDocumentType
+                    || child.ReturnDocumentNo != root.ReturnDocumentNo
+                    || child.ReturnDocumentLine != root.ReturnDocumentLine
+                    || child.ReturnCostingRevision != root.ReturnCostingRevision
+                    || child.OriginalValuationFactId != root.OriginalValuationFactId
+                    || child.OriginalOwnerType != root.OriginalOwnerType
+                    || child.OriginalOwnerDocumentNo != root.OriginalOwnerDocumentNo
+                    || child.OriginalOwnerDocumentLine != root.OriginalOwnerDocumentLine
+                    || child.ReturnedBaseQty != root.ReturnedBaseQty
+                    || child.ReturnedCostAmount != root.ReturnedCostAmount
+                    || child.ReturnValuationFactId != original.Id
+                    || !owners.TryGetValue(child.StockPostingId, out var owner)
+                    || owner.SealedAtUtc is null || owner.CompanyCode != context.CompanyCode
+                    || owner.BranchCode != context.BranchCode || owner.LedgerEpochId != context.Epoch.Id
+                    || owner.SourceModule != "INVENTORY"
+                    || owner.SourceDocumentType is not (IvTrxTypes.MiscellaneousReceipt or IvTrxTypes.GoodsReceive)
+                    || owner.PostingRole is not ("PRIMARY" or "REVERSAL")
+                    || !saleFacts.TryGetValue(root.OriginalValuationFactId, out var saleFact)
+                    || saleReversals.Count(r => r.ReversesValuationFactId == saleFact.Id
+                        && r.StockPostingId == child.StockPostingId && r.Direction == 1
+                        && r.BaseQty == saleFact.BaseQty && r.CostAmount == saleFact.CostAmount
+                        && r.ValuationStatus == StockValuationStatuses.Reversed) != 1
+                    || saleReversals.Count(r => r.ReversesValuationFactId == saleFact.Id) != 1
+                    || next.Length != 1
+                    || !MatchesAdjustment(child.StockPostingId, RoundMoney(
+                        next[0].ReturnedCostAmount - root.ReturnedCostAmount));
+            }) || usedAdjustments.Count != adjustments.Count)
+            throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                $"FIFO return fact {original.Id} has inconsistent allocation history.");
+        var active = roots.Where(root => !children.Any(child => child.ReversesAllocationId == root.Id)).ToArray();
+        var activeSaleIds = active.Select(a => a.OriginalValuationFactId).ToArray();
+        if (active.Length == 0 || RoundQuantity(active.Sum(a => a.ReturnedBaseQty)) != original.BaseQty
+            || RoundMoney(active.Sum(a => a.ReturnedCostAmount)) != RoundMoney(
+                original.CostAmount + adjustments.Sum(f => f.SignedValue))
+            || await db.StockValuationFacts.AsNoTracking().AnyAsync(f =>
+                f.ReversesValuationFactId.HasValue && activeSaleIds.Contains(f.ReversesValuationFactId.Value),
+                cancellationToken))
+            throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                $"FIFO return fact {original.Id} has no exact active allocation to reverse.");
+        return active;
     }
 
     private static void AddFifoLayer(
@@ -999,6 +1191,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
         IReadOnlyCollection<string> itemCodes,
         CancellationToken cancellationToken)
     {
+        await RejectUnreplayedSaleCorrectionsAsync(context, itemCodes, cancellationToken);
+
         var sourceDocumentId = (context.Posting.SourceDocumentId ?? string.Empty).Trim();
         var laterRows = await context.Db.StockValuationFacts.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
@@ -1006,6 +1200,23 @@ public sealed class InventoryValuationService : IInventoryValuationService
                         && itemCodes.Contains(x.ItemCode)
                         && x.EffectiveAt > context.Posting.EffectiveAt
                         && x.StockPosting!.SealedAtUtc != null
+                        && x.StockPosting.PostingRole == "PRIMARY"
+                        && x.ReversesValuationFactId == null
+                        && !context.Db.StockValuationFacts.Any(reversal =>
+                            reversal.ReversesValuationFactId == x.Id
+                            && reversal.CompanyCode == x.CompanyCode
+                            && reversal.BranchCode == x.BranchCode
+                            && reversal.ItemCode == x.ItemCode
+                            && reversal.Direction == -x.Direction
+                            && reversal.BaseQty == x.BaseQty
+                            && reversal.CostAmount == x.CostAmount
+                            && reversal.ValuationStatus == StockValuationStatuses.Reversed
+                            && reversal.StockPosting!.SealedAtUtc != null)
+                        && !context.Db.StockPostings.Any(reversal =>
+                            reversal.CompanyCode == context.CompanyCode
+                            && reversal.BranchCode == context.BranchCode
+                            && reversal.SealedAtUtc != null
+                            && reversal.ReversesPostingId == x.StockPostingId)
                         // Re-posting the same physical document must ignore its own prior sealed facts
                         // (post → rollback → post again, including orphan wall-clock EffectiveAt rows).
                         && (sourceDocumentId.Length == 0 || x.SourceDocumentId != sourceDocumentId))
@@ -1046,6 +1257,62 @@ public sealed class InventoryValuationService : IInventoryValuationService
 
         throw LedgerError(StockLedgerErrorCodes.BackdatedStockEvent,
             FormatBackdatedPostingMessage(context.Posting.EffectiveAt, blockers));
+    }
+
+    internal static async Task RejectUnreplayedSaleCorrectionsAsync(
+        StockPostingContext context, IReadOnlyCollection<string> itemCodes, CancellationToken cancellationToken)
+    {
+        // Both physical valuation and value-only writers share this check.
+        // A correction pair cannot be crossed until its replay is supported.
+        var candidateSequence = context.Posting.PostingSequence;
+        if (context.Posting.PostingRole == "REVERSAL")
+        {
+            candidateSequence = await context.Db.StockPostings.AsNoTracking()
+                .Where(p => p.Id == context.Posting.ReversesPostingId
+                    && p.CompanyCode == context.CompanyCode && p.BranchCode == context.BranchCode
+                    && p.LedgerEpochId == context.Epoch.Id && p.SealedAtUtc != null
+                    && p.EffectiveAt == context.Posting.EffectiveAt)
+                .Select(p => (long?)p.PostingSequence).SingleOrDefaultAsync(cancellationToken) ?? 0;
+        }
+        else if (context.Posting.PostingRole != "PRIMARY")
+            candidateSequence = 0;
+        if (await HasBlockingReversedSaleCorrectionsAsync(context.Db, context.CompanyCode,
+                context.BranchCode, itemCodes, context.Posting.EffectiveAt, candidateSequence, cancellationToken))
+            throw LedgerError(StockLedgerErrorCodes.BackdatedStockEvent,
+                "This stock transaction has an existing reversed-sale cost correction that needs replay.");
+    }
+
+    internal static async Task<bool> HasBlockingReversedSaleCorrectionsAsync(
+        AppDbContext db, string company, string branch, IReadOnlyCollection<string> itemCodes,
+        DateTime effectiveAt, long candidateSequence, CancellationToken cancellationToken)
+    {
+        var values = await db.StockValuationFacts.AsNoTracking().Where(f =>
+                f.CompanyCode == company && f.BranchCode == branch && itemCodes.Contains(f.ItemCode)
+                && f.EffectiveAt >= effectiveAt
+                && f.MovementCode == StockValuationMovementClassifier.ReversedSaleReplayValue
+                && f.ReversesValuationFactId == null && f.StockPosting!.SealedAtUtc != null)
+            .Select(f => new { f.Id, f.EffectiveAt, f.StockPostingId, f.OriginalValuationFactId })
+            .ToArrayAsync(cancellationToken);
+        if (values.Length == 0)
+            return false;
+        // Undoing a value correction does not erase the underlying sale and
+        // cancellation. Earlier stock changes still need to replay both legs.
+        if (values.Any(f => f.EffectiveAt > effectiveAt || f.OriginalValuationFactId is not > 0)
+            || candidateSequence <= 0)
+            return true;
+        var roots = values.Select(f => f.StockPostingId).Distinct().ToArray();
+        if (!await StockValuationSnapshotBuilder.ValidateReversedSaleCorrectionsAsync(
+                db, company, branch, roots, cancellationToken))
+            return true;
+
+        // At equal effective time, an ordinary event follows earlier owners by
+        // their original posting sequence, not the later correction root.
+        var sourceIds = values.Select(f => f.OriginalValuationFactId!.Value).Distinct().ToArray();
+        var sourceSequences = await db.StockValuationFacts.AsNoTracking()
+            .Where(f => sourceIds.Contains(f.Id))
+            .Select(f => new { f.Id, f.StockPosting!.PostingSequence }).ToArrayAsync(cancellationToken);
+        return sourceSequences.Length != sourceIds.Length
+            || sourceSequences.Any(source => source.PostingSequence >= candidateSequence);
     }
 
     internal readonly record struct BackdatedBlocker(
@@ -1138,21 +1405,224 @@ public sealed class InventoryValuationService : IInventoryValuationService
         var batchNos = histories.Select(x => x.BatchNo).Distinct().ToArray();
         if (batchNos.Length == 0)
             return [];
+        var revisionByLine = histories
+            .GroupBy(h => (h.BatchNo, h.TrxLineNo))
+            .ToDictionary(g => g.Key, g => g.Max(h => h.DocumentRevision));
 
         var rows = await context.Db.IvTrxBatchDetails.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
-                        && batchNos.Contains(x.BatchNo)
-                        && x.DocumentRevision <= context.Posting.DocumentRevision)
+                        && batchNos.Contains(x.BatchNo))
             .Select(x => new DetailEvidence(
                 x.BatchNo, x.TrxLineNo, x.DocumentRevision,
                 x.Currency, x.UnitPrice, x.BaseUnitPrices, x.CostPrice, x.Cost,
                 x.PriceEvidence, x.CostEvidenceType, x.CostOverrideReason,
-                x.InvNo, x.DoNo, x.SoLineNo))
+                x.CostApprovedBy, x.CostApprovedAtUtc,
+                x.InvNo, x.DoNo, x.SoLineNo, x.StockCountCostBasisId))
             .ToListAsync(cancellationToken);
 
         return rows.GroupBy(x => (x.BatchNo, x.LineNo))
-            .ToDictionary(x => x.Key, x => x.OrderByDescending(y => y.Revision).First());
+            .Where(g => revisionByLine.ContainsKey(g.Key)
+                && g.Any(x => x.Revision <= revisionByLine[g.Key]))
+            .ToDictionary(g => g.Key, g => g.Where(x => x.Revision <= revisionByLine[g.Key])
+                .OrderByDescending(y => y.Revision).First());
+    }
+
+    private async Task<Dictionary<int, CountFallbackCost>> LoadCountFrozenCostsAsync(
+        StockPostingContext context,
+        IReadOnlyCollection<IvTrxHistory> histories,
+        IReadOnlyDictionary<(int BatchNo, short LineNo), DetailEvidence> details,
+        CancellationToken cancellationToken)
+    {
+        var candidates = histories.Where(h =>
+        {
+            var detail = details.GetValueOrDefault((h.BatchNo, h.TrxLineNo));
+            return h.CostEvidenceType == InventoryCostEvidenceTypes.CountFrozenV2
+                || h.StockCountCostBasisId.HasValue
+                || detail?.CostEvidenceType == InventoryCostEvidenceTypes.CountFrozenV2
+                || detail?.StockCountCostBasisId.HasValue == true;
+        }).ToArray();
+        if (candidates.Length == 0)
+            return [];
+        if (context.CostMethod is not (StockCostMethods.MovingAverage
+            or StockCostMethods.Fifo or StockCostMethods.Standard))
+            throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                "Count cost basis requires a verified original cost method.");
+
+        var basisIds = candidates.Where(h => h.StockCountCostBasisId.HasValue)
+            .Select(h => h.StockCountCostBasisId!.Value).Distinct().ToArray();
+        var bases = await context.Db.StockCountCostBases.AsNoTracking()
+            .Where(b => basisIds.Contains(b.Id))
+            .ToDictionaryAsync(b => b.Id, cancellationToken);
+        var lineIds = bases.Values.Select(b => b.StockCountLineId).Distinct().ToArray();
+        var lines = await context.Db.IvStockCountLines.AsNoTracking()
+            .Where(l => lineIds.Contains(l.Id))
+            .Select(l => new
+            {
+                l.Id, l.StockCountId, l.BalLocId, l.ICode, l.IStatus, l.PhysicalQty,
+                l.Header.CompanyCode, l.Header.BranchCode,
+                l.Header.CountDate, l.Header.Status
+            })
+            .ToDictionaryAsync(l => l.Id, cancellationToken);
+        var balanceIds = lines.Values.Select(l => l.BalLocId).Distinct().ToArray();
+        var balances = await context.Db.IvBalLocs.AsNoTracking()
+            .Where(b => balanceIds.Contains(b.Id))
+            .Select(b => new { b.Id, b.CompanyCode, b.BranchCode, b.ICode, b.IStatus })
+            .ToDictionaryAsync(b => b.Id, cancellationToken);
+        var historyIds = candidates.Select(h => h.Id).ToArray();
+        var generations = await context.Db.StockCountReplayGenerations.AsNoTracking()
+            .Where(g => g.AdjustmentHistoryId.HasValue
+                && historyIds.Contains(g.AdjustmentHistoryId.Value))
+            .ToArrayAsync(cancellationToken);
+        var byHistory = generations.GroupBy(g => g.AdjustmentHistoryId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToArray());
+        var anchorIds = generations.Select(g => g.AnchorPostingId).Distinct().ToArray();
+        var anchors = await context.Db.StockPostings.AsNoTracking()
+            .Where(p => anchorIds.Contains(p.Id))
+            .Select(p => new
+            {
+                p.Id, p.CompanyCode, p.BranchCode, p.PostingSequence,
+                p.SourceDocumentType, p.SourceDocumentId, p.EffectiveAt
+            })
+            .ToDictionaryAsync(p => p.Id, cancellationToken);
+
+        var result = new Dictionary<int, CountFallbackCost>();
+        foreach (var history in candidates)
+        {
+            var detail = details.GetValueOrDefault((history.BatchNo, history.TrxLineNo));
+            if (history.Id <= 0 || history.StockCountCostBasisId is not long basisId
+                || detail?.StockCountCostBasisId != basisId
+                || history.TrxType != IvTrxTypes.StockAdjustment
+                || history.EntryRole != "ORIGINAL" || history.StockPostingId != context.Posting.Id
+                || history.FromBalLocId is not null || history.ToBalLocId is null
+                || history.ToStdQty is not > 0m
+                || !bases.TryGetValue(basisId, out var basis)
+                || !lines.TryGetValue(basis.StockCountLineId, out var line)
+                || !balances.TryGetValue(line.BalLocId, out var balance)
+                || !byHistory.TryGetValue(history.Id, out var linked)
+                || linked.Length != 1)
+                throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                    $"Inventory history {history.Id} has no proven frozen count cost basis.");
+
+            var generation = linked[0];
+            if (basis.CompanyCode != context.CompanyCode || basis.BranchCode != context.BranchCode
+                || line.CompanyCode != context.CompanyCode || line.BranchCode != context.BranchCode
+                || balance.CompanyCode != context.CompanyCode
+                || balance.BranchCode != context.BranchCode
+                || balance.ICode != line.ICode || balance.IStatus != line.IStatus
+                || line.ICode != history.ICode || line.BalLocId != history.ToBalLocId
+                || line.PhysicalQty is not > 0m || line.Status != "POSTED"
+                || !anchors.TryGetValue(generation.AnchorPostingId, out var anchor)
+                || anchor.CompanyCode != context.CompanyCode
+                || anchor.BranchCode != context.BranchCode
+                || anchor.SourceDocumentType != "IV_STOCK_COUNT"
+                || anchor.SourceDocumentId != line.StockCountId.ToString(CultureInfo.InvariantCulture)
+                || anchor.PostingSequence != generation.AnchorPostingSequence
+                || anchor.EffectiveAt != generation.EffectiveAt
+                || basis.FrozenFallbackUnitCost < 0m
+                || basis.FrozenFallbackUnitCost != RoundMoney(basis.FrozenFallbackUnitCost)
+                || generation.CompanyCode != context.CompanyCode
+                || generation.BranchCode != context.BranchCode
+                || generation.StockCountLineId != line.Id
+                || generation.WritePostingId != context.Posting.Id
+                || generation.IsRemoval || generation.SignedAdjustmentQty != history.ToStdQty
+                || generation.AdjustmentBatchNo != history.BatchNo
+                || history.TrxDtTime != line.CountDate.Date
+                || generation.EffectiveAt != StockReplayEventKey.CountEndOfDay(line.CountDate))
+                throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                    $"Inventory history {history.Id} has invalid frozen count cost provenance.");
+
+            if (context.CostMethod == StockCostMethods.Standard)
+            {
+                if (basis.CostBasisKind != StockCountCostBasisKinds.StandardRevision
+                    || basis.StandardCostRevisionId is not > 0
+                    || basis.CostBasisWatermark is not null
+                    || basis.CostBasisHash is not null
+                    || basis.CostEvidenceType is not null
+                    || basis.CostOverrideReason is not null
+                    || basis.CostApprovedBy is not null
+                    || basis.CostApprovedAtUtc is not null
+                    || history.CostEvidenceType is not null
+                    || detail.CostEvidenceType is not null)
+                    throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                        $"Inventory history {history.Id} has invalid Standard count cost evidence.");
+                var standard = await _standardCostResolver.ResolveAsync(
+                    context.Db, context.CompanyCode, context.BranchCode,
+                    line.ICode, generation.EffectiveAt, cancellationToken);
+                if (standard.Id != basis.StandardCostRevisionId
+                    || standard.TotalStandardCost != basis.FrozenFallbackUnitCost)
+                    throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                        $"Inventory history {history.Id} Standard count basis differs from its approved revision.");
+                result.Add(history.Id, new CountFallbackCost(
+                    standard.TotalStandardCost, StockValuationSources.Standard));
+                continue;
+            }
+
+            if (basis.CostBasisKind is StockCountCostBasisKinds.LedgerWac
+                or StockCountCostBasisKinds.LedgerFifo)
+            {
+                var expectedMethod = basis.CostBasisKind == StockCountCostBasisKinds.LedgerWac
+                    ? StockCostMethods.MovingAverage
+                    : StockCostMethods.Fifo;
+                if (context.CostMethod != expectedMethod
+                    || history.CostEvidenceType != InventoryCostEvidenceTypes.CountFrozenV2
+                    || detail.CostEvidenceType != InventoryCostEvidenceTypes.CountFrozenV2
+                    || basis.CostBasisWatermark is not > 0
+                    || basis.CostBasisWatermark != generation.AnchorPostingSequence - 1
+                    || basis.CostBasisHash is not { Length: 64 } hash
+                    || !hash.All(Uri.IsHexDigit)
+                    || basis.CostEvidenceType is not null
+                    || basis.CostOverrideReason is not null
+                    || basis.CostApprovedBy is not null
+                    || basis.CostApprovedAtUtc is not null)
+                    throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                        $"Inventory history {history.Id} has incomplete original {expectedMethod} evidence.");
+                var captured = basis.CostBasisKind == StockCountCostBasisKinds.LedgerWac
+                    ? await StockCountLedgerCostEvidence.CaptureWacAsync(
+                        context.Db, context.CompanyCode, context.BranchCode,
+                        line.Id, line.ICode, generation.EffectiveAt,
+                        basis.CostBasisWatermark.Value, cancellationToken)
+                    : await StockCountLedgerCostEvidence.CaptureFifoAsync(
+                        context.Db, context.CompanyCode, context.BranchCode,
+                        line.Id, line.ICode, generation.EffectiveAt,
+                        basis.CostBasisWatermark.Value, cancellationToken);
+                if (captured.UnitCost != basis.FrozenFallbackUnitCost
+                    || !StringComparer.Ordinal.Equals(captured.Hash, basis.CostBasisHash))
+                    throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                        $"Inventory history {history.Id} frozen count cost differs from its original V2 evidence.");
+                result.Add(history.Id, new CountFallbackCost(
+                    basis.FrozenFallbackUnitCost, StockValuationSources.CountFrozenV2));
+                continue;
+            }
+
+            var manual = basis.CostBasisKind == StockCountCostBasisKinds.ManualApproved;
+            var zero = basis.CostBasisKind == StockCountCostBasisKinds.ZeroCostApproved;
+            if (!manual && !zero
+                || basis.CostEvidenceType != basis.CostBasisKind
+                || history.CostEvidenceType != basis.CostBasisKind
+                || detail.CostEvidenceType != basis.CostBasisKind
+                || basis.CostBasisWatermark is not null
+                || basis.CostBasisHash is not null
+                || basis.StandardCostRevisionId is not null
+                || manual && basis.FrozenFallbackUnitCost <= 0m
+                || zero && basis.FrozenFallbackUnitCost != 0m
+                || string.IsNullOrWhiteSpace(basis.CostOverrideReason)
+                || string.IsNullOrWhiteSpace(basis.CostApprovedBy)
+                || basis.CostApprovedAtUtc is null
+                || history.CostOverrideReason != basis.CostOverrideReason
+                || detail.CostOverrideReason != basis.CostOverrideReason
+                || history.CostApprovedBy != basis.CostApprovedBy
+                || detail.CostApprovedBy != basis.CostApprovedBy
+                || history.CostApprovedAtUtc != basis.CostApprovedAtUtc
+                || detail.CostApprovedAtUtc != basis.CostApprovedAtUtc
+                || history.UnitPrice != decimal.Round(basis.FrozenFallbackUnitCost, 4)
+                || detail.UnitPrice != decimal.Round(basis.FrozenFallbackUnitCost, 4))
+                throw LedgerError(StockLedgerErrorCodes.ValuationRequired,
+                    $"Inventory history {history.Id} has invalid approved count fallback evidence.");
+            result.Add(history.Id, new CountFallbackCost(
+                basis.FrozenFallbackUnitCost, StockValuationSources.ManualApproved));
+        }
+        return result;
     }
 
     private static async Task AppendReceiptWithResolvedCostAsync(
@@ -1162,13 +1632,21 @@ public sealed class InventoryValuationService : IInventoryValuationService
         IDictionary<string, StockCostState> states,
         ICollection<StockValuationFact> result,
         string? baseCurrency,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CountFallbackCost? countFrozenFallback)
     {
         var quantity = Positive(history.ToStdQty, "receipt quantity");
         decimal? forcedAmount = null;
         decimal? forcedUnit = null;
         long? originalFactId = null;
         var source = ResolveReceiptSource(history);
+        if (countFrozenFallback is CountFallbackCost fallback
+            && (!states.TryGetValue(history.ICode, out var countState)
+                || countState.OnHandBaseQty <= 0m))
+        {
+            forcedUnit = fallback.UnitCost;
+            source = fallback.Source;
+        }
 
         if (string.Equals(history.TrxType, IvTrxTypes.CustomerReturn, StringComparison.OrdinalIgnoreCase))
         {
@@ -1326,6 +1804,12 @@ public sealed class InventoryValuationService : IInventoryValuationService
             : finalDepletion
                 ? state.InventoryValue
                 : RoundMoney(quantity * state.AverageUnitCost);
+        // Per-movement rounding can leave one unit of monetary precision in the
+        // pool. Put that rounding remainder in the final Standard issue fact so
+        // the immutable facts and the zero balance still reconcile.
+        if (finalDepletion && fixedUnitCost is not null
+            && Math.Abs(amount - state.InventoryValue) <= 0.000001m)
+            amount = state.InventoryValue;
         var unitCost = quantity == 0m ? 0m : RoundMoney(amount / quantity);
 
         var fact = NewFact(
@@ -1336,6 +1820,30 @@ public sealed class InventoryValuationService : IInventoryValuationService
         result.Add(fact);
         await Task.CompletedTask;
         return fact;
+    }
+
+    private static async Task<IReadOnlyList<StockValuationFact>>
+        ReadActiveHistoryValuationAsync(
+            StockPostingContext context, int historyId,
+            CancellationToken cancellationToken)
+    {
+        var history = await context.Db.IvTrxHistories.AsNoTracking()
+            .SingleOrDefaultAsync(h => h.Id == historyId
+                && h.CompanyCode == context.CompanyCode
+                && h.BranchCode == context.BranchCode,
+                cancellationToken);
+        if (history is null || history.LedgerVersion != 2
+            || history.LedgerEpochId != context.Epoch.Id
+            || history.EntryRole != "ORIGINAL"
+            || history.BatchStatus != "POSTED"
+            || history.ValuationStatus != StockValuationStatuses.Valued)
+            throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                $"History {historyId} has no active V2 valuation origin.");
+        var active = await StockReplayValuationGenerationResolver.ResolveAsync(
+            context.Db, context.CompanyCode, context.BranchCode,
+            [history], cancellationToken);
+        return active[historyId].OrderBy(f => f.SplitOrdinal)
+            .ThenBy(f => f.Id).ToArray();
     }
 
     private static async Task AppendExactReversalAsync(
@@ -1350,12 +1858,8 @@ public sealed class InventoryValuationService : IInventoryValuationService
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 "A V2 history reversal must identify the original history row.");
 
-        var originals = await context.Db.StockValuationFacts.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
-                        && x.InventoryHistoryId == historyId)
-            .OrderBy(x => x.SplitOrdinal)
-            .ToListAsync(cancellationToken);
+        var originals = await ReadActiveHistoryValuationAsync(
+            context, historyId, cancellationToken);
         if (originals.Count == 0)
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 $"History {historyId} has no authoritative valuation to reverse.");
@@ -1478,6 +1982,9 @@ public sealed class InventoryValuationService : IInventoryValuationService
         if (quantity > state.OnHandBaseQty)
             throw LedgerError(StockLedgerErrorCodes.InsufficientBaseQty,
                 $"Valuation quantity for item '{state.ItemCode}' is {state.OnHandBaseQty}, but {quantity} is required.");
+        if (quantity == state.OnHandBaseQty && RoundMoney(amount) != RoundMoney(state.InventoryValue))
+            throw LedgerError(StockLedgerErrorCodes.LedgerMismatch,
+                $"Cannot remove the final stock for item '{state.ItemCode}' because its movement value does not match the inventory balance. Resolve the cost difference; for Standard Cost, revalue the stock or reverse dependent movements before retrying.");
         if (amount > state.InventoryValue && quantity != state.OnHandBaseQty)
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 $"Exact reversal value for item '{state.ItemCode}' exceeds its current inventory value; rollback later dependent movements first.");
@@ -1575,7 +2082,7 @@ public sealed class InventoryValuationService : IInventoryValuationService
         };
     }
 
-    private static async Task<SaleReturnCostResolution> ResolveOriginalSaleCostAsync(
+    private static Task<SaleReturnCostResolution> ResolveOriginalSaleCostAsync(
         StockPostingContext context,
         IvTrxHistory history,
         DetailEvidence? detail,
@@ -1590,11 +2097,42 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 "Customer return is missing the exact referenced invoice line.");
         }
 
-        var invoice = await context.Db.SaInvoiceDetails.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
+        return ResolveOriginalSaleCostCoreAsync(
+            context.Db, context.CompanyCode, context.BranchCode,
+            Required(history.ICode, "item code"), invoiceNo, invoiceLine.Value,
+            quantity, maxEffectiveAt: null, cancellationToken);
+    }
+
+    internal static Task<SaleReturnCostResolution> ResolveOriginalSaleCostForReplayAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string itemCode,
+        string invoiceNo,
+        short invoiceLine,
+        decimal quantity,
+        DateTime effectiveAt,
+        CancellationToken cancellationToken) =>
+        ResolveOriginalSaleCostCoreAsync(
+            db, companyCode, branchCode, itemCode, invoiceNo, invoiceLine,
+            quantity, maxEffectiveAt: effectiveAt, cancellationToken);
+
+    private static async Task<SaleReturnCostResolution> ResolveOriginalSaleCostCoreAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string itemCode,
+        string invoiceNo,
+        short invoiceLine,
+        decimal quantity,
+        DateTime? maxEffectiveAt,
+        CancellationToken cancellationToken)
+    {
+        var invoice = await db.SaInvoiceDetails.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
                         && x.InvNo == invoiceNo
-                        && x.Line == invoiceLine.Value)
+                        && x.Line == invoiceLine)
             .Select(x => new
             {
                 x.Line,
@@ -1610,7 +2148,6 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 $"Customer return references invoice {invoiceNo} line {invoiceLine}, but that exact line was not found.");
         }
 
-        var itemCode = Required(history.ICode, "item code");
         if (!string.Equals(invoice.ICode, itemCode, StringComparison.OrdinalIgnoreCase))
         {
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
@@ -1628,17 +2165,18 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 $"Customer return cannot resolve the exact {ownerType} owner for invoice {invoiceNo} line {invoiceLine}.");
         }
 
-        var rows = await context.Db.StockValuationFacts.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
+        var rows = await db.StockValuationFacts.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
                         && x.ItemCode == itemCode
                         && x.Direction == -1
+                        && x.BaseQty > 0m
                         && x.SourceDocumentType == ownerType
                         && x.SourceDocumentNo == ownerNo
                         && x.SourceDocumentLine == ownerLine
                         && x.ValuationStatus == StockValuationStatuses.Valued
                         && x.StockPosting!.SealedAtUtc != null
-                        && !context.Db.StockValuationFacts.Any(r => r.ReversesValuationFactId == x.Id))
+                        && !db.StockValuationFacts.Any(r => r.ReversesValuationFactId == x.Id))
             .OrderBy(x => x.PostingLineNo)
             .ThenBy(x => x.SplitOrdinal)
             .ThenBy(x => x.Id)
@@ -1648,14 +2186,37 @@ public sealed class InventoryValuationService : IInventoryValuationService
             throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
                 $"No active outbound valuation facts exist for {ownerType} {ownerNo} line {ownerLine}.");
         }
+        if (maxEffectiveAt.HasValue && rows.Any(r => r.EffectiveAt > maxEffectiveAt.Value))
+        {
+            throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                $"Customer return date {maxEffectiveAt.Value:yyyy-MM-dd} cannot precede the originating sale {ownerType} {ownerNo}.");
+        }
 
         var originalIds = rows.Select(x => x.Id).ToArray();
-        var priorAllocations = await context.Db.SalesReturnCostAllocations.AsNoTracking()
-            .Where(x => x.CompanyCode == context.CompanyCode
-                        && x.BranchCode == context.BranchCode
-                        && originalIds.Contains(x.OriginalValuationFactId))
+        var rootIds = rows.Select(x => x.OriginalValuationFactId ?? x.Id)
+            .Distinct().ToArray();
+        var lineageIds = await db.StockValuationFacts.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                && x.BranchCode == branchCode
+                && (rootIds.Contains(x.Id)
+                    || x.OriginalValuationFactId.HasValue
+                    && rootIds.Contains(x.OriginalValuationFactId.Value)))
+            .Select(x => x.Id).ToArrayAsync(cancellationToken);
+        var priorAllocations = await db.SalesReturnCostAllocations.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
+                        && lineageIds.Contains(x.OriginalValuationFactId))
             .OrderBy(x => x.Id)
             .ToListAsync(cancellationToken);
+        // Other return lines in this same posting may already have allocated a
+        // sale split but are not in the database until the posting is saved.
+        var pendingAllocations = db.ChangeTracker.Entries<SalesReturnCostAllocation>()
+            .Where(e => e.State == EntityState.Added
+                        && e.Entity.CompanyCode == companyCode
+                        && e.Entity.BranchCode == branchCode
+                        && e.Entity.ReversesAllocationId is null
+                        && originalIds.Contains(e.Entity.OriginalValuationFactId))
+            .Select(e => e.Entity).ToArray();
         var duplicateParents = priorAllocations
             .Where(x => x.ReversesAllocationId is not null)
             .GroupBy(x => x.ReversesAllocationId!.Value)
@@ -1669,6 +2230,14 @@ public sealed class InventoryValuationService : IInventoryValuationService
         var children = priorAllocations
             .Where(x => x.ReversesAllocationId is not null)
             .ToDictionary(x => x.ReversesAllocationId!.Value);
+        if (priorAllocations.Where(x => x.ReversesAllocationId is null
+                    && !originalIds.Contains(x.OriginalValuationFactId))
+            .Any(root => Math.Abs(SignedAllocationQuantity(
+                    BuildAllocationChain(root, children))) > Epsilon
+                || Math.Abs(SignedAllocationValue(
+                    BuildAllocationChain(root, children))) > Epsilon))
+            throw LedgerError(StockLedgerErrorCodes.ReversalDependency,
+                "Customer return needs replay of its original sale-cost allocation before another return can post.");
         var candidates = new List<ReturnCostCandidate>(rows.Count);
         foreach (var row in rows)
         {
@@ -1677,8 +2246,9 @@ public sealed class InventoryValuationService : IInventoryValuationService
                 .OrderBy(x => x.Id)
                 .Select(x => BuildAllocationChain(x, children))
                 .ToArray();
-            var returnedQty = chains.Sum(SignedAllocationQuantity);
-            var returnedValue = chains.Sum(SignedAllocationValue);
+            var pendingForFact = pendingAllocations.Where(a => a.OriginalValuationFactId == row.Id).ToArray();
+            var returnedQty = chains.Sum(SignedAllocationQuantity) + pendingForFact.Sum(a => a.ReturnedBaseQty);
+            var returnedValue = chains.Sum(SignedAllocationValue) + pendingForFact.Sum(a => a.ReturnedCostAmount);
             var remainingQty = RoundQuantity(row.BaseQty - returnedQty);
             var remainingValue = RoundMoney(row.CostAmount - returnedValue);
             if (remainingQty < -0.0000005m || remainingValue < -0.0000005m)
@@ -1878,6 +2448,12 @@ public sealed class InventoryValuationService : IInventoryValuationService
 
     private static string? ResolveCostEvidenceType(IvTrxHistory history, DetailEvidence? detail)
     {
+        // A count-owned fallback is validated against its immutable basis before
+        // receipt valuation. Generic approval rules must not override a newly
+        // replayed on-hand WAC cost merely because the frozen fallback is zero.
+        if (history.StockCountCostBasisId is > 0
+            && detail?.StockCountCostBasisId == history.StockCountCostBasisId)
+            return null;
         var explicitType = InventoryCostEvidenceTypes.Normalize(
             detail?.CostEvidenceType ?? history.CostEvidenceType);
         if (explicitType is not null)
@@ -1926,6 +2502,7 @@ public sealed class InventoryValuationService : IInventoryValuationService
     {
         IvTrxTypes.GoodsReceive => StockValuationSources.ReceiptActual,
         IvTrxTypes.FinishedGoods => StockValuationSources.ProductionActual,
+        IvTrxTypes.ProductionStockReturn => StockValuationSources.ProductionActual,
         _ => StockValuationSources.ManualApproved
     };
 
@@ -1961,6 +2538,7 @@ public sealed class InventoryValuationService : IInventoryValuationService
         IvTrxTypes.SalesOut => "SALE_OUT",
         IvTrxTypes.IssueToProduction => "PRODUCTION_MATERIAL_OUT",
         IvTrxTypes.FinishedGoods => "FINISHED_GOOD_IN",
+        IvTrxTypes.ProductionStockReturn => "PRODUCTION_STOCK_RETURN_IN",
         IvTrxTypes.CustomerReturn => "SALE_RETURN_IN",
         IvTrxTypes.VendorReturn => "VENDOR_RETURN_OUT",
         IvTrxTypes.Scrap => "SCRAP_OUT",
@@ -2009,16 +2587,21 @@ public sealed class InventoryValuationService : IInventoryValuationService
         string? PriceEvidence,
         string? CostEvidenceType,
         string? CostOverrideReason,
+        string? CostApprovedBy,
+        DateTime? CostApprovedAtUtc,
         string? InvNo,
         string? DoNo,
-        short? SoLineNo);
+        short? SoLineNo,
+        long? StockCountCostBasisId);
 
-    private sealed record SaleReturnCostResolution(
+    private sealed record CountFallbackCost(decimal UnitCost, string Source);
+
+    internal sealed record SaleReturnCostResolution(
         decimal TotalCost,
         decimal UnitCost,
         IReadOnlyList<ReturnCostAllocationSlice> Allocations);
 
-    private sealed record ReturnCostAllocationSlice(
+    internal sealed record ReturnCostAllocationSlice(
         long OriginalFactId,
         string OwnerType,
         string OwnerDocumentNo,

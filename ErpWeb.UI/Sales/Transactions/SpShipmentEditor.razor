@@ -9,7 +9,8 @@
     <p class="sinv-ship-editor__hint">
         Line @_soLineNo · required @(_requestedStdQty.ToString("n4")). Snapshot only — APPLY re-locks stock.
     </p>
-    <DxGrid Data="@_rows"
+    <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@_rows"
+            TextWrapEnabled="false"
             KeyFieldName="@nameof(EditorRow.Key)"
             PageSize="20"
             CssClass="sinv-grid">
@@ -27,7 +28,7 @@
                                 ValueChanged="@((decimal v) => OnIssueChanged(row, v))"
                                 MinValue="0m"
                                 Enabled="@Enabled"
-                                CssClass="w-100" />
+                                CssClass="w-100" ValueExpression="@(() => row.IssueQty)" />
                 </CellDisplayTemplate>
             </DxGridDataColumn>
             <DxGridDataColumn FieldName="@nameof(EditorRow.FailReason)" Caption="Status" Width="140px" />

@@ -3,9 +3,11 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Services;
+using ErpWeb.UI.Inventory.Lookups;
 using ErpWeb.UI.Components.Pages;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 
 namespace ErpWeb.UI.Sales.Transactions;
 
@@ -30,6 +32,7 @@ public partial class SaSo : PageBase, IDisposable
     protected bool ConcurrencyVisible;
     protected string? PopupError;
     protected bool CanEditPermission;
+    protected bool CanCreateDoPermission;
     protected string SoNoDisplay = "AUTO";
     protected short CustRelDisplay = 1;
     protected short LastCustRelDisplay = 1;
@@ -81,6 +84,10 @@ public partial class SaSo : PageBase, IDisposable
     protected Dictionary<string, string> ValidationErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     private SaSoLineVm? _editingLine;
+    private IvStockMasterPicker? _quickAddItemPicker;
+    private DxSpinEdit<decimal>? _quickAddQtyEditor;
+    private bool _quickAddActive;
+    private bool _popupAdvancedExpanded;
     private string? _loadedKey;
     private bool _isDirty;
     private bool _disposed;
@@ -101,8 +108,8 @@ public partial class SaSo : PageBase, IDisposable
     /// </summary>
     private string? _priceBlockMessage;
 
-    /// <summary>Operator-facing provenance of the resolved price, e.g. "Customer item price (MOQ=100)".</summary>
-    private string? _priceHint;
+    private SaPriceInfoContext? _priceInfoContext;
+    private bool _priceInfoVisible;
 
     /// <summary>
     /// The discount slots the ENGINE last wrote. Used to tell an untouched auto-assigned discount from
@@ -115,6 +122,7 @@ public partial class SaSo : PageBase, IDisposable
 
     protected List<SaSoLineVm> Lines { get; set; } = [];
     protected List<SaSoRevisionHistoryRow> Revisions { get; set; } = [];
+    protected IReadOnlyList<SaSoDeliveryRequestTrace> DeliveryRequests { get; set; } = [];
     protected List<IvWarehouseLookupRow> Warehouses { get; set; } = [];
     protected List<SaSoTaxGroupLookupRow> TaxGroups { get; set; } = [];
     protected List<IvCodeLookupRow> SalesReps { get; set; } = [];
@@ -126,6 +134,17 @@ public partial class SaSo : PageBase, IDisposable
     protected int? ShipToLine => _shipToLine;
     protected SaSoLineVm Popup { get; set; } = new();
     protected bool PopupDiscountIsAmount { get; set; }
+    protected bool ShowPopupAdvanced => _popupAdvancedExpanded || PopupAdvancedRequired;
+    protected bool PopupAdvancedRequired =>
+        !string.IsNullOrWhiteSpace(PopupError)
+        || !string.IsNullOrWhiteSpace(_priceBlockMessage)
+        || ValidationErrors.Keys.Any(key => key.StartsWith("Lines[", StringComparison.OrdinalIgnoreCase))
+        || IsPriceOverridden()
+        || IsPopupDrControlled
+        || QuickAddNeedsFullEditor;
+    protected string PopupAdvancedToggleText => PopupAdvancedRequired
+        ? "Details expanded for review"
+        : ShowPopupAdvanced ? "Fewer details" : "More details";
 
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
@@ -145,7 +164,9 @@ public partial class SaSo : PageBase, IDisposable
     /// </summary>
     protected bool CanOverridePrice { get; set; }
 
-    protected bool CanEditCustomer => CanEditDocument && !IsShippedStatus;
+    protected bool CanEditCustomer => CanEditDocument && !IsShippedStatus && !HasActiveDeliveryRequest;
+    protected bool HasActiveDeliveryRequest => DeliveryRequests.Any(x => x.IsActive);
+    protected bool CanEditProject => CanEditDocument && !HasActiveDeliveryRequest;
     protected bool CanEditAddresses => CanEditDocument && !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanEditFromView =>
         IsViewMode
@@ -153,11 +174,49 @@ public partial class SaSo : PageBase, IDisposable
         && !IsClosedStatus
         && !IsHistoricalRevision
         && !string.IsNullOrWhiteSpace(SoNo);
+    protected bool CanShowCreateDoAction =>
+        !string.IsNullOrWhiteSpace(SoNo)
+        && IsCurrentDocument
+        && !IsHistoricalRevision
+        && (string.Equals(StatusDisplay, SaSoStatuses.New, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(StatusDisplay, SaSoStatuses.Shipped, StringComparison.OrdinalIgnoreCase))
+        && CanCreateDoPermission;
+    protected bool CreateDoActionEnabled => CanShowCreateDoAction && !_isDirty && !IsSubmitting;
+    protected string CreateDoActionHint => _isDirty
+        ? "Save changes before creating the Delivery Order."
+        : "Start a delivery order with the current remaining SO quantities.";
     protected string PageHeading => IsNewMode ? "New sales order" : IsEditMode ? "Edit sales order" : IsReviseMode ? "Revise sales order" : "View sales order";
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : IsReviseMode ? "Revise" : "View";
     protected string LineCountLabel => Lines.Count == 1 ? "1 line" : $"{Lines.Count} lines";
     protected bool HasCustomer => !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanMutateLines => CanEditDocument && HasCustomer && CurrRateValid && !IsSubmitting;
+    protected bool CanQuickAdd =>
+        CanMutateLines
+        && !PopupVisible
+        && _editingLine is null
+        && !string.IsNullOrWhiteSpace(Popup.ICode)
+        && Popup.OrderQty > 0m
+        && Popup.DeliveryDate is not null
+        && !QuickAddNeedsFullEditor;
+    protected bool QuickAddNeedsFullEditor =>
+        !string.IsNullOrWhiteSpace(_priceBlockMessage)
+        || IsPriceOverridden()
+        || (Popup.StockControl && string.IsNullOrWhiteSpace(Popup.Warehouse))
+        || string.Equals(Popup.MfgType, "MAKE", StringComparison.OrdinalIgnoreCase)
+        || (TaxGroupRequired && string.IsNullOrWhiteSpace(Popup.TaxGrCode))
+        || (Lines.Count > 0 && Popup.IsInclusive != Lines[0].IsInclusive);
+    protected string QuickAddReviewMessage => !string.IsNullOrWhiteSpace(_priceBlockMessage)
+        ? _priceBlockMessage
+        : Popup.StockControl && string.IsNullOrWhiteSpace(Popup.Warehouse)
+            ? "Choose a warehouse in the full line editor before adding this stock item."
+            : string.Equals(Popup.MfgType, "MAKE", StringComparison.OrdinalIgnoreCase)
+                ? "Review the production and delivery details in the full line editor."
+                : TaxGroupRequired && string.IsNullOrWhiteSpace(Popup.TaxGrCode)
+                    ? "Review the line tax group in the full line editor."
+                    : "Review this line in the full editor before adding it.";
+    protected string QuickAddSummary => string.IsNullOrWhiteSpace(Popup.ICode)
+        ? "Select an item to resolve price and defaults."
+        : $"Unit price {Currency} {Popup.UnitPrice:n4} · {Popup.Warehouse ?? "No warehouse"} · {Popup.TaxGrCode ?? "No tax group"}";
     protected bool TaxGroupRequired => _taxable == true;
     protected bool CanSave =>
         CanEditDocument
@@ -169,14 +228,25 @@ public partial class SaSo : PageBase, IDisposable
         && !string.IsNullOrWhiteSpace(CustPo)
         && (!TaxGroupRequired || !string.IsNullOrWhiteSpace(TaxGrCode));
     protected bool IsEditingLine => _editingLine is not null;
+    protected bool IsPopupDrControlled => IsDeliveryRequestControlled(_editingLine);
     protected string PopupTitle => IsEditingLine ? "Edit line" : "Add line";
+
+    protected void TogglePopupAdvanced()
+    {
+        if (!PopupAdvancedRequired)
+        {
+            _popupAdvancedExpanded = !_popupAdvancedExpanded;
+        }
+    }
     protected string PopupPrimaryText => IsEditingLine ? "Update line" : "Add line";
     protected decimal PopupAllocatedFloor =>
         _editingLine is null
             ? 0m
             : Math.Max(
-                _editingLine.DeliveredQty,
-                Math.Max(_editingLine.InvoicedQty, _editingLine.ShippedQty));
+                Math.Max(
+                    _editingLine.DeliveredQty,
+                    Math.Max(_editingLine.InvoicedQty, _editingLine.ShippedQty)),
+                ActiveDrSalesQtyFloor(_editingLine));
     protected bool PopupInclusiveLocked =>
         Lines.Count > 1 || (_editingLine is null && Lines.Count > 0);
     protected SaInvoiceLineCalcState PopupCalc => BuildPopupCalc();
@@ -222,6 +292,7 @@ public partial class SaSo : PageBase, IDisposable
         PopupVisible = false;
 
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesOrder, PermissionCodes.Edit);
+        CanCreateDoPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Add);
         // Phase 4: without this the price control is read-only. The SERVER enforces the same rule, so
         // this only governs what the operator can attempt, not what is accepted.
         CanOverridePrice = await AccessRights.CanAsync(MenuCodes.SalesOrder, PermissionCodes.PriceOverride);
@@ -283,6 +354,7 @@ public partial class SaSo : PageBase, IDisposable
         ApplyDocument(result.Document);
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
+        ResetQuickAddDraft();
         IsLoading = false;
     }
 
@@ -315,6 +387,7 @@ public partial class SaSo : PageBase, IDisposable
         ClearShipToState();
         Lines = [];
         Revisions = [];
+        DeliveryRequests = [];
         GrossAmnt = 0m;
         Taxes = 0m;
         TotAmnt = 0m;
@@ -322,6 +395,7 @@ public partial class SaSo : PageBase, IDisposable
         _discountMethod = null;
         _decPoint = false;
         _taxable = null;
+        ResetQuickAddDraft();
     }
 
     private void ClearAddresses()
@@ -417,6 +491,7 @@ public partial class SaSo : PageBase, IDisposable
         TotAmnt = doc.TotAmnt;
         _rowVersion = doc.RowVersion ?? [];
         Revisions = doc.Revisions.ToList();
+        DeliveryRequests = doc.DeliveryRequests ?? [];
         Lines = doc.Lines.Select(SaSoLineVm.FromDto).ToList();
         // Pack/UOM/stock-control come from the persisted line — do not reload the full item master.
     }
@@ -712,20 +787,96 @@ public partial class SaSo : PageBase, IDisposable
             return;
         }
 
+        ResetQuickAddDraft();
+        _quickAddActive = false;
+        PopupVisible = true;
+    }
+
+    private void ResetQuickAddDraft()
+    {
         _editingLine = null;
+        Interlocked.Increment(ref _priceApplySeq);
+        _popupAdvancedExpanded = false;
         Popup = new SaSoLineVm
         {
             // Left unset on purpose: the selected item's IvStockMaster.DefWarehouse must win, with the
             // first active warehouse as the fallback (applied in OnPopupItemSelectedAsync).
             Warehouse = null,
+            OrderQty = 1m,
+            DeliveryDate = SoDate.Date,
             IsInclusive = Lines.FirstOrDefault()?.IsInclusive ?? false
         };
         PopupDiscountIsAmount = false;
         PopupError = null;
         _priceBlockMessage = null;
-        _priceHint = null;
         _autoDiscountSlots = null;
-        PopupVisible = true;
+        _quickAddActive = true;
+    }
+
+    protected async Task OnQuickAddItemSelectedAsync(IvStockMasterLookupRow item)
+    {
+        _quickAddActive = true;
+        await OnPopupItemSelectedAsync(item);
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (QuickAddNeedsFullEditor)
+        {
+            _popupAdvancedExpanded = true;
+            PopupError = QuickAddReviewMessage;
+            PopupVisible = true;
+            return;
+        }
+
+        await InvokeAsync(StateHasChanged);
+        await Task.Yield();
+        if (_quickAddQtyEditor is not null)
+        {
+            await _quickAddQtyEditor.FocusAsync();
+        }
+    }
+
+    protected Task OnQuickAddDeliveryDateChanged(DateTime? date)
+    {
+        Popup.DeliveryDate = date?.Date;
+        return Task.CompletedTask;
+    }
+
+    protected async Task OnQuickAddQuantityKeyDown(KeyboardEventArgs args)
+    {
+        if (string.Equals(args.Key, "Enter", StringComparison.Ordinal))
+        {
+            await OnQuickAddAsync();
+        }
+    }
+
+    protected async Task OnQuickAddAsync()
+    {
+        if (!CanMutateLines || _editingLine is not null)
+        {
+            return;
+        }
+
+        if (!CanQuickAdd)
+        {
+            if (string.IsNullOrWhiteSpace(Popup.ICode))
+            {
+                return;
+            }
+
+            PopupError = QuickAddNeedsFullEditor
+                ? QuickAddReviewMessage
+                : Popup.OrderQty <= 0m
+                    ? "Order quantity must be greater than zero."
+                    : "Select a delivery date before adding this line.";
+            PopupVisible = true;
+            return;
+        }
+
+        _quickAddActive = true;
+        await OnPopupSave();
     }
 
     protected void EditLine(SaSoLineVm line)
@@ -736,6 +887,8 @@ public partial class SaSo : PageBase, IDisposable
         }
 
         _editingLine = line;
+        Interlocked.Increment(ref _priceApplySeq);
+        _popupAdvancedExpanded = true;
         Popup = line.Clone();
 
         // Phase 4: an EXISTING line has no stored engine baseline unless it was ALREADY overridden, so
@@ -747,7 +900,6 @@ public partial class SaSo : PageBase, IDisposable
         PopupDiscountIsAmount = Popup.ItemDiscAmount != 0m || Popup.ItemDiscAmount1 != 0m;
         PopupError = null;
         _priceBlockMessage = null;
-        _priceHint = null;
 
         // Re-opening a DRAFT line deliberately does NOT re-price it: the price is re-resolved only when
         // a pricing input actually changes, so editing an unrelated field can never silently move the
@@ -764,20 +916,68 @@ public partial class SaSo : PageBase, IDisposable
         }
 
         Lines.Remove(line);
-        Renumber();
         RecalcDocument();
         MarkDirty();
     }
 
     protected bool CanDeleteLine(SaSoLineVm line) =>
         CanMutateLines
+        && !IsDeliveryRequestControlled(line)
         && !(IsShippedStatus && line.ShippedQty > 0m);
+
+    protected bool IsDeliveryRequestControlled(SaSoLineVm? line) =>
+        line is not null
+        && line.Line > 0
+        && DeliveryRequests.Any(x =>
+            x.IsActive
+            && x.CustRel == line.CustRel
+            && x.SoLine == line.Line);
+
+    private decimal ActiveDrSalesQtyFloor(SaSoLineVm line)
+    {
+        if (!IsDeliveryRequestControlled(line))
+        {
+            return 0m;
+        }
+
+        var productionQty = DeliveryRequests
+            .Where(x => x.IsActive && x.CustRel == line.CustRel && x.SoLine == line.Line)
+            .Sum(x => x.AllocatedProductionQty);
+        if (productionQty <= SaProductionDemandRules.QuantityTolerance)
+        {
+            return 0m;
+        }
+
+        var factor = SaProductionDemandRules.ResolveFrozenStdFactor(
+            line.StdPackSize ?? 0m,
+            line.OrderQty,
+            line.StdQty);
+        return factor is decimal resolved
+            ? SaProductionDemandRules.ToSalesQty(productionQty, resolved)
+            : 0m;
+    }
 
     protected Task OnPopupItemClearedAsync()
     {
+        // Clearing the picker must also clear the previous pricing failure. Otherwise a failed
+        // resolution leaves the Add line button disabled even after the operator starts a new line.
+        Interlocked.Increment(ref _priceApplySeq);
+        ClearPopupPriceBlock();
         Popup.ICode = string.Empty;
         Popup.IDesc = null;
-        _priceHint = null;
+        Popup.StdUom = null;
+        Popup.SellingUom = null;
+        Popup.StdPackSize = null;
+        Popup.StdQty = 0m;
+        Popup.Classification = null;
+        Popup.MfgType = "BUY";
+        Popup.ActiveProductionDefinitionCount = 0;
+        Popup.ProductionDemandState = SaProductionDemandRules.StockOrPurchased;
+        Popup.PricingSource = null;
+        Popup.PricingRef = null;
+        Popup.OriginalUnitPrice = null;
+        Popup.OverrideReason = null;
+        Popup.UnitPrice = 0m;
         return Task.CompletedTask;
     }
 
@@ -785,13 +985,34 @@ public partial class SaSo : PageBase, IDisposable
     {
         ArgumentNullException.ThrowIfNull(item);
 
+        // A new item is a new pricing attempt. Do not carry a previous item's block/error into it.
+        ClearPopupPriceBlock();
         Popup.ICode = item.ICode;
         Popup.IDesc = item.IDesc;
         Popup.StdUom = item.StdUom;
         Popup.SellingUom = item.SellingUom;
         Popup.StdPackSize = item.StdPackSize;
+        Popup.StdQty = 0m;
         Popup.StockControl = item.StockControl;
         Popup.Classification = item.Classification;
+        Popup.MfgType = string.IsNullOrWhiteSpace(item.MfgType) ? "BUY" : item.MfgType;
+        Popup.ActiveProductionDefinitionCount = 0;
+        Popup.ProductionDemandState = SaProductionDemandRules.DetermineState(Popup.MfgType, 0);
+
+        if (string.Equals(Popup.MfgType, "MAKE", StringComparison.OrdinalIgnoreCase))
+        {
+            var productionInfo = await Sos.GetProductionDemandInfoAsync(item.ICode, _cts.Token);
+            if (productionInfo.Succeeded && productionInfo.ProductionDemandInfo is not null)
+            {
+                Popup.MfgType = productionInfo.ProductionDemandInfo.MfgType;
+                Popup.ActiveProductionDefinitionCount = productionInfo.ProductionDemandInfo.ActiveDefinitionCount;
+                Popup.ProductionDemandState = productionInfo.ProductionDemandInfo.ProductionDemandState;
+            }
+            else
+            {
+                StatusMessage = "Production setup status could not be loaded; the line may still be saved and will be rechecked by the server.";
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(item.TaxGroup)
             && TaxGroups.Any(x => string.Equals(x.TaxGrCode, item.TaxGroup, StringComparison.OrdinalIgnoreCase)))
@@ -816,27 +1037,111 @@ public partial class SaSo : PageBase, IDisposable
         await ResolvePopupPriceAsync(assignDiscountSlots: true);
     }
 
+    protected string ProductionDemandLabel(SaSoLineVm line) => line.ProductionDemandState switch
+    {
+        SaProductionDemandRules.AutoProduction => "Production",
+        SaProductionDemandRules.SetupRequired => "Setup required",
+        SaProductionDemandRules.InternalPhantom => "Internal",
+        _ => "Stock"
+    };
+
+    protected string ProductionDemandHint(SaSoLineVm line)
+    {
+        return line.ProductionDemandState switch
+        {
+            SaProductionDemandRules.AutoProduction => "🏭 Manufactured item — eligible for production planning.",
+            SaProductionDemandRules.SetupRequired => "⚠ Manufacturing setup incomplete — no ACTIVE Product Definition.",
+            SaProductionDemandRules.InternalPhantom => "Internal / phantom item — not direct customer production demand.",
+            _ => "📦 Stock / purchased item"
+        };
+    }
+
+    protected static bool IsMakeWithoutDeliveryDate(SaSoLineVm line) =>
+        string.Equals(line.MfgType, "MAKE", StringComparison.OrdinalIgnoreCase)
+        && line.DeliveryDate is null;
+
     protected async Task OnPopupQuantityChangedAsync(decimal qty)
     {
         Popup.OrderQty = qty;
-        await ResolvePopupPriceAsync(assignDiscountSlots: true);
+        await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: true);
     }
 
     /// <summary>
     /// Toggling the basis changes the STORED price, so the price is re-resolved. The discount slots are
     /// left untouched: the user may have edited them, and the document engine recomputes the effective
     /// discount from the slots on every recalculation anyway.
+    /// Source-inherited and already-saved lines keep UnitPrice; RecalcDocument still updates amounts.
     /// </summary>
     protected async Task OnPopupBasisChangedAsync(bool inclusive)
     {
         Popup.IsInclusive = inclusive;
-        await ResolvePopupPriceAsync(assignDiscountSlots: false);
+        await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: false);
     }
 
     protected async Task OnPopupTaxChangedAsync(string? taxGrCode)
     {
         Popup.TaxGrCode = taxGrCode;
-        await ResolvePopupPriceAsync(assignDiscountSlots: false);
+        await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: false);
+    }
+
+    /// <summary>
+    /// Quantity, tax group, and tax basis are not live-price triggers for already-saved or
+    /// manually overridden lines. Item-code change still resolves.
+    /// </summary>
+    private async Task ResolvePopupPriceOnQtyTaxOrBasisAsync(bool assignDiscountSlots)
+    {
+        if (!SaLinePricingTrigger.AllowLiveResolve(
+                isEditingExistingLine: _editingLine is not null,
+                hasInheritedSource: false,
+                isManualOverride: IsPriceOverridden()))
+        {
+            Interlocked.Increment(ref _priceApplySeq);
+            return;
+        }
+
+        ClearPopupPriceBlock();
+        await ResolvePopupPriceAsync(assignDiscountSlots);
+    }
+
+    /// <summary>
+    /// A failed engine resolve can still be completed by an operator who has PRICE_OVERRIDE: the
+    /// operator supplies a positive price and the normal override-reason rule records why it was used.
+    /// Without this explicit callback, the old two-way binding changed <c>UnitPrice</c> but left the
+    /// engine failure in <c>_priceBlockMessage</c>, so Add Line stayed disabled forever.
+    /// </summary>
+    protected Task OnPopupUnitPriceChangedAsync(decimal unitPrice)
+    {
+        Popup.UnitPrice = unitPrice;
+
+        if (!CanOverridePrice)
+        {
+            return Task.CompletedTask;
+        }
+
+        // A manual price entered after a failed resolve uses zero as the synthetic engine baseline.
+        // This keeps the existing permission/reason policy active instead of silently bypassing it.
+        if (Popup.OriginalUnitPrice == 0m && Popup.PricingSource is null)
+        {
+            if (unitPrice <= 0m)
+            {
+                _priceBlockMessage = "Enter a positive unit price when no system price is available.";
+                PopupError = _priceBlockMessage;
+            }
+            else
+            {
+                ClearPopupPriceBlock();
+            }
+
+            return Task.CompletedTask;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_priceBlockMessage) && unitPrice > 0m)
+        {
+            Popup.OriginalUnitPrice = 0m;
+            ClearPopupPriceBlock();
+        }
+
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -847,14 +1152,13 @@ public partial class SaSo : PageBase, IDisposable
     {
         if (string.IsNullOrWhiteSpace(Popup.ICode) || string.IsNullOrWhiteSpace(CustCode))
         {
+            ClearPopupPriceBlock();
             return;
         }
 
         var seq = Interlocked.Increment(ref _priceApplySeq);
 
-        var uom = !string.IsNullOrWhiteSpace(Popup.SellingUom)
-            ? Popup.SellingUom!
-            : Popup.StdUom ?? string.Empty;
+        var uom = SaLinePricingTrigger.CommercialUom(Popup.SellingUom, Popup.StdUom);
 
         var result = await SalesRefService.ResolveLinePricingAsync(
             new SaLinePricingRequest
@@ -879,7 +1183,6 @@ public partial class SaSo : PageBase, IDisposable
 
         if (!result.Succeeded || result.Data is null)
         {
-            _priceHint = null;
             // A blocked line must not keep a stale provenance from an earlier successful resolve, and
             // it must not keep a stale override baseline either — there is nothing left to compare to.
             Popup.PricingSource = null;
@@ -900,7 +1203,6 @@ public partial class SaSo : PageBase, IDisposable
         Popup.OverrideReason = null;
         Popup.PricingSource = priced.PricingSourceToken;
         Popup.PricingRef = priced.PricingRef;
-        _priceHint = priced.Describe();
 
         if (assignDiscountSlots && DiscountSlotsAreUntouched())
         {
@@ -919,6 +1221,24 @@ public partial class SaSo : PageBase, IDisposable
         }
 
         _priceBlockMessage = null;
+    }
+
+    /// <summary>
+    /// Clears only the UI-side pricing block. The server remains authoritative: the next pricing
+    /// attempt will restore the block if the new item/quantity/basis still has no valid price.
+    /// </summary>
+    private void ClearPopupPriceBlock()
+    {
+        var previousBlock = _priceBlockMessage;
+        _priceBlockMessage = null;
+
+        // Preserve a different validation message, but remove the stale pricing message that caused
+        // the button to be disabled.
+        if (!string.IsNullOrWhiteSpace(previousBlock)
+            && string.Equals(PopupError, previousBlock, StringComparison.Ordinal))
+        {
+            PopupError = null;
+        }
     }
 
     /// <summary>True when the discount fields still hold exactly what the engine last assigned.</summary>
@@ -952,26 +1272,65 @@ public partial class SaSo : PageBase, IDisposable
         }
     }
 
-    protected void OnPopupSave()
+    protected async Task OnPopupSave()
+    {
+        var quickAdd = _quickAddActive;
+        if (!TrySavePopupLine())
+        {
+            if (quickAdd)
+            {
+                PopupVisible = true;
+            }
+
+            return;
+        }
+
+        PopupVisible = false;
+        ResetQuickAddDraft();
+        if (!quickAdd)
+        {
+            _quickAddActive = false;
+            return;
+        }
+
+        await InvokeAsync(StateHasChanged);
+        await Task.Yield();
+        if (_quickAddItemPicker is not null)
+        {
+            await _quickAddItemPicker.FocusAsync();
+        }
+    }
+
+    private bool TrySavePopupLine()
     {
         if (string.IsNullOrWhiteSpace(Popup.ICode))
         {
             PopupError = "Item is required.";
-            return;
+            return false;
         }
 
         if (Popup.OrderQty <= 0m)
         {
             PopupError = "Order quantity must be greater than zero.";
-            return;
+            return false;
         }
 
         // The engine refused to price this line. Saving it would persist a price the pricing rules
         // never produced (the legacy defect was RM 0.00).
         if (!string.IsNullOrWhiteSpace(_priceBlockMessage))
         {
-            PopupError = _priceBlockMessage;
-            return;
+            if (CanOverridePrice && Popup.UnitPrice > 0m)
+            {
+                // Keep the server-side override declaration explicit even if the user committed the
+                // spin editor and clicked before its final render cycle cleared the UI block.
+                Popup.OriginalUnitPrice = 0m;
+                ClearPopupPriceBlock();
+            }
+            else
+            {
+                PopupError = _priceBlockMessage;
+                return false;
+            }
         }
 
         // Phase 4: a price moved away from the resolved one is an override and needs a reason. Checked
@@ -979,25 +1338,25 @@ public partial class SaSo : PageBase, IDisposable
         if (IsPriceOverridden() && string.IsNullOrWhiteSpace(Popup.OverrideReason))
         {
             PopupError = SaPriceOverridePolicy.ReasonRequiredMessage;
-            return;
+            return false;
         }
 
         if (_editingLine is not null && Popup.OrderQty < PopupAllocatedFloor)
         {
             PopupError = $"Order quantity cannot be lower than allocated quantity {PopupAllocatedFloor:n4}.";
-            return;
+            return false;
         }
 
         if (Popup.Etd is { } etd && Popup.Eta is { } eta && etd.Date > eta.Date)
         {
             PopupError = "ETD cannot be after ETA.";
-            return;
+            return false;
         }
 
         if (Popup.Eta is { } etaDate && Popup.DeliveryDate is { } deliveryDate && etaDate.Date > deliveryDate.Date)
         {
             PopupError = "ETA cannot be after delivery date.";
-            return;
+            return false;
         }
 
         Popup.DeliveryDate = Popup.DeliveryDate?.Date;
@@ -1010,7 +1369,7 @@ public partial class SaSo : PageBase, IDisposable
             if (Popup.IsInclusive != expected)
             {
                 PopupError = "ST000032: All lines must use the same tax type (inclusive or exclusive).";
-                return;
+                return false;
             }
         }
 
@@ -1027,10 +1386,9 @@ public partial class SaSo : PageBase, IDisposable
             }
         }
 
-        Renumber();
         RecalcDocument();
         MarkDirty();
-        PopupVisible = false;
+        return true;
     }
 
     protected async Task OnSaveAsync()
@@ -1063,12 +1421,55 @@ public partial class SaSo : PageBase, IDisposable
             }
 
             _isDirty = false;
-            Navigation.NavigateTo("/sales/sales-orders");
+            var savedSoNo = result.Document?.SoNo ?? result.SoNo ?? SoNo;
+            if (string.IsNullOrWhiteSpace(savedSoNo))
+            {
+                ErrorMessage = "Sales order saved, but its document number was not returned. Reload the list to continue.";
+                return;
+            }
+
+            if (IsNewMode || IsReviseMode)
+            {
+                Navigation.NavigateTo($"/sales/sales-orders/edit/{Uri.EscapeDataString(savedSoNo)}");
+                return;
+            }
+
+            if (result.Document is not null)
+            {
+                ApplyDocument(result.Document);
+                RecalcDocument();
+            }
+
+            StatusMessage = "Sales order saved.";
         }
         finally
         {
             IsSubmitting = false;
         }
+    }
+
+    protected void OnCreateDeliveryOrder()
+    {
+        if (!CanCreateDoPermission || string.IsNullOrWhiteSpace(SoNo))
+        {
+            return;
+        }
+
+        if (_isDirty)
+        {
+            StatusMessage = "Save changes before creating the Delivery Order.";
+            return;
+        }
+
+        if (!IsCurrentDocument
+            || IsHistoricalRevision
+            || (!string.Equals(StatusDisplay, SaSoStatuses.New, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(StatusDisplay, SaSoStatuses.Shipped, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        Navigation.NavigateTo($"/sales/delivery-orders/new?sourceSo={Uri.EscapeDataString(SoNo)}");
     }
 
     protected Task OnCancelAsync()
@@ -1084,6 +1485,9 @@ public partial class SaSo : PageBase, IDisposable
     }
 
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/sales/sales-orders");
+
+    protected void NavigateDeliveryRequest(long uid) =>
+        Navigation.NavigateTo($"/sales/delivery-requests/view/{uid}");
 
     protected void OnEditFromView() => Navigation.NavigateTo($"/sales/sales-orders/edit/{SoNo}");
 
@@ -1261,6 +1665,54 @@ public partial class SaSo : PageBase, IDisposable
         return state;
     }
 
+    protected string PopupPriceInfoTooltip => SaPriceInfoPresentation.Tooltip(BuildPriceInfo(Popup));
+
+    protected string PriceInfoTooltip(SaSoLineVm line) => SaPriceInfoPresentation.Tooltip(BuildPriceInfo(line));
+
+    protected void OpenPriceInfo(SaSoLineVm line)
+    {
+        _priceInfoContext = BuildPriceInfo(line);
+        _priceInfoVisible = true;
+    }
+
+    protected void OpenPopupPriceInfo()
+    {
+        _priceInfoContext = BuildPriceInfo(Popup);
+        _priceInfoVisible = true;
+    }
+
+    protected void OnPriceInfoVisibleChanged(bool visible) => _priceInfoVisible = visible;
+
+    private SaPriceInfoContext BuildPriceInfo(SaSoLineVm line) => new()
+    {
+        DocumentType = "Sales Order",
+        DocumentNo = SoNoDisplay,
+        LineNo = line.Line > 0 ? line.Line : null,
+        CustCode = CustCode ?? string.Empty,
+        ItemCode = line.ICode,
+        ItemDescription = line.IDesc,
+        Uom = SaLinePricingTrigger.CommercialUom(line.SellingUom, line.StdUom),
+        StockUom = line.StdUom,
+        Qty = line.OrderQty,
+        DocDate = SoDate,
+        Currency = Currency,
+        UnitPrice = line.UnitPrice,
+        PricingSource = line.PricingSource,
+        PricingRef = line.PricingRef,
+        OriginalUnitPrice = line.OriginalUnitPrice,
+        OverrideReason = line.OverrideReason,
+        ItemDiscount = line.ItemDiscount,
+        ItemDiscount2 = line.ItemDiscount2,
+        ItemDiscount3 = line.ItemDiscount3,
+        ItemDiscount4 = line.ItemDiscount4,
+        ItemDiscount5 = line.ItemDiscount5,
+        ItemDiscount6 = line.ItemDiscount6,
+        ItemDiscAmount = line.ItemDiscAmount,
+        ItemDiscAmount1 = line.ItemDiscAmount1,
+        IsInclusive = line.IsInclusive,
+        TaxPercent = ResolveTaxPercent(line.TaxGrCode)
+    };
+
     private decimal ResolveTaxPercent(string? lineTax)
     {
         var code = string.IsNullOrWhiteSpace(lineTax) ? TaxGrCode : lineTax;
@@ -1272,14 +1724,6 @@ public partial class SaSo : PageBase, IDisposable
         var match = TaxGroups.FirstOrDefault(x =>
             string.Equals(x.TaxGrCode, code, StringComparison.OrdinalIgnoreCase));
         return match?.Percentage ?? 0m;
-    }
-
-    private void Renumber()
-    {
-        for (var i = 0; i < Lines.Count; i++)
-        {
-            Lines[i].Line = i + 1;
-        }
     }
 
     private void MarkDirty()
@@ -1295,6 +1739,7 @@ public partial class SaSo : PageBase, IDisposable
 
 public sealed class SaSoLineVm
 {
+    public Guid ClientKey { get; set; } = Guid.NewGuid();
     public int Line { get; set; }
     public short CustRel { get; set; } = 1;
     public string ICode { get; set; } = string.Empty;
@@ -1308,6 +1753,7 @@ public sealed class SaSoLineVm
     /// <summary>R3: written off by a DO force-close.</summary>
     public decimal WrittenOffQty { get; set; }
     public decimal? StdPackSize { get; set; }
+    public decimal StdQty { get; set; }
     public string? SellingUom { get; set; }
     public string? StdUom { get; set; }
     public string? Warehouse { get; set; }
@@ -1347,6 +1793,9 @@ public sealed class SaSoLineVm
     public string? OrderType { get; set; }
     public bool StockControl { get; set; } = true;
     public string? Classification { get; set; }
+    public string MfgType { get; set; } = "BUY";
+    public int ActiveProductionDefinitionCount { get; set; }
+    public string ProductionDemandState { get; set; } = SaProductionDemandRules.StockOrPurchased;
     public string? Remarks { get; set; }
     public DateTime? DeliveryDate { get; set; }
     public DateTime? Eta { get; set; }
@@ -1354,6 +1803,7 @@ public sealed class SaSoLineVm
 
     public SaSoLineVm Clone() => new()
     {
+        ClientKey = ClientKey,
         Line = Line,
         CustRel = CustRel,
         ICode = ICode,
@@ -1366,6 +1816,7 @@ public sealed class SaSoLineVm
         InvoicedQty = InvoicedQty,
         WrittenOffQty = WrittenOffQty,
         StdPackSize = StdPackSize,
+        StdQty = StdQty,
         SellingUom = SellingUom,
         StdUom = StdUom,
         Warehouse = Warehouse,
@@ -1390,6 +1841,9 @@ public sealed class SaSoLineVm
         OrderType = OrderType,
         StockControl = StockControl,
         Classification = Classification,
+        MfgType = MfgType,
+        ActiveProductionDefinitionCount = ActiveProductionDefinitionCount,
+        ProductionDemandState = ProductionDemandState,
         Remarks = Remarks,
         DeliveryDate = DeliveryDate,
         Eta = Eta,
@@ -1448,6 +1902,7 @@ public sealed class SaSoLineVm
     public static SaSoLineVm FromDto(SaSoLineDto dto) =>
         new()
         {
+            ClientKey = Guid.NewGuid(),
             Line = dto.Line,
             CustRel = dto.CustRel,
             ICode = dto.ICode,
@@ -1460,6 +1915,7 @@ public sealed class SaSoLineVm
             InvoicedQty = dto.InvoicedQty,
             WrittenOffQty = dto.WrittenOffQty,
             StdPackSize = dto.StdPsize > 0m ? dto.StdPsize : (decimal?)null,
+            StdQty = dto.StdQty,
             SellingUom = dto.SellingUom,
             StdUom = dto.StdUom,
             Warehouse = dto.Warehouse,
@@ -1484,6 +1940,11 @@ public sealed class SaSoLineVm
             OrderType = dto.OrderType,
             StockControl = dto.StockControl,
             Classification = dto.Classification,
+            MfgType = string.IsNullOrWhiteSpace(dto.MfgType) ? "BUY" : dto.MfgType,
+            ActiveProductionDefinitionCount = dto.ActiveProductionDefinitionCount,
+            ProductionDemandState = string.IsNullOrWhiteSpace(dto.ProductionDemandState)
+                ? SaProductionDemandRules.StockOrPurchased
+                : dto.ProductionDemandState,
             Remarks = dto.Remarks,
             DeliveryDate = dto.DeliveryDate,
             Eta = dto.Eta,

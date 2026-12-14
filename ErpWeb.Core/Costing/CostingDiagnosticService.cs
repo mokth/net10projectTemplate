@@ -1,6 +1,8 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Sales;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.StockLedger;
@@ -8,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ErpWeb.Core.Costing;
 
-public sealed class CostingDiagnosticService : ICostingDiagnosticService
+public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
 {
     private const int FindingLimit = 200;
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
@@ -86,10 +88,17 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
         var showMoney = await _access.CanAsync(MenuCodes.InventoryCostingCenter, PermissionCodes.ViewCost, cancellationToken);
         var no = invoiceNo.Trim();
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        var exists = await db.SaInvoices.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.InvNo == no, cancellationToken);
-        if (!exists)
+        var invoice = await db.SaInvoices.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.InvNo == no)
+            .Select(x => new { x.Status, x.DeletedAtUtc })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (invoice is null)
             return new CostingCogsProof { Error = $"Invoice '{no}' was not found in the current branch.", InvoiceNo = no };
+        var invoiceActivePosted = invoice.DeletedAtUtc is null
+            && string.Equals(invoice.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase);
+        var inactiveReason = invoice.DeletedAtUtc is not null
+            ? $"Invoice {no} is archived and cannot have active COGS."
+            : $"Invoice {no} is in status '{invoice.Status}' rather than POSTED and cannot have active COGS.";
 
         var lines = await db.SaInvoiceDetails.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode
@@ -101,6 +110,18 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
             .Select(x => new { x.Line, x.ICode, x.LinkDo, x.DoNo, x.DoLine, x.StdQty })
             .ToListAsync(cancellationToken);
 
+        if (invoiceActivePosted && lines.Count > 0
+            && await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode, cancellationToken))
+        {
+            return new CostingCogsProof
+            {
+                InvoiceNo = no,
+                MonetaryValuesVisible = showMoney,
+                Error = StockValuationEpochGuard.UnresolvedMessage
+            };
+        }
+
         var ownerNos = lines.Select(x => x.LinkDo ? x.DoNo : no)
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -111,6 +132,7 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
                 .Where(x => x.CompanyCode == scope.CompanyCode
                     && x.BranchCode == scope.BranchCode
                     && x.Direction == -1
+                    && x.BaseQty > 0m
                     && x.ValuationStatus == StockValuationStatuses.Valued
                     && ownerNos.Contains(x.SourceDocumentNo)
                     && x.StockPosting!.SealedAtUtc != null
@@ -121,6 +143,15 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
                     x.ItemCode, x.BaseQty, x.CostAmount
                 })
                 .ToListAsync(cancellationToken);
+
+        var linkedDoNos = lines.Where(x => x.LinkDo && !string.IsNullOrWhiteSpace(x.DoNo))
+            .Select(x => x.DoNo!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var deliveryOwners = await SalesCostEvidence.ReadDeliveryOwnersAsync(
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
+        var deliveryBillings = await SalesCostEvidence.ReadPostedDeliveryBillingsAsync(
+            db, scope.CompanyCode, scope.BranchCode, linkedDoNos, cancellationToken);
 
         var proof = new List<CostingCogsProofLine>();
         var findings = new List<CostingFinding>();
@@ -137,9 +168,24 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
                     && string.Equals(x.SourceDocumentLine, ownerLine, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(x.ItemCode, line.ICode, StringComparison.OrdinalIgnoreCase)).ToArray();
             var actualQty = matches.Sum(x => x.BaseQty);
-            var cogs = matches.Sum(x => x.CostAmount);
-            var proven = matches.Length > 0 && actualQty == line.StdQty;
-            var lineage = proven ? "PROVEN" : "LEGACY_OR_AMBIGUOUS_COGS_LINEAGE";
+            var totalCost = matches.Sum(x => x.CostAmount);
+            var isPartialLinkedDo = line.LinkDo
+                && matches.Length > 0
+                && actualQty > 0.0000005m
+                && line.StdQty > 0m
+                && line.StdQty < actualQty - 0.0000005m;
+            var proven = invoiceActivePosted && SalesCostEvidence.IsComplete(line.LinkDo, line.ICode, line.StdQty,
+                ownerNo, line.DoLine, actualQty, matches.Length, deliveryOwners, deliveryBillings);
+            var partialProven = isPartialLinkedDo && proven;
+            var cogs = !invoiceActivePosted ? 0m
+                : partialProven
+                ? decimal.Round(totalCost * (line.StdQty / actualQty), 6, MidpointRounding.AwayFromZero)
+                : totalCost;
+            var lineage = !invoiceActivePosted
+                ? "INVOICE_NOT_POSTED"
+                : partialProven
+                ? "PROVEN_PARTIAL_DO"
+                : proven ? "PROVEN" : "LEGACY_OR_AMBIGUOUS_COGS_LINEAGE";
             proof.Add(new CostingCogsProofLine(
                 line.Line,
                 line.ICode ?? string.Empty,
@@ -162,24 +208,50 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
                     ownerType,
                     ownerNo,
                     null, null,
-                    "Sales COGS ownership or quantity cannot be proven.",
-                    $"Invoice {no} line {line.Line} expected base quantity {line.StdQty} and found {actualQty} on exact owner {ownerType} {ownerNo} line {ownerLine}.",
+                    invoiceActivePosted
+                        ? "Sales COGS ownership or quantity cannot be proven."
+                        : "Sales invoice is not an active posted document.",
+                    invoiceActivePosted
+                        ? $"Invoice {no} line {line.Line} expected base quantity {line.StdQty} and found {actualQty} on exact owner {ownerType} {ownerNo} line {ownerLine}."
+                        : inactiveReason,
                     line.StdQty,
                     actualQty,
                     null,
                     showMoney ? cogs : null,
-                    "Trace the delivery order or direct invoice stock issue. Do not treat an item-only match as proven COGS.",
+                    invoiceActivePosted
+                        ? "Trace the delivery order or direct invoice stock issue. Do not treat an item-only match as proven COGS."
+                        : "Post an active sales invoice before expecting active COGS proof.",
                     null,
                     CostingRepairTargetKind.DiagnosticOnly,
                     CostingRepairActions.TraceSourceDocument));
             }
         }
 
+        if (!invoiceActivePosted && findings.Count == 0)
+        {
+            findings.Add(new CostingFinding(
+                CostingFindingCodes.SalesCogsLineageIncomplete,
+                CostingFindingSeverity.Critical,
+                true,
+                null,
+                null, null, null, null,
+                "SA_INVOICE",
+                no,
+                null, null,
+                "Sales invoice is not an active posted document.",
+                inactiveReason,
+                null, null, null, null,
+                "Post an active sales invoice before expecting active COGS proof.",
+                null,
+                CostingRepairTargetKind.DiagnosticOnly,
+                CostingRepairActions.TraceSourceDocument));
+        }
+
         return new CostingCogsProof
         {
             MonetaryValuesVisible = showMoney,
             InvoiceNo = no,
-            IsFullyProven = proof.All(x => x.QuantityProven),
+            IsFullyProven = invoiceActivePosted && proof.All(x => x.QuantityProven),
             Lines = proof,
             Findings = findings
         };
@@ -206,22 +278,11 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
             return CostingEpochCoverage.NoActiveEpoch;
         }
 
-        var activeIds = active.Select(x => x.Id).ToArray();
-        var retiredIds = epochs
-            .Where(x => string.Equals(x.Status, StockLedgerEpochStatuses.Retired, StringComparison.OrdinalIgnoreCase))
-            .Select(x => x.Id)
-            .ToArray();
-        var retiredFacts = retiredIds.Length > 0 && await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && retiredIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        var activeFacts = await db.StockValuationFacts.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == company && x.BranchCode == branch && activeIds.Contains(x.LedgerEpochId)
-            && x.StockPosting!.SealedAtUtc != null, cancellationToken);
-        if (retiredFacts && activeFacts)
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
         {
             findings.Add(Coverage(
                 CostingFindingSeverity.Warning,
-                "Retired and active epochs both contain sealed valuation facts.",
+                "Ledger epochs or their sealed valuation history are ambiguous.",
                 "Cross-epoch totals and cost-state rebuild stay blocked until the epoch model is proven. Coverage is shown, not guessed."));
             return CostingEpochCoverage.UnresolvedCrossEpoch;
         }
@@ -242,34 +303,35 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
         AppDbContext db, string company, string branch, CostingHealthQuery query,
         List<CostingFinding> findings, CancellationToken cancellationToken)
     {
+        // Limit missing sources, not arbitrary source rows. Otherwise a healthy first page
+        // can hide every orphan later in a branch's history.
         var historyBatchNos = await db.IvTrxHistories.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                && !db.IvTrxBatches.Any(batch => batch.CompanyCode == company
+                    && batch.BranchCode == branch && batch.BatchNo == x.BatchNo))
             .Select(x => x.BatchNo)
             .Distinct()
+            .OrderBy(x => x)
             .Take(50)
             .ToListAsync(cancellationToken);
         var linkedBatchNos = await db.ProductionPostingLinks.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                 && x.InventoryBatchNo != null
                 && x.Status != ProductionPostingLinkStatuses.Draft
-                && x.Status != ProductionPostingLinkStatuses.Cancelled)
+                && x.Status != ProductionPostingLinkStatuses.Cancelled
+                && !db.IvTrxBatches.Any(batch => batch.CompanyCode == company
+                    && batch.BranchCode == branch && batch.BatchNo == x.InventoryBatchNo))
             .Select(x => x.InventoryBatchNo!.Value)
             .Distinct()
+            .OrderBy(x => x)
             .Take(50)
             .ToListAsync(cancellationToken);
         var wanted = historyBatchNos.Concat(linkedBatchNos).Distinct().ToList();
         if (wanted.Count == 0)
             return;
 
-        var present = await db.IvTrxBatches.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && wanted.Contains(x.BatchNo))
-            .Select(x => x.BatchNo)
-            .ToListAsync(cancellationToken);
-        var presentSet = present.ToHashSet();
         foreach (var batchNo in wanted)
         {
-            if (presentSet.Contains(batchNo))
-                continue;
             findings.Add(new CostingFinding(
                 CostingFindingCodes.SourceDocumentMissing, CostingFindingSeverity.Critical, true,
                 query.ItemCode, null, null, null, null,
@@ -338,34 +400,37 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
         AppDbContext db, string company, string branch, CostingHealthQuery query, HashSet<long>? postingIds,
         List<CostingFinding> findings, CancellationToken cancellationToken)
     {
-        var reversals = await db.StockValuationFacts.AsNoTracking()
+        // Filter broken reversal lineage before limiting results so healthy rollbacks
+        // cannot hide later broken reversals. Match CostingStateRepairPlanner's checks.
+        var broken = await db.StockValuationFacts.AsNoTracking()
             .Where(x => x.CompanyCode == company && x.BranchCode == branch
                 && x.ReversesValuationFactId != null
                 && (query.ItemCode == null || x.ItemCode == query.ItemCode)
-                && (postingIds == null || postingIds.Contains(x.StockPostingId)))
-            .Select(x => new { x.Id, x.ItemCode, x.ReversesValuationFactId, x.SourceDocumentNo, x.StockPostingId })
+                && (postingIds == null || postingIds.Contains(x.StockPostingId))
+                && !db.StockValuationFacts.Any(o =>
+                    o.Id == x.ReversesValuationFactId
+                    && o.CompanyCode == company
+                    && o.BranchCode == branch
+                    && o.StockPosting!.SealedAtUtc != null
+                    && o.LedgerEpochId == x.LedgerEpochId
+                    && o.ItemCode == x.ItemCode
+                    && o.CostMethod == x.CostMethod
+                    && o.BaseUom.ToUpper() == x.BaseUom.ToUpper()
+                    && o.Direction == -x.Direction
+                    && o.BaseQty == x.BaseQty
+                    && o.CostAmount == x.CostAmount))
+            .OrderBy(x => x.Id)
             .Take(100)
+            .Select(x => new { x.Id, x.ItemCode, x.SourceDocumentNo, x.StockPostingId })
             .ToListAsync(cancellationToken);
-        if (reversals.Count == 0)
-            return;
-        var originalIds = reversals.Select(x => x.ReversesValuationFactId!.Value).Distinct().ToArray();
-        var originals = await db.StockValuationFacts.AsNoTracking()
-            .Where(x => originalIds.Contains(x.Id))
-            .Select(x => new { x.Id, x.CompanyCode, x.BranchCode, Sealed = x.StockPosting!.SealedAtUtc != null })
-            .ToListAsync(cancellationToken);
-        foreach (var reversal in reversals)
+
+        foreach (var reversal in broken)
         {
-            var original = originals.FirstOrDefault(x => x.Id == reversal.ReversesValuationFactId);
-            if (original is not null
-                && original.CompanyCode == company
-                && original.BranchCode == branch
-                && original.Sealed)
-                continue;
             findings.Add(new CostingFinding(
                 CostingFindingCodes.ReversalLineageBroken, CostingFindingSeverity.Critical, true,
                 reversal.ItemCode, null, null, null, null, null, reversal.SourceDocumentNo,
                 reversal.StockPostingId, reversal.Id,
-                "A valuation reversal does not point at a sealed original fact in this branch.",
+                "A valuation reversal does not point at a matching sealed original fact in this branch.",
                 "Append-only reversal lineage is broken, so the cost state cannot be trusted.",
                 null, null, null, null,
                 "Do not edit the facts. Trace the original posting and repair it through a registered adapter.",
@@ -533,7 +598,17 @@ public sealed class CostingDiagnosticService : ICostingDiagnosticService
         if (query.From is DateTime from)
             rows = rows.Where(x => x.EffectiveAt >= from);
         if (query.To is DateTime to)
-            rows = rows.Where(x => x.EffectiveAt <= to);
+        {
+            if (to.TimeOfDay == TimeSpan.Zero)
+            {
+                var toExclusive = to.Date.AddDays(1);
+                rows = rows.Where(x => x.EffectiveAt < toExclusive);
+            }
+            else
+            {
+                rows = rows.Where(x => x.EffectiveAt <= to);
+            }
+        }
         if (!string.IsNullOrWhiteSpace(query.ItemCode))
         {
             var item = query.ItemCode.Trim();

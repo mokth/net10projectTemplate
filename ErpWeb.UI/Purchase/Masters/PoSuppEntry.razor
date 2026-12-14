@@ -108,7 +108,7 @@
 
                     <DxTabPage Text="SHIPPING ADDRESS">
                         <div class="po-supp-tab">
-                            <DxGrid Data="@Model.Addresses"
+                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Model.Addresses"
                                     KeyFieldName="@nameof(PoSupplierAddressVm.Line)"
                                     ShowFilterRow="false"
                                     ShowGroupPanel="false"
@@ -222,7 +222,7 @@
 
                     <DxTabPage Text="ATTACHMENT">
                         <div class="po-supp-tab">
-                            <DxGrid Data="@AttachmentRows"
+                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@AttachmentRows"
                                     KeyFieldName="@nameof(PoSupplierAttachmentRow.DocName)"
                                     ShowFilterRow="false"
                                     ShowGroupPanel="false"
@@ -289,7 +289,7 @@
                         <div class="po-supp-identity__col">
                             <div class="iv-form-grid iv-form-grid--single">
                                 <div class="iv-field">
-                                    <label class="iv-field__label">Supplier code <span class="po-supp-req">*</span></label>
+                                    <label class="iv-field__label">Supplier code *</label>
                                     <DxTextBox @bind-Text="@Model.SuppCode"
                                                maxlength="60"
                                                ReadOnly="@(!IsNewMode)"
@@ -298,7 +298,7 @@
                                     @FieldError("SuppCode")
                                 </div>
                                 <div class="iv-field">
-                                    <label class="iv-field__label">Supplier name <span class="po-supp-req">*</span></label>
+                                    <label class="iv-field__label">Supplier name *</label>
                                     <DxTextBox @bind-Text="@Model.SuppName" maxlength="200" InputCssClass="required-field" NullText="Required" />
                                     @FieldError("SuppName")
                                 </div>
@@ -318,7 +318,8 @@
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Group</label>
-                                    <DxTextBox @bind-Text="@Model.CategoryCode" maxlength="20" />
+                                    <IvCodeComboBox Data="@Categories" @bind-Value="@Model.CategoryCode" NullText="Select group" />
+                                    @FieldError("CategoryCode")
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Area</label>
@@ -342,7 +343,8 @@
                             <div class="iv-form-grid iv-form-grid--single">
                                 <div class="iv-field">
                                     <label class="iv-field__label">Type</label>
-                                    <DxTextBox @bind-Text="@Model.SuppType" maxlength="20" />
+                                    <IvCodeComboBox Data="@SupplierTypes" @bind-Value="@Model.SuppType" NullText="Select type" />
+                                    @FieldError("SuppType")
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">PO prefix</label>
@@ -358,7 +360,8 @@
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">Sub group</label>
-                                    <DxTextBox @bind-Text="@Model.CreditorSubGroup" maxlength="20" />
+                                    <IvCodeComboBox Data="@SupplierSubGroups" @bind-Value="@Model.CreditorSubGroup" NullText="Select sub group" />
+                                    @FieldError("CreditorSubGroup")
                                 </div>
                                 <div class="iv-field">
                                     <label class="iv-field__label">MSIC code</label>
@@ -444,7 +447,7 @@
                                               Click="@OnNewAddressClick"
                                               Enabled="@(!IsSubmitting)" />
                                 </div>
-                                <DxGrid Data="@Model.Addresses"
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Model.Addresses"
                                         KeyFieldName="@nameof(PoSupplierAddressVm.Line)"
                                         ShowFilterRow="false"
                                         ShowGroupPanel="false"
@@ -680,7 +683,7 @@
                                                 </div>
                                             </div>
                                             <div class="po-supp-pay-field">
-                                                <label class="iv-field__label">Currency <span class="po-supp-req">*</span></label>
+                                                <label class="iv-field__label">Currency *</label>
                                                 <div class="po-supp-pay-control">
                                                     <IvCodeComboBox Data="@Currencies" @bind-Value="@Model.Currency" NullText="Select currency" InputCssClass="required-field" />
                                                     @FieldError("Currency")
@@ -694,7 +697,7 @@
                                                 </div>
                                             </div>
                                             <div class="po-supp-pay-field">
-                                                <label class="iv-field__label">GL code <span class="po-supp-req">*</span></label>
+                                                <label class="iv-field__label">GL code *</label>
                                                 <div class="po-supp-pay-control">
                                                     <DxTextBox @bind-Text="@Model.GlCode" maxlength="20" InputCssClass="required-field" />
                                                     @FieldError("GlCode")
@@ -768,7 +771,7 @@
                                     <p class="po-supp-hint">Save the supplier first before uploading attachments.</p>
                                 }
 
-                                <DxGrid Data="@AttachmentRows"
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@AttachmentRows"
                                         KeyFieldName="@nameof(PoSupplierAttachmentRow.DocName)"
                                         ShowFilterRow="false"
                                         ShowGroupPanel="false"

@@ -12,8 +12,8 @@ namespace ErpWeb.UI.Inventory.Inquiry;
 ///
 /// <para>
 /// <b>ACCESS only, and deliberately no export.</b> The findings are diagnostics: exporting them invites
-/// treating a diagnostic list as an audit report, and the service's own "diagnostic only" caveat is
-/// preserved verbatim on the page (D6). There is also no EXPORT button and no export endpoint.
+/// treating a diagnostic list as an audit report. The page retains a diagnostic-only caveat (D6).
+/// There is also no EXPORT button and no export endpoint.
 /// </para>
 ///
 /// <para>

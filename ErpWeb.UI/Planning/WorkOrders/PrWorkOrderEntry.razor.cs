@@ -9,6 +9,7 @@ using ErpWeb.Core.StockLedger.Costing;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.UI.Planning.Masters;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
 
@@ -40,6 +41,8 @@ public partial class PrWorkOrderEntry : PageBase
     protected bool RefreshVisible;
     protected bool ChangeDefinitionVisible;
     protected bool MaterialChangeVisible;
+    protected bool DeliveryRequestPickerVisible;
+    protected ProductionWorkOrderDeliveryRequestLookupRow? SelectedDeliveryRequest;
     protected string RefreshReason = string.Empty;
     protected string ChangeDefinitionReason = string.Empty;
     protected string? SelectedChangeDefinitionCode;
@@ -62,6 +65,9 @@ public partial class PrWorkOrderEntry : PageBase
     protected bool CanAddMaterialIssue;
     protected int ActiveTabIndex;
     protected bool InputsExpanded = true;
+    protected bool ShowMaterialDetails;
+    protected bool ShowMachineDetails;
+    protected bool ShowWorkStepDetails;
     protected long? FocusedRouteUid { get; set; }
     protected long? FocusedOperationUid { get; set; }
     protected string? StatusMessage;
@@ -74,13 +80,13 @@ public partial class PrWorkOrderEntry : PageBase
 
     protected IReadOnlyList<Option> DirectionOptions { get; } =
     [
-        new(ProductionSchedulingDirections.Forward, "From start"),
-        new(ProductionSchedulingDirections.Backward, "From end")
+        new(ProductionSchedulingDirections.Forward, "I know the start date"),
+        new(ProductionSchedulingDirections.Backward, "I know the finish date")
     ];
 
     protected IReadOnlyList<Option> SourceOptions { get; } =
     [
-        new(ProductionSourceTypes.Manual, "Manual")
+        new(ProductionSourceTypes.Manual, "Entered directly")
     ];
 
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
@@ -93,9 +99,11 @@ public partial class PrWorkOrderEntry : PageBase
     protected bool NeedsDefinitionUpgrade =>
         DetailModel is not null && IsDraft && !IsCurrentSnapshot;
     protected bool CanEditInputs => CanEditFields && !NeedsDefinitionUpgrade;
-    protected bool CanEditDefinition => IsNewMode && CanEditInputs;
-    protected bool CanEditProduct => IsNewMode && CanEditInputs;
+    protected bool IsNewDeliveryRequestMode => IsNewMode && SelectedDeliveryRequest is not null;
+    protected bool CanEditDefinition => IsNewMode && CanEditInputs && !IsNewDeliveryRequestMode;
+    protected bool CanEditProduct => IsNewMode && CanEditInputs && !IsNewDeliveryRequestMode;
     protected bool CanEditSourceType => IsNewMode && CanEditInputs;
+    protected bool ShowPreviewAction => IsNewMode || !IsDeliveryRequestSource;
     protected bool CanOpenEdit => IsViewMode && IsDraft && CanEdit && DetailModel is not null;
     protected bool CanReopenForEdit => IsViewMode
         && DetailModel is { Status: ProductionWorkOrderStatuses.Released }
@@ -164,7 +172,7 @@ public partial class PrWorkOrderEntry : PageBase
                 return string.Empty;
             }
 
-            return CurrentBomVersion is int version ? $"{code} · V{version}" : code;
+            return CurrentBomVersion is int version ? $"{code} · version {version}" : code;
         }
     }
     protected string DefinitionDisplayLabel
@@ -177,7 +185,7 @@ public partial class PrWorkOrderEntry : PageBase
                 return "—";
             }
 
-            return string.IsNullOrWhiteSpace(CurrentDefinitionName) ? code : $"{code} — {CurrentDefinitionName}";
+            return string.IsNullOrWhiteSpace(CurrentDefinitionName) ? code : $"{CurrentDefinitionName} ({code})";
         }
     }
     protected bool HasUnsavedInputChanges => !IsViewMode
@@ -201,12 +209,11 @@ public partial class PrWorkOrderEntry : PageBase
         ?? _selectedProductUom
         ?? (RequestMatchesSavedIdentity ? DetailModel?.OutputUom : null)
         ?? string.Empty;
-    protected string SnapshotState => PreviewModel is not null
-        ? IsPreviewCurrent ? "Unsaved processed preview" : "Preview out of date"
-        : NeedsDefinitionUpgrade ? "Refresh required (snapshot/costing contract)"
-        : HasUnsavedInputChanges ? "Changes not processed"
-        : DetailModel is not null ? "Saved server snapshot"
-        : "Not processed";
+    protected string SnapshotState => WorkOrderEntryText.PlanState(
+        DetailModel is not null, NeedsDefinitionUpgrade, HasUnsavedInputChanges, PreviewModel is not null, IsPreviewCurrent);
+    protected string NextStepText => WorkOrderEntryText.NextStep(
+        CurrentStatus, NeedsDefinitionUpgrade, HasUnsavedInputChanges, PreviewModel is not null, IsPreviewCurrent,
+        CanEditInputs, CanOpenEdit, CanReleaseAction);
     protected IReadOnlyList<string> SnapshotWarnings
     {
         get
@@ -215,7 +222,7 @@ public partial class PrWorkOrderEntry : PageBase
             {
                 return
                 [
-                    "Refresh Definition to upgrade the Work Order snapshot/costing contract before editing or re-releasing."
+                    "Update this order from its production setup before editing or sending it to production again."
                 ];
             }
 
@@ -224,14 +231,16 @@ public partial class PrWorkOrderEntry : PageBase
             {
                 return
                 [
-                    "Inputs changed after this preview. Run Calculate Preview again before relying on the displayed requirements.",
+                    "Your details changed after this preview. Check materials and dates again to see the latest requirements.",
                     .. warnings
                 ];
             }
 
             if (PreviewModel is null && HasUnsavedInputChanges)
             {
-                return ["Inputs differ from the saved Work Order. Save Draft to keep the changes as Draft, or Release to apply them and release the Work Order."];
+                return [CanRelease
+                    ? "You have changes to save. Save draft to continue later, or Send to production to save and send this order."
+                    : "You have changes to save. Save draft to keep them for later."];
             }
 
             return warnings;
@@ -357,7 +366,21 @@ public partial class PrWorkOrderEntry : PageBase
         decimal OtherPerOutputUnit,
         decimal TotalPerOutputUnit,
         decimal PlannedConversionCost);
-    protected string DirectionLabel => IsBackwardSchedule ? "From end" : "From start";
+    protected string DirectionLabel => IsBackwardSchedule ? "Plan back from the finish date" : "Plan ahead from the start date";
+
+    protected void DisplayFriendlyText(GridCustomizeCellDisplayTextEventArgs args)
+    {
+        if (args.Value is not string value) return;
+        args.DisplayText = args.FieldName switch
+        {
+            "ProcessType" => ProductionSetupText.ProcessType(value),
+            "IssueMethod" => ProductionSetupText.IssueMethod(value),
+            "SupplySource" => ProductionSetupText.SupplySource(value),
+            "FromStatus" or "ToStatus" => WorkOrderEntryText.Status(value),
+            "RateBasis" or "EventType" or "CycleQuantityMode" => WorkOrderEntryText.ReadableCode(value),
+            _ => args.DisplayText
+        };
+    }
 
     protected void OnRouteFocused(GridFocusedRowChangedEventArgs args)
     {
@@ -406,8 +429,24 @@ public partial class PrWorkOrderEntry : PageBase
         }
     }
     protected string SourceLabel => string.IsNullOrWhiteSpace(Request.SourceReference)
-        ? Request.SourceType
-        : $"{Request.SourceType} · {Request.SourceReference}";
+        ? WorkOrderEntryText.Source(Request.SourceType)
+        : $"{WorkOrderEntryText.Source(Request.SourceType)} · {Request.SourceReference}";
+    protected bool IsDeliveryRequestSource =>
+        DetailModel?.DeliveryRequestId is not null
+        || string.Equals(Request.SourceType, ProductionSourceTypes.DeliveryRequest, StringComparison.OrdinalIgnoreCase);
+    protected string DeliveryRequestSoSummary => SelectedDeliveryRequest is null
+        ? "—"
+        : FormatDeliveryRequestSummary(
+            SelectedDeliveryRequest.PrimarySoNo,
+            SelectedDeliveryRequest.ActiveSoCount);
+    protected string DeliveryRequestCustomerSummary => SelectedDeliveryRequest is null
+        ? "—"
+        : FormatDeliveryRequestSummary(
+            SelectedDeliveryRequest.PrimaryCustomerCode,
+            SelectedDeliveryRequest.ActiveCustomerCount);
+    protected decimal DeliveryRequestAvailableQty => PreviewModel?.DeliveryRequestUnplannedQty
+        ?? SelectedDeliveryRequest?.ProductionUnplannedQty
+        ?? 0m;
     protected string ShortSnapshotHash
     {
         get
@@ -419,6 +458,16 @@ public partial class PrWorkOrderEntry : PageBase
     protected string CreatedLabel => AuditLabel(DetailModel?.CreatedDate, DetailModel?.CreatedBy);
     protected string UpdatedLabel => AuditLabel(DetailModel?.ModifiedDate, DetailModel?.ModifiedBy);
     protected string ReleasedLabel => AuditLabel(DetailModel?.ReleasedDate, DetailModel?.ReleasedBy);
+
+    private static string FormatDeliveryRequestSummary(string? primary, int count)
+    {
+        if (string.IsNullOrWhiteSpace(primary))
+        {
+            return count > 0 ? $"{count} source(s)" : "—";
+        }
+
+        return count > 1 ? $"{primary} +{count - 1}" : primary;
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -449,6 +498,8 @@ public partial class PrWorkOrderEntry : PageBase
         ValidationErrors.Clear();
         PreviewModel = null;
         _previewInputFingerprint = null;
+        DeliveryRequestPickerVisible = false;
+        SelectedDeliveryRequest = null;
         try
         {
             if (IsNewMode)
@@ -502,6 +553,86 @@ public partial class PrWorkOrderEntry : PageBase
         }
     }
 
+    protected void OpenDeliveryRequestPicker()
+    {
+        if (!IsNewMode || !CanAdd || IsSubmitting)
+        {
+            return;
+        }
+
+        DeliveryRequestPickerVisible = true;
+    }
+
+    protected async Task OnDeliveryRequestSelectedAsync(
+        ProductionWorkOrderDeliveryRequestLookupRow row)
+    {
+        if (!IsNewMode || !CanAdd || IsSubmitting)
+        {
+            return;
+        }
+
+        SelectedDeliveryRequest = row;
+        Request.SourceType = ProductionSourceTypes.DeliveryRequest;
+        Request.SourceReference = row.DeliveryRequestNo;
+        Request.ProductCode = row.ProductCode;
+        Request.DefinitionCode = string.IsNullOrWhiteSpace(row.DefinitionCode)
+            ? PrProductDefinitionCodes.Standard
+            : row.DefinitionCode;
+        Request.PlannedQty = row.ProductionUnplannedQty;
+        Request.PlannedStartDate = row.RequiredDate.Date;
+        Request.PlannedCompletionDate = row.RequiredDate.Date;
+        Request.SchedulingDirection = ProductionSchedulingDirections.Forward;
+        Request.Remark = row.Remark;
+        _selectedProductDescription = row.ProductDescription;
+        _selectedProductUom = row.ProductionUom;
+        PreviewModel = null;
+        _previewInputFingerprint = null;
+        ClearFeedback();
+
+        await LoadDefinitionOptionsAsync(row.ProductCode, selectDefaultWhenEmpty: false);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    protected void ClearSelectedDeliveryRequest()
+    {
+        if (!IsNewMode || IsSubmitting)
+        {
+            return;
+        }
+
+        SelectedDeliveryRequest = null;
+        DeliveryRequestPickerVisible = false;
+        Request = NewRequest();
+        DefinitionOptions = [];
+        ChangeDefinitionOptions = [];
+        _selectedProductDescription = null;
+        _selectedProductUom = null;
+        PreviewModel = null;
+        _previewInputFingerprint = null;
+        _savedInputFingerprint = InputFingerprint();
+        ClearFeedback();
+    }
+
+    private ProductionWorkOrderDeliveryRequestRequest BuildDeliveryRequestWorkOrderRequest()
+    {
+        if (SelectedDeliveryRequest is null)
+        {
+            throw new InvalidOperationException("A Delivery Request must be selected.");
+        }
+
+        return new ProductionWorkOrderDeliveryRequestRequest
+        {
+            DeliveryRequestId = SelectedDeliveryRequest.DeliveryRequestId,
+            PlannedQty = Request.PlannedQty,
+            DefinitionCode = Request.DefinitionCode,
+            PlannedStartDate = Request.PlannedStartDate,
+            PlannedCompletionDate = Request.PlannedCompletionDate,
+            SchedulingDirection = Request.SchedulingDirection,
+            Remark = Request.Remark,
+            DeliveryRequestRowVersion = SelectedDeliveryRequest.RowVersion.ToArray()
+        };
+    }
+
     protected async Task OnProductSelectedAsync(IvStockMasterLookupRow row)
     {
         Request.ProductCode = row.ICode;
@@ -532,6 +663,46 @@ public partial class PrWorkOrderEntry : PageBase
 
     protected async Task ProcessPreviewAsync()
     {
+        if (IsNewDeliveryRequestMode)
+        {
+            IsSubmitting = true;
+            ClearFeedback();
+            try
+            {
+                var result = await WorkOrders.PreviewFromDeliveryRequestAsync(
+                    BuildDeliveryRequestWorkOrderRequest());
+                if (!result.Succeeded || result.Data is null)
+                {
+                    ApplyFailure(result);
+                    return;
+                }
+
+                PreviewModel = result.Data;
+                Request.PlannedQty = result.Data.PlannedQty;
+                Request.PlannedStartDate = result.Data.PlannedStartDate;
+                Request.PlannedCompletionDate = result.Data.PlannedCompletionDate;
+                Request.SchedulingDirection = result.Data.SchedulingDirection;
+                Request.DefinitionCode = result.Data.SourceDefinitionCode;
+                _previewInputFingerprint = InputFingerprint();
+                _selectedProductDescription = result.Data.ProductDescription;
+                _selectedProductUom = result.Data.OutputUom;
+                StatusMessage = $"Materials and dates checked for delivery request {SelectedDeliveryRequest!.DeliveryRequestNo}. Still to plan: {result.Data.DeliveryRequestUnplannedQty:N4} {result.Data.OutputUom}. This preview is not saved.";
+                ActiveTabIndex = 3;
+            }
+            finally
+            {
+                IsSubmitting = false;
+            }
+            return;
+        }
+
+        if (IsDeliveryRequestSource)
+        {
+            ClearFeedback();
+            StatusMessage = "This delivery-request order uses its saved plan. Save your draft changes to update its materials and dates.";
+            return;
+        }
+
         IsSubmitting = true;
         ClearFeedback();
         try
@@ -556,8 +727,8 @@ public partial class PrWorkOrderEntry : PageBase
             _previewInputFingerprint = InputFingerprint();
             _selectedProductDescription = result.Data.ProductDescription;
             _selectedProductUom = result.Data.OutputUom;
-            StatusMessage = $"Preview calculated from Product Definition {result.Data.SourceDefinitionCode} V{result.Data.SourceBomVersion} using the current Work Order quantity and scheduling rules.";
-            ActiveTabIndex = 1;
+            StatusMessage = $"Materials and dates checked using setup {result.Data.SourceDefinitionCode}, version {result.Data.SourceBomVersion}. This preview is not saved.";
+            ActiveTabIndex = 3;
         }
         finally
         {
@@ -581,7 +752,12 @@ public partial class PrWorkOrderEntry : PageBase
             PrepareRequestIdentity();
             var wasNew = IsNewMode;
             IvMasterOperationResult<ProductionWorkOrderDetail> result;
-            if (wasNew)
+            if (wasNew && IsNewDeliveryRequestMode)
+            {
+                result = await WorkOrders.CreateDraftFromDeliveryRequestAsync(
+                    BuildDeliveryRequestWorkOrderRequest());
+            }
+            else if (wasNew)
             {
                 result = await WorkOrders.CreateDraftAsync(Request);
             }
@@ -612,6 +788,8 @@ public partial class PrWorkOrderEntry : PageBase
             }
 
             ApplyDetail(result.Data);
+            SelectedDeliveryRequest = null;
+            DeliveryRequestPickerVisible = false;
             PreviewModel = null;
             StatusMessage = wasNew
                 ? $"Work Order {result.Data.WorkOrderNo} created as Draft."
@@ -745,7 +923,7 @@ public partial class PrWorkOrderEntry : PageBase
                 .ToList();
             if (ChangeDefinitionOptions.Count == 0)
             {
-                ErrorMessage = "No other ACTIVE Product Definitions are available for this product.";
+                ErrorMessage = "No other production setups are currently in use for this product.";
                 return;
             }
 
@@ -874,7 +1052,7 @@ public partial class PrWorkOrderEntry : PageBase
             PreviewModel = null;
             FocusedOperationUid = focusedOperation;
             FocusedRouteUid = focusedRoute;
-            StatusMessage = $"Selected machine {machine.MachineCode} for process {machine.OperationCode}.";
+            StatusMessage = $"Machine {machine.MachineCode} selected for work step {machine.OperationCode}.";
         }
         finally
         {
@@ -969,16 +1147,18 @@ public partial class PrWorkOrderEntry : PageBase
     }
 
     protected string ReleaseConfirmHeading => IsNewMode
-        ? "Create and release this Work Order for production execution?"
-        : $"Release {CurrentWorkOrderNo} for execution?";
+        ? "Save this work order and send it to production?"
+        : $"Send {CurrentWorkOrderNo} to production?";
 
     protected string ReleaseConfirmDetail => IsNewMode
-        ? "The Work Order will be created from the selected Product Definition, its route/material/schedule snapshot will be validated, and it will be released for execution. No inventory transaction will be posted."
+        ? IsNewDeliveryRequestMode
+            ? $"This plans {Request.PlannedQty:N4} {SelectedDeliveryRequest!.ProductionUom} from delivery request {SelectedDeliveryRequest!.DeliveryRequestNo} on this work order. The system checks the order before sending it. Stock is issued separately."
+            : "The system saves and checks this order using the chosen production setup. Its details become read-only after it is sent. Stock is issued separately."
         : HasUnsavedInputChanges
-            ? "Your current quantity, schedule and header changes will be saved as part of Release. No inventory transaction will be posted."
-            : "The product, Product Definition, schedule and snapshot lines become read-only. This action does not post inventory.";
+            ? "Your quantity, dates and other changes will be saved before the order is sent. Its details become read-only. Stock is issued separately."
+            : "The product, production setup, dates and material plan become read-only. This action does not issue stock.";
 
-    protected string ReleaseConfirmDismissText => IsNewMode ? "Continue Editing" : "Keep Draft";
+    protected string ReleaseConfirmDismissText => IsNewMode ? "Keep editing" : "Keep as draft";
 
     protected async Task ReleaseAsync()
     {
@@ -1016,7 +1196,10 @@ public partial class PrWorkOrderEntry : PageBase
         try
         {
             PrepareRequestIdentity();
-            var result = await WorkOrders.CreateAndReleaseAsync(Request);
+            var result = IsNewDeliveryRequestMode
+                ? await WorkOrders.CreateAndReleaseFromDeliveryRequestAsync(
+                    BuildDeliveryRequestWorkOrderRequest())
+                : await WorkOrders.CreateAndReleaseAsync(Request);
             if (!result.Succeeded || result.Data is null)
             {
                 ApplyFailure(result);
@@ -1025,7 +1208,7 @@ public partial class PrWorkOrderEntry : PageBase
 
             ApplyDetail(result.Data);
             ReleaseConfirmVisible = false;
-            StatusMessage = $"Work Order {result.Data.WorkOrderNo} created and released. No inventory transaction was posted.";
+            StatusMessage = $"Work Order {result.Data.WorkOrderNo} saved and sent to production. Stock has not been issued.";
             SwitchToViewRoute(result.Data.WorkOrderNo);
         }
         finally
@@ -1061,7 +1244,7 @@ public partial class PrWorkOrderEntry : PageBase
 
             ApplyDetail(result.Data);
             ReleaseConfirmVisible = false;
-            StatusMessage = $"Work Order {result.Data.WorkOrderNo} released. No inventory transaction was posted.";
+            StatusMessage = $"Work Order {result.Data.WorkOrderNo} sent to production. Stock has not been issued.";
             SwitchToViewRoute(result.Data.WorkOrderNo);
         }
         finally
@@ -1092,7 +1275,7 @@ public partial class PrWorkOrderEntry : PageBase
 
             ApplyDetail(result.Data);
             ReleaseConfirmVisible = false;
-            StatusMessage = $"Work Order {result.Data.WorkOrderNo} released. No inventory transaction was posted.";
+            StatusMessage = $"Work Order {result.Data.WorkOrderNo} sent to production. Stock has not been issued.";
             SwitchToViewRoute(result.Data.WorkOrderNo);
         }
         finally
@@ -1262,9 +1445,21 @@ public partial class PrWorkOrderEntry : PageBase
         Navigation.NavigateTo($"/planning/material-issues/new/{Uri.EscapeDataString(DetailModel.WorkOrderNo)}");
     }
 
+    protected void OpenDeliveryRequest()
+    {
+        if (DetailModel?.DeliveryRequestId is long deliveryRequestId)
+        {
+            Navigation.NavigateTo($"/sales/delivery-requests/view/{deliveryRequestId}");
+        }
+    }
+
+    protected void OpenDemandSource(ProductionWorkOrderDemandSourceVm source) =>
+        Navigation.NavigateTo($"/sales/sales-orders/view/{Uri.EscapeDataString(source.SoNo)}/{source.CustRel}");
+
     protected void DismissStatus() => StatusMessage = null;
     protected void DismissError() => ErrorMessage = null;
-    protected string? FieldError(string field) => ValidationErrors.GetValueOrDefault(field);
+    protected string? FieldError(string field) => ValidationErrors.TryGetValue(field, out var error)
+        ? WorkOrderEntryText.Message(error) : null;
 
     private void SwitchToViewRoute(string workOrderNo)
     {
@@ -1292,6 +1487,8 @@ public partial class PrWorkOrderEntry : PageBase
     private void ApplyDetail(ProductionWorkOrderDetail detail)
     {
         DetailModel = detail;
+        SelectedDeliveryRequest = null;
+        DeliveryRequestPickerVisible = false;
         Request = new ProductionWorkOrderDraftRequest
         {
             WorkOrderNo = detail.WorkOrderNo,
@@ -1372,10 +1569,10 @@ public partial class PrWorkOrderEntry : PageBase
     {
         var name = string.IsNullOrWhiteSpace(row.DefinitionName)
             ? row.DefinitionCode
-            : $"{row.DefinitionCode} — {row.DefinitionName}";
+            : $"{row.DefinitionName} ({row.DefinitionCode})";
         var revision = row.ActiveVersion ?? row.Version;
-        var suffix = revision > 0 ? $" · V{revision}" : string.Empty;
-        return row.IsDefaultDefinition ? $"{name}{suffix} (default)" : $"{name}{suffix}";
+        var suffix = revision > 0 ? $" · version {revision}" : string.Empty;
+        return row.IsDefaultDefinition ? $"{name}{suffix} · usual setup" : $"{name}{suffix}";
     }
 
     private void ApplyFailure<T>(IvMasterOperationResult<T> result)
@@ -1421,7 +1618,11 @@ public partial class PrWorkOrderEntry : PageBase
             .Date.Ticks.ToString(CultureInfo.InvariantCulture),
         (Request.SourceType ?? string.Empty).Trim().ToUpperInvariant(),
         (Request.SourceReference ?? string.Empty).Trim(),
-        (Request.Remark ?? string.Empty).Trim());
+        (Request.Remark ?? string.Empty).Trim(),
+        SelectedDeliveryRequest?.DeliveryRequestId.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+        SelectedDeliveryRequest is null
+            ? string.Empty
+            : Convert.ToBase64String(SelectedDeliveryRequest.RowVersion));
 
     protected sealed record Option(string Key, string Name);
 

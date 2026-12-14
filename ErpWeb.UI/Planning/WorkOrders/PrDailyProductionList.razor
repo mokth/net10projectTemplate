@@ -12,7 +12,11 @@
                 <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
             </div>
         }
-        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        @if (OperatorFailure is not null)
+        {
+            <ErpOperatorFailureBanner Failure="OperatorFailure" OnDismiss="DismissError" />
+        }
+        else if (!string.IsNullOrWhiteSpace(ErrorMessage))
         {
             <div class="iv-toast iv-toast--err" role="alert">
                 <span>@ErrorMessage</span>
@@ -41,12 +45,24 @@
 
         <section class="iv-card">
             <div class="iv-toolbar-row">
-                <div class="iv-toolbar-row__search">
-                    <DxTextBox Text="@SearchText"
-                               TextChanged="OnSearchTextChanged"
-                               NullText="Search document, output item or lot…"
-                               ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                               CssClass="w-100" />
+                <div class="iv-toolbar-row__search erp-inline-search">
+                    <label class="erp-inline-search__caption" for="pr-daily-production-list-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="pr-daily-production-list-search"
+                                   Text="@SearchText"
+                                   TextChanged="OnSearchTextChanged"
+                                   NullText="Search document, output item or lot…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   CssClass="w-100"
+                                   TextExpression="@(() => SearchText)"
+                                   BindValueMode="BindValueMode.OnInput" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@ApplySearchAsync"
+                              aria-label="Search daily production"
+                              title="Search daily production" />
                 </div>
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                           Text="FILTER"
@@ -153,9 +169,9 @@
                 @if (ConfirmNeedsReason)
                 {
                     <DxFormLayout SizeMode="SizeMode.Small">
-                        <DxFormLayoutItem Caption="Reason" ColSpanMd="12">
+                        <DxFormLayoutItem Caption="Reason *" ColSpanMd="12">
                             <Template>
-                                <DxMemo @bind-Text="@ConfirmReason" Rows="2" maxlength="250" />
+                                <DxMemo @bind-Text="@ConfirmReason" Rows="2" maxlength="250" InputCssClass="required-field" />
                             </Template>
                         </DxFormLayoutItem>
                     </DxFormLayout>

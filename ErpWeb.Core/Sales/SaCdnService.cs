@@ -4,6 +4,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.Transactions;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
@@ -26,6 +27,7 @@ public sealed class SaCdnService : ISaCdnService
     private readonly IDocumentNumberingService _documentNumbers;
     private readonly IRunningNumberService _runningNumbers;
     private readonly ICurrentDateService _dates;
+    internal Action? TestHookAfterInvoicePeek { get; set; }
     private readonly ISaCdnRepository _cdns;
     private readonly ISaInvoiceRepository _invoices;
     private readonly IIvStockPostingRepository _postingRepo;
@@ -172,7 +174,7 @@ public sealed class SaCdnService : ISaCdnService
             ? SaInvoiceCalc.HomeCurrency
             : customer.Currency.Trim();
         var date = docDate == default ? _dates.Today.Date : docDate.Date;
-        var rateResult = await ResolveCurrRateAsync(db, currency, date, cancellationToken);
+        var rateResult = await ResolveCurrRateAsync(db, context.CompanyCode!, currency, date, cancellationToken);
 
         var shipToAddresses = await db.SaCustAdds.AsNoTracking()
             .Where(a => a.CompanyCode == context.CompanyCode && a.CustCode == code)
@@ -245,7 +247,7 @@ public sealed class SaCdnService : ISaCdnService
 
         var date = docDate == default ? _dates.Today.Date : docDate.Date;
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        var rateResult = await ResolveCurrRateAsync(db, curr, date, cancellationToken);
+        var rateResult = await ResolveCurrRateAsync(db, context.CompanyCode!, curr, date, cancellationToken);
         return SaCdnOperationResult.OkRate(rateResult.Rate, rateResult.Error is null);
     }
 
@@ -416,11 +418,10 @@ public sealed class SaCdnService : ISaCdnService
                         $"Invoice {invNo} was not found.", SaCdnErrorKind.NotFound);
                 }
 
-                if (!string.Equals(locked.Invoice.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+                if (CreditInvoiceSourceError(locked.Invoice, prepared.Customer!.CustCode, prepared.Currency) is string invoiceError)
                 {
                     await tx.RollbackAsync(cancellationToken);
-                    return SaCdnOperationResult.Fail(
-                        $"Invoice {invNo} must be POSTED before a Credit Note can be created.");
+                    return SaCdnOperationResult.Fail(invoiceError);
                 }
 
                 if (!string.Equals(locked.Invoice.CompanyCode, context.CompanyCode, StringComparison.OrdinalIgnoreCase)
@@ -458,6 +459,13 @@ public sealed class SaCdnService : ISaCdnService
             }
 
             var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, docDate, cancellationToken)
+                is string draftPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnOperationResult.Fail(draftPeriodError, SaCdnErrorKind.Validation);
+            }
             var candidate = new SaCdn
             {
                 CompanyCode = context.CompanyCode!,
@@ -723,6 +731,12 @@ public sealed class SaCdnService : ISaCdnService
             // Remaining check for CN with InvNo
             if (docType == SaCdnTypes.CreditNote && !string.IsNullOrWhiteSpace(request.InvNo) && locked.Invoice is not null)
             {
+                if (CreditInvoiceSourceError(locked.Invoice, prepared.Customer!.CustCode, prepared.Currency) is string invoiceError)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaCdnOperationResult.Fail(invoiceError);
+                }
+
                 var otherRows = await _cdns.ListOtherCreditNotesAsync(
                     db, context.CompanyCode!, context.BranchCode!, locked.Invoice.InvNo ?? string.Empty, no, cancellationToken);
                 var decPoint = prepared.Customer!.DecPoint == true;
@@ -748,7 +762,15 @@ public sealed class SaCdnService : ISaCdnService
 
             var now = DateTime.UtcNow;
             var uid = Truncate(context.UserId!, 10);
-            cdn.DocDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
+            var docDate = request.DocDate == default ? _dates.Today.Date : request.DocDate.Date;
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, docDate, cancellationToken)
+                is string draftPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnOperationResult.Fail(draftPeriodError, SaCdnErrorKind.Validation);
+            }
+            cdn.DocDate = docDate;
             cdn.CustCode = prepared.Customer!.CustCode;
             cdn.CustName = UpperSnapshot(prepared.Customer.CustName, 200);
             cdn.InvNo = docType == SaCdnTypes.CreditNote ? Norm(request.InvNo) : null;
@@ -974,6 +996,7 @@ public sealed class SaCdnService : ISaCdnService
             return SaCdnOperationResult.Fail($"Select at most {SaCdnLimits.MaxPostSelection} documents.");
         }
 
+        var businessDate = _dates.Today.Date;
         var results = new List<SaCdnPostingItemResult>();
         var stop = false;
         foreach (var item in keyed)
@@ -986,7 +1009,8 @@ public sealed class SaCdnService : ISaCdnService
 
             try
             {
-                var one = await PostOneAsync(context, item.DocNo, item.RowVersion, cancellationToken);
+                var one = await PostOneAsync(
+                    context, item.DocNo, item.RowVersion, businessDate, cancellationToken);
                 results.Add(one);
                 if (!one.Succeeded)
                 {
@@ -995,8 +1019,7 @@ public sealed class SaCdnService : ISaCdnService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "CDN POST failed for {DocNo}", item.DocNo);
-                results.Add(SaCdnPostingItemResult.Failed(item.DocNo, ex.Message));
+                results.Add(FailedCdn(item.DocNo, ex, ErpErrorAction.Post, "POST"));
                 stop = true;
             }
         }
@@ -1048,8 +1071,7 @@ public sealed class SaCdnService : ISaCdnService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "CDN ROLLBACK failed for {DocNo}", item.DocNo);
-                results.Add(SaCdnPostingItemResult.Failed(item.DocNo, ex.Message));
+                results.Add(FailedCdn(item.DocNo, ex, ErpErrorAction.Rollback, "ROLLBACK"));
                 stop = true;
             }
         }
@@ -1079,6 +1101,7 @@ public sealed class SaCdnService : ISaCdnService
         var query = db.SaInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                         && x.BranchCode == context.BranchCode
+                        && x.DeletedAtUtc == null
                         && x.Status == SaInvoiceStatuses.Posted);
 
         var cust = (custCode ?? string.Empty).Trim();
@@ -1143,6 +1166,7 @@ public sealed class SaCdnService : ISaCdnService
         var invoice = await db.SaInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                 && x.BranchCode == context.BranchCode
+                && x.DeletedAtUtc == null
                 && x.InvNo == no)
             .Select(x => new { x.InvNo, x.TotAmnt })
             .FirstOrDefaultAsync(cancellationToken);
@@ -1198,6 +1222,7 @@ public sealed class SaCdnService : ISaCdnService
         var invoices = await db.SaInvoices.AsNoTracking()
             .Where(x => x.CompanyCode == context.CompanyCode
                 && x.BranchCode == context.BranchCode
+                && x.DeletedAtUtc == null
                 && x.Status == SaInvoiceStatuses.Posted
                 && invNos.Contains(x.InvNo))
             .Select(x => new { x.InvNo, x.InvDate, x.CustCode, x.CustName, x.TotAmnt })
@@ -1307,7 +1332,7 @@ public sealed class SaCdnService : ISaCdnService
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var invoice = await _invoices.GetWithDetailsAsync(
             db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
-        if (invoice is null)
+        if (invoice is null || invoice.DeletedAtUtc is not null)
         {
             return SaCdnOperationResult.Fail("Invoice was not found.", SaCdnErrorKind.NotFound);
         }
@@ -1328,13 +1353,14 @@ public sealed class SaCdnService : ISaCdnService
             StdCustPsize = 0m,
             StdUom = d.StdUom,
             UnitPrice = d.UnitPrice,
-            // The invoice's provenance is inherited by the credit note: the price is copied, and so is
-            // the explanation of where it came from. Phase 4 extends this to the override record, so an
-            // overridden invoice line billed back does not silently lose the fact it was overridden.
+            // The invoice's provenance is inherited by the credit note: the agreed price and the
+            // explanation of where it came from. The invoice override is NOT re-declared here —
+            // copying OriginalUnitPrice would demand PRICE_OVERRIDE from a billing clerk who never
+            // made that decision. Invoice/source-line identity remains on InvNo + SourceInvLine.
             PricingSource = d.PricingSource,
             PricingRef = d.PricingRef,
-            OriginalUnitPrice = d.OriginalUnitPrice,
-            OverrideReason = d.OverrideReason,
+            OriginalUnitPrice = null,
+            OverrideReason = null,
             Amount = d.Amount,
             ItemDiscount = d.ItemDiscount,
             ItemDiscount2 = d.ItemDiscount2,
@@ -1389,7 +1415,12 @@ public sealed class SaCdnService : ISaCdnService
             Lines = lines
         };
 
-        return SaCdnOperationResult.OkDocument(draft);
+        var droppedSecondAmount = invoice.Details.Any(d => d.ItemDiscAmount1 != 0m);
+        return SaCdnOperationResult.OkDocument(
+            draft,
+            droppedSecondAmount
+                ? "This invoice has a second amount discount that credit notes cannot store. Review the credit amount before posting."
+                : null);
     }
 
     // ─────────────────────────── PostOneAsync ───────────────────────────
@@ -1398,15 +1429,21 @@ public sealed class SaCdnService : ISaCdnService
         UserContext context,
         string docNo,
         byte[]? expectedRowVersion,
+        DateTime businessDate,
         CancellationToken cancellationToken)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var peekInvNo = await PeekInvNoAsync(
+            db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+        TestHookAfterInvoicePeek?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            // Invoice → CN lock order (peek InvNo without UPDLOCK first).
-            var peekInvNo = await PeekInvNoAsync(
-                db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+            await new BranchStockTransactionLock().AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockCdnSourcesWithoutWaitingAsync(db, context, peekInvNo, docNo, cancellationToken);
+            // Invoice → CN lock order; recheck the earlier, unlocked invoice reference below.
             var locked = await SaCdnLockOrder.AcquireAsync(
                 db, _invoices, _cdns,
                 context.CompanyCode!, context.BranchCode!,
@@ -1416,6 +1453,11 @@ public sealed class SaCdnService : ISaCdnService
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SaCdnPostingItemResult.Failed(docNo, "Document was not found.");
+            }
+            if (!SameInvoiceReference(peekInvNo, cdn.InvNo))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, "The sales document changed. Reload and retry.");
             }
 
             if (!await CanAsync(cdn.Type, PermissionCodes.Post, cancellationToken))
@@ -1459,6 +1501,29 @@ public sealed class SaCdnService : ISaCdnService
                 db.Entry(cdn).Property(x => x.RowVersion).OriginalValue = expectedRowVersion;
             }
 
+            if (TransactionPostingDateGuard.FutureDateError(
+                    cdn.DocDate,
+                    businessDate) is string futureDateError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, futureDateError);
+            }
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, cdn.DocDate, cancellationToken)
+                is string postPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, postPeriodError);
+            }
+
+            var exchangeRateError = await ValidateApprovedExchangeRateOnPostAsync(
+                db, context.CompanyCode!, cdn, cancellationToken);
+            if (exchangeRateError is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, exchangeRateError);
+            }
+
             // For CN with InvNo: re-check remaining under invoice lock
             if (string.Equals(cdn.Type, SaCdnTypes.CreditNote, StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(cdn.InvNo))
@@ -1467,6 +1532,12 @@ public sealed class SaCdnService : ISaCdnService
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return SaCdnPostingItemResult.Failed(docNo, $"Invoice {cdn.InvNo} was not found.");
+                }
+
+                if (CreditInvoiceSourceError(locked.Invoice, cdn.CustCode, cdn.Currency) is string invoiceError)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaCdnPostingItemResult.Failed(docNo, invoiceError);
                 }
 
                 var decPoint = await db.SaCusts.AsNoTracking()
@@ -1568,6 +1639,7 @@ public sealed class SaCdnService : ISaCdnService
                         var oldDetails = await _postingRepo.LoadDetailsForBatchAsync(db, crBatch.Id, cancellationToken);
                         db.IvTrxBatchDetails.RemoveRange(oldDetails);
                         crBatch.Details.Clear();
+                        crBatch.TrxDtTime = cdn.DocDate.Date;
                         AddCrBatchDetails(crBatch, cdn, stockLines, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo);
                         crBatch.SourceFingerprint = SaCdnCalc.ComputeSourceFingerprint(cdn.Details);
                         crBatch.ModifiedDate = now;
@@ -1600,27 +1672,46 @@ public sealed class SaCdnService : ISaCdnService
                     }
 
                     // Post the CR batch
-                    var ledger = await _posting.BeginPostingInTransactionAsync(
-                        db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo, false,
-                        crBatch.TrxDtTime, cancellationToken);
-                    if (ledger.Error is not null)
-                        return SaCdnPostingItemResult.Failed(docNo, ledger.Error.Message);
-                    var core = await _posting.PostStockInInTransactionAsync(
-                        ledger.Context,
-                        db,
-                        context.CompanyCode!,
-                        context.BranchCode!,
-                        context.UserId!,
-                        crBatch.BatchNo,
-                        IvTrxTypes.CustomerReturn,
-                        cancellationToken);
-
-                    if (!core.Succeeded)
+                    var returnReplay = await _posting.PrepareSalesReturnCdnReplayInTransactionAsync(
+                        db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo,
+                        reversal: false, cancellationToken);
+                    if (returnReplay.Error is not null)
                     {
                         await tx.RollbackAsync(cancellationToken);
-                        return SaCdnPostingItemResult.Failed(docNo, core.ErrorMessage ?? "Stock return post failed.");
+                        return SaCdnPostingItemResult.Failed(docNo, returnReplay.Error);
                     }
-                    await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                    var ledger = await _posting.BeginPostingInTransactionAsync(
+                        db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo, false,
+                        returnReplay.OriginalEffectiveAt ?? crBatch.TrxDtTime, cancellationToken);
+                    if (ledger.Error is not null)
+                        return SaCdnPostingItemResult.Failed(docNo, ledger.Error.Message);
+                    var completed = false;
+                    try
+                    {
+                        var core = returnReplay.Plan is not null
+                            ? await _posting.PostSalesReturnCdnReplayInTransactionAsync(
+                                ledger.Context, db, context.CompanyCode!, context.BranchCode!,
+                                context.UserId!, crBatch.BatchNo, returnReplay.Plan, cancellationToken)
+                            : await _posting.PostStockInInTransactionAsync(
+                                ledger.Context,
+                                db,
+                                context.CompanyCode!,
+                                context.BranchCode!,
+                                context.UserId!,
+                                crBatch.BatchNo,
+                                IvTrxTypes.CustomerReturn,
+                                cancellationToken);
+
+                        if (!core.Succeeded)
+                            return SaCdnPostingItemResult.Failed(docNo, core.ErrorMessage ?? "Stock return post failed.");
+                        await _posting.CompleteStockInInTransactionAsync(ledger.Context, core, cancellationToken);
+                        completed = true;
+                    }
+                    finally
+                    {
+                        if (!completed)
+                            await _posting.AbortPostingInTransactionAsync(ledger.Context, CancellationToken.None);
+                    }
 
                     TestHookAfterStockIn?.Invoke();
                 }
@@ -1637,6 +1728,11 @@ public sealed class SaCdnService : ISaCdnService
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return SaCdnPostingItemResult.Posted(docNo);
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaCdnPostingItemResult.Failed(docNo, "The sales document is busy. Try again.");
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -1657,12 +1753,17 @@ public sealed class SaCdnService : ISaCdnService
         CancellationToken cancellationToken)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var peekInvNo = await PeekInvNoAsync(
+            db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+        TestHookAfterInvoicePeek?.Invoke();
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            // Invoice → CN lock order (peek InvNo without UPDLOCK first).
-            var peekInvNo = await PeekInvNoAsync(
-                db, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
+            await new BranchStockTransactionLock().AcquireAsync(
+                db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockCdnSourcesWithoutWaitingAsync(db, context, peekInvNo, docNo, cancellationToken);
+            // Invoice → CN lock order; recheck the earlier, unlocked invoice reference below.
             var locked = await SaCdnLockOrder.AcquireAsync(
                 db, _invoices, _cdns,
                 context.CompanyCode!, context.BranchCode!,
@@ -1672,6 +1773,11 @@ public sealed class SaCdnService : ISaCdnService
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SaCdnPostingItemResult.Failed(docNo, "Document was not found.");
+            }
+            if (!SameInvoiceReference(peekInvNo, cdn.InvNo))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, "The sales document changed. Reload and retry.");
             }
 
             if (cdn.DeletedAtUtc is not null)
@@ -1715,6 +1821,14 @@ public sealed class SaCdnService : ISaCdnService
                 db.Entry(cdn).Property(x => x.RowVersion).OriginalValue = expectedRowVersion;
             }
 
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, cdn.DocDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaCdnPostingItemResult.Failed(docNo, rollbackPeriodError);
+            }
+
             // Find CR batch
             var crBatch = await SaCdnCrLock.LockByCnRefAsync(
                 db, _postingRepo, context.CompanyCode!, context.BranchCode!, docNo, cancellationToken);
@@ -1722,30 +1836,49 @@ public sealed class SaCdnService : ISaCdnService
             if (crBatch is not null
                 && string.Equals(crBatch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
-                var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, context.CompanyCode!, cancellationToken);
+                var returnReplay = await _posting.PrepareSalesReturnCdnReplayInTransactionAsync(
+                    db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo,
+                    reversal: true, cancellationToken);
+                if (returnReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaCdnPostingItemResult.Failed(docNo, returnReplay.Error);
+                }
+                var effectiveAt = returnReplay.OriginalEffectiveAt
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo, true,
                     effectiveAt, cancellationToken);
                 if (ledger.Error is not null)
                     return SaCdnPostingItemResult.Failed(docNo, ledger.Error.Message);
-                var core = await _posting.RollBackStockInInTransactionAsync(
-                    ledger.Context,
-                    db,
-                    context.CompanyCode!,
-                    context.BranchCode!,
-                    context.UserId!,
-                    crBatch.BatchNo,
-                    IvTrxTypes.CustomerReturn,
-                    cancellationToken);
-
-                if (!core.Succeeded)
+                var completed = false;
+                try
                 {
-                    // Abort — both CN and CR remain POSTED
-                    await tx.RollbackAsync(cancellationToken);
-                    return SaCdnPostingItemResult.Failed(docNo, core.ErrorMessage ?? "Stock return rollback failed.");
+                    var core = returnReplay.Plan is not null
+                        ? await _posting.RollBackSalesReturnCdnReplayInTransactionAsync(
+                            ledger.Context, db, context.CompanyCode!, context.BranchCode!,
+                            context.UserId!, crBatch.BatchNo, returnReplay.Plan, cancellationToken)
+                        : await _posting.RollBackStockInInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            crBatch.BatchNo,
+                            IvTrxTypes.CustomerReturn,
+                            cancellationToken);
+
+                    if (!core.Succeeded)
+                        return SaCdnPostingItemResult.Failed(docNo, core.ErrorMessage ?? "Stock return rollback failed.");
+                    await _posting.CompleteStockInInTransactionAsync(ledger.Context, core, cancellationToken);
+                    completed = true;
                 }
-                await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                finally
+                {
+                    if (!completed)
+                        await _posting.AbortPostingInTransactionAsync(ledger.Context, CancellationToken.None);
+                }
 
                 TestHookAfterStockRollback?.Invoke();
             }
@@ -1770,6 +1903,11 @@ public sealed class SaCdnService : ISaCdnService
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return SaCdnPostingItemResult.RolledBack(docNo);
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaCdnPostingItemResult.Failed(docNo, "The sales document is busy. Try again.");
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -1924,7 +2062,7 @@ public sealed class SaCdnService : ISaCdnService
 
         // Resolve currency rate
         var docDate = request.DocDate == default ? DateTime.Today.Date : request.DocDate.Date;
-        var rateResult = await ResolveCurrRateAsync(db, currency, docDate, cancellationToken);
+        var rateResult = await ResolveCurrRateAsync(db, companyCode, currency, docDate, cancellationToken);
         if (rateResult.Error is not null)
         {
             errors["Currency"] = rateResult.Error;
@@ -2490,30 +2628,88 @@ public sealed class SaCdnService : ISaCdnService
 
     // ─────────────────────────── Currency rate helper ───────────────────────────
 
+    private async Task<string?> ValidateApprovedExchangeRateOnPostAsync(
+        AppDbContext db, string companyCode, SaCdn cdn, CancellationToken cancellationToken)
+    {
+        var currency = (cdn.Currency ?? string.Empty).Trim().ToUpperInvariant();
+        if (currency.Length == 0)
+            return "Document currency is required before posting.";
+
+        Company? company;
+        if (db.Database.IsSqlServer())
+        {
+            var companies = await db.Companies.FromSqlInterpolated($@"SELECT * FROM dbo.Company WITH (HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode}").AsNoTracking().ToArrayAsync(cancellationToken);
+            company = companies.SingleOrDefault();
+        }
+        else
+        {
+            company = await db.Companies.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.CompanyCode == companyCode, cancellationToken);
+        }
+
+        // Legacy installations and older test fixtures without a Company row used MYR as home.
+        // A present but incomplete company must be corrected, not silently treated as MYR.
+        var home = company is null ? SaInvoiceCalc.HomeCurrency : (company.CurrencyCode ?? string.Empty).Trim();
+        if (home.Length == 0)
+            return $"Company {companyCode} has no configured base currency.";
+
+        if (db.Database.IsSqlServer() && !string.Equals(currency, home, StringComparison.OrdinalIgnoreCase))
+        {
+            // Hold the currency range through commit, including a concurrently inserted rate window.
+            await db.SaCurrRates.FromSqlInterpolated($@"SELECT * FROM dbo.SaCurrRate WITH (HOLDLOCK, NOWAIT, INDEX(IX_SaCurrRate_CurrCode_Dates))
+                WHERE CurrCode = {currency}").AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        var approved = await ResolveCurrRateAsync(db, companyCode, currency, cdn.DocDate, cancellationToken);
+        var expected = db.Database.IsSqlServer()
+            ? decimal.Round(approved.Rate, 6, MidpointRounding.AwayFromZero)
+            : approved.Rate;
+        if (approved.Error is not null || cdn.CurrRate <= 0m || cdn.CurrRate != expected)
+            return "The approved exchange rate changed or is unavailable. Edit and save the document before posting.";
+        return null;
+    }
+
     private async Task<(string? Error, decimal Rate)> ResolveCurrRateAsync(
         AppDbContext db,
+        string companyCode,
         string currency,
         DateTime docDate,
         CancellationToken cancellationToken)
     {
+        currency = (currency ?? string.Empty).Trim().ToUpperInvariant();
+        var company = await db.Companies.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode)
+            .Select(x => new { x.CurrencyCode })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (company is not null)
+        {
+            var approved = await new CompanyCurrencyRateResolver().ResolveAsync(
+                db, companyCode, currency, docDate, cancellationToken);
+            if (!approved.Succeeded)
+                return (approved.Error, 0m);
+            if (!string.Equals(approved.CompanyCurrency, currency, StringComparison.OrdinalIgnoreCase)
+                && approved.Rate == 1m)
+                return ("Non-home currency rate cannot be 1.", 0m);
+            return (null, approved.Rate);
+        }
+
         var isHome = string.Equals(currency, SaInvoiceCalc.HomeCurrency, StringComparison.OrdinalIgnoreCase);
+        if (isHome)
+            return (null, 1m);
         var rate = await db.SaCurrRates.AsNoTracking()
-            .Where(x => x.CurrCode == currency && x.Status && x.StartDate <= docDate && x.EndDate >= docDate)
+            .Where(x => x.CurrCode == currency && x.Status && x.StartDate.Date <= docDate.Date && x.EndDate.Date >= docDate.Date)
             .OrderByDescending(x => x.StartDate)
             .Select(x => (double?)x.HomeCurPerUnit)
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (rate is null)
+        if (rate is null || rate <= 0d || double.IsNaN(rate.Value) || double.IsInfinity(rate.Value))
         {
-            if (isHome)
-            {
-                return (null, 1m);
-            }
             return ($"No currency rate for {currency} on {docDate:yyyy-MM-dd}.", 0m);
         }
 
-        var decimalRate = Convert.ToDecimal(rate.Value);
-        if (!isHome && decimalRate == 1m)
+        var decimalRate = decimal.Round(Convert.ToDecimal(rate.Value), 8, MidpointRounding.AwayFromZero);
+        if (decimalRate == 1m)
         {
             return ("Non-home currency rate cannot be 1.", 0m);
         }
@@ -2552,6 +2748,43 @@ public sealed class SaCdnService : ISaCdnService
     }
 
     // ─────────────────────────── Misc helpers ───────────────────────────
+
+    private static bool SameInvoiceReference(string? left, string? right) =>
+        string.Equals(left, right, StringComparison.Ordinal);
+
+    private static string? CreditInvoiceSourceError(SaInvoice invoice, string? customerCode, string? currency)
+    {
+        if (invoice.DeletedAtUtc is not null)
+            return $"Invoice {invoice.InvNo} is archived and cannot be used for a credit note.";
+        if (!string.Equals(invoice.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+            return $"Invoice {invoice.InvNo} must be POSTED before it can be used for a credit note.";
+        if (string.IsNullOrWhiteSpace(invoice.CustCode) || string.IsNullOrWhiteSpace(customerCode)
+            || !string.Equals(invoice.CustCode.Trim(), customerCode.Trim(), StringComparison.OrdinalIgnoreCase))
+            return $"Invoice {invoice.InvNo} must belong to the same customer as the credit note.";
+        if (string.IsNullOrWhiteSpace(invoice.Currency) || string.IsNullOrWhiteSpace(currency)
+            || !string.Equals(invoice.Currency.Trim(), currency.Trim(), StringComparison.OrdinalIgnoreCase))
+            return $"The credit note currency must match invoice {invoice.InvNo} currency.";
+        return null;
+    }
+
+    private static async Task LockCdnSourcesWithoutWaitingAsync(
+        AppDbContext db, UserContext context, string? invoiceNo, string docNo, CancellationToken cancellationToken)
+    {
+        // Other Sales paths may hold document locks before seeking the branch lock.
+        // Do not wait on those rows while holding the lock used by period close.
+        if (!string.IsNullOrWhiteSpace(invoiceNo))
+            await db.SaInvoices.FromSqlInterpolated($@"SELECT * FROM dbo.SaInvoice WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND InvNo = {invoiceNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        await db.SaCdns.FromSqlInterpolated($@"SELECT * FROM dbo.SaCDN WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode} AND DocNo = {docNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var returnReference = SaCdnSpRefs.ToRefNo(docNo);
+        await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {context.CompanyCode} AND BranchCode = {context.BranchCode}
+                AND TrxType = {IvTrxTypes.CustomerReturn} AND RefNo = {returnReference}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+    }
 
     private static async Task<string?> PeekInvNoAsync(
         AppDbContext db,
@@ -2606,6 +2839,22 @@ public sealed class SaCdnService : ISaCdnService
 
     private static bool RowVersionsEqual(byte[]? left, byte[]? right) =>
         left is not null && right is not null && left.SequenceEqual(right);
+
+    /// <summary>
+    /// One failed credit/debit note: original technical message kept for logs, operator text added.
+    /// </summary>
+    private SaCdnPostingItemResult FailedCdn(
+        string docNo, Exception ex, ErpErrorAction action, string step)
+    {
+        var reference = ErpOperatorErrors.NewReferenceId();
+        _logger.LogError(ex, "CDN {Step} failed for {DocNo} (ref {Reference})", step, docNo, reference);
+        var operatorError = ex is StockLedgerException ledger
+            ? ErpOperatorErrors.FromLedgerError(ledger.Error, ErpErrorOrigin.Sales,
+                ErpDocumentKind.SalesCreditDebitNote, docNo, action, reference)
+            : ErpOperatorErrors.Unexpected(ErpErrorOrigin.Sales,
+                ErpDocumentKind.SalesCreditDebitNote, docNo, action, reference);
+        return SaCdnPostingItemResult.Failed(docNo, ex.Message, operatorError);
+    }
 
     private static bool IsUniqueViolation(DbUpdateException ex)
     {

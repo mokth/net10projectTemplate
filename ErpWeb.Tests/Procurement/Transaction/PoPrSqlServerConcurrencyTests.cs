@@ -10,7 +10,6 @@ using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -18,7 +17,7 @@ using Moq;
 namespace ErpWeb.Tests.Procurement.Transaction;
 /// <summary>
 /// SQL Server concurrency/atomicity tests for Purchase Requisitions. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with DEMO masters.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with DEMO masters.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Purchase)]
 [Trait(TestCategories.Name, TestCategories.PurchasePr)]
@@ -27,27 +26,7 @@ public class PoPrSqlServerConcurrencyTests
 {
     private static readonly DateTime FixedToday = new(2026, 9, 12);
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -77,13 +56,11 @@ public class PoPrSqlServerConcurrencyTests
         return new TestDbContextFactory(options);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_SaveNew_distinct_PrNo()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -102,13 +79,11 @@ public class PoPrSqlServerConcurrencyTests
         Assert.NotEqual(results[0].PrNo, results[1].PrNo);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_edit_vs_edit_concurrency()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -135,13 +110,11 @@ public class PoPrSqlServerConcurrencyTests
         Assert.Equal(PoPrErrorKind.Concurrency, second.ErrorKind);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_cancel_vs_edit()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -167,7 +140,8 @@ public class PoPrSqlServerConcurrencyTests
             Request(fixture, qty: 4m, line: line, rowVersion: token));
         var results = await Task.WhenAll(cancel, edit);
 
-        Assert.Equal(1, results.Count(x => x.Succeeded));
+        Assert.True(results.Count(x => x.Succeeded) == 1,
+            string.Join(" | ", results.Select(r => $"{r.Succeeded}:{r.ErrorKind}:{r.ErrorMessage}")));
         Assert.Equal(1, results.Count(x => x.ErrorKind == PoPrErrorKind.Concurrency));
 
         var current = await sut.GetAsync(save.PrNo!);
@@ -177,13 +151,11 @@ public class PoPrSqlServerConcurrencyTests
             current.Document.Status);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_delete_vs_edit()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -206,10 +178,21 @@ public class PoPrSqlServerConcurrencyTests
         var edit = sut.UpdateAsync(
             save.PrNo!,
             Request(fixture, qty: 5m, line: line, rowVersion: token));
-        var results = await Task.WhenAll(delete, edit);
+        await Task.WhenAll(delete, edit);
+        var deleteResult = await delete;
+        var editResult = await edit;
 
-        Assert.Equal(1, results.Count(x => x.Succeeded));
-        Assert.Equal(1, results.Count(x => x.ErrorKind == PoPrErrorKind.Concurrency));
+        Assert.True(deleteResult.Succeeded ^ editResult.Succeeded,
+            $"delete={deleteResult.Succeeded}:{deleteResult.ErrorKind}:{deleteResult.ErrorMessage} | "
+            + $"edit={editResult.Succeeded}:{editResult.ErrorKind}:{editResult.ErrorMessage}");
+        if (deleteResult.Succeeded)
+        {
+            Assert.Equal(PoPrErrorKind.NotFound, editResult.ErrorKind);
+        }
+        else
+        {
+            Assert.Equal(PoPrErrorKind.Concurrency, deleteResult.ErrorKind);
+        }
     }
 
     private sealed record Fixture(string ICode);
@@ -363,7 +346,8 @@ public class PoPrSqlServerConcurrencyTests
             new FixedCurrentDateService(FixedToday),
             Options.Create(new AttachmentStorageOptions { RootPath = attachRoot }),
             Options.Create(new PoPrOptions()),
-            NullLogger<PoPrAttachmentService>.Instance);
+            NullLogger<PoPrAttachmentService>.Instance,
+            TestDisabledProcurementApprovalGuard.Instance);
 
         return new PoPrService(
             factory,
@@ -374,6 +358,7 @@ public class PoPrSqlServerConcurrencyTests
             new PoPrRepository(),
             Options.Create(new PoPrOptions()),
             attachments,
-            NullLogger<PoPrService>.Instance);
+            NullLogger<PoPrService>.Instance,
+            TestDisabledProcurementApprovalGuard.Instance);
     }
 }

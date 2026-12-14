@@ -31,10 +31,16 @@
             </div>
 
             <div class="company-rail__search">
-                <DxTextBox @bind-Text="@ListFilter"
-                           NullText="Search code or name…"
-                           ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                           CssClass="w-100" />
+                <div class="erp-inline-search erp-inline-search--live">
+                    <label class="erp-inline-search__caption" for="admin-company-rail-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="admin-company-rail-search"
+                                   @bind-Text="@ListFilter"
+                                   BindValueMode="BindValueMode.OnInput"
+                                   NullText="Code or name…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                    </div>
+                </div>
             </div>
 
             @if (IsLoading)
@@ -150,12 +156,12 @@
                         <DxFormLayoutGroup ColSpanMd="12">
                             <HeaderContentTemplate>Identity</HeaderContentTemplate>
                             <Items>
-                                <DxFormLayoutItem Caption="Company Code" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="@(IsCreateMode ? "Company Code *" : "Company Code")" ColSpanMd="3">
                                     <Template>
                                         <DxTextBox @bind-Text="@EditModel.CompanyCode"
                                                    maxlength="5"
                                                    ReadOnly="@(!IsCreateMode)"
-                                                   InputCssClass="required-field company-code" />
+                                                   InputCssClass="@(IsCreateMode ? "required-field company-code" : "company-code")" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Active" ColSpanMd="3">
@@ -165,7 +171,7 @@
                                                     ReadOnly="@(!CanMutate)" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Company Name" ColSpanMd="6" BeginRow="true">
+                                <DxFormLayoutItem Caption="Company Name *" ColSpanMd="6" BeginRow="true">
                                     <Template>
                                         <DxTextBox @bind-Text="@EditModel.CompanyName"
                                                    maxlength="100"
@@ -314,15 +320,15 @@
                                                     ReadOnly="@(!CanMutate)" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Sales Pricing Method" ColSpanMd="12">
+                                <DxFormLayoutItem Caption="Sales Price Priority" ColSpanMd="12">
                                     <Template>
                                         <DxComboBox Data="@SalesPriceMethods"
                                                     @bind-Value="@EditModel.SalesPriceMethod"
                                                     TextFieldName="@nameof(PriceMethodOption.Name)"
                                                     ValueFieldName="@nameof(PriceMethodOption.Value)"
-                                                    NullText="Customer item, price list, then item default (recommended)"
+                                                    NullText="Standard — Customer special, customer/group price list, then item price (recommended)"
                                                     ReadOnly="@(!CanMutate)" />
-                                        <small>Selects WHICH price sources may apply to a sales line. The evaluation order is fixed by specificity and is not configurable here.</small>
+                                        <small>Controls which price sources may apply. The order is fixed from the most specific customer price to the general item price. Standard is recommended for most companies.</small>
                                     </Template>
                                 </DxFormLayoutItem>
                             </Items>
@@ -411,7 +417,7 @@
                             <DxFormLayoutGroup ColSpanMd="12">
                                 <HeaderContentTemplate>First administrator</HeaderContentTemplate>
                                 <Items>
-                                    <DxFormLayoutItem Caption="Admin User ID" ColSpanMd="4">
+                                    <DxFormLayoutItem Caption="Admin User ID *" ColSpanMd="4">
                                         <Template>
                                             <DxTextBox @bind-Text="@BootstrapModel.AdminLoginId"
                                                        maxlength="10"
@@ -431,7 +437,7 @@
                                                        maxlength="50" />
                                         </Template>
                                     </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Password" ColSpanMd="4" BeginRow="true">
+                                    <DxFormLayoutItem Caption="Password *" ColSpanMd="4" BeginRow="true">
                                         <Template>
                                             <DxTextBox @bind-Text="@BootstrapModel.AdminPassword"
                                                        Password="true"
@@ -439,7 +445,7 @@
                                                        InputCssClass="required-field" />
                                         </Template>
                                     </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Confirm Password" ColSpanMd="4">
+                                    <DxFormLayoutItem Caption="Confirm Password *" ColSpanMd="4">
                                         <Template>
                                             <DxTextBox @bind-Text="@BootstrapModel.ConfirmPassword"
                                                        Password="true"

@@ -175,6 +175,8 @@ public sealed class IvStockSummarySummary
     public int ZeroQtyPileCount { get; init; }
     public decimal TotalQty { get; init; }
     public decimal? TotalValue { get; set; }
+    /// <summary>Number of valuation groups whose amounts could not be verified.</summary>
+    public int UnresolvedCount { get; init; }
 }
 
 /// <summary>Paged group rows plus the unbounded group count for the same predicate.</summary>

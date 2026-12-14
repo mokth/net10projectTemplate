@@ -10,7 +10,6 @@ using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Sales;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -18,7 +17,7 @@ using Moq;
 namespace ErpWeb.Tests.Procurement.Transaction;
 /// <summary>
 /// SQL Server concurrency tests for Purchase Orders. Skipped unless
-/// ConnectionStrings:DefaultConnection points at SQL Server with DEMO masters.
+/// ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION points at SQL Server with DEMO masters.
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Purchase)]
 [Trait(TestCategories.Name, TestCategories.PurchaseOrder)]
@@ -27,27 +26,7 @@ public class PoOrderSqlServerConcurrencyTests
 {
     private static readonly DateTime FixedToday = new(2026, 9, 12);
 
-    private static string? GetSqlServerConnectionString()
-    {
-        var config = new ConfigurationBuilder()
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("../ErpWeb/appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var cs = config.GetConnectionString("DefaultConnection");
-        if (string.IsNullOrWhiteSpace(cs))
-        {
-            return null;
-        }
-
-        if (!cs.Contains("Database=", StringComparison.OrdinalIgnoreCase)
-            && !cs.Contains("Initial Catalog=", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return cs;
-    }
+    private static string? GetSqlServerConnectionString() => LegacySqlScratchConnection.Get();
 
     public static bool IsSqlServerAvailable()
     {
@@ -77,13 +56,11 @@ public class PoOrderSqlServerConcurrencyTests
         return new TestDbContextFactory(options);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_SaveNew_distinct_PoNo()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedFixtureAsync(factory);
@@ -102,13 +79,11 @@ public class PoOrderSqlServerConcurrencyTests
         Assert.NotEqual(results[0].PoNo, results[1].PoNo);
     }
 
-    [Fact]
+    [LegacySqlScratchFact]
     public async Task SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds()
     {
         if (!IsSqlServerAvailable())
-        {
-            return;
-        }
+            throw new InvalidOperationException("The configured SQL scratch database is unavailable or lacks required schema.");
 
         var factory = CreateFactory();
         var fixture = await SeedPrFixtureAsync(factory, purchaseQty: 10m);
@@ -409,7 +384,8 @@ public class PoOrderSqlServerConcurrencyTests
             new FixedCurrentDateService(FixedToday),
             Options.Create(new AttachmentStorageOptions { RootPath = attachRoot }),
             Options.Create(new PoOrderOptions()),
-            NullLogger<PoOrderAttachmentService>.Instance);
+            NullLogger<PoOrderAttachmentService>.Instance,
+            TestDisabledProcurementApprovalGuard.Instance);
 
         return new PoOrderService(
             factory,
@@ -420,6 +396,7 @@ public class PoOrderSqlServerConcurrencyTests
             new PoOrderRepository(),
             Options.Create(new PoOrderOptions()),
             attachments,
-            NullLogger<PoOrderService>.Instance);
+            NullLogger<PoOrderService>.Instance,
+            TestDisabledProcurementApprovalGuard.Instance);
     }
 }

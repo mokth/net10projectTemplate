@@ -14,7 +14,11 @@
                 <button type="button" class="sa-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
             </div>
         }
-        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        @if (OperatorFailure is not null)
+        {
+            <ErpOperatorFailureBanner Failure="OperatorFailure" OnDismiss="DismissError" />
+        }
+        else if (!string.IsNullOrWhiteSpace(ErrorMessage))
         {
             <div class="sa-toast sa-toast--err" role="alert">
                 <span>@ErrorMessage</span>
@@ -56,16 +60,17 @@
 
             <section class="sa-card">
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="sa-header-form">
-                    <DxFormLayoutItem Caption="Count date" ColSpanMd="3">
+                    <DxFormLayoutItem Caption="Count date *" ColSpanMd="3">
                         <Template>
                             <DxDateEdit @bind-Date="@Header.CountDate"
                                         DisplayFormat="dd/MM/yyyy"
-                                        Enabled="@CanConfigureScope" />
+                                        Enabled="@CanConfigureScope"
+                                        InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Status" ColSpanMd="3">
                         <Template>
-                            <DxTextBox Text="@StatusDisplay" ReadOnly="true" />
+<DxTextBox Text="@StatusDisplay" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Counted by" ColSpanMd="3">
@@ -75,7 +80,7 @@
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Posted batch" ColSpanMd="3">
                         <Template>
-                            <DxTextBox Text="@BatchDisplay" ReadOnly="true" />
+<DxTextBox Text="@BatchDisplay" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Remark" ColSpanMd="12">
@@ -245,11 +250,11 @@
                             CssClass="sa-line-grid">
                         <Columns>
                             <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.LineNumber)" Caption="#" Width="60px" />
-                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.ICode)" Caption="Item" Width="110px" />
-                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.IDesc)" Caption="Description" Width="220px" />
-                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.SliceLabel)" Caption="Warehouse / Loc / Lot" Width="180px" />
-                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.IStatus)" Caption="Status" Width="90px" />
-                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.StdUom)" Caption="UOM" Width="70px" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.ICode)" Caption="Item" Width="155px" MinWidth="135" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.IDesc)" Caption="Description" Width="280px" MinWidth="210" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.SliceLabel)" Caption="Warehouse / Loc / Lot" Width="220px" MinWidth="180" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.IStatus)" Caption="Status" Width="115px" MinWidth="95" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.StdUom)" Caption="UOM" Width="80px" MinWidth="65" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.SystemQty)" Caption="System" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.LiveQty)" Caption="Live" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                             @if (CanCountLines)
@@ -259,12 +264,12 @@
                                         @{
                                             var line = (IvStockCountLineVm)context.DataItem;
                                         }
-                                        <DxSpinEdit Value="@line.PhysicalQty"
+<DxSpinEdit Value="@line.PhysicalQty"
                                                     ValueChanged="@((decimal? v) => OnPhysicalQtyChanged(line, v))"
                                                     MinValue="0m"
                                                     Increment="1m"
                                                     DisplayFormat="n4"
-                                                    CssClass="w-100" />
+                                                    CssClass="w-100" ValueExpression="@(() => line.PhysicalQty)" />
                                     </CellDisplayTemplate>
                                 </DxGridDataColumn>
                             }
@@ -275,6 +280,21 @@
                             <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.Variance)" Caption="Variance" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.Direction)" Caption="Direction" Width="100px" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.StaleText)" Caption="Changed?" Width="110px" />
+                            @if (Lines.Any(l => l.FrozenCostBasis is not null))
+                            {
+                                <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.FrozenCostText)" Caption="Frozen cost basis" Width="260px">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var line = (IvStockCountLineVm)context.DataItem;
+                                        }
+                                        <span title="@line.FrozenCostEvidence">@line.FrozenCostText</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                            }
+                            @if (Lines.Any(l => l.ActiveAdjustment is not null))
+                            {
+                                <DxGridDataColumn FieldName="@nameof(IvStockCountLineVm.ActiveAdjustmentText)" Caption="Active V2 adjustment" Width="175px" />
+                            }
                         </Columns>
                     </DxGrid>
                 }
@@ -368,10 +388,10 @@
         <Content>
             <div class="sa-popup-body">
                 <DxFormLayout SizeMode="SizeMode.Small">
-                    <DxFormLayoutItem Caption="Item code" ColSpanMd="12">
+                    <DxFormLayoutItem Caption="Item code *" ColSpanMd="12">
                         <Template>
                             <div class="sa-inline">
-                                <DxTextBox @bind-Text="@EnterByItemCode" maxlength="30" NullText="Scan or type an item code" />
+                                <DxTextBox @bind-Text="@EnterByItemCode" maxlength="30" NullText="Scan or type an item code" InputCssClass="required-field" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                                           Text="Find"
                                           Click="@OnEnterByItemFindAsync"
@@ -379,18 +399,19 @@
                             </div>
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Counted qty" ColSpanMd="12">
+                    <DxFormLayoutItem Caption="Counted qty *" ColSpanMd="12">
                         <Template>
-                            <DxSpinEdit @bind-Value="@EnterByItemQty" MinValue="0m" Increment="1m" DisplayFormat="n4" />
+                            <DxSpinEdit @bind-Value="@EnterByItemQty" MinValue="0m" Increment="1m" DisplayFormat="n4" InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Pile" ColSpanMd="12">
+                    <DxFormLayoutItem Caption="Pile *" ColSpanMd="12">
                         <Template>
                             <DxComboBox Data="@EnterByItemSlices"
                                         TextFieldName="@nameof(EnterByItemSlice.Name)"
                                         ValueFieldName="@nameof(EnterByItemSlice.Key)"
                                         @bind-Value="@EnterByItemSliceKey"
                                         Enabled="@(EnterByItemSlices.Count > 1)"
+                                        InputCssClass="required-field"
                                         NullText="— no pile —" />
                             <span class="sa-hint">@EnterByItemHint</span>
                         </Template>
@@ -407,6 +428,44 @@
                               Text="Apply"
                               Click="@OnEnterByItemApplyAsync"
                               Enabled="@(!IsSubmitting && EnterByItemSameSheet)" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+
+    <DxPopup HeaderText="Approve FIFO count cost"
+             CloseOnOutsideClick="false"
+             Width="480px"
+             CssClass="common-popup"
+             @bind-Visible="@FifoCostApprovalVisible">
+        <Content>
+            <p class="sa-hint">A positive FIFO count needs an approved fallback cost. If stock exists before the count, the adjustment uses that FIFO pool cost.</p>
+            @if (!string.IsNullOrWhiteSpace(FifoApprovalError))
+            {
+                <p class="sa-popup-error">@FifoApprovalError</p>
+            }
+            <DxFormLayout SizeMode="SizeMode.Small">
+                <DxFormLayoutItem Caption="Fallback unit cost *" ColSpanMd="12">
+                    <Template>
+                        <DxSpinEdit @bind-Value="@FifoApprovedUnitCost" MinValue="0m" Increment="0.01m" DisplayFormat="n6" InputCssClass="required-field" />
+                    </Template>
+                </DxFormLayoutItem>
+                <DxFormLayoutItem Caption="Approval reason *" ColSpanMd="12">
+                    <Template>
+                        <DxMemo @bind-Text="@FifoApprovalReason" Rows="2" maxlength="250" InputCssClass="required-field" />
+                    </Template>
+                </DxFormLayoutItem>
+            </DxFormLayout>
+            <div class="sa-popup-footer">
+                <div class="sa-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Cancel"
+                              Click="@(() => FifoCostApprovalVisible = false)"
+                              Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                              Text="Preview with approval"
+                              Click="@OnFifoCostApprovedAsync"
+                              Enabled="@(!IsSubmitting)" />
                 </div>
             </div>
         </Content>
@@ -435,15 +494,21 @@
                 @if (Preview.RequiresStaleConfirmation)
                 {
                     <p class="sa-popup-hint">
-                        @Preview.StaleLines line(s) changed on the shelf between GENERATE and now.
-                        The adjustment is computed against the current live quantity.
+                        @if (Preview.Lines.Any(l => l.HistoricalPreCountQty.HasValue))
+                        {
+                            <span>@Preview.StaleLines line(s) differ from the generated snapshot. The adjustment uses stock immediately before the count date ends.</span>
+                        }
+                        else
+                        {
+                            <span>@Preview.StaleLines line(s) changed on the shelf between GENERATE and now. The adjustment is computed against the current live quantity.</span>
+                        }
                     </p>
                     <DxCheckBox @bind-Checked="@StaleAcknowledged" AllowIndeterminateState="false">
-                        I understand and want to post against live stock.
+                        I understand and want to post with this quantity.
                     </DxCheckBox>
                 }
                 <div class="sa-preview-grid">
-                    <DxGrid Data="@Preview.Lines.ToList()"
+                    <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Preview.Lines.ToList()"
                             KeyFieldName="@nameof(IvStockCountPreviewLine.LineNumber)"
                             PageSize="15"
                             ShowFilterRow="false"
@@ -453,13 +518,15 @@
                             CssClass="sa-line-grid">
                         <Columns>
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.LineNumber)" Caption="#" Width="60px" />
-                            <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.ICode)" Caption="Item" Width="110px" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.ICode)" Caption="Item" Width="155px" MinWidth="135" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.WHCode)" Caption="WH" Width="80px" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.LocCode)" Caption="Loc" Width="80px" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.SystemQty)" Caption="System" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.HistoricalPreCountQty)" Caption="Before Count" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.LiveQty)" Caption="Live" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.PhysicalQty)" Caption="Counted" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.Variance)" Caption="Variance" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.ProjectedFinalQty)" Caption="Projected" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.Direction)" Caption="Direction" Width="100px" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.IsStale)" Caption="Stale" Width="70px" />
                             <DxGridDataColumn FieldName="@nameof(IvStockCountPreviewLine.Error)" Caption="Problem" Width="260px" />
@@ -493,9 +560,9 @@
                 The batch number is kept as the audit trail; a re-post allocates a new batch.
             </p>
             <DxFormLayout SizeMode="SizeMode.Small">
-                <DxFormLayoutItem Caption="Reason" ColSpanMd="12">
+                <DxFormLayoutItem Caption="Reason *" ColSpanMd="12">
                     <Template>
-                        <DxMemo @bind-Text="@RollbackReason" Rows="2" maxlength="250" />
+                        <DxMemo @bind-Text="@RollbackReason" Rows="2" maxlength="250" InputCssClass="required-field" />
                     </Template>
                 </DxFormLayoutItem>
             </DxFormLayout>

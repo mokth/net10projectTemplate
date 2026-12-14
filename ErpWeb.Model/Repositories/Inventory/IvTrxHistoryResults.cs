@@ -118,8 +118,8 @@ public sealed class IvTrxHistoryRow
     /// </summary>
     public decimal? RunningQty { get; set; }
 
-    /// <summary>Effective per-UOM price: <c>IvTrxHistory.UnitPrice ?? IvStockMaster.PurchasePrice</c>.</summary>
-    public decimal? UnitPrice { get; init; }
+    /// <summary>Effective per-UOM price, or <c>null</c> when the caller may not view price.</summary>
+    public decimal? UnitPrice { get; set; }
 
     /// <summary>
     /// Signed <c>IvQty.Round(NetQty * UnitPrice)</c>, or <c>null</c> when the caller may not view money.

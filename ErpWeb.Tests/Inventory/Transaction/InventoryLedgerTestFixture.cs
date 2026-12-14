@@ -1,8 +1,10 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
+using ErpWeb.Tests.Procurement.Transaction;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.StockLedger;
@@ -11,6 +13,7 @@ using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using System.Data.Common;
@@ -160,6 +163,85 @@ internal static class InventoryLedgerTestFixture
         await db.SaveChangesAsync();
     }
 
+    public static async Task SeedOpeningValuationFactAsync(
+        AppDbContext db,
+        string itemCode,
+        decimal qty,
+        decimal unitCost,
+        DateTime effectiveAt,
+        string costMethod = StockCostMethods.MovingAverage,
+        string company = CompanyCode,
+        string branch = BranchCode)
+    {
+        var epochId = await db.StockLedgerEpochs
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch
+                && x.Status == StockLedgerEpochStatuses.Active)
+            .Select(x => x.Id)
+            .SingleAsync();
+        var sequence = await ReserveSequenceAsync(db, company, branch);
+        var documentNo = $"OPEN-{itemCode}-{sequence}";
+        var posting = new StockPosting
+        {
+            CompanyCode = company,
+            BranchCode = branch,
+            LedgerEpochId = epochId,
+            PostingSequence = sequence,
+            RequestId = Guid.NewGuid(),
+            CommandType = "OPENING_SEED",
+            RequestFingerprint = new string('O', 64),
+            SourceModule = "INVENTORY",
+            SourceDocumentType = "OPENING",
+            SourceDocumentId = documentNo,
+            SourceDocumentNo = documentNo,
+            DocumentRevision = 1,
+            PostingRole = "PRIMARY",
+            SourceSnapshotJson = "{}",
+            SourceSnapshotHash = new string('C', 64),
+            EffectiveAt = effectiveAt,
+            BusinessDate = effectiveAt.Date,
+            PeriodKey = effectiveAt.ToString("yyyy-MM"),
+            PostedAtUtc = DateTime.UtcNow,
+            PostedBy = "TEST",
+            SealedAtUtc = DateTime.UtcNow
+        };
+        var amount = decimal.Round(qty * unitCost, 6, MidpointRounding.AwayFromZero);
+        db.StockPostings.Add(posting);
+        await db.SaveChangesAsync();
+        db.StockValuationFacts.Add(new StockValuationFact
+        {
+            CompanyCode = company,
+            BranchCode = branch,
+            LedgerEpochId = epochId,
+            StockPostingId = posting.Id,
+            PostingLineNo = 1,
+            SplitOrdinal = 0,
+            SourceLineId = $"{documentNo}:1:0",
+            SourceDocumentType = "OPENING",
+            SourceDocumentId = documentNo,
+            SourceDocumentNo = documentNo,
+            SourceDocumentLine = "1",
+            EffectiveAt = effectiveAt,
+            BusinessDate = effectiveAt.Date,
+            PeriodKey = effectiveAt.ToString("yyyy-MM"),
+            ItemCode = itemCode,
+            BaseUom = "EA",
+            MovementCode = "OPENING_IN",
+            Direction = 1,
+            BaseQty = qty,
+            CostMethod = costMethod,
+            UnitCost = unitCost,
+            CostAmount = amount,
+            BaseCurrency = "MYR",
+            BaseCostAmount = amount,
+            ValuationSource = StockValuationSources.OpeningApproved,
+            ValuationStatus = StockValuationStatuses.Valued,
+            ValuationVersion = 1,
+            CreatedAtUtc = DateTime.UtcNow,
+            CreatedBy = "TEST"
+        });
+        await db.SaveChangesAsync();
+    }
+
     public static async Task SeedStandardCostAsync(
         AppDbContext db,
         string itemCode,
@@ -192,7 +274,8 @@ internal static class InventoryLedgerTestFixture
         string itemCode,
         IReadOnlyList<FifoLayerSeed> layers,
         string company = CompanyCode,
-        string branch = BranchCode)
+        string branch = BranchCode,
+        string baseUom = "EA")
     {
         if (layers.Count == 0)
             throw new ArgumentException("At least one FIFO layer is required.", nameof(layers));
@@ -256,7 +339,7 @@ internal static class InventoryLedgerTestFixture
                 BusinessDate = layer.EffectiveAt.Date,
                 PeriodKey = layer.EffectiveAt.ToString("yyyy-MM"),
                 ItemCode = itemCode,
-                BaseUom = "EA",
+                BaseUom = baseUom,
                 MovementCode = "RECEIPT_IN",
                 Direction = 1,
                 BaseQty = layer.Qty,
@@ -284,7 +367,7 @@ internal static class InventoryLedgerTestFixture
                 CompanyCode = company,
                 BranchCode = branch,
                 ItemCode = itemCode,
-                BaseUom = "EA",
+                BaseUom = baseUom,
                 OriginValuationFactId = facts[i].Id,
                 OriginStockPostingId = posting.Id,
                 ReceiptEffectiveAt = layer.EffectiveAt,
@@ -337,7 +420,10 @@ internal static class InventoryLedgerTestFixture
         string company = CompanyCode,
         string branch = BranchCode,
         IAccessRightService? access = null,
-        IInventoryValuationService? valuation = null)
+        IInventoryValuationService? valuation = null,
+        bool enableBackdatedReplay = false,
+        IQaReceiptAuthorization? qaReceipt = null,
+        IQaPhysicalHoldAuthorization? qaPhysical = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         return new IvInventoryPostingService(
@@ -348,15 +434,27 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
             NullLogger<IvInventoryPostingService>.Instance,
-            new IvInventoryHistoryWriter(),
-            CreateCoordinator(factory, company, branch, valuation));
+            currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            approval: TestDisabledProcurementApprovalGuard.Instance,
+            historyWriter: new IvInventoryHistoryWriter(),
+            coordinator: CreateCoordinator(factory, company, branch, valuation),
+            configuration: enableBackdatedReplay
+                ? new ConfigurationManager
+                {
+                    ["OpenPeriodBackdatedReplayEnabled"] = "true"
+                }
+                : null,
+            qaReceipt: qaReceipt,
+            qaPhysical: qaPhysical);
     }
 
     public static IvMiscIssueService CreateMiscIssue(
         IDbContextFactory<AppDbContext> factory,
         DateTime today,
         string company = CompanyCode,
-        string branch = BranchCode)
+        string branch = BranchCode,
+        bool enableBackdatedReplay = false,
+        IQaPhysicalHoldAuthorization? qaPhysical = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         var access = Allow();
@@ -371,15 +469,44 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new IvStockTransactionRepository(),
             postingRepo,
-            CreateInventoryPosting(factory, company, branch, access),
+            CreateInventoryPosting(factory, company, branch, access,
+                enableBackdatedReplay: enableBackdatedReplay, qaPhysical: qaPhysical),
             NullLogger<IvMiscIssueService>.Instance);
+    }
+
+    public static IvMiscReceiptService CreateMiscReceipt(
+        IDbContextFactory<AppDbContext> factory,
+        DateTime today,
+        string company = CompanyCode,
+        string branch = BranchCode,
+        bool enableBackdatedReplay = false,
+        IQaPhysicalHoldAuthorization? qaPhysical = null,
+        Action<IvInventoryPostingService>? configurePosting = null)
+    {
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
+        var access = Allow();
+        var postingRepo = new IvStockPostingRepository();
+        var posting = CreateInventoryPosting(factory, company, branch, access,
+            enableBackdatedReplay: enableBackdatedReplay, qaPhysical: qaPhysical);
+        configurePosting?.Invoke(posting);
+        return new IvMiscReceiptService(
+            factory, tenant, access, new RunningNumberService(),
+            new FixedCurrentDateService(today),
+            new IvStockMasterRepository(factory),
+            new IvStockCommonRepository(factory),
+            new IvStockTransactionRepository(), postingRepo,
+            posting,
+            new PoSupplierRepository(factory),
+            new IvUomConversionService(factory),
+            NullLogger<IvMiscReceiptService>.Instance);
     }
 
     public static IvScrapService CreateScrap(
         IDbContextFactory<AppDbContext> factory,
         DateTime today,
         string company = CompanyCode,
-        string branch = BranchCode)
+        string branch = BranchCode,
+        bool enableBackdatedReplay = false)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         var access = Allow();
@@ -394,7 +521,8 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new IvStockTransactionRepository(),
             postingRepo,
-            CreateInventoryPosting(factory, company, branch, access),
+            CreateInventoryPosting(factory, company, branch, access,
+                enableBackdatedReplay: enableBackdatedReplay),
             NullLogger<IvScrapService>.Instance);
     }
 
@@ -402,7 +530,9 @@ internal static class InventoryLedgerTestFixture
         IDbContextFactory<AppDbContext> factory,
         DateTime today,
         string company = CompanyCode,
-        string branch = BranchCode)
+        string branch = BranchCode,
+        bool enableBackdatedReplay = false,
+        IQaPhysicalHoldAuthorization? qaPhysical = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         var access = Allow();
@@ -417,7 +547,8 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new IvStockTransactionRepository(),
             postingRepo,
-            CreateInventoryPosting(factory, company, branch, access),
+            CreateInventoryPosting(factory, company, branch, access,
+                enableBackdatedReplay: enableBackdatedReplay, qaPhysical: qaPhysical),
             NullLogger<IvStockTransferService>.Instance);
     }
 
@@ -425,7 +556,8 @@ internal static class InventoryLedgerTestFixture
         IDbContextFactory<AppDbContext> factory,
         DateTime today,
         string company = CompanyCode,
-        string branch = BranchCode)
+        string branch = BranchCode,
+        bool enableBackdatedReplay = false)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         var access = Allow();
@@ -440,7 +572,8 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new IvStockTransactionRepository(),
             postingRepo,
-            CreateInventoryPosting(factory, company, branch, access),
+            CreateInventoryPosting(factory, company, branch, access,
+                enableBackdatedReplay: enableBackdatedReplay),
             NullLogger<IvVendorReturnService>.Instance);
     }
 
@@ -449,7 +582,8 @@ internal static class InventoryLedgerTestFixture
         DateTime today,
         string company = CompanyCode,
         string branch = BranchCode,
-        IAccessRightService? access = null)
+        IAccessRightService? access = null,
+        IQaPhysicalHoldAuthorization? qaPhysical = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         access ??= Allow();
@@ -464,7 +598,7 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new IvStockTransactionRepository(),
             postingRepo,
-            CreateInventoryPosting(factory, company, branch, access),
+            CreateInventoryPosting(factory, company, branch, access, qaPhysical: qaPhysical),
             NullLogger<IvStockAdjustmentService>.Instance);
     }
 
@@ -495,7 +629,10 @@ internal static class InventoryLedgerTestFixture
         IDbContextFactory<AppDbContext> factory,
         DateTime today,
         string company = CompanyCode,
-        string branch = BranchCode)
+        string branch = BranchCode,
+        bool enableBackdatedReplay = false,
+        IQaPhysicalHoldAuthorization? qaPhysical = null,
+        bool includeCoordinator = true)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         var access = Allow();
@@ -509,8 +646,17 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new IvStockTransactionRepository(),
             postingRepo,
-            CreateInventoryPosting(factory, company, branch, access),
-            NullLogger<IvStockCountService>.Instance);
+            CreateInventoryPosting(factory, company, branch, access, qaPhysical: qaPhysical),
+            NullLogger<IvStockCountService>.Instance,
+            coordinator: enableBackdatedReplay && includeCoordinator
+                ? CreateCoordinator(factory, company, branch) : null,
+            configuration: enableBackdatedReplay
+                ? new ConfigurationManager
+                {
+                    ["OpenPeriodBackdatedReplayEnabled"] = "true"
+                }
+                : null,
+            qaPhysical: qaPhysical);
     }
 
     public static IAccessRightService Allow()

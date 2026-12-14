@@ -1,8 +1,10 @@
 using ErpWeb.Core.Admin;
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Inventory.Lifecycle;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.Transactions;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
@@ -18,6 +20,7 @@ namespace ErpWeb.Core.Sales;
 
 public sealed class SaDoService : ISaDoService
 {
+    private const decimal QuantityTolerance = 0.0001m;
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
     private readonly IAccessRightService _accessRights;
@@ -35,6 +38,7 @@ public sealed class SaDoService : ISaDoService
     private readonly ISaDocApplication _docApplication;
     private readonly ISaCustLookupService _custLookups;
     private readonly ILogger<SaDoService> _logger;
+    private readonly ISaDeliveryRequestFulfilmentService? _fulfilment;
 
     public SaDoService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -53,7 +57,8 @@ public sealed class SaDoService : ISaDoService
         ISaSoRepository salesOrders,
         ISaDocApplication docApplication,
         ISaCustLookupService custLookups,
-        ILogger<SaDoService> logger)
+        ILogger<SaDoService> logger,
+        ISaDeliveryRequestFulfilmentService? fulfilment = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
@@ -72,6 +77,7 @@ public sealed class SaDoService : ISaDoService
         _docApplication = docApplication;
         _custLookups = custLookups;
         _logger = logger;
+        _fulfilment = fulfilment;
     }
 
     // ─────────────────────────── Lookups ───────────────────────────
@@ -818,6 +824,13 @@ public sealed class SaDoService : ISaDoService
                     SaDoErrorKind.Concurrency);
             }
 
+            var invoiceBlocker = await FindDependentInvoiceBlockerAsync(
+                db, context.CompanyCode!, context.BranchCode!, item.DoNo, blockDrafts: true, cancellationToken);
+            if (invoiceBlocker is not null)
+            {
+                return SaDoOperationResult.Fail(invoiceBlocker, SaDoErrorKind.BusinessRule);
+            }
+
             var decision = await TransactionDeleteApplicator.DecideAsync(
                 db,
                 new TransactionDeleteSubject(
@@ -829,8 +842,11 @@ public sealed class SaDoService : ISaDoService
                 cancellationToken);
             if (decision.Mode == TransactionDeleteMode.Block)
             {
+                var statusReason = deliveryOrder.Status == SaDoStatuses.New
+                    ? string.Empty
+                    : "Delivery order is not NEW. ";
                 return SaDoOperationResult.Fail(
-                    $"Delivery order {item.DoNo}: {decision.BlockingReason ?? TransactionDeleteMessages.NotDeletableStatus}");
+                    $"Delivery order {item.DoNo}: {statusReason}{decision.BlockingReason ?? TransactionDeleteMessages.NotDeletableStatus}");
             }
 
             var doRef = SaDoSpRefs.ToRefNo(item.DoNo);
@@ -987,7 +1003,8 @@ public sealed class SaDoService : ISaDoService
                             StdUom = x.StdUom,
                             FrWarehouse = x.FrWarehouse ?? string.Empty,
                             UnitPrice = x.UnitPrice,
-                            StockControl = x.StockControl
+                            StockControl = x.StockControl,
+                            DeliveryRequestSourceId = x.DeliveryRequestSourceId
                         })
                         .ToList()
                 },
@@ -1004,6 +1021,33 @@ public sealed class SaDoService : ISaDoService
                         IvSpShipmentErrorKind.Validation => SaDoErrorKind.Validation,
                         _ => SaDoErrorKind.BusinessRule
                     });
+            }
+
+            if (_fulfilment is not null)
+            {
+                var allocatedByLine = shipResult.Lines
+                    .GroupBy(x => x.SoLineNo)
+                    .ToDictionary(g => g.Key, g => IvQty.Round(g.Sum(x => x.AllocatedStdQty)));
+                foreach (var detail in deliveryOrder.Details.Where(x => x.DeliveryRequestSourceId is not null))
+                {
+                    var allocated = allocatedByLine.GetValueOrDefault(detail.Line);
+                    if (allocated > QuantityTolerance)
+                    {
+                        await _fulfilment.TransferToShipmentInTransactionAsync(
+                            db,
+                            detail.DeliveryRequestSourceId!.Value,
+                            allocated,
+                            new InventoryTenantScope
+                            {
+                                CompanyCode = context.CompanyCode!,
+                                BranchCode = context.BranchCode!,
+                                LocationCode = context.LocationCode!,
+                                UserId = context.UserId!
+                            },
+                            "Transferred to NEW Delivery Order shipment",
+                            cancellationToken);
+                    }
+                }
             }
 
             await db.SaveChangesAsync(cancellationToken);
@@ -1083,7 +1127,8 @@ public sealed class SaDoService : ISaDoService
                 DocumentDate = deliveryOrder.DoDate.Date,
                 ICode = line.ICode ?? string.Empty,
                 FrWarehouse = line.FrWarehouse ?? string.Empty,
-                RequestedStdQty = line.StdQty
+                RequestedStdQty = line.StdQty,
+                DeliveryRequestSourceId = line.DeliveryRequestSourceId
             },
             cancellationToken);
 
@@ -1205,6 +1250,7 @@ public sealed class SaDoService : ISaDoService
                     StdUom = line.StdUom,
                     FrWarehouse = line.FrWarehouse ?? string.Empty,
                     UnitPrice = line.UnitPrice,
+                    DeliveryRequestSourceId = line.DeliveryRequestSourceId,
                     Lots = (lots ?? []).Select(x => new IvSpSubmittedLot
                     {
                         FromBalLocId = x.FromBalLocId,
@@ -1293,6 +1339,7 @@ public sealed class SaDoService : ISaDoService
             return SaDoOperationResult.Fail($"Select at most {SaDoLimits.MaxPostSelection} delivery orders.");
         }
 
+        var businessDate = _dates.Today.Date;
         var results = new List<SaDoPostingItemResult>();
         var stop = false;
         foreach (var item in keyed)
@@ -1305,7 +1352,8 @@ public sealed class SaDoService : ISaDoService
 
             try
             {
-                var one = await PostOneAsync(context, item.DoNo, item.RowVersion, cancellationToken);
+                var one = await PostOneAsync(
+                    context, item.DoNo, item.RowVersion, businessDate, cancellationToken);
                 results.Add(one);
                 if (!one.Succeeded)
                 {
@@ -1314,8 +1362,7 @@ public sealed class SaDoService : ISaDoService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "DO POST failed for {DoNo}", item.DoNo);
-                results.Add(SaDoPostingItemResult.Failed(item.DoNo, ex.Message));
+                results.Add(FailedDeliveryOrder(item.DoNo, ex, ErpErrorAction.Post, "POST"));
                 stop = true;
             }
         }
@@ -1372,8 +1419,7 @@ public sealed class SaDoService : ISaDoService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "DO ROLLBACK failed for {DoNo}", item.DoNo);
-                results.Add(SaDoPostingItemResult.Failed(item.DoNo, ex.Message));
+                results.Add(FailedDeliveryOrder(item.DoNo, ex, ErpErrorAction.Rollback, "ROLLBACK"));
                 stop = true;
             }
         }
@@ -1430,8 +1476,7 @@ public sealed class SaDoService : ISaDoService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "DO FORCE-CLOSE failed for {DoNo}", item.DoNo);
-                results.Add(SaDoPostingItemResult.Failed(item.DoNo, ex.Message));
+                results.Add(FailedDeliveryOrder(item.DoNo, ex, ErpErrorAction.Cancel, "FORCE-CLOSE"));
                 stop = true;
             }
         }
@@ -1599,8 +1644,20 @@ public sealed class SaDoService : ISaDoService
                 OriginalUnitPrice = detail.OriginalUnitPrice,
                 OverrideReason = detail.OverrideReason,
                 SellingUom = detail.SellingUom,
+                StdUom = detail.StdUom,
                 FrWarehouse = detail.FrWarehouse,
-                StockControl = detail.StockControl
+                StockControl = detail.StockControl,
+                ItemDiscount = detail.ItemDiscount,
+                ItemDiscount2 = detail.ItemDiscount2,
+                ItemDiscount3 = detail.ItemDiscount3,
+                ItemDiscount4 = detail.ItemDiscount4,
+                ItemDiscount5 = detail.ItemDiscount5,
+                ItemDiscount6 = detail.ItemDiscount6,
+                ItemDiscAmount = detail.ItemDiscAmount,
+                ItemDiscAmount1 = detail.ItemDiscAmount1,
+                IsInclusive = detail.IsInclusive,
+                TaxGroup = detail.TaxGroup,
+                OrderType = detail.OrderType
             });
         }
 
@@ -1613,6 +1670,7 @@ public sealed class SaDoService : ISaDoService
         UserContext context,
         string doNo,
         byte[]? expectedRowVersion,
+        DateTime businessDate,
         CancellationToken cancellationToken)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
@@ -1620,6 +1678,12 @@ public sealed class SaDoService : ISaDoService
 
         try
         {
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockDeliveryOrderSourcesWithoutWaitingAsync(
+                    db, context.CompanyCode!, context.BranchCode!, doNo, includeApplications: false, cancellationToken);
+
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
             {
@@ -1654,6 +1718,21 @@ public sealed class SaDoService : ISaDoService
                         "Delivery order was changed by another user.");
                 }
                 db.Entry(deliveryOrder).Property(x => x.RowVersion).OriginalValue = expectedRowVersion;
+            }
+
+            if (TransactionPostingDateGuard.FutureDateError(
+                    deliveryOrder.DoDate,
+                    businessDate) is string futureDateError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, futureDateError);
+            }
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, deliveryOrder.DoDate, cancellationToken)
+                is string postPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, postPeriodError);
             }
 
             await db.Entry(deliveryOrder).Collection(x => x.Details).LoadAsync(cancellationToken);
@@ -1773,7 +1852,8 @@ public sealed class SaDoService : ISaDoService
                             StdUom = d.StdUom,
                             FrWarehouse = d.FrWarehouse ?? string.Empty,
                             UnitPrice = d.UnitPrice,
-                            StockControl = d.StockControl
+                            StockControl = d.StockControl,
+                            DeliveryRequestSourceId = d.DeliveryRequestSourceId
                         }).ToList(),
                         LockedBalances = lockedBalances
                     },
@@ -1787,26 +1867,58 @@ public sealed class SaDoService : ISaDoService
                         validate.ErrorMessage ?? "Shipment validation failed.");
                 }
 
+                var salesReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, context.CompanyCode!, context.BranchCode!, batch.BatchNo,
+                    reversal: false, cancellationToken, expectedTrxType: IvTrxTypes.SalesOut);
+                if (salesReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaDoPostingItemResult.Failed(doNo, salesReplay.Error);
+                }
+
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, false,
                     batch.TrxDtTime, cancellationToken);
                 if (ledger.Error is not null)
-                    return SaDoPostingItemResult.Failed(doNo, ledger.Error.Message);
-                var core = await _posting.PostStockOutInTransactionAsync(
-                    ledger.Context,
-                    db,
-                    context.CompanyCode!,
-                    context.BranchCode!,
-                    context.UserId!,
-                    batch.BatchNo,
-                    IvTrxTypes.SalesOut,
-                    cancellationToken);
-                if (!core.Succeeded)
                 {
                     await tx.RollbackAsync(cancellationToken);
-                    return SaDoPostingItemResult.Failed(doNo, core.ErrorMessage ?? "Stock post failed.");
+                    return SaDoPostingItemResult.Failed(doNo, ledger.Error.Message);
                 }
-                await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                var completed = false;
+                try
+                {
+                    var core = salesReplay.Plan is not null
+                        ? await _posting.PostStockReturnCdnReplayInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            salesReplay.Plan,
+                            cancellationToken)
+                        : await _posting.PostStockOutInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            IvTrxTypes.SalesOut,
+                            cancellationToken);
+                    if (!core.Succeeded)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return SaDoPostingItemResult.Failed(doNo, core.ErrorMessage ?? "Stock post failed.");
+                    }
+                    await _posting.CompleteStockOutInTransactionAsync(ledger.Context, core, cancellationToken);
+                    completed = true;
+                }
+                finally
+                {
+                    if (!completed)
+                        await _posting.AbortPostingInTransactionAsync(ledger.Context, CancellationToken.None);
+                }
             }
 
             var now = DateTime.UtcNow;
@@ -1821,6 +1933,13 @@ public sealed class SaDoService : ISaDoService
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return SaDoPostingItemResult.Posted(doNo);
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaDoPostingItemResult.Failed(
+                doNo,
+                "The delivery order or its related documents are busy. Try again.");
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -1844,6 +1963,12 @@ public sealed class SaDoService : ISaDoService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockDeliveryOrderSourcesWithoutWaitingAsync(
+                    db, context.CompanyCode!, context.BranchCode!, doNo, includeApplications: true, cancellationToken);
+
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
             {
@@ -1878,6 +2003,22 @@ public sealed class SaDoService : ISaDoService
                 db.Entry(deliveryOrder).Property(x => x.RowVersion).OriginalValue = expectedRowVersion;
             }
 
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, deliveryOrder.DoDate, cancellationToken)
+                is string rollbackPeriodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, rollbackPeriodError);
+            }
+
+            var invoiceBlocker = await FindDependentInvoiceBlockerAsync(
+                db, context.CompanyCode!, context.BranchCode!, doNo, blockDrafts: false, cancellationToken);
+            if (invoiceBlocker is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, invoiceBlocker);
+            }
+
             await db.Entry(deliveryOrder).Collection(x => x.Details).LoadAsync(cancellationToken);
 
             var reverse = await _docApplication.ReverseDocumentAllocationsAsync(
@@ -1907,28 +2048,61 @@ public sealed class SaDoService : ISaDoService
             if (batch is not null
                 && string.Equals(batch.BatchStatus, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase))
             {
-                var effectiveAt = await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, context.CompanyCode!, cancellationToken);
+                var salesReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
+                    db, context.CompanyCode!, context.BranchCode!, batch.BatchNo,
+                    reversal: true, cancellationToken, expectedTrxType: IvTrxTypes.SalesOut);
+                if (salesReplay.Error is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SaDoPostingItemResult.Failed(doNo, salesReplay.Error);
+                }
+
+                var effectiveAt = salesReplay.OriginalEffectiveAt
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, true,
                     effectiveAt, cancellationToken);
                 if (ledger.Error is not null)
-                    return SaDoPostingItemResult.Failed(doNo, ledger.Error.Message);
-                var core = await _posting.RollBackStockOutInTransactionAsync(
-                    ledger.Context,
-                    db,
-                    context.CompanyCode!,
-                    context.BranchCode!,
-                    context.UserId!,
-                    batch.BatchNo,
-                    IvTrxTypes.SalesOut,
-                    cancellationToken);
-                if (!core.Succeeded)
                 {
                     await tx.RollbackAsync(cancellationToken);
-                    return SaDoPostingItemResult.Failed(doNo, core.ErrorMessage ?? "Stock rollback failed.");
+                    return SaDoPostingItemResult.Failed(doNo, ledger.Error.Message);
                 }
-                await _posting.CompletePostingInTransactionAsync(ledger.Context, cancellationToken);
+                var completed = false;
+                try
+                {
+                    var core = salesReplay.Plan is not null
+                        ? await _posting.RollBackStockReturnCdnReplayInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            salesReplay.Plan,
+                            cancellationToken)
+                        : await _posting.RollBackStockOutInTransactionAsync(
+                            ledger.Context,
+                            db,
+                            context.CompanyCode!,
+                            context.BranchCode!,
+                            context.UserId!,
+                            batch.BatchNo,
+                            IvTrxTypes.SalesOut,
+                            cancellationToken);
+                    if (!core.Succeeded)
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return SaDoPostingItemResult.Failed(doNo, core.ErrorMessage ?? "Stock rollback failed.");
+                    }
+                    await _posting.CompleteStockOutInTransactionAsync(ledger.Context, core, cancellationToken);
+                    completed = true;
+                }
+                finally
+                {
+                    if (!completed)
+                        await _posting.AbortPostingInTransactionAsync(ledger.Context, CancellationToken.None);
+                }
             }
             // SP batch is kept (not deleted) — status reverts to NEW by the posting service.
 
@@ -1945,6 +2119,13 @@ public sealed class SaDoService : ISaDoService
             await tx.CommitAsync(cancellationToken);
             return SaDoPostingItemResult.RolledBack(doNo);
         }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaDoPostingItemResult.Failed(
+                doNo,
+                "The delivery order or its related documents are busy. Try again.");
+        }
         catch (DbUpdateConcurrencyException)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -1953,6 +2134,157 @@ public sealed class SaDoService : ISaDoService
                 SaDoPostReasonCodes.Concurrency,
                 "Delivery order changed during rollback.");
         }
+    }
+
+    private static async Task LockDeliveryOrderSourcesWithoutWaitingAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string doNo,
+        bool includeApplications,
+        CancellationToken cancellationToken)
+    {
+        // Other Sales paths (e.g., direct stock invoices or DO edits) may lock SaDO/SaSO before
+        // taking the branch lock. Probe with NOWAIT while holding the branch lock so we never deadlock.
+        await db.SaDos.FromSqlInterpolated($@"SELECT * FROM dbo.SaDO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND DONo = {doNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+        var details = await db.SaDoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaDODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND DONo = {doNo}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
+
+        var soNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in details)
+        {
+            if (!string.IsNullOrWhiteSpace(d.SoNo))
+                soNos.Add(d.SoNo.Trim());
+        }
+
+        if (includeApplications)
+        {
+            var targetApps = await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND TargetDocType = {SaDocTypes.Do} AND TargetDocId = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND SourceDocType = {SaDocTypes.Do} AND SourceDocId = {doNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            foreach (var app in targetApps)
+            {
+                if (string.Equals(app.SourceDocType, SaDocTypes.So, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(app.SourceDocId))
+                    soNos.Add(app.SourceDocId.Trim());
+                if (!string.IsNullOrWhiteSpace(app.RelatedSoNo))
+                    soNos.Add(app.RelatedSoNo.Trim());
+            }
+        }
+
+        foreach (var soNo in soNos.OrderBy(x => x, SaSoLockOrder.Comparer))
+        {
+            await db.SaSos.FromSqlInterpolated($@"SELECT * FROM dbo.SaSO WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaSoDetails.FromSqlInterpolated($@"SELECT * FROM dbo.SaSODetail WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode} AND SONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+    }
+
+    private static async Task<string?> FindDependentInvoiceBlockerAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string doNo,
+        bool blockDrafts,
+        CancellationToken cancellationToken)
+    {
+        var linkedInvoices = await (
+            from detail in db.SaInvoiceDetails.AsNoTracking()
+            join invoice in db.SaInvoices.AsNoTracking()
+                on new { detail.CompanyCode, detail.BranchCode, detail.InvNo }
+                equals new { invoice.CompanyCode, invoice.BranchCode, invoice.InvNo }
+            where detail.CompanyCode == companyCode
+                && detail.BranchCode == branchCode
+                && detail.LinkDo
+                && detail.DoNo == doNo
+            select new { invoice.InvNo, invoice.Status, invoice.DeletedAtUtc })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var posted = linkedInvoices
+            .Where(x => string.Equals(x.Status, SaInvoiceStatuses.Posted, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.InvNo)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (posted.Length > 0)
+            return $"Delivery order {doNo} cannot be changed because posted invoice(s) {string.Join(", ", posted)} depend on it. Roll back the invoices first.";
+
+        if (blockDrafts)
+        {
+            var drafts = linkedInvoices
+                .Where(x => x.DeletedAtUtc is null
+                    && string.Equals(x.Status, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.InvNo)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (drafts.Length > 0)
+                return $"Delivery order {doNo} cannot be changed because draft invoice(s) {string.Join(", ", drafts)} reference it. Delete or post the draft first.";
+        }
+
+        var allocations = await db.SaDocApplications.AsNoTracking()
+            .Where(a => a.CompanyCode == companyCode
+                && a.BranchCode == branchCode
+                && a.SourceDocType == SaDocTypes.Do
+                && a.SourceDocId == doNo)
+            .Select(a => a.TargetDocId)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToArrayAsync(cancellationToken);
+        if (allocations.Length > 0)
+            return $"Delivery order {doNo} cannot be changed because invoice allocation(s) {string.Join(", ", allocations)} still depend on it.";
+
+        return null;
+    }
+
+    private static async Task LockForceCloseSourcesWithoutWaitingAsync(
+        AppDbContext db, string companyCode, string branchCode, string doNo,
+        CancellationToken cancellationToken)
+    {
+        await LockDeliveryOrderSourcesWithoutWaitingAsync(
+            db, companyCode, branchCode, doNo, includeApplications: true, cancellationToken);
+
+        // Recalculation also reads allocations belonging to each related SO. Other Sales paths may
+        // hold those rows or the shipment batch before requesting the branch lock; never wait for
+        // them while holding it. Match the indexes used by the linked-invoice source probes.
+        var soNos = await db.SaDoDetails.AsNoTracking()
+            .Where(d => d.CompanyCode == companyCode && d.BranchCode == branchCode
+                && d.DoNo == doNo && d.SoNo != null && d.SoNo != "")
+            .Select(d => d.SoNo!).Distinct().ToArrayAsync(cancellationToken);
+        foreach (var soNo in soNos.Select(n => n.Trim()).Distinct(StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(n => n, SaSoLockOrder.Comparer))
+        {
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(UQ_SaDocApplication_SourceTarget))
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND SourceDocType = {SaDocTypes.So} AND SourceDocId = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_Source))
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND SourceDocType = {SaDocTypes.So} AND SourceDocId = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+            await db.SaDocApplications.FromSqlInterpolated($@"SELECT * FROM dbo.SaDocApplication WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX(IX_SaDocApplication_RelatedSO))
+                WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                    AND TargetDocType = {SaDocTypes.Inv} AND RelatedSONo = {soNo}")
+                .AsNoTracking().ToArrayAsync(cancellationToken);
+        }
+
+        var doRef = SaDoSpRefs.ToRefNo(doNo);
+        await db.IvTrxBatches.FromSqlInterpolated($@"SELECT * FROM dbo.IvTrxBatch WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+            WHERE CompanyCode = {companyCode} AND BranchCode = {branchCode}
+                AND TrxType = {IvTrxTypes.SalesOut} AND RefNo = {doRef}")
+            .AsNoTracking().ToArrayAsync(cancellationToken);
     }
 
     // ─────────────────────────── Private: ForceCloseOneAsync ───────────────────────────
@@ -1974,6 +2306,12 @@ public sealed class SaDoService : ISaDoService
 
         try
         {
+            await new ErpWeb.Core.StockLedger.BranchStockTransactionLock()
+                .AcquireAsync(db, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (db.Database.IsSqlServer())
+                await LockForceCloseSourcesWithoutWaitingAsync(
+                    db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
+
             var deliveryOrder = await _dos.LockForUpdateAsync(db, context.CompanyCode!, context.BranchCode!, doNo, cancellationToken);
             if (deliveryOrder is null)
             {
@@ -1996,6 +2334,14 @@ public sealed class SaDoService : ISaDoService
                     doNo,
                     SaDoPostReasonCodes.Concurrency,
                     "Delivery order was changed by another user.");
+            }
+
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(
+                    db, context.CompanyCode!, context.BranchCode!, deliveryOrder.DoDate, cancellationToken)
+                is string periodError)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SaDoPostingItemResult.Failed(doNo, periodError);
             }
 
             var now = DateTime.UtcNow;
@@ -2110,6 +2456,12 @@ public sealed class SaDoService : ISaDoService
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return SaDoPostingItemResult.ForceClosed(doNo);
+        }
+        catch (SqlException ex) when (ex.Number == 1222)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return SaDoPostingItemResult.Failed(
+                doNo, "The delivery order or its related documents are busy. Try again.");
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -2308,8 +2660,15 @@ public sealed class SaDoService : ISaDoService
         }
         var salesOrdersByNo = soLock.Headers;
 
+        // Lifecycle lock protocol: serialise with DISCONTINUE/INACTIVE commands before evaluating
+        // demand. Item codes are locked in deterministic order by the shared policy helper.
+        _ = await ItemLifecyclePolicy.Default.LockDemandMastersAsync(
+            db, companyCode, request.Lines!.Select(x => x?.ICode), cancellationToken);
+
         var prepared = new List<PreparedLine>();
         var calcStates = new List<SaInvoiceLineCalcState>();
+        var overrideDeclarations = new List<SaPriceOverrideDeclaration>();
+        var matchedExistingDoLines = new HashSet<short>();
         var lineNo = 1;
         foreach (var line in request.Lines!)
         {
@@ -2350,14 +2709,6 @@ public sealed class SaDoService : ISaDoService
             if (qty <= 0m)
             {
                 errors[$"Lines[{lineNo - 1}].Qty"] = "Quantity must be greater than zero.";
-            }
-
-            // StdPsize = StdPackSize from item master (1 if not set)
-            var stdPsize = item.StdPackSize is > 0m ? item.StdPackSize.Value : 1m;
-            var stdQty = IvQty.Round(qty * stdPsize);
-            if (stdQty == 0m && qty > 0m)
-            {
-                errors[$"Lines[{lineNo - 1}].Qty"] = "Standard quantity must not be zero.";
             }
 
             var warehouse = (line.FrWarehouse ?? item.DefWarehouse ?? fallbackWh ?? string.Empty).Trim();
@@ -2401,6 +2752,7 @@ public sealed class SaDoService : ISaDoService
             short? custRel = null;
             string? custPo = null;
             string? sellingUom = item.SellingUom;
+            SaSoDetail? salesOrderDetail = null;
             if (soNo.Length > 0)
             {
                 if (line.SoLine is not > 0)
@@ -2431,23 +2783,300 @@ public sealed class SaDoService : ISaDoService
                     {
                         custRel = salesOrder.CustRel;
                         custPo = salesOrder.CustPo;
-                        var soDetail = salesOrder.Details.FirstOrDefault(x => x.Line == soLine.Value && x.CustRel == salesOrder.CustRel);
-                        if (soDetail is null)
+                        salesOrderDetail = salesOrder.Details.FirstOrDefault(x => x.Line == soLine.Value && x.CustRel == salesOrder.CustRel);
+                        if (salesOrderDetail is null)
                         {
                             errors[$"Lines[{lineNo - 1}].SoLine"] = $"Sales Order {soNo} line {soLine.Value} was not found.";
                         }
+                        else if (!string.Equals((salesOrderDetail.ICode ?? string.Empty).Trim(), iCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            errors[$"Lines[{lineNo - 1}].ICode"] = "This item differs from the selected SO/DO line. Remove and reselect the source line.";
+                        }
                         else
                         {
-                            sellingUom = soDetail.SellingUom ?? item.SellingUom;
+                            sellingUom = salesOrderDetail.SellingUom ?? item.SellingUom;
                         }
                     }
                 }
+            }
+
+            // Lifecycle gate: a DO line backed by a persisted Sales Order line is existing fulfilment
+            // (the SO reservation rules still cap the quantity); a standalone DO line is new demand
+            // and is refused for discontinued/inactive items.
+            var demandIntent = salesOrderDetail is not null
+                ? ItemDemandIntent.ExistingFulfilment
+                : ItemDemandIntent.NewDemand;
+            var demand = ItemLifecyclePolicy.Default.AuthorizeDemand(item, iCode, demandIntent);
+            if (!demand.Allowed)
+            {
+                errors[$"Lines[{lineNo - 1}].ICode"] = demand.ErrorMessage!;
+            }
+
+            // §7.5 — a DO line linked to a Sales Order must use the SO line's frozen snapshot, not
+            // the current Item Master pack factor/StockControl. Manual DO lines resolve the item
+            // master primary factor and fail (never assume 1) when a different UOM has no factor.
+            decimal stdPsize;
+            decimal stdQty;
+            var doStdUom = item.StdUom;
+            var doStockControl = item.StockControl;
+            if (salesOrderDetail is not null)
+            {
+                var frozen = SaProductionDemandRules.ResolveFrozenStdFactor(
+                    salesOrderDetail.StdPsize,
+                    salesOrderDetail.OrderQty,
+                    salesOrderDetail.StdQty);
+                if (frozen is null)
+                {
+                    stdPsize = 0m;
+                    stdQty = 0m;
+                    errors[$"Lines[{lineNo - 1}].SoLine"] =
+                        "The Sales Order line has no usable UOM conversion snapshot. Correct the Sales Order before delivering this line.";
+                }
+                else
+                {
+                    stdPsize = frozen.Value;
+                    stdQty = IvQty.Round(qty * stdPsize);
+                }
+
+                doStdUom = salesOrderDetail.StdUom ?? item.StdUom;
+                doStockControl = salesOrderDetail.StockControl;
+            }
+            else
+            {
+                stdPsize = IvItemPackPolicy.ResolveDocumentFactor(
+                    item.StockControl,
+                    item.SellingUom,
+                    item.StdUom,
+                    item.StdPackSize,
+                    out var packError);
+                if (packError is not null)
+                {
+                    errors[$"Lines[{lineNo - 1}].Qty"] = packError;
+                }
+
+                stdQty = IvQty.Round(qty * stdPsize);
+            }
+
+            if (stdQty == 0m && qty > 0m)
+            {
+                errors[$"Lines[{lineNo - 1}].Qty"] = "Standard quantity must not be zero.";
+            }
+
+            long? deliveryRequestSourceId = line.DeliveryRequestSourceId;
+            if (deliveryRequestSourceId is long sourceId)
+            {
+                if (salesOrderDetail is null || soLine is null || custRel is null)
+                {
+                    errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                        "A Delivery Request line must reference an exact Sales Order line.";
+                }
+                else
+                {
+                    var sourceContext = await LockDeliveryRequestSourceAsync(
+                        db, companyCode, branchCode, sourceId, cancellationToken);
+                    if (sourceContext is null)
+                    {
+                        errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                            "The Delivery Request source was not found for this company and branch.";
+                    }
+                    else
+                    {
+                        var source = sourceContext.Source;
+                        var deliveryRequest = sourceContext.DeliveryRequest;
+                        if (!source.IsActive)
+                        {
+                            errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                                "The Delivery Request source is no longer active.";
+                        }
+                        else if (deliveryRequest.Status is not (SaDeliveryRequestStatuses.Released or SaDeliveryRequestStatuses.InProduction))
+                        {
+                            errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                                "Only RELEASED or IN_PRODUCTION Delivery Requests can create Delivery Orders.";
+                        }
+                        else if (!string.Equals(source.SoNo, soNo, StringComparison.OrdinalIgnoreCase)
+                            || source.CustRel != custRel
+                            || source.SoLine != soLine)
+                        {
+                            errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                                "The Delivery Request source does not match the Sales Order line.";
+                        }
+                        else if (!string.Equals(source.CustomerCode, custCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                                "The Delivery Request source customer does not match the Delivery Order customer.";
+                        }
+                        else if (!string.Equals(source.ProductCode, iCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                                "The Delivery Request source product does not match the Delivery Order line.";
+                        }
+                        else if (!string.Equals(source.ProductionUom, item.StdUom, StringComparison.OrdinalIgnoreCase))
+                        {
+                            errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                                "The Delivery Order standard UOM does not match the Delivery Request source.";
+                        }
+                        else if (string.IsNullOrWhiteSpace(deliveryRequest.WarehouseCode)
+                            || !string.Equals(warehouse, deliveryRequest.WarehouseCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            errors[$"Lines[{lineNo - 1}].FrWarehouse"] =
+                                "The Delivery Order warehouse must match the Delivery Request fulfilment warehouse.";
+                        }
+                        else if (!string.Equals(
+                            NormalizeOptional(request.ProjId),
+                            NormalizeOptional(deliveryRequest.ProjectCode),
+                            StringComparison.OrdinalIgnoreCase))
+                        {
+                            errors[$"Lines[{lineNo - 1}].DeliveryRequestSourceId"] =
+                                "The Delivery Order project must match the Delivery Request project.";
+                        }
+                        else
+                        {
+                            var otherDoQty = await (
+                                from detail in db.SaDoDetails.AsNoTracking()
+                                join deliveryOrder in db.SaDos.AsNoTracking()
+                                    on new { detail.CompanyCode, detail.BranchCode, detail.DoNo }
+                                    equals new { deliveryOrder.CompanyCode, deliveryOrder.BranchCode, deliveryOrder.DoNo }
+                                where detail.DeliveryRequestSourceId == sourceId
+                                    && deliveryOrder.DeletedAtUtc == null
+                                    && (deliveryOrder.Status == SaDoStatuses.New
+                                        || deliveryOrder.Status == SaDoStatuses.Posted
+                                        || deliveryOrder.Status == SaDoStatuses.Closed)
+                                    && (excludeDoNo == null || deliveryOrder.DoNo != excludeDoNo)
+                                select (decimal?)detail.StdQty).SumAsync(cancellationToken) ?? 0m;
+                            var remaining = SaSoDeliveryRequestCapacity.OutstandingForSource(
+                                source.AllocatedProductionQty,
+                                otherDoQty);
+                            if (stdQty <= 0m || stdQty > remaining + QuantityTolerance)
+                            {
+                                errors[$"Lines[{lineNo - 1}].Qty"] =
+                                    $"The Delivery Request source has only {remaining:N4} standard quantity remaining.";
+                            }
+                        }
+                    }
+                }
+            }
+
+            decimal? effectiveOriginalUnitPrice;
+            string? effectiveOverrideReason;
+            var requiresOverrideValidation = true;
+            if (salesOrderDetail is not null)
+            {
+                SaDoDetail? existingLinkedDetail = null;
+                if (existingDetails is { Count: > 0 })
+                {
+                    if (line.Line > 0)
+                    {
+                        existingLinkedDetail = existingDetails.FirstOrDefault(x =>
+                            !matchedExistingDoLines.Contains(x.Line)
+                            && x.Line == line.Line
+                            && string.Equals((x.SoNo ?? string.Empty).Trim(), soNo, StringComparison.OrdinalIgnoreCase)
+                            && x.SoLine == soLine
+                            && (x.CustRel ?? custRel) == custRel
+                            && string.Equals((x.ICode ?? string.Empty).Trim(), iCode, StringComparison.OrdinalIgnoreCase));
+                    }
+
+                    existingLinkedDetail ??= existingDetails
+                        .OrderBy(x => x.Line)
+                        .FirstOrDefault(x =>
+                            !matchedExistingDoLines.Contains(x.Line)
+                            && string.Equals((x.SoNo ?? string.Empty).Trim(), soNo, StringComparison.OrdinalIgnoreCase)
+                            && x.SoLine == soLine
+                            && (x.CustRel ?? custRel) == custRel
+                            && string.Equals((x.ICode ?? string.Empty).Trim(), iCode, StringComparison.OrdinalIgnoreCase));
+
+                    if (existingLinkedDetail is not null)
+                    {
+                        matchedExistingDoLines.Add(existingLinkedDetail.Line);
+                    }
+                }
+
+                var expDisc1 = existingLinkedDetail?.ItemDiscount ?? salesOrderDetail.ItemDiscount;
+                var expDisc2 = existingLinkedDetail?.ItemDiscount2 ?? salesOrderDetail.ItemDiscount2;
+                var expDisc3 = existingLinkedDetail?.ItemDiscount3 ?? salesOrderDetail.ItemDiscount3;
+                var expDisc4 = existingLinkedDetail?.ItemDiscount4 ?? salesOrderDetail.ItemDiscount4;
+                var expDisc5 = existingLinkedDetail?.ItemDiscount5 ?? salesOrderDetail.ItemDiscount5;
+                var expDisc6 = existingLinkedDetail?.ItemDiscount6 ?? salesOrderDetail.ItemDiscount6;
+                var expDiscAmt1 = existingLinkedDetail?.ItemDiscAmount ?? salesOrderDetail.ItemDiscAmount;
+                var expDiscAmt2 = existingLinkedDetail?.ItemDiscAmount1 ?? salesOrderDetail.ItemDiscAmount1;
+                var expInclusive = existingLinkedDetail?.IsInclusive ?? salesOrderDetail.IsInclusive;
+                var expTaxGroup = ((existingLinkedDetail is not null ? existingLinkedDetail.TaxGroup : salesOrderDetail.TaxGroup) ?? string.Empty).Trim();
+                var expOrderType = ((existingLinkedDetail is not null ? existingLinkedDetail.OrderType : salesOrderDetail.OrderType) ?? string.Empty).Trim();
+                var reqOrderType = (line.OrderType ?? string.Empty).Trim();
+
+                if (line.ItemDiscount != expDisc1
+                    || line.ItemDiscount2 != expDisc2
+                    || line.ItemDiscount3 != expDisc3
+                    || line.ItemDiscount4 != expDisc4
+                    || line.ItemDiscount5 != expDisc5
+                    || line.ItemDiscount6 != expDisc6
+                    || line.ItemDiscAmount != expDiscAmt1
+                    || line.ItemDiscAmount1 != expDiscAmt2)
+                {
+                    errors[$"Lines[{lineNo - 1}].ItemDiscount"] =
+                        "Discount terms on a source-linked line must match the selected SO/DO line.";
+                }
+
+                if (line.IsInclusive != expInclusive)
+                {
+                    errors[$"Lines[{lineNo - 1}].IsInclusive"] =
+                        "Tax-inclusive basis on a source-linked line must match the selected SO/DO line.";
+                }
+
+                if (!string.Equals(taxGr, expTaxGroup, StringComparison.OrdinalIgnoreCase))
+                {
+                    errors[$"Lines[{lineNo - 1}].TaxGrCode"] =
+                        "Tax group on a source-linked line must match the selected SO/DO line.";
+                }
+
+                if (!string.Equals(reqOrderType, expOrderType, StringComparison.OrdinalIgnoreCase))
+                {
+                    errors[$"Lines[{lineNo - 1}].OrderType"] =
+                        "Order type on a source-linked line must match the selected SO/DO line.";
+                }
+
+                if (existingLinkedDetail is not null && line.UnitPrice == existingLinkedDetail.UnitPrice)
+                {
+                    if (existingLinkedDetail.UnitPrice == salesOrderDetail.UnitPrice)
+                    {
+                        effectiveOriginalUnitPrice = null;
+                        effectiveOverrideReason = null;
+                    }
+                    else
+                    {
+                        effectiveOriginalUnitPrice = existingLinkedDetail.OriginalUnitPrice;
+                        effectiveOverrideReason = existingLinkedDetail.OverrideReason;
+                    }
+
+                    requiresOverrideValidation = false;
+                }
+                else if (line.UnitPrice == salesOrderDetail.UnitPrice)
+                {
+                    effectiveOriginalUnitPrice = null;
+                    effectiveOverrideReason = null;
+                    requiresOverrideValidation = false;
+                }
+                else
+                {
+                    effectiveOriginalUnitPrice = SaPriceOverridePolicy.NormalizeOriginal(line.UnitPrice, salesOrderDetail.UnitPrice);
+                    effectiveOverrideReason = SaPriceOverridePolicy.NormalizeReason(line.UnitPrice, salesOrderDetail.UnitPrice, line.OverrideReason);
+                    requiresOverrideValidation = true;
+                }
+            }
+            else
+            {
+                effectiveOriginalUnitPrice = SaPriceOverridePolicy.NormalizeOriginal(line.UnitPrice, line.OriginalUnitPrice);
+                effectiveOverrideReason = SaPriceOverridePolicy.NormalizeReason(line.UnitPrice, line.OriginalUnitPrice, line.OverrideReason);
             }
 
             if (errors.Count > 0)
             {
                 lineNo++;
                 continue;
+            }
+
+            if (requiresOverrideValidation)
+            {
+                overrideDeclarations.Add(new SaPriceOverrideDeclaration(line.UnitPrice, effectiveOriginalUnitPrice, effectiveOverrideReason));
             }
 
             var state = new SaInvoiceLineCalcState
@@ -2478,20 +3107,21 @@ public sealed class SaDoService : ISaDoService
                 CustPo = custPo,
                 LinkDo = false,
                 SoConsumedQty = 0m,
+                DeliveryRequestSourceId = deliveryRequestSourceId,
                 ICode = iCode,
                 IDesc = string.IsNullOrWhiteSpace(line.IDesc) ? item.IDesc : line.IDesc.Trim(),
                 Qty = qty,
                 StdQty = stdQty,
                 StdPsize = stdPsize,
-                StdUom = item.StdUom,
+                StdUom = doStdUom,
                 SellingUom = sellingUom,
                 FrWarehouse = string.IsNullOrWhiteSpace(warehouse) ? null : warehouse,
                 UnitPrice = line.UnitPrice,
                 PricingSource = TruncateOptional(line.PricingSource, 40),
                 PricingRef = TruncateOptional(line.PricingRef, 60),
                 // Phase 4: normalised HERE so "NULL = never overridden" stays true.
-                OriginalUnitPrice = SaPriceOverridePolicy.NormalizeOriginal(line.UnitPrice, line.OriginalUnitPrice),
-                OverrideReason = SaPriceOverridePolicy.NormalizeReason(line.UnitPrice, line.OriginalUnitPrice, line.OverrideReason),
+                OriginalUnitPrice = effectiveOriginalUnitPrice,
+                OverrideReason = effectiveOverrideReason,
                 ItemDiscount = line.ItemDiscount,
                 ItemDiscount2 = line.ItemDiscount2,
                 ItemDiscount3 = line.ItemDiscount3,
@@ -2503,7 +3133,7 @@ public sealed class SaDoService : ISaDoService
                 IsInclusive = line.IsInclusive,
                 TaxGrCode = taxGr.Length == 0 ? null : taxGr,
                 OrderType = TruncateOptional(line.OrderType, 20),
-                StockControl = item.StockControl,
+                StockControl = doStockControl,
                 Remarks = TruncateOptional(line.Remarks, 250),
                 Calc = state
             });
@@ -2537,9 +3167,7 @@ public sealed class SaDoService : ISaDoService
         // Phase 4: price-override governance, enforced SERVER-SIDE (the page is not the execution point).
         // A line that echoes the resolved price back is not an override.
         var overrideError = SaPriceOverridePolicy.Validate(
-            prepared
-                .Select(x => new SaPriceOverrideDeclaration(x.UnitPrice, x.OriginalUnitPrice, x.OverrideReason))
-                .ToList(),
+            overrideDeclarations,
             await CanAsync(PermissionCodes.PriceOverride, cancellationToken));
         if (overrideError is not null)
         {
@@ -2581,6 +3209,25 @@ public sealed class SaDoService : ISaDoService
         var sums = await SaSoLineReserve.SumBySoLinesAsync(
             db, companyCode, branchCode, soNos, excludeDo, excludeInv: null, cancellationToken);
 
+        // DR-linked DO lines are checked against their exact source allocation above while
+        // preparing the line. Only direct SO DO lines need the committed-DR subtraction;
+        // applying it to linked lines would count the same allocation twice.
+        var directDoBySoLine = prepared
+            .Where(x => x.DeliveryRequestSourceId is null
+                && !string.IsNullOrWhiteSpace(x.SoNo)
+                && x.SoLine is > 0)
+            .GroupBy(x => (SoNo: x.SoNo.Trim(), CustRel: x.CustRel is > 0 ? x.CustRel.Value : (short)1, SoLine: x.SoLine!.Value), new SoLineGroupComparer())
+            .ToDictionary(g => g.Key, g => SaSoQty.RoundQty(g.Sum(x => x.StdQty)), new SoLineGroupComparer());
+        var committedDrCapacity = directDoBySoLine.Count == 0
+            ? new Dictionary<SaSoDrLineKey, SaSoDrCapacityFacts>()
+            : await SaSoDeliveryRequestCapacity.LoadAsync(
+                db,
+                companyCode,
+                branchCode,
+                directDoBySoLine.Keys.Select(x => new SaSoDrLineKey(x.SoNo, x.CustRel, x.SoLine)).ToList(),
+                SaSoDrCapacityMode.CommittedSources,
+                cancellationToken: cancellationToken);
+
         foreach (var ((soNo, custRel, soLine), thisDoQty) in thisDoBySoLine.OrderBy(x => x.Key.SoNo, SaSoLockOrder.Comparer).ThenBy(x => x.Key.CustRel).ThenBy(x => x.Key.SoLine))
         {
             if (!salesOrdersByNo.TryGetValue(soNo, out var salesOrder))
@@ -2617,6 +3264,48 @@ public sealed class SaDoService : ISaDoService
                     {
                         ["Lines"] = SaSoLineReserve.FormatOverAllocate(eval)
                     });
+            }
+
+            if (directDoBySoLine.TryGetValue((soNo, custRel, soLine), out var directStdQty)
+                && directStdQty > QuantityTolerance)
+            {
+                var committedFacts = committedDrCapacity.GetValueOrDefault(
+                    new SaSoDrLineKey(soNo, custRel, soLine).Normalize(),
+                    new SaSoDrCapacityFacts(0m, 0m, 0m));
+                var frozenFactor = SaProductionDemandRules.ResolveFrozenStdFactor(
+                    soDetail.StdPsize,
+                    soDetail.OrderQty,
+                    soDetail.StdQty);
+                if (frozenFactor is not decimal resolvedFactor)
+                {
+                    if (committedFacts.OutstandingProductionQty > QuantityTolerance)
+                    {
+                        var message = $"Sales Order {soNo} line {soLine}: {SaProductionDemandRules.LegacyConversionUnresolvedMessage}";
+                        return PrepareOutcome.Validation(
+                            message,
+                            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Lines"] = message });
+                    }
+                }
+                else
+                {
+                    var beforeCandidate = SaSoLineReserve.Evaluate(
+                        soNo, soLine, soDetail.OrderQty, soDetail.DeliveredQty,
+                        SaSoLineReserve.GetSums(sums, soNo, custRel, soLine),
+                        thisDoQty: 0m, thisSoInvQty: 0m);
+                    var openProductionQty = SaProductionDemandRules.ToProductionQty(
+                        Math.Max(SaSoLineReserve.RemainingForNewDo(beforeCandidate), 0m),
+                        resolvedFactor);
+                    var availableProductionQty = SaSoQty.RoundQty(Math.Max(
+                        openProductionQty - committedFacts.OutstandingProductionQty,
+                        0m));
+                    if (directStdQty - availableProductionQty > QuantityTolerance)
+                    {
+                        var message = $"Sales Order {soNo} line {soLine} has only {availableProductionQty:N4} direct production quantity available after committed Delivery Requests.";
+                        return PrepareOutcome.Validation(
+                            message,
+                            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Lines"] = message });
+                    }
+                }
             }
         }
 
@@ -2692,6 +3381,7 @@ public sealed class SaDoService : ISaDoService
                 BranchCode = deliveryOrder.BranchCode,
                 DoNo = deliveryOrder.DoNo,
                 Line = (short)line.Line,
+                DeliveryRequestSourceId = line.DeliveryRequestSourceId,
                 SoNo = line.SoNo,
                 CustRel = line.CustRel,
                 CustPo = TruncateOptional(line.CustPo, 50),
@@ -2748,6 +3438,7 @@ public sealed class SaDoService : ISaDoService
             return new SaDoLineDto
             {
                 Line = x.Line,
+                DeliveryRequestSourceId = x.DeliveryRequestSourceId,
                 SoNo = x.SoNo,
                 SoLine = x.SoLine,
                 CustRel = x.CustRel,
@@ -2872,6 +3563,53 @@ public sealed class SaDoService : ISaDoService
         }
 
         return rows.SingleOrDefault();
+    }
+
+    private async Task<DeliveryRequestSourceContext?> LockDeliveryRequestSourceAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        long sourceId,
+        CancellationToken cancellationToken)
+    {
+        SaDeliveryRequestSource? source;
+        if (db.Database.IsSqlServer())
+        {
+            source = await db.SaDeliveryRequestSources.FromSqlInterpolated($@"
+SELECT * FROM dbo.SaDeliveryRequestSource WITH (UPDLOCK, ROWLOCK, HOLDLOCK)
+WHERE UID = {sourceId} AND CompanyCode = {companyCode} AND BranchCode = {branchCode}")
+                .AsTracking()
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+        else
+        {
+            source = await db.SaDeliveryRequestSources.SingleOrDefaultAsync(x => x.Uid == sourceId
+                && x.CompanyCode == companyCode
+                && x.BranchCode == branchCode, cancellationToken);
+        }
+
+        if (source is null)
+        {
+            return null;
+        }
+
+        SaDeliveryRequest? deliveryRequest;
+        if (db.Database.IsSqlServer())
+        {
+            deliveryRequest = await db.SaDeliveryRequests.FromSqlInterpolated($@"
+SELECT * FROM dbo.SaDeliveryRequest WITH (UPDLOCK, ROWLOCK, HOLDLOCK)
+WHERE UID = {source.DeliveryRequestId} AND CompanyCode = {companyCode} AND BranchCode = {branchCode}")
+                .AsTracking()
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+        else
+        {
+            deliveryRequest = await db.SaDeliveryRequests.SingleOrDefaultAsync(x => x.Uid == source.DeliveryRequestId
+                && x.CompanyCode == companyCode
+                && x.BranchCode == branchCode, cancellationToken);
+        }
+
+        return deliveryRequest is null ? null : new DeliveryRequestSourceContext(source, deliveryRequest);
     }
 
     private async Task<(IReadOnlyDictionary<string, SaSo> Headers, PrepareOutcome? Failure)> LockSalesOrdersForSaveAsync(
@@ -3170,6 +3908,24 @@ public sealed class SaDoService : ISaDoService
             || message.Contains("unique", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Turns one failed delivery order into a per-document result that carries both the original
+    /// technical message (logs) and operator text (screen). The posting decision is already made here;
+    /// this only chooses the wording.
+    /// </summary>
+    private SaDoPostingItemResult FailedDeliveryOrder(
+        string doNo, Exception ex, ErpErrorAction action, string step)
+    {
+        var reference = ErpOperatorErrors.NewReferenceId();
+        _logger.LogError(ex, "DO {Step} failed for {DoNo} (ref {Reference})", step, doNo, reference);
+        var operatorError = ex is StockLedgerException ledger
+            ? ErpOperatorErrors.FromLedgerError(ledger.Error, ErpErrorOrigin.Sales,
+                ErpDocumentKind.DeliveryOrder, doNo, action, reference)
+            : ErpOperatorErrors.Unexpected(ErpErrorOrigin.Sales,
+                ErpDocumentKind.DeliveryOrder, doNo, action, reference);
+        return SaDoPostingItemResult.Failed(doNo, ex.Message, operatorError);
+    }
+
     // ─────────────────────────── Private Types ───────────────────────────
 
     private sealed class PrepareOutcome
@@ -3201,6 +3957,7 @@ public sealed class SaDoService : ISaDoService
     private sealed class PreparedLine
     {
         public int Line { get; init; }
+        public long? DeliveryRequestSourceId { get; init; }
         public string SoNo { get; init; } = string.Empty;
         public short? SoLine { get; init; }
         public short? CustRel { get; init; }
@@ -3239,6 +3996,10 @@ public sealed class SaDoService : ISaDoService
         public string? Remarks { get; init; }
         public SaInvoiceLineCalcState Calc { get; init; } = new();
     }
+
+    private sealed record DeliveryRequestSourceContext(
+        SaDeliveryRequestSource Source,
+        SaDeliveryRequest DeliveryRequest);
 
     private readonly record struct UserContext(
         string? Error,

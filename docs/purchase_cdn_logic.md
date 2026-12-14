@@ -154,14 +154,15 @@ unless** `ConnectionStrings:SqlServerTestConnection` is set **and** names a data
 "test". SQLite cannot validate `UPDLOCK`/`HOLDLOCK`, so these controls are not covered by the SQLite
 suite.
 
-> **Why a dedicated connection key.** The other `*SqlServerConcurrencyTests` in this repo read
-> `DefaultConnection`, which points at the live `ERPWeb` database, and they seed and delete rows. The
-> PoCdn tests deliberately do not do that: a stray `dotnet test` must never run a destructive
-> concurrency race against production data. Set the key to a scratch database to run them:
->
-> ```
-> $env:ConnectionStrings__SqlServerTestConnection = "Server=.\SQLEXPRESS;Database=ERPWeb_PoCdnTest;Trusted_Connection=True;TrustServerCertificate=True"
-> ```
+> **Why dedicated connections matter.** These tests seed and delete rows, so never point them at
+> an operational database. The older Inventory, Purchase, Sales and Admin concurrency suites no
+> longer select the application's `DefaultConnection`; they accept only a dedicated connection
+> matching the approved runner's local server, trusted authentication and scratch-name format.
+> Use that runner to create, identity-check and remove the database; a matching name alone does
+> not prove its identity. The PoCdn tests use their separate `SqlServerTestConnection` key.
+> Run SQL checks only against an approved disposable database.
+> A connection guard alone does not establish that a test had the required seed data or executed
+> its assertions; review the actual test result and fixture prerequisites.
 
 ### What the SQL Server tests established
 

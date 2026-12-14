@@ -1,5 +1,6 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.StockLedger;
@@ -41,13 +42,17 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockCardResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
             return IvMasterOperationResult<ProductionStockCardResult>.Ok(EmptyCard(ProductionStockCoverageCodes.NoActiveEpoch));
 
         var watermark = await ResolveWatermarkAsync(db, scope, epoch.Id, query.Watermark, cancellationToken);
         var coverage = CoverageFor(query.From.Value, epoch);
-        var movements = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, cancellationToken);
+        var read = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, cancellationToken);
+        var movements = read.Rows;
 
         var from = query.From.Value;
         var to = query.To.Value;
@@ -71,7 +76,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         return IvMasterOperationResult<ProductionStockCardResult>.Ok(new ProductionStockCardResult
         {
             CoverageCode = coverage.Code,
-            CoverageWarning = coverage.Warning,
+            CoverageWarning = AddLocationWarnings(coverage.Warning, read),
             EpochEffectiveFrom = epoch.EffectiveFrom,
             Watermark = watermark,
             OpeningQty = opening,
@@ -94,7 +99,10 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockMovementResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
         {
             return IvMasterOperationResult<ProductionStockMovementResult>.Ok(new ProductionStockMovementResult
@@ -106,7 +114,8 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         var watermark = await ResolveWatermarkAsync(db, scope, epoch.Id, query.Watermark, cancellationToken);
         var coverage = CoverageFor(query.From ?? epoch.EffectiveFrom, epoch);
-        var movements = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, cancellationToken);
+        var read = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, cancellationToken);
+        var movements = read.Rows;
         if (query.From is DateTime from)
             movements = movements.Where(x => x.EffectiveAt >= from).ToList();
         if (query.To is DateTime to)
@@ -116,7 +125,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         return IvMasterOperationResult<ProductionStockMovementResult>.Ok(new ProductionStockMovementResult
         {
             CoverageCode = coverage.Code,
-            CoverageWarning = coverage.Warning,
+            CoverageWarning = AddLocationWarnings(coverage.Warning, read),
             EpochEffectiveFrom = epoch.EffectiveFrom,
             Watermark = watermark,
             Rows = rows,
@@ -138,7 +147,10 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockAsOfResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
         {
             return IvMasterOperationResult<ProductionStockAsOfResult>.Ok(new ProductionStockAsOfResult
@@ -150,7 +162,8 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         var watermark = await ResolveWatermarkAsync(db, scope, epoch.Id, query.Watermark, cancellationToken);
         var coverage = CoverageFor(query.AsOf.Value, epoch);
-        var movements = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, cancellationToken);
+        var read = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, cancellationToken);
+        var movements = read.Rows;
         var asOf = query.AsOf.Value;
         var rows = movements
             .Where(x => x.EffectiveAt < asOf)
@@ -177,7 +190,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         return IvMasterOperationResult<ProductionStockAsOfResult>.Ok(new ProductionStockAsOfResult
         {
             CoverageCode = coverage.Code,
-            CoverageWarning = coverage.Warning,
+            CoverageWarning = AddLocationWarnings(coverage.Warning, read),
             EpochEffectiveFrom = epoch.EffectiveFrom,
             Watermark = watermark,
             Rows = rows,
@@ -193,7 +206,10 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockReconcileResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
         {
             return IvMasterOperationResult<ProductionStockReconcileResult>.Ok(new ProductionStockReconcileResult
@@ -204,7 +220,8 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         }
 
         var watermark = await ResolveWatermarkAsync(db, scope, epoch.Id, query.Watermark, cancellationToken);
-        var movements = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, applyItemFilter: true, cancellationToken);
+        var read = await LoadSealedMovementsAsync(db, scope, epoch.Id, watermark, query, applyItemFilter: true, cancellationToken);
+        var movements = read.Rows;
         var ledgerByLot = movements
             .Where(x => x.ProductionBalLotId > 0)
             .GroupBy(x => x.ProductionBalLotId)
@@ -294,6 +311,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         return IvMasterOperationResult<ProductionStockReconcileResult>.Ok(new ProductionStockReconcileResult
         {
             CoverageCode = ProductionStockCoverageCodes.V2,
+            CoverageWarning = AddLocationWarnings(null, read),
             EpochEffectiveFrom = epoch.EffectiveFrom,
             Watermark = watermark,
             Findings = findings
@@ -325,12 +343,40 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         return true;
     }
 
-    private static async Task<StockLedgerEpoch?> LoadActiveEpochAsync(
-        AppDbContext db, InventoryTenantScope scope, CancellationToken cancellationToken) =>
-        await db.StockLedgerEpochs.AsNoTracking().SingleOrDefaultAsync(x =>
-            x.CompanyCode == scope.CompanyCode
-            && x.BranchCode == scope.BranchCode
-            && x.Status == StockLedgerEpochStatuses.Active, cancellationToken);
+    private static async Task<(StockLedgerEpoch? Epoch, bool IsUnresolved)> LoadActiveEpochAsync(
+        AppDbContext db, InventoryTenantScope scope, CancellationToken cancellationToken)
+    {
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode!, cancellationToken))
+            return (null, true);
+
+        // Take two rather than SingleOrDefault: staging may not yet have the uniqueness index.
+        var active = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                && x.Status == StockLedgerEpochStatuses.Active)
+            .Take(2).ToListAsync(cancellationToken);
+        if (active.Count > 1)
+            return (null, true);
+
+        var epoch = active.SingleOrDefault();
+        // Production movements can exist without inventory valuation facts, so the valuation
+        // epoch guard alone cannot establish that a production balance is complete.
+        var movements = from movement in db.ProductionBalLotMovements.AsNoTracking()
+                        join posting in db.StockPostings.AsNoTracking()
+                            on movement.StockPostingId equals (long?)posting.Id
+                        where movement.LedgerVersion == 2
+                            && movement.CompanyCode == scope.CompanyCode && movement.BranchCode == scope.BranchCode
+                            && posting.CompanyCode == scope.CompanyCode && posting.BranchCode == scope.BranchCode
+                            && posting.SealedAtUtc != null
+                        select new { MovementEpoch = movement.LedgerEpochId, PostingEpoch = posting.LedgerEpochId };
+        var inconsistent = epoch is null
+            ? await movements.AnyAsync(cancellationToken)
+            : await movements.AnyAsync(x => x.PostingEpoch != epoch.Id || x.MovementEpoch != epoch.Id, cancellationToken);
+        return inconsistent ? (null, true) : (epoch, false);
+    }
+
+    private const string UnresolvedEpochMessage =
+        "Production stock history is unavailable because ledger epochs or sealed production movements are inconsistent. Reconcile the ledger epochs before reviewing production balances.";
 
     private static async Task<long> ResolveWatermarkAsync(
         AppDbContext db,
@@ -364,7 +410,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
     private const string NoEpochWarning = "No ACTIVE stock-ledger epoch is configured for this branch. V2 production history is empty.";
 
-    private static async Task<IReadOnlyList<SealedMovement>> LoadSealedMovementsAsync(
+    private static async Task<SealedMovementRead> LoadSealedMovementsAsync(
         AppDbContext db,
         InventoryTenantScope scope,
         long epochId,
@@ -373,7 +419,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         CancellationToken cancellationToken) =>
         await LoadSealedMovementsAsync(db, scope, epochId, watermark, query, applyItemFilter: true, cancellationToken);
 
-    private static async Task<IReadOnlyList<SealedMovement>> LoadSealedMovementsAsync(
+    private static async Task<SealedMovementRead> LoadSealedMovementsAsync(
         AppDbContext db,
         InventoryTenantScope scope,
         long epochId,
@@ -385,6 +431,11 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         var q =
             from m in db.ProductionBalLotMovements.AsNoTracking()
             join p in db.StockPostings.AsNoTracking() on m.StockPostingId equals p.Id
+            join location in db.ProductionLocations.AsNoTracking()
+                on new { m.CompanyCode, m.BranchCode, LocationId = m.ProductionLocationId }
+                equals new { CompanyCode = (string?)location.CompanyCode, BranchCode = (string?)location.BranchCode, LocationId = (long?)location.Id }
+                into locations
+            from location in locations.DefaultIfEmpty()
             where m.LedgerVersion == 2
                 && m.StockPostingId != null
                 && p.SealedAtUtc != null
@@ -394,7 +445,12 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
                 && m.BranchCode == scope.BranchCode
                 && p.LedgerEpochId == epochId
                 && p.PostingSequence <= watermark
-            select new { m, p };
+            select new
+            {
+                m, p, location,
+                LocationCode = m.ProductionLocationCode != null && m.ProductionLocationCode != ""
+                    ? m.ProductionLocationCode : location != null ? location.Code : null
+            };
 
         if (applyItemFilter && !string.IsNullOrWhiteSpace(query.ItemCode))
         {
@@ -416,11 +472,6 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
             var stage = query.BalanceStage.Trim();
             q = q.Where(x => x.m.BalanceStage == stage);
         }
-        if (!string.IsNullOrWhiteSpace(query.ProductionLocationCode))
-        {
-            var loc = query.ProductionLocationCode.Trim();
-            q = q.Where(x => x.m.ProductionLocationCode == loc);
-        }
         if (!string.IsNullOrWhiteSpace(query.LotIdentity))
         {
             var lot = query.LotIdentity.Trim();
@@ -430,6 +481,13 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         {
             var status = query.StockStatusCode.Trim();
             q = q.Where(x => x.m.StockStatusCode == status);
+        }
+        var excludedUnresolvedLocation = false;
+        if (!string.IsNullOrWhiteSpace(query.ProductionLocationCode))
+        {
+            var loc = query.ProductionLocationCode.Trim();
+            excludedUnresolvedLocation = await q.AnyAsync(x => x.LocationCode == null || x.LocationCode == "", cancellationToken);
+            q = q.Where(x => x.LocationCode == loc);
         }
 
         var raw = await q
@@ -451,7 +509,9 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
                 x.m.BalanceStage,
                 x.m.WorkOrderNo,
                 x.m.ProcessCode,
-                x.m.ProductionLocationCode,
+                ProductionLocationCode = x.LocationCode,
+                UsesCurrentLocation = (x.m.ProductionLocationCode == null || x.m.ProductionLocationCode == "")
+                    && x.location != null && x.location.Code != "",
                 x.m.LotIdentity,
                 x.m.StockStatusCode,
                 x.m.MovementType,
@@ -463,7 +523,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
             })
             .ToListAsync(cancellationToken);
 
-        return raw
+        var rows = raw
             .Select(x => new SealedMovement(
                 x.Uid,
                 x.EffectiveAt,
@@ -478,6 +538,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
                 x.WorkOrderNo,
                 x.ProcessCode,
                 x.ProductionLocationCode,
+                x.UsesCurrentLocation,
                 x.LotIdentity,
                 x.StockStatusCode,
                 x.MovementType,
@@ -488,6 +549,18 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
                 x.ValuationStatus,
                 x.ProductionBalLotId))
             .ToList();
+        return new SealedMovementRead(rows, excludedUnresolvedLocation);
+    }
+
+    private static string? AddLocationWarnings(string? coverageWarning, SealedMovementRead read)
+    {
+        var warnings = new List<string>();
+        if (!string.IsNullOrWhiteSpace(coverageWarning)) warnings.Add(coverageWarning);
+        if (read.Rows.Any(x => x.UsesCurrentLocation))
+            warnings.Add("Some movements use the current production location name because their historical name was not recorded.");
+        if (read.ExcludedUnresolvedLocation)
+            warnings.Add("Movements without a resolvable production location are excluded from this location filter.");
+        return warnings.Count == 0 ? null : string.Join(" ", warnings);
     }
 
     private static IReadOnlyList<ProductionStockHistoryRow> ApplyDocumentTypeFilter(
@@ -562,6 +635,7 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         string? WorkOrderNo,
         string? ProcessCode,
         string? ProductionLocationCode,
+        bool UsesCurrentLocation,
         string? LotIdentity,
         string? StockStatusCode,
         string MovementType,
@@ -571,6 +645,8 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         long? ReversesMovementId,
         string? ValuationStatus,
         long ProductionBalLotId);
+
+    private sealed record SealedMovementRead(IReadOnlyList<SealedMovement> Rows, bool ExcludedUnresolvedLocation);
 
     private sealed record StockIdentity(
         string ItemCode,
