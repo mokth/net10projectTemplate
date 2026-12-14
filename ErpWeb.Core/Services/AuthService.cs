@@ -140,16 +140,23 @@ public class AuthService : IAuthService
             new(AppClaimTypes.LocationCode, user.LocationCode),
             new(AppClaimTypes.Level, user.userlevel ?? string.Empty),
             new(AppClaimTypes.ChangePassword, user.changepass ? "true" : "false"),
+            new(AppClaimTypes.CanViewPrice, user.CanViewPrice ? "true" : "false"),
             new(ClaimTypes.Name, user.name),
             new(ClaimTypes.NameIdentifier, user.uid.ToString())
         };
 
         if (!string.IsNullOrWhiteSpace(user.userlevel))
         {
-            claims.Add(new Claim(ClaimTypes.Role, user.userlevel));
+            claims.Add(new Claim(ClaimTypes.Role, user.userlevel.Trim()));
         }
 
-        var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
+        // Explicit name/role claim types so IsInRole("SYSTEM_ADMIN") survives cookie serialize
+        // under IIS sub-path (/erpweb) hosting.
+        var identity = new ClaimsIdentity(
+            claims,
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            ClaimTypes.Name,
+            ClaimTypes.Role);
         return new ClaimsPrincipal(identity);
     }
 

@@ -142,6 +142,7 @@ DECLARE @operationsId int;
 DECLARE @overviewId int;
 DECLARE @securityId int;
 DECLARE @adminId int;
+DECLARE @adminMasterId int;
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'HOME')
     INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
@@ -207,9 +208,19 @@ IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'ADMIN_COMPANY')
     INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES (N'ADMIN_COMPANY', N'Company Info', @adminId, N'/admin/company', 6, 0, 1, SYSUTCDATETIME(), N'SEED');
 
-IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'ADMIN_BRANCH')
+IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'ADMIN_MASTER')
     INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
-    VALUES (N'ADMIN_BRANCH', N'Branches', @adminId, N'/admin/branch', 7, 0, 1, SYSUTCDATETIME(), N'SEED');
+    VALUES (N'ADMIN_MASTER', N'Master', @adminId, NULL, 7, 0, 1, SYSUTCDATETIME(), N'SEED');
+
+SELECT @adminMasterId = MenuId FROM dbo.Menu WHERE MenuCode = N'ADMIN_MASTER';
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'SA_SM_NUM')
+    INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
+    VALUES (N'SA_SM_NUM', N'Continuous Numbers', @adminMasterId, N'/sales/numbering/continuous', 1, 0, 1, SYSUTCDATETIME(), N'SEED');
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'SA_SM_NUM_DATE')
+    INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
+    VALUES (N'SA_SM_NUM_DATE', N'Period Numbers', @adminMasterId, N'/sales/numbering/period', 2, 0, 1, SYSUTCDATETIME(), N'SEED');
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'CHANGE_PASSWORD')
     INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
@@ -228,7 +239,9 @@ UPDATE dbo.Menu SET ParentMenuId = @adminId, Route = N'/admin/roles', SortOrder 
 UPDATE dbo.Menu SET ParentMenuId = @adminId, Route = N'/admin/permissions', SortOrder = 4 WHERE MenuCode = N'ADMIN_PERMISSIONS';
 UPDATE dbo.Menu SET ParentMenuId = @adminId, Route = N'/admin/role-permissions', SortOrder = 5 WHERE MenuCode = N'ADMIN_ROLE_PERMISSIONS';
 UPDATE dbo.Menu SET ParentMenuId = @adminId, Route = N'/admin/company', SortOrder = 6, MenuName = N'Company Info', IsActive = 1 WHERE MenuCode = N'ADMIN_COMPANY';
-UPDATE dbo.Menu SET ParentMenuId = @adminId, Route = N'/admin/branch', SortOrder = 7, MenuName = N'Branches', IsActive = 1 WHERE MenuCode = N'ADMIN_BRANCH';
+UPDATE dbo.Menu SET ParentMenuId = @adminId, Route = NULL, SortOrder = 7, MenuName = N'Master', IsActive = 1 WHERE MenuCode = N'ADMIN_MASTER';
+UPDATE dbo.Menu SET ParentMenuId = @adminMasterId, Route = N'/sales/numbering/continuous', SortOrder = 1, MenuName = N'Continuous Numbers', IsActive = 1 WHERE MenuCode = N'SA_SM_NUM';
+UPDATE dbo.Menu SET ParentMenuId = @adminMasterId, Route = N'/sales/numbering/period', SortOrder = 2, MenuName = N'Period Numbers', IsActive = 1 WHERE MenuCode = N'SA_SM_NUM_DATE';
 UPDATE dbo.Menu SET SortOrder = 2, Route = NULL WHERE MenuCode = N'OPERATIONS';
 UPDATE dbo.Menu SET SortOrder = 3, Route = NULL WHERE MenuCode = N'SECURITY';
 UPDATE dbo.Menu SET SortOrder = 4 WHERE MenuCode = N'CHANGE_PASSWORD';
@@ -260,7 +273,68 @@ INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
 SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
 FROM dbo.Menu m
 INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ADD', N'EDIT', N'DELETE')
-WHERE m.MenuCode IN (N'ADMIN_USERS', N'ADMIN_ROLES', N'ADMIN_PERMISSIONS', N'ADMIN_ROLE_PERMISSIONS', N'ADMIN_COMPANY', N'ADMIN_BRANCH')
+WHERE m.MenuCode IN (N'ADMIN_USERS', N'ADMIN_ROLES', N'ADMIN_PERMISSIONS', N'ADMIN_ROLE_PERMISSIONS', N'ADMIN_COMPANY')
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ADD', N'EDIT', N'DELETE')
+WHERE m.MenuCode IN (
+    N'SA_CUST', N'SA_CUST_TYPE', N'SA_CUST_GROUP', N'SA_AREA',
+    N'SA_COUNTRY', N'SA_CURRENCY', N'SA_DIS_GROUP', N'SA_CURR_RATE',
+    N'SA_PAY_TERM', N'SA_SALES_REP', N'SA_TAX_GROUP')
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ADD', N'EDIT', N'DELETE')
+WHERE m.MenuCode IN (N'SA_SM_NUM', N'SA_SM_NUM_DATE')
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ADD', N'EDIT', N'DELETE', N'POST', N'ROLLBACK', N'SUBMIT', N'CANCEL')
+WHERE m.MenuCode = N'SA_INVOICE'
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ADD', N'EDIT', N'DELETE', N'POST', N'ROLLBACK', N'CLOSE')
+WHERE m.MenuCode = N'SA_DO'
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ADD', N'EDIT', N'DELETE', N'CLOSE')
+WHERE m.MenuCode = N'SA_SO'
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+
+/* SUBMIT / CANCEL are included so a FRESH database matches a migrated one: the CN/DN e-Invoice actions
+   (list toolbar + the entry page's SaEInvoicePanel) are gated on them, and
+   scripts/init-sales-cdn-einvoice-permissions.sql adds them to existing databases. A role still needs a
+   RoleMenuPermission grant before a user can submit - see that script's header. */
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ADD', N'EDIT', N'DELETE', N'POST', N'ROLLBACK', N'SUBMIT', N'CANCEL')
+WHERE m.MenuCode IN (N'SA_CN', N'SA_DN')
   AND NOT EXISTS (
       SELECT 1 FROM dbo.MenuPermission mp
       WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
@@ -327,16 +401,24 @@ WHERE r.CompanyCode = N'DEMO' AND r.RoleCode = N'USER'
       WHERE x.RoleId = r.RoleId AND x.MenuId = m.MenuId AND x.PermissionId = p.PermissionId);
 GO
 
--- ADMIN role: full CRUD on Branches
-INSERT INTO dbo.RoleMenuPermission (RoleId, MenuId, PermissionId, IsAllowed, CreatedDate, CreatedBy)
-SELECT r.RoleId, m.MenuId, p.PermissionId, 1, SYSUTCDATETIME(), N'SEED'
-FROM dbo.Role r
-CROSS JOIN dbo.Menu m
-CROSS JOIN dbo.Permission p
-WHERE r.CompanyCode = N'DEMO' AND r.RoleCode = N'ADMIN'
-  AND m.MenuCode = N'ADMIN_BRANCH'
-  AND p.PermissionCode IN (N'ACCESS', N'ADD', N'EDIT', N'DELETE')
+-- Vendor Return (INV_VENDOR_RETURN): ACCESS/ADD/EDIT/DELETE/POST/ROLLBACK/CANCEL
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ACCESS', N'ADD', N'EDIT', N'DELETE', N'POST', N'ROLLBACK', N'CANCEL')
+WHERE m.MenuCode = N'INV_VENDOR_RETURN'
   AND NOT EXISTS (
-      SELECT 1 FROM dbo.RoleMenuPermission x
-      WHERE x.RoleId = r.RoleId AND x.MenuId = m.MenuId AND x.PermissionId = p.PermissionId);
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+GO
+
+-- Purchase Invoice (PO_INVOICE): ACCESS/ADD/EDIT/DELETE/POST/ROLLBACK
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'ACCESS', N'ADD', N'EDIT', N'DELETE', N'POST', N'ROLLBACK')
+WHERE m.MenuCode = N'PO_INVOICE'
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
 GO

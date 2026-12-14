@@ -1,0 +1,2560 @@
+using ErpWeb.Core.EInvoice;
+using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Menus;
+using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Sales;
+using ErpWeb.Core.Services;
+using ErpWeb.Model.Data;
+using ErpWeb.Model.Entities.CustomerProfile;
+using ErpWeb.Model.Entities.Inventory;
+using ErpWeb.Model.Entities.Sales;
+using ErpWeb.Model.Repositories.Inventory;
+using ErpWeb.Model.Repositories.Sales;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using CdnStatuses = ErpWeb.Core.Sales.SaCdnStatuses;
+using CdnTypes = ErpWeb.Core.Sales.SaCdnTypes;
+
+namespace ErpWeb.Tests.Sales.Transaction;
+[Trait(TestCategories.Name, TestCategories.Sales)]
+[Trait(TestCategories.Name, TestCategories.SalesInvoice)]
+public class SaInvoiceCalcTests
+{
+    [Fact]
+    public void Amount_rounds_away_from_zero()
+    {
+        var line = new SaInvoiceLineCalcState { Qty = 3m, UnitPrice = 1.005m };
+        SaInvoiceCalc.CalculateLine(line, taxPercent: 0m, decPoint: false, discMethod: null);
+        Assert.Equal(3.02m, line.Amount);
+        Assert.Equal(3.02m, line.NetAmount);
+        Assert.Equal(0m, line.TaxAmt);
+    }
+
+    [Fact]
+    public void Sequential_percent_stack_then_amounts()
+    {
+        var disc = SaInvoiceCalc.CalculateDiscountPerUnit(
+            100m, 10m, 5m, 0, 0, 0, 0, 1m, 0.5m, discMethod: null);
+        Assert.Equal(16m, disc);
+    }
+
+    [Fact]
+    public void Join_replaces_stack_and_ignores_split()
+    {
+        var join = SaInvoiceCalc.CalculateDiscountPerUnit(
+            100m, 10m, 5m, 0, 0, 0, 0, 1m, 0.5m, SaCustPaymentOptions.DiscountJoin);
+        Assert.Equal(16.5m, join);
+
+        var split = SaInvoiceCalc.CalculateDiscountPerUnit(
+            100m, 10m, 5m, 0, 0, 0, 0, 1m, 0.5m, SaCustPaymentOptions.DiscountSplit);
+        Assert.Equal(16m, split);
+    }
+
+    [Fact]
+    public void Header_excludes_excld_dis_from_gross_then_adds_back()
+    {
+        var lines = new List<SaInvoiceLineCalcState>
+        {
+            new() { NetAmount = 10m, TaxAmt = 1m, OrderType = null },
+            new() { NetAmount = 4m, TaxAmt = 0m, OrderType = SaInvoiceCalc.ExcludedDiscountOrderType }
+        };
+        var header = SaInvoiceCalc.CalculateHeader(lines, decPoint: false);
+        Assert.Equal(14m, header.GrossAmnt);
+        Assert.Equal(1m, header.Taxes);
+        Assert.Equal(15m, header.TotAmnt);
+    }
+}
+
+[Trait(TestCategories.Name, TestCategories.Sales)]
+[Trait(TestCategories.Name, TestCategories.SalesInvoice)]
+public class SaInvoiceServiceTests : IAsyncLifetime
+{
+    private static readonly DateTime FixedToday = new(2026, 9, 2);
+
+    private readonly SqliteConnection _connection;
+    private readonly IDbContextFactory<AppDbContext> _factory;
+
+    public SaInvoiceServiceTests()
+    {
+        _connection = new SqliteConnection("DataSource=:memory:");
+        _connection.Open();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connection)
+            .Options;
+        _factory = new TestDbContextFactory(options);
+        using var db = _factory.CreateDbContext();
+        db.Database.EnsureCreated();
+    }
+
+    public async Task InitializeAsync()
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        db.IvWarehouses.Add(new IvWarehouse
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            WarehouseCode = "MAIN",
+            IsActive = true
+        });
+        db.IvLocations.Add(new IvLocation
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            WarehouseCode = "MAIN",
+            LocCode = "BIN1",
+            IsActive = true
+        });
+        db.MsUoms.Add(new MsUom { CompanyCode = "DEMO", UomCode = "EA", IsActive = true });
+        db.IvClasses.Add(new IvClass { CompanyCode = "DEMO", IClassCode = "RAW", IsActive = true });
+        db.IvStatuses.Add(new IvStatus { CompanyCode = "DEMO", IStatus = "ACTIVE", IsActive = true });
+        db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "MYR", IsActive = true });
+        db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "USD", IsActive = true });
+        db.SaCurrencies.Add(new SaCurrency { CompanyCode = "DEMO", CurrCode = "EUR", IsActive = true });
+        db.IvMsCodes.Add(new IvMsCode { Code = "NET30", Name = "Net 30", CodeType = IvMsCodeTypes.PayCode });
+        db.SaPaymentTerms.Add(new SaPaymentTerm
+        {
+            CompanyCode = "DEMO",
+            PayCode = "NET30",
+            PayDesc = "Net 30",
+            Days = 30,
+            IsActive = true
+        });
+        db.SaSalesReps.Add(new SaSalesRep
+        {
+            CompanyCode = "DEMO",
+            SrepCode = "SM1",
+            SrepName = "Sales One",
+            IsActive = true
+        });
+        db.SaSalesReps.Add(new SaSalesRep
+        {
+            CompanyCode = "DEMO",
+            SrepCode = "SMINACTIVE",
+            SrepName = "Inactive Rep",
+            IsActive = false
+        });
+        db.SaTaxGroups.Add(new SaTaxGroup { CompanyCode = "DEMO", TaxGrCode = "SR", TaxGrDesc = "Standard", Percentage = 6m, TaxGlCode = "GLTAX" });
+        db.SaTaxGroups.Add(new SaTaxGroup { CompanyCode = "DEMO", TaxGrCode = "ZR", TaxGrDesc = "Zero", Percentage = 0m, TaxGlCode = "GLTAX0" });
+        db.SaTaxGroups.Add(new SaTaxGroup { CompanyCode = "DEMO", TaxGrCode = "NOTAXGL", TaxGrDesc = "No tax GL", Percentage = 6m });
+        db.SaCurrRates.Add(new SaCurrRate
+        {
+            CurrCode = "USD",
+            StartDate = new DateTime(2026, 1, 1),
+            EndDate = new DateTime(2026, 12, 31),
+            HomeCurPerUnit = 4.2,
+            Status = true
+        });
+        db.SaCurrRates.Add(new SaCurrRate
+        {
+            CurrCode = "USD",
+            StartDate = new DateTime(2026, 8, 1),
+            EndDate = new DateTime(2026, 9, 30),
+            HomeCurPerUnit = 4.5,
+            Status = true
+        });
+        db.SaCurrRates.Add(new SaCurrRate
+        {
+            CurrCode = "EUR",
+            StartDate = new DateTime(2026, 1, 1),
+            EndDate = new DateTime(2026, 12, 31),
+            HomeCurPerUnit = 1.0,
+            Status = true
+        });
+        db.IvStockMasters.Add(new IvStockMaster
+        {
+            CompanyCode = "DEMO",
+            ICode = "A100",
+            IDesc = "Stock item",
+            IClassCode = "RAW",
+            StdUom = "EA",
+            StockControl = true,
+            IsActive = true,
+            SellingPrice = 10m,
+            SellingGlCode = "GLSALE",
+            Classification = "CLASS-A",
+            DefWarehouse = "MAIN"
+        });
+        db.IvStockMasters.Add(new IvStockMaster
+        {
+            CompanyCode = "DEMO",
+            ICode = "SVC1",
+            IDesc = "Service",
+            IClassCode = "RAW",
+            StdUom = "EA",
+            StockControl = false,
+            IsActive = true,
+            SellingPrice = 50m,
+            SellingGlCode = "GLSVC",
+            Classification = "CLASS-S"
+        });
+        db.IvStockMasters.Add(new IvStockMaster
+        {
+            CompanyCode = "DEMO",
+            ICode = "PACK1",
+            IDesc = "Packed item",
+            IClassCode = "RAW",
+            StdUom = "EA",
+            StockControl = true,
+            IsActive = true,
+            SellingPrice = 8m,
+            StdPackSize = 12m,
+            SellingGlCode = "GLPACK",
+            Classification = "CLASS-P",
+            DefWarehouse = "MAIN"
+        });
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "DEMO",
+            CustCode = "CUST01",
+            CustName = "Alpha",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            GlCode = "GLAR01",
+            TinNo = "TIN01",
+            CustBrn = "BRN01",
+            Email = "alpha@example.com",
+            Tel = "0123456789",
+            Address1 = "MAIN ADDR 1",
+            Address4 = "MAIN ADDR 4",
+            City = "MAIN CITY",
+            Country = "MY",
+            InvName = "Alpha",
+            InvAddress1 = "INV ADDR 1",
+            InvCity = "INV CITY",
+            InvPostalCode = "50000",
+            InvCountry = "MY",
+            InvTel = "0123456789",
+            ShipAddress1 = "SHIP ADDR 1",
+            ShipCity = "SHIP CITY",
+            CustType = "TRADE",
+            CustGroupCode = "G1",
+            AreaCode = "A1",
+            IndustryCode = "IND1",
+            ChannelCode = "CH1",
+            IsActive = true,
+            RowVersion = [1, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "DEMO",
+            CustCode = "CUST02",
+            CustName = "Beta",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            GlCode = "GLAR02",
+            TinNo = "TIN02",
+            Email = "beta@example.com",
+            Tel = "0111111111",
+            Country = "MY",
+            InvName = "Beta",
+            InvAddress1 = "BETA ADDR",
+            InvCity = "BETA CITY",
+            InvPostalCode = "50001",
+            InvCountry = "MY",
+            InvoicePrefix = "ACME",
+            DiscountMethod = SaCustPaymentOptions.DiscountJoin,
+            IsActive = true,
+            RowVersion = [2, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "DEMO",
+            CustCode = "CUSTAPP",
+            CustName = "Apply Main",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            GlCode = "GLARAPP",
+            TinNo = "TINAPP",
+            Email = "app@example.com",
+            AppInvoice = true,
+            AppShip = true,
+            Address1 = "MAIN BILL 1",
+            Address4 = "MAIN BILL 4",
+            City = "MAIN BILL CITY",
+            PostalCode = "50002",
+            Country = "MY",
+            Tel = "111",
+            InvName = "INV NAME",
+            InvAddress1 = "SPEC INV 1",
+            ShipName = "SHIP NAME",
+            ShipAddress1 = "SPEC SHIP 1",
+            IsActive = true,
+            RowVersion = [3, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "DEMO",
+            CustCode = "CUSTSPEC",
+            CustName = "Special Addr",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            GlCode = "GLARSPEC",
+            TinNo = "TINSPEC",
+            Email = "spec@example.com",
+            AppInvoice = false,
+            AppShip = false,
+            Address1 = "MAIN IGNORE",
+            Country = "MY",
+            InvName = "Bill To Spec",
+            InvAddress1 = "SPEC BILL 1",
+            InvCity = "SPEC BILL CITY",
+            InvPostalCode = "50003",
+            InvCountry = "MY",
+            InvTel = "222",
+            ShipName = "Ship To Spec",
+            ShipAddress1 = "SPEC SHIP 1",
+            ShipCity = "SPEC SHIP CITY",
+            IsActive = true,
+            RowVersion = [4, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "DEMO",
+            CustCode = "CUSTTAX",
+            CustName = "Taxable Co",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            GlCode = "GLARTAX",
+            TinNo = "TINTAX",
+            Email = "tax@example.com",
+            Tel = "333",
+            Country = "MY",
+            InvName = "Taxable Co",
+            InvAddress1 = "TAX ADDR",
+            InvCity = "TAX CITY",
+            InvPostalCode = "50004",
+            InvCountry = "MY",
+            Taxable = true,
+            TaxGrCode = "SR",
+            IsActive = true,
+            RowVersion = [5, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "DEMO",
+            CustCode = "CUSTDEC",
+            CustName = "Dec Point",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            GlCode = "GLARDEC",
+            TinNo = "TINDEC",
+            Email = "dec@example.com",
+            Tel = "444",
+            Country = "MY",
+            InvName = "Dec Point",
+            InvAddress1 = "DEC ADDR",
+            InvCity = "DEC CITY",
+            InvPostalCode = "50005",
+            InvCountry = "MY",
+            DecPoint = true,
+            IsActive = true,
+            RowVersion = [6, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "DEMO",
+            CustCode = "CUSTUSD",
+            CustName = "Usd Buyer",
+            Currency = "USD",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            GlCode = "GLARUSD",
+            TinNo = "TINUSD",
+            Email = "usd@example.com",
+            Tel = "555",
+            Country = "MY",
+            InvName = "Usd Buyer",
+            InvAddress1 = "USD ADDR",
+            InvCity = "USD CITY",
+            InvPostalCode = "50006",
+            InvCountry = "MY",
+            IsActive = true,
+            RowVersion = [7, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCustAdds.AddRange(
+            new SaCustAdd
+            {
+                CompanyCode = "DEMO",
+                CustCode = "CUSTAPP",
+                Line = 1,
+                AddName = "Warehouse A",
+                DeliverTo = "WH-A",
+                Address1 = "SHIPTO A1",
+                Address2 = "SHIPTO A2",
+                Address3 = "SHIPTO A3",
+                Address4 = "SHIPTO A4 SHOULD NOT APPLY",
+                City = "Ship City A",
+                State = "SEL",
+                PostalCode = "40000",
+                Country = "MY",
+                Tel = "100",
+                Fax = "101"
+            },
+            new SaCustAdd
+            {
+                CompanyCode = "DEMO",
+                CustCode = "CUSTAPP",
+                Line = 2,
+                AddName = "Warehouse B",
+                DeliverTo = "WH-B",
+                Address1 = "SHIPTO B1",
+                City = "Ship City B",
+                Country = "MY"
+            });
+        // Other-company customer + ship-to with same CustCode — must not leak into DEMO defaults.
+        db.SaCusts.Add(new SaCust
+        {
+            CompanyCode = "OTHER",
+            CustCode = "CUSTAPP",
+            CustName = "Other Co Cust",
+            Currency = "MYR",
+            PayCode = "NET30",
+            GlCode = "GLAROTH",
+            TinNo = "TINOTH",
+            Country = "SG",
+            IsActive = true,
+            RowVersion = [9, 0, 0, 0, 0, 0, 0, 0]
+        });
+        db.SaCustAdds.Add(new SaCustAdd
+        {
+            CompanyCode = "OTHER",
+            CustCode = "CUSTAPP",
+            Line = 1,
+            AddName = "Other Co Addr",
+            DeliverTo = "OTHER-WH",
+            Address1 = "OTHER ADDR",
+            Country = "SG"
+        });
+        await db.SaveChangesAsync();
+    }
+
+    public async Task DisposeAsync() => await _connection.DisposeAsync();
+
+    [Fact]
+    public async Task SaveNew_allocates_period_number_inside_transaction()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 2m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal("INV2609-0001", save.InvNo);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var invoice = await db.SaInvoices.Include(x => x.Details).SingleAsync();
+        Assert.Equal("INV2609-0001", invoice.DoNo);
+        Assert.Equal("INV", invoice.InvPrefix);
+        Assert.Equal("HQ", invoice.BranchCode);
+        Assert.Equal("HQ", invoice.Details.Single().BranchCode);
+        Assert.Equal(20m, invoice.TotAmnt);
+        Assert.Equal(SaInvoiceStatuses.New, invoice.Status);
+        Assert.Empty(save.PostWarnings);
+    }
+
+    /// <summary>
+    /// Phase 2: the pricing provenance must be persisted on the invoice line, because a posted
+    /// invoice has to keep explaining a price whose price list may since have been changed.
+    /// </summary>
+    [Fact]
+    public async Task PricingProvenance_PersistsOnTheInvoiceLine()
+    {
+        var sut = CreateSut();
+
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            Lines =
+            [
+                new SaInvoiceLineRequest
+                {
+                    ICode = "A100",
+                    Qty = 1m,
+                    UnitPrice = 10m,
+                    FrWarehouse = "MAIN",
+                    PricingSource = "CUSTOMER_ITEM",
+                    PricingRef = "MOQ=100"
+                }
+            ]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var invoice = await db.SaInvoices.Include(x => x.Details).SingleAsync();
+        var detail = invoice.Details.Single();
+
+        Assert.Equal("CUSTOMER_ITEM", detail.PricingSource);
+        Assert.Equal("MOQ=100", detail.PricingRef);
+
+        // Provenance is EXPLANATORY: it must never be re-derived into a price.
+        Assert.Equal(10m, detail.UnitPrice);
+    }
+
+    /// <summary>A line saved with no provenance keeps NULL, which means "not recorded".</summary>
+    [Fact]
+    public async Task PricingProvenance_IsNullWhenTheCallerSuppliesNone()
+    {
+        var sut = CreateSut();
+
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var detail = (await db.SaInvoices.Include(x => x.Details).SingleAsync()).Details.Single();
+
+        Assert.Null(detail.PricingSource);
+        Assert.Null(detail.PricingRef);
+    }
+
+    [Fact]
+    public async Task SaveNew_fails_commercial_gaps_before_numbering()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var item = await db.IvStockMasters.SingleAsync(x => x.ICode == "SVC1");
+            item.SellingGlCode = null;
+            item.Classification = null;
+            var cust = await db.SaCusts.SingleAsync(x => x.CustCode == "CUSTTAX");
+            cust.GlCode = null;
+            cust.TinNo = null;
+            cust.CustBrn = null;
+            await db.SaveChangesAsync();
+        }
+
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUSTTAX",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            TaxGrCode = "NOTAXGL",
+            Lines = [Line("SVC1", 1m, 100m)]
+        });
+
+        Assert.False(save.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.Validation, save.ErrorKind);
+        Assert.Contains(save.ValidationErrors.Keys, k => k.Equals("ArGlCode", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(save.ValidationErrors.Keys, k => k.Equals("TaxGlCode", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(save.ValidationErrors.Keys, k => k.Equals("BuyerTin", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(save.ValidationErrors.Keys, k => k.Equals("Lines[0].SellingGlCode", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(save.ValidationErrors.Keys, k => k.Equals("Lines[0].Classification", StringComparison.OrdinalIgnoreCase));
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.False(await db.SaInvoices.AnyAsync());
+        }
+
+        // Commercial fail must not consume numbering — next valid save still gets first number.
+        var numbering = new FakeDocumentNumberingService();
+        var sutNumbered = CreateSut(numbering: numbering);
+        var failAgain = await sutNumbered.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUSTTAX",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            TaxGrCode = "NOTAXGL",
+            Lines = [Line("SVC1", 1m, 100m)]
+        });
+        Assert.False(failAgain.Succeeded);
+        Assert.Equal(0, numbering.IssuedCount);
+
+        // Restore master gaps so a valid save can allocate.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var item = await db.IvStockMasters.SingleAsync(x => x.ICode == "SVC1");
+            item.SellingGlCode = "GLSVC";
+            item.Classification = "CLASS-S";
+            var cust = await db.SaCusts.SingleAsync(x => x.CustCode == "CUSTTAX");
+            cust.GlCode = "GLARTAX";
+            cust.TinNo = "TINTAX";
+            cust.CustBrn = "BRNTAX";
+            await db.SaveChangesAsync();
+        }
+
+        var ok = await sutNumbered.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUSTTAX",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            TaxGrCode = "SR",
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.True(ok.Succeeded, ok.ErrorMessage);
+        Assert.Equal(1, numbering.IssuedCount);
+        Assert.Equal("INV2609-0001", ok.InvNo);
+    }
+
+    [Fact]
+    public async Task SaveNew_reports_every_line_error_without_collapsing_duplicate_text()
+    {
+        // The tax-group lookup message carries no row number, so rows 1 and 2 produce exactly the
+        // same sentence while row 3 fails for a different reason. Every message must survive, the
+        // headline must name all three, and the per-row projection must not leak between rows.
+        const string badTax = "ZZZ-NOT-A-GROUP";
+        const string taxMessage = "Tax group 'ZZZ-NOT-A-GROUP' was not found.";
+
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            TaxGrCode = "SR",
+            Lines =
+            [
+                new SaInvoiceLineRequest { ICode = "A100", Qty = 1m, UnitPrice = 10m, FrWarehouse = "MAIN", TaxGrCode = badTax },
+                new SaInvoiceLineRequest { ICode = "A100", Qty = 1m, UnitPrice = 10m, FrWarehouse = "MAIN", TaxGrCode = badTax },
+                new SaInvoiceLineRequest { ICode = "NO-SUCH-ITEM", Qty = 1m, UnitPrice = 10m, FrWarehouse = "MAIN" }
+            ]
+        });
+
+        Assert.False(save.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.Validation, save.ErrorKind);
+
+        // Both identical-text errors are present and separately keyed: nothing was de-duplicated.
+        Assert.Equal(taxMessage, save.ValidationErrors["Lines[0].TaxGrCode"]);
+        Assert.Equal(taxMessage, save.ValidationErrors["Lines[1].TaxGrCode"]);
+        Assert.Contains("NO-SUCH-ITEM", save.ValidationErrors["Lines[2].ICode"], StringComparison.Ordinal);
+
+        // The service message names every cause instead of the generic literal, and repeats both copies.
+        Assert.NotEqual(ValidationMessageFormat.GenericFallback, save.ErrorMessage);
+        Assert.NotNull(save.ErrorMessage);
+        Assert.Equal(2, save.ErrorMessage!.Split(taxMessage).Length - 1);
+        Assert.Contains("NO-SUCH-ITEM", save.ErrorMessage, StringComparison.Ordinal);
+
+        // The per-row projection returns that row's message and never a neighbour's.
+        Assert.Equal(new[] { taxMessage }, ValidationMessageFormat.LineMessages(save.ValidationErrors, 1).ToArray());
+        Assert.Equal(new[] { taxMessage }, ValidationMessageFormat.LineMessages(save.ValidationErrors, 2).ToArray());
+        Assert.Single(ValidationMessageFormat.LineMessages(save.ValidationErrors, 3));
+        Assert.Empty(ValidationMessageFormat.LineMessages(save.ValidationErrors, 4));
+
+        // What the page actually renders: identical text stays attributable because every cause is
+        // labelled with its row, so the operator can tell two rows apart.
+        var displayed = ValidationMessageFormat.BuildHeadline(save.ValidationErrors, save.ErrorMessage);
+        Assert.Contains("Line 1", displayed, StringComparison.Ordinal);
+        Assert.Contains("Line 2", displayed, StringComparison.Ordinal);
+        Assert.Contains("Line 3", displayed, StringComparison.Ordinal);
+        Assert.Equal(2, displayed.Split(taxMessage).Length - 1);
+    }
+
+    [Fact]
+    public async Task Get_warns_commercial_gaps_on_persisted_invoice()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv = await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo);
+            inv.ArGlCode = null;
+            await db.SaveChangesAsync();
+        }
+
+        var get = await sut.GetAsync(save.InvNo!);
+        Assert.True(get.Succeeded, get.ErrorMessage);
+        Assert.Contains(get.PostWarnings, w => w.Contains("AR GL", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(get.PostWarnings, w => w.Contains("shipment", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task SaveNew_or_contact_and_buyer_id_pass_with_one_side()
+    {
+        var sut = CreateSut();
+        var telOnly = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            InvTel = "019999",
+            InvEmail = null,
+            BuyerTin = "TIN-ONLY",
+            BuyerBrn = null,
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.True(telOnly.Succeeded, telOnly.ErrorMessage);
+
+        var emailOnly = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            InvTel = null,
+            InvEmail = "only@example.com",
+            BuyerTin = null,
+            BuyerBrn = "BRN-ONLY",
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.True(emailOnly.Succeeded, emailOnly.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task SaveNew_commercial_error_key_order_is_deterministic()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var item = await db.IvStockMasters.SingleAsync(x => x.ICode == "SVC1");
+            item.SellingGlCode = null;
+            item.Classification = null;
+            var cust = await db.SaCusts.SingleAsync(x => x.CustCode == "CUST01");
+            cust.GlCode = null;
+            cust.TinNo = null;
+            cust.CustBrn = null;
+            cust.Email = null;
+            cust.Tel = null;
+            cust.InvTel = null;
+            cust.SalesmanCode = null;
+            await db.SaveChangesAsync();
+        }
+
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = null,
+            InvTel = null,
+            InvEmail = null,
+            BuyerTin = null,
+            BuyerBrn = null,
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+
+        Assert.False(save.Succeeded);
+        var keys = save.ValidationErrors.Keys.ToList();
+        // Address/name backfilled from customer; remaining commercial gaps in contract order:
+        var expected = new[]
+        {
+            "SalesmanCode",
+            "ArGlCode",
+            "InvTel",
+            "BuyerTin",
+            "Lines[0].SellingGlCode",
+            "Lines[0].Classification"
+        };
+        Assert.Equal(expected.Length, keys.Count);
+        for (var i = 0; i < expected.Length; i++)
+        {
+            Assert.True(
+                keys[i].Equals(expected[i], StringComparison.OrdinalIgnoreCase),
+                $"Expected key[{i}]={expected[i]}, got {keys[i]}. Keys=[{string.Join(", ", keys)}]");
+        }
+    }
+
+    [Fact]
+    public async Task Post_fails_when_salesman_inactivated_after_save()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var rep = await db.SaSalesReps.SingleAsync(x => x.SrepCode == "SM1");
+            rep.IsActive = false;
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.SalesmanInvalid, post.Posting[0].ReasonCode);
+        Assert.Equal(SaInvoiceStatuses.New, (await sut.GetAsync(save.InvNo!)).Document!.Status);
+    }
+
+    [Fact]
+    public async Task Post_freeline_amount_zero_allows_blank_selling_gl()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.SaInvoiceDetails.SingleAsync(x => x.InvNo == save.InvNo);
+            detail.ICode = null;
+            detail.Classification = null;
+            detail.SellingGlCode = null;
+            detail.Amount = 0m;
+            detail.NetAmount = 0m;
+            detail.TaxAmt = 0m;
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Post_freeline_nonzero_amount_requires_selling_gl()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.SaInvoiceDetails.SingleAsync(x => x.InvNo == save.InvNo);
+            detail.ICode = null;
+            detail.Classification = null;
+            detail.SellingGlCode = null;
+            // Amount already non-zero from save
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.LineSalesGlMissing, post.Posting[0].ReasonCode);
+    }
+
+    [Fact]
+    public async Task Update_commercial_fail_leaves_existing_NEW_unchanged()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var originalAr = save.Document!.ArGlCode;
+        var originalSalesman = save.Document.SalesmanCode;
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var cust = await db.SaCusts.SingleAsync(x => x.CustCode == "CUST01");
+            cust.GlCode = null;
+            await db.SaveChangesAsync();
+        }
+
+        var update = await UpdateDocAsync(sut, save.InvNo!, new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SMINACTIVE",
+            Lines = [Line("SVC1", 2m, 10m)]
+        });
+        Assert.False(update.Succeeded);
+        Assert.Contains(update.ValidationErrors.Keys, k => k.Equals("SalesmanCode", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(update.ValidationErrors.Keys, k => k.Equals("ArGlCode", StringComparison.OrdinalIgnoreCase));
+
+        var get = await sut.GetAsync(save.InvNo!);
+        Assert.True(get.Succeeded, get.ErrorMessage);
+        Assert.Equal(originalAr, get.Document!.ArGlCode);
+        Assert.Equal(originalSalesman, get.Document.SalesmanCode);
+        Assert.Equal(1m, get.Document.Lines[0].Qty);
+    }
+
+    [Fact]
+    public async Task Post_fails_operationally_when_shipment_wiped_after_save()
+    {
+        await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 5m, price: 10m, iCode: "A100"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var batches = await db.IvTrxBatches
+                .Where(x => x.RefNo == save.InvNo)
+                .ToListAsync();
+            var details = await db.IvTrxBatchDetails
+                .Where(x => batches.Select(b => b.BatchNo).Contains(x.BatchNo))
+                .ToListAsync();
+            db.IvTrxBatchDetails.RemoveRange(details);
+            db.IvTrxBatches.RemoveRange(batches);
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Contains("shipment", post.Posting[0].ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(SaInvoiceStatuses.New, (await sut.GetAsync(save.InvNo!)).Document!.Status);
+    }
+
+    [Fact]
+    public async Task SaveNew_ignores_customer_invoice_prefix()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, cust: "CUST02"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal("INV2609-0001", save.InvNo);
+        Assert.Equal("INV", save.Document!.InvPrefix);
+    }
+
+    [Fact]
+    public async Task Mixed_inclusive_rejected()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            Lines =
+            [
+                Line("A100", 1m, 10m, inclusive: false),
+                Line("A100", 1m, 10m, inclusive: true)
+            ]
+        });
+        Assert.False(save.Succeeded);
+        Assert.Contains("ST000032", save.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task AddShipment_fifo_order_and_repeatable()
+    {
+        var older = await SeedBalLocAsync(40m, transDate: new DateTime(2026, 8, 1), lot: "L1");
+        var newer = await SeedBalLocAsync(40m, transDate: new DateTime(2026, 8, 15), lot: "L2");
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 50m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        var ship = await ShipAsync(sut, save.InvNo!);
+        Assert.True(ship.Succeeded, ship.ErrorMessage);
+        Assert.Equal(2, ship.Document!.Shipment.Count);
+        Assert.Equal(older, ship.Document.Shipment[0].FromBalLocId);
+        Assert.Equal(40m, ship.Document.Shipment[0].FrStdQty);
+        Assert.Equal(newer, ship.Document.Shipment[1].FromBalLocId);
+        Assert.Equal(10m, ship.Document.Shipment[1].FrStdQty);
+
+        var ship2 = await ShipAsync(sut, save.InvNo!, overwriteExisting: true);
+        Assert.True(ship2.Succeeded, ship2.ErrorMessage);
+        Assert.Equal(
+            ship.Document.Shipment.Select(x => x.FromBalLocId).ToArray(),
+            ship2.Document!.Shipment.Select(x => x.FromBalLocId).ToArray());
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(40m, await db.IvBalLocs.Where(x => x.Id == older).Select(x => x.StdQty).SingleAsync());
+        Assert.Equal(1, await db.IvTrxBatches.CountAsync(x => x.TrxType == IvTrxTypes.SalesOut));
+    }
+
+    [Fact]
+    public async Task AddShipment_unstamped_LocationCode_and_same_day_TransDate_time_are_eligible()
+    {
+        var balId = await SeedBalLocAsync(
+            25m,
+            transDate: FixedToday.AddHours(16),
+            locationCode: null);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        var ship = await ShipAsync(sut, save.InvNo!);
+        Assert.True(ship.Succeeded, ship.ErrorMessage);
+        Assert.True(ship.Document!.ShipmentComplete);
+        Assert.Equal(balId, ship.Document.Shipment.Single().FromBalLocId);
+        Assert.Equal(10m, ship.Document.Shipment.Single().FrStdQty);
+    }
+
+    [Fact]
+    public async Task GetShipmentEdit_includes_unallocated_eligible_piles()
+    {
+        var older = await SeedBalLocAsync(10m, transDate: FixedToday.AddDays(-2), lot: "L-OLD");
+        var newer = await SeedBalLocAsync(10m, transDate: FixedToday.AddDays(-1), lot: "L-NEW");
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 6m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        var edit = await sut.GetShipmentEditAsync(save.InvNo!, 1);
+        Assert.True(edit.Succeeded, edit.ErrorMessage);
+        Assert.Equal(2, edit.Document!.Shipment.Count);
+        var oldRow = Assert.Single(edit.Document.Shipment, x => x.FromBalLocId == older);
+        var newRow = Assert.Single(edit.Document.Shipment, x => x.FromBalLocId == newer);
+        Assert.Equal(6m, oldRow.FrStdQty);
+        Assert.Equal(0m, newRow.FrStdQty);
+        Assert.Equal(10m, oldRow.CurrentAvailableQty);
+        Assert.Equal(10m, newRow.CurrentAvailableQty);
+    }
+
+    [Fact]
+    public async Task Identity_edit_deletes_sp_details_date_change_does_not()
+    {
+        await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        var dateOnly = await UpdateDocAsync(sut, save.InvNo!, Request(qty: 10m, price: 10m, date: FixedToday.AddDays(1)));
+        Assert.True(dateOnly.Succeeded, dateOnly.ErrorMessage);
+        var afterDate = await sut.GetAsync(save.InvNo!);
+        Assert.NotEmpty(afterDate.Document!.Shipment);
+
+        var qtyChange = await UpdateDocAsync(sut, save.InvNo!, Request(qty: 12m, price: 10m, date: FixedToday.AddDays(1)));
+        Assert.True(qtyChange.Succeeded, qtyChange.ErrorMessage);
+        var afterQty = await sut.GetAsync(save.InvNo!);
+        Assert.Empty(afterQty.Document!.Shipment);
+    }
+
+    [Fact]
+    public async Task Post_requires_add_shipment_after_date_change()
+    {
+        await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        Assert.True((await UpdateDocAsync(sut, save.InvNo!, Request(qty: 10m, price: 10m, date: FixedToday.AddDays(1)))).Succeeded);
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Contains("add shipment", post.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task End_to_end_create_ship_post_rollback()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 30m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(70m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(SaInvoiceStatuses.Posted, (await db.SaInvoices.SingleAsync()).Status);
+            Assert.Equal(IvBatchStatuses.Posted, (await db.IvTrxBatches.SingleAsync(x => x.TrxType == IvTrxTypes.SalesOut)).BatchStatus);
+            Assert.Equal(1, await db.IvTrxHistories.CountAsync());
+        }
+
+        var rollback = await sut.RollbackAsync([save.InvNo!]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(100m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync()).Status);
+            Assert.Equal(IvBatchStatuses.New, (await db.IvTrxBatches.SingleAsync(x => x.TrxType == IvTrxTypes.SalesOut)).BatchStatus);
+            Assert.Equal(0, await db.IvTrxHistories.CountAsync());
+            Assert.Equal(balId, await db.IvTrxBatchDetails.Select(x => x.FromBalLocId).SingleAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Service_only_invoice_posts_without_sp()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            Lines = [Line("SVC1", 1m, 50m)]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(0, await db.IvTrxBatches.CountAsync());
+        Assert.Equal(SaInvoiceStatuses.Posted, (await db.SaInvoices.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Post_rejects_four_and_stops_after_first_failure()
+    {
+        await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var a = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        var b = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        var c = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        var d = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True((await ShipAsync(sut, a.InvNo!)).Succeeded);
+
+        var four = await sut.PostAsync([a.InvNo!, b.InvNo!, c.InvNo!, d.InvNo!]);
+        Assert.False(four.Succeeded);
+        Assert.Contains("at most 3", four.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        var three = await sut.PostAsync([a.InvNo!, b.InvNo!, c.InvNo!]);
+        Assert.False(three.Succeeded);
+        Assert.Equal(3, three.Posting.Count);
+        Assert.Equal("Posted", three.Posting[0].Outcome);
+        Assert.StartsWith("Failed:", three.Posting[1].Outcome);
+        Assert.Equal("Not attempted", three.Posting[2].Outcome);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(SaInvoiceStatuses.Posted, (await db.SaInvoices.SingleAsync(x => x.InvNo == a.InvNo)).Status);
+        Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync(x => x.InvNo == b.InvNo)).Status);
+        Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync(x => x.InvNo == c.InvNo)).Status);
+    }
+
+    [Fact]
+    public async Task Fault_post_stock_update_rolls_back_invoice_and_stock()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var posting = CreatePosting();
+        var sut = CreateSut(posting);
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        posting.TestHookAfterMiStockUpdate = () => throw new InvalidOperationException("forced after stock");
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(100m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+        Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync()).Status);
+        Assert.Equal(0, await db.IvTrxHistories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Fault_before_invoice_status_rolls_back()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        sut.TestHookAfterStockCore = () => throw new InvalidOperationException("forced before status");
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(100m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+        Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync()).Status);
+        Assert.Equal(0, await db.IvTrxHistories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Fault_after_invoice_status_before_commit_rolls_back()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        sut.TestHookAfterInvoiceStatus = () => throw new InvalidOperationException("forced during status");
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(100m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+        Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync()).Status);
+        Assert.Equal(0, await db.IvTrxHistories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Fault_rollback_stock_and_status_hooks()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var posting = CreatePosting();
+        var sut = CreateSut(posting);
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        Assert.True((await sut.PostAsync([save.InvNo!])).Succeeded);
+
+        posting.TestHookAfterMiRollbackStock = () => throw new InvalidOperationException("forced rollback stock");
+        var rb1 = await sut.RollbackAsync([save.InvNo!]);
+        Assert.False(rb1.Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(90m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(SaInvoiceStatuses.Posted, (await db.SaInvoices.SingleAsync()).Status);
+        }
+
+        posting.TestHookAfterMiRollbackStock = null;
+        sut.TestHookAfterInvoiceStatus = () => throw new InvalidOperationException("forced rollback status");
+        var rb2 = await sut.RollbackAsync([save.InvNo!]);
+        Assert.False(rb2.Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(90m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(SaInvoiceStatuses.Posted, (await db.SaInvoices.SingleAsync()).Status);
+        }
+    }
+
+    [Fact]
+    public async Task Dispatch_still_rejects_sp()
+    {
+        var posting = CreatePosting();
+        var result = await posting.PostAsync(IvTrxTypes.SalesOut, [1]);
+        Assert.False(result.Succeeded);
+        Assert.Contains("not implemented", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Header_snapshots_round_trip_uppercase_names()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            TaxGrCode = "ZR",
+            SalesmanCode = "SM1",
+            PoNo = "PO-9",
+            Remark = "hello remark",
+            InvName = "bill name",
+            InvAddress1 = "bill addr",
+            InvAddress4 = "line 4",
+            InvCity = "kl",
+            ShipName = "ship name",
+            ShipAddress1 = "ship addr",
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var doc = save.Document!;
+        Assert.Equal("ALPHA", doc.CustName);
+        Assert.Equal("BILL NAME", doc.InvName);
+        Assert.Equal("BILL ADDR", doc.InvAddress1);
+        Assert.Equal("LINE 4", doc.InvAddress4);
+        Assert.Equal("KL", doc.InvCity);
+        Assert.Equal("SHIP NAME", doc.ShipName);
+        Assert.Equal("SHIP ADDR", doc.ShipAddress1);
+        Assert.Equal("NET30", doc.PayCode);
+        Assert.Equal("ZR", doc.TaxGrCode);
+        Assert.Equal("SM1", doc.SalesmanCode);
+        Assert.Equal("PO-9", doc.PoNo);
+        Assert.Equal("hello remark", doc.Remark);
+        Assert.Equal("INV", doc.InvPrefix);
+        Assert.Equal(FixedToday.AddDays(30), doc.DueDate);
+        Assert.Equal("GLAR01", doc.ArGlCode);
+        Assert.Equal("TIN01", doc.BuyerTin);
+        Assert.Equal("BRN01", doc.BuyerBrn);
+        Assert.Equal("CLASS-S", doc.Lines.Single().Classification);
+    }
+
+    [Fact]
+    public async Task GetLookups_omits_bulk_items_and_resolve_supplies_classification()
+    {
+        var sut = CreateSut();
+        var lookups = await sut.GetLookupsAsync();
+
+        Assert.True(lookups.Succeeded, lookups.ErrorMessage);
+        Assert.Empty(lookups.Items);
+        Assert.Empty(lookups.Customers);
+        Assert.NotEmpty(lookups.Warehouses);
+        Assert.NotEmpty(lookups.TaxGroups);
+
+        var inventory = CreateInventoryLookups();
+        var svc1 = await inventory.ResolveItemAsync("SVC1");
+        Assert.True(svc1.Succeeded, svc1.ErrorMessage);
+        Assert.Equal("CLASS-S", svc1.Item!.Classification);
+        var a100 = await inventory.ResolveItemAsync("A100");
+        Assert.True(a100.Succeeded, a100.ErrorMessage);
+        Assert.Equal("CLASS-A", a100.Item!.Classification);
+    }
+
+    [Fact]
+    public async Task Save_backfill_requires_commercial_header()
+    {
+        var sut = CreateSut();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var cust = await db.SaCusts.SingleAsync(x => x.CustCode == "CUST02");
+            cust.InvName = null;
+            cust.InvAddress1 = null;
+            cust.InvCountry = null;
+            cust.Country = null;
+            cust.AppInvoice = false;
+            await db.SaveChangesAsync();
+        }
+
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, cust: "CUST02", iCode: "SVC1"));
+        Assert.False(save.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.Validation, save.ErrorKind);
+        Assert.Contains(save.ValidationErrors.Keys, k =>
+            k is "InvName" or "InvAddress1" or "InvCountry");
+    }
+
+    [Fact]
+    public async Task Save_always_takes_buyer_identity_from_the_customer_master()
+    {
+        var sut = CreateSut();
+        // The request carries different values on purpose: the customer master is the source of truth
+        // for e-Invoice identity, so the screen cannot pin a stale/incorrect TIN on the document.
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            BuyerTin = "IGNORED-TIN",
+            BuyerBrn = "IGNORED-BRN",
+            InvEmail = "ignored@invoice.com",
+            Lines =
+            [
+                new SaInvoiceLineRequest
+                {
+                    ICode = "SVC1",
+                    Qty = 1m,
+                    UnitPrice = 10m,
+                    Classification = "KEEP-CLASS"
+                }
+            ]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        // CUST01 holds TIN01 / BRN01 / alpha@example.com (no dedicated invoice email).
+        Assert.Equal("TIN01", save.Document!.BuyerTin);
+        Assert.Equal("BRN01", save.Document.BuyerBrn);
+        Assert.Equal("alpha@example.com", save.Document.InvEmail);
+        // Only Classification is still caller-owned.
+        Assert.Equal("KEEP-CLASS", save.Document.Lines.Single().Classification);
+
+        var update = await UpdateDocAsync(sut, save.InvNo!, new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            BuyerTin = "IGNORED-TIN",
+            BuyerBrn = "IGNORED-BRN",
+            InvEmail = "ignored@invoice.com",
+            Lines =
+            [
+                new SaInvoiceLineRequest
+                {
+                    ICode = "SVC1",
+                    Qty = 1m,
+                    UnitPrice = 10m,
+                    Classification = "KEEP-CLASS"
+                }
+            ]
+        });
+        Assert.True(update.Succeeded, update.ErrorMessage);
+        Assert.Equal("TIN01", update.Document!.BuyerTin);
+        Assert.Equal("BRN01", update.Document.BuyerBrn);
+        Assert.Equal("alpha@example.com", update.Document.InvEmail);
+        Assert.Equal("KEEP-CLASS", update.Document.Lines.Single().Classification);
+    }
+
+    [Fact]
+    public async Task Save_follows_the_customer_master_when_the_profile_is_corrected()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal("TIN01", save.Document!.BuyerTin);
+
+        // Fixing the profile is enough: the next save (and the submit claim) picks the corrected identity
+        // up, with no rollback/unpost of anything already on the document.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var cust = await db.SaCusts.SingleAsync(x => x.CustCode == "CUST01");
+            cust.TinNo = "TIN-FIXED";
+            cust.CustBrn = "BRN-FIXED";
+            cust.RegType = "NRIC";
+            await db.SaveChangesAsync();
+        }
+
+        var update = await UpdateDocAsync(sut, save.InvNo!, Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(update.Succeeded, update.ErrorMessage);
+        Assert.Equal("TIN-FIXED", update.Document!.BuyerTin);
+        Assert.Equal("BRN-FIXED", update.Document.BuyerBrn);
+    }
+
+    [Fact]
+    public async Task Save_missing_pay_term_sets_DueDate_to_InvDate()
+    {
+        var sut = CreateSut();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvMsCodes.Add(new IvMsCode { Code = "COD", Name = "Cash", CodeType = IvMsCodeTypes.PayCode });
+            await db.SaveChangesAsync();
+        }
+
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "COD",
+            SalesmanCode = "SM1",
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal(FixedToday, save.Document!.DueDate);
+    }
+
+    [Fact]
+    public void HasTax_epsilon_boundaries()
+    {
+        Assert.False(SaInvoiceService.HasTax(0.00m));
+        Assert.False(SaInvoiceService.HasTax(-0.009m));
+        Assert.True(SaInvoiceService.HasTax(0.01m));
+        Assert.True(SaInvoiceService.HasTax(-0.01m));
+    }
+
+    [Fact]
+    public async Task Missing_company_context_fails_closed()
+    {
+        var tenant = new Mock<IInventoryTenantContext>();
+        tenant.Setup(x => x.TryBranchScope()).Returns((InventoryTenantScope?)null);
+        tenant.Setup(x => x.TryWriteScope()).Returns((InventoryTenantScope?)null);
+
+        var sut = CreateSut(tenant: tenant.Object);
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.False(save.Succeeded);
+        Assert.Contains("company", save.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Post_skips_TaxGlCode_when_taxes_below_epsilon()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            TaxGrCode = "NOTAXGL",
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv = await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo);
+            inv.Taxes = 0.009m;
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Post_fails_TaxGl_when_taxes_at_epsilon_without_TaxGlCode()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            TaxGrCode = "NOTAXGL",
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv = await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo);
+            inv.Taxes = 0.01m;
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.TaxGlMissing, post.Posting[0].ReasonCode);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo)).Status);
+        }
+    }
+
+    [Fact]
+    public async Task Post_fails_blank_classification_on_stock_line()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.SaInvoiceDetails.SingleAsync(x => x.InvNo == save.InvNo);
+            detail.Classification = " ";
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.LineClassification, post.Posting[0].ReasonCode);
+    }
+
+    [Fact]
+    public async Task Post_allows_freeline_without_classification()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.SaInvoiceDetails.SingleAsync(x => x.InvNo == save.InvNo);
+            detail.ICode = null;
+            detail.Classification = null;
+            detail.Amount = 0m;
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Post_whitespace_TIN_and_BRN_fails_BuyerId()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv = await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo);
+            inv.BuyerTin = "   ";
+            inv.BuyerBrn = "\t";
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.BuyerId, post.Posting[0].ReasonCode);
+    }
+
+    [Fact]
+    public async Task Post_accepts_TIN_with_surrounding_whitespace()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv = await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo);
+            inv.BuyerTin = "  TIN-OK  ";
+            inv.BuyerBrn = null;
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([save.InvNo!]);
+        Assert.True(post.Succeeded, post.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Post_whitespace_or_inactive_salesman_fails()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv = await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo);
+            inv.SalesmanCode = "   ";
+            await db.SaveChangesAsync();
+        }
+
+        var postWs = await sut.PostAsync([save.InvNo!]);
+        Assert.False(postWs.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.SalesmanInvalid, postWs.Posting[0].ReasonCode);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inv = await db.SaInvoices.SingleAsync(x => x.InvNo == save.InvNo);
+            inv.SalesmanCode = "SMINACTIVE";
+            await db.SaveChangesAsync();
+        }
+
+        var postInactive = await sut.PostAsync([save.InvNo!]);
+        Assert.False(postInactive.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.SalesmanInvalid, postInactive.Posting[0].ReasonCode);
+    }
+
+    [Fact]
+    public async Task Post_concurrent_second_post_returns_concurrency()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        var first = await sut.PostAsync([save.InvNo!]);
+        Assert.True(first.Succeeded, first.ErrorMessage);
+
+        var second = await sut.PostAsync([save.InvNo!]);
+        Assert.False(second.Succeeded);
+        Assert.Equal(SaInvoicePostReasonCodes.Concurrency, second.Posting[0].ReasonCode);
+    }
+
+    [Fact]
+    public async Task Cross_company_invoice_not_found()
+    {
+        var demo = CreateSut();
+        var save = await demo.SaveNewAsync(Request(qty: 1m, price: 10m, iCode: "SVC1"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        var other = CreateSut(tenant: InventoryTenantTestHelper.CreateTenantContext(company: "OTHER"));
+        var get = await other.GetAsync(save.InvNo!);
+        Assert.False(get.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.NotFound, get.ErrorKind);
+
+        var post = await other.PostAsync([save.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Contains("not found", post.Posting[0].ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetCustomerDefaults_AppInvoice_AppShip_true_false_null()
+    {
+        var sut = CreateSut();
+        var nullish = await sut.GetCustomerDefaultsAsync("CUST01", FixedToday);
+        Assert.True(nullish.Succeeded, nullish.ErrorMessage);
+        Assert.Equal("INV ADDR 1", nullish.CustomerDefaults!.InvAddress1);
+        Assert.Null(nullish.CustomerDefaults.InvAddress4);
+        Assert.Equal("SHIP ADDR 1", nullish.CustomerDefaults.ShipAddress1);
+        Assert.Empty(nullish.CustomerDefaults.ShipToAddresses);
+
+        var useMain = await sut.GetCustomerDefaultsAsync("CUSTAPP", FixedToday);
+        Assert.True(useMain.Succeeded, useMain.ErrorMessage);
+        Assert.Equal("Apply Main", useMain.CustomerDefaults!.InvName);
+        Assert.Equal("MAIN BILL 1", useMain.CustomerDefaults.InvAddress1);
+        Assert.Equal("MAIN BILL 4", useMain.CustomerDefaults.InvAddress4);
+        Assert.Equal("Apply Main", useMain.CustomerDefaults.ShipName);
+        Assert.Equal("MAIN BILL 1", useMain.CustomerDefaults.ShipAddress1);
+
+        var shipTo = useMain.CustomerDefaults.ShipToAddresses;
+        Assert.Equal(2, shipTo.Count);
+        Assert.Equal(1, shipTo[0].Line);
+        Assert.Equal(2, shipTo[1].Line);
+        Assert.Equal("WH-A", shipTo[0].DeliverTo);
+        Assert.Equal("Warehouse A", shipTo[0].AddName);
+        Assert.Equal("SHIPTO A1", shipTo[0].Address1);
+        Assert.Null(shipTo[0].Address4); // Address4 deliberately omitted — no ShipAddress4
+        Assert.DoesNotContain(shipTo, x => string.Equals(x.AddName, "Other Co Addr", StringComparison.Ordinal));
+
+        var useSpec = await sut.GetCustomerDefaultsAsync("CUSTSPEC", FixedToday);
+        Assert.True(useSpec.Succeeded, useSpec.ErrorMessage);
+        Assert.Equal("Bill To Spec", useSpec.CustomerDefaults!.InvName);
+        Assert.Equal("SPEC BILL 1", useSpec.CustomerDefaults.InvAddress1);
+        Assert.Null(useSpec.CustomerDefaults.InvAddress4);
+        Assert.Equal("Ship To Spec", useSpec.CustomerDefaults.ShipName);
+        Assert.Equal("SPEC SHIP 1", useSpec.CustomerDefaults.ShipAddress1);
+    }
+
+    [Fact]
+    public async Task GetCustomerDefaults_trims_cust_code_and_scopes_company()
+    {
+        var sut = CreateSut();
+        var trimmed = await sut.GetCustomerDefaultsAsync("  CUSTAPP  ", FixedToday);
+        Assert.True(trimmed.Succeeded, trimmed.ErrorMessage);
+        Assert.Equal("CUSTAPP", trimmed.CustomerDefaults!.CustCode);
+        Assert.Equal(2, trimmed.CustomerDefaults.ShipToAddresses.Count);
+        Assert.DoesNotContain(
+            trimmed.CustomerDefaults.ShipToAddresses,
+            x => string.Equals(x.AddName, "Other Co Addr", StringComparison.Ordinal));
+
+        var other = CreateSut(tenant: InventoryTenantTestHelper.CreateTenantContext(company: "OTHER"));
+        var otherDefaults = await other.GetCustomerDefaultsAsync("CUSTAPP", FixedToday);
+        Assert.True(otherDefaults.Succeeded, otherDefaults.ErrorMessage);
+        Assert.Single(otherDefaults.CustomerDefaults!.ShipToAddresses);
+        Assert.Equal("Other Co Addr", otherDefaults.CustomerDefaults.ShipToAddresses[0].AddName);
+    }
+
+    [Fact]
+    public async Task GetCustomerDefaults_mixed_flags_independent()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.SaCusts.Add(new SaCust
+            {
+                CompanyCode = "DEMO",
+                CustCode = "CUSTMIX",
+                CustName = "Mixed Flags",
+                Currency = "MYR",
+                PayCode = "NET30",
+                SalesmanCode = "SM1",
+                GlCode = "GLARMIX",
+                TinNo = "TINMIX",
+                Email = "mix@example.com",
+                AppInvoice = true,
+                AppShip = false,
+                Address1 = "MAIN MIX 1",
+                Address4 = "MAIN MIX 4",
+                City = "MAIN MIX CITY",
+                Country = "MY",
+                Tel = "777",
+                InvName = "INV SHOULD IGNORE",
+                InvAddress1 = "INV IGNORE",
+                ShipName = "Dedicated Ship",
+                ShipAddress1 = "DED SHIP 1",
+                ShipCity = "DED CITY",
+                ShipCountry = "MY",
+                IsActive = true,
+                RowVersion = [8, 0, 0, 0, 0, 0, 0, 0]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var sut = CreateSut();
+        var result = await sut.GetCustomerDefaultsAsync("CUSTMIX", FixedToday);
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.Equal("Mixed Flags", result.CustomerDefaults!.InvName);
+        Assert.Equal("MAIN MIX 1", result.CustomerDefaults.InvAddress1);
+        Assert.Equal("MAIN MIX 4", result.CustomerDefaults.InvAddress4);
+        Assert.Equal("Dedicated Ship", result.CustomerDefaults.ShipName);
+        Assert.Equal("DED SHIP 1", result.CustomerDefaults.ShipAddress1);
+    }
+
+    [Fact]
+    public async Task ResolveCurrencyRate_picks_latest_window_and_rejects_foreign_rate_one()
+    {
+        var sut = CreateSut();
+        var usd = await sut.ResolveCurrencyRateAsync("USD", FixedToday);
+        Assert.True(usd.Succeeded, usd.ErrorMessage);
+        Assert.Equal(4.5m, usd.CurrRate);
+        Assert.True(usd.CurrRateValid);
+
+        var eur = await sut.ResolveCurrencyRateAsync("EUR", FixedToday);
+        Assert.False(eur.Succeeded);
+        Assert.Contains("cannot be 1", eur.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Customer_change_does_not_renumber_and_wipes_sp()
+    {
+        await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 5m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal("INV2609-0001", save.InvNo);
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        var update = await UpdateDocAsync(sut, save.InvNo!, Request(qty: 5m, price: 10m, cust: "CUST02"));
+        Assert.True(update.Succeeded, update.ErrorMessage);
+        Assert.Equal("INV2609-0001", update.InvNo);
+        Assert.Equal("BETA", update.Document!.CustName);
+        Assert.Equal("INV", update.Document.InvPrefix);
+        Assert.Empty(update.Document.Shipment);
+    }
+
+    [Fact]
+    public async Task CustName_server_owned_and_prefix_from_numbering_table()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, cust: "CUST02"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal("INV2609-0001", save.InvNo);
+        Assert.Equal("INV", save.Document!.InvPrefix);
+        Assert.Equal("BETA", save.Document.CustName);
+    }
+
+    [Fact]
+    public async Task Header_tax_fallback_and_taxable_reject()
+    {
+        var sut = CreateSut();
+        var ok = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUSTTAX",
+            Currency = "MYR",
+            PayCode = "NET30",
+            TaxGrCode = "SR",
+            Lines = [Line("SVC1", 1m, 100m)]
+        });
+        Assert.True(ok.Succeeded, ok.ErrorMessage);
+        Assert.Null(ok.Document!.Lines[0].TaxGrCode);
+        Assert.Equal(6m, ok.Document.Lines[0].TaxAmt);
+        Assert.Equal(106m, ok.Document.TotAmnt);
+
+        var bad = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUSTTAX",
+            Currency = "MYR",
+            PayCode = "NET30",
+            Lines = [Line("SVC1", 1m, 100m)]
+        });
+        Assert.False(bad.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.Validation, bad.ErrorKind);
+        Assert.True(bad.ValidationErrors.ContainsKey("TaxGrCode"));
+    }
+
+    [Fact]
+    public async Task Submitted_zero_price_and_pack_gl_from_master()
+    {
+        var sut = CreateSut();
+        var zero = await sut.SaveNewAsync(Request(qty: 2m, price: 0m, iCode: "PACK1"));
+        Assert.True(zero.Succeeded, zero.ErrorMessage);
+        Assert.Equal(0m, zero.Document!.Lines[0].UnitPrice);
+        Assert.Equal(24m, zero.Document.Lines[0].StdQty);
+        Assert.Equal("GLPACK", zero.Document.Lines[0].SellingGlCode);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var item = await db.IvStockMasters.SingleAsync(x => x.ICode == "PACK1");
+            item.StdPackSize = 10m;
+            item.SellingGlCode = "GLNEW";
+            await db.SaveChangesAsync();
+        }
+
+        var updated = await UpdateDocAsync(sut, zero.InvNo!, Request(qty: 2m, price: 0m, iCode: "PACK1"));
+        Assert.True(updated.Succeeded, updated.ErrorMessage);
+        Assert.Equal(20m, updated.Document!.Lines[0].StdQty);
+        Assert.Equal("GLNEW", updated.Document.Lines[0].SellingGlCode);
+        Assert.Equal(0m, updated.Document.Lines[0].UnitPrice);
+    }
+
+    [Fact]
+    public async Task Discount_domain_rejects_mixed_negative_and_over_100()
+    {
+        var sut = CreateSut();
+        var mixed = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            Lines =
+            [
+                new SaInvoiceLineRequest
+                {
+                    ICode = "SVC1",
+                    Qty = 1m,
+                    UnitPrice = 100m,
+                    ItemDiscount = 10m,
+                    ItemDiscAmount = 1m
+                }
+            ]
+        });
+        Assert.False(mixed.Succeeded);
+        Assert.True(mixed.ValidationErrors.Keys.Any(k => k.Contains("ItemDiscount", StringComparison.OrdinalIgnoreCase)));
+
+        var negative = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            Lines =
+            [
+                new SaInvoiceLineRequest
+                {
+                    ICode = "SVC1",
+                    Qty = 1m,
+                    UnitPrice = 100m,
+                    ItemDiscAmount = -1m
+                }
+            ]
+        });
+        Assert.False(negative.Succeeded);
+
+        var over = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            Lines =
+            [
+                new SaInvoiceLineRequest
+                {
+                    ICode = "SVC1",
+                    Qty = 1m,
+                    UnitPrice = 100m,
+                    ItemDiscount = 101m
+                }
+            ]
+        });
+        Assert.False(over.Succeeded);
+    }
+
+    [Fact]
+    public async Task PayCode_required_on_update_and_LocalAmount_uses_server_fx()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m, cust: "CUSTUSD", currency: "USD"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal(4.5m, save.Document!.CurrRate);
+        Assert.Equal(45m, save.Document.Lines[0].LocalAmount);
+
+        var missingPay = await UpdateDocAsync(sut, save.InvNo!, new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUSTUSD",
+            Currency = "USD",
+            PayCode = null,
+            Lines = [Line("SVC1", 1m, 10m)]
+        });
+        Assert.False(missingPay.Succeeded);
+        Assert.True(missingPay.ValidationErrors.ContainsKey("PayCode"));
+    }
+
+    [Fact]
+    public async Task RequiresConfirmation_does_not_bump_rowversion_and_hook_rolls_back()
+    {
+        await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var first = await ShipAsync(sut, save.InvNo!);
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        var version = first.Document!.RowVersion.ToArray();
+        var detailCount = first.Document.Shipment.Count;
+        Assert.True(detailCount > 0);
+
+        var confirm = await ShipAsync(sut, save.InvNo!, overwriteExisting: false, rowVersion: version);
+        Assert.True(confirm.RequiresConfirmation);
+        Assert.Equal(SaInvoiceErrorKind.Confirmation, confirm.ErrorKind);
+        Assert.True(version.SequenceEqual(confirm.Document!.RowVersion));
+
+        sut.TestHookAfterSpDelete = () => throw new InvalidOperationException("forced mid rebuild");
+        var failed = await ShipAsync(sut, save.InvNo!, overwriteExisting: true, rowVersion: version);
+        Assert.False(failed.Succeeded);
+
+        var after = await sut.GetAsync(save.InvNo!);
+        Assert.True(version.SequenceEqual(after.Document!.RowVersion));
+        Assert.Equal(detailCount, after.Document.Shipment.Count);
+    }
+
+    [Fact]
+    public async Task Shared_pool_two_lines_of_6_against_lot_of_10()
+    {
+        var balId = await SeedBalLocAsync(10m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(new SaInvoiceSaveRequest
+        {
+            InvDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            Lines = [Line("A100", 6m, 10m), Line("A100", 6m, 10m)]
+        });
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        var ship = await ShipAsync(sut, save.InvNo!);
+        Assert.True(ship.Succeeded, ship.ErrorMessage);
+        Assert.False(ship.Document!.ShipmentComplete);
+        Assert.Equal(6m, ship.Document.Shipment.Where(x => x.Line == 1).Sum(x => x.FrStdQty));
+        Assert.Equal(4m, ship.Document.Shipment.Where(x => x.Line == 2).Sum(x => x.FrStdQty));
+        Assert.Equal(balId, ship.Document.Shipment[0].FromBalLocId);
+    }
+
+    [Fact]
+    public async Task No_candidate_fifo_succeeds_incomplete_with_ST000051()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 5m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        var ship = await ShipAsync(sut, save.InvNo!);
+        Assert.True(ship.Succeeded, ship.ErrorMessage);
+        Assert.False(ship.Document!.ShipmentComplete);
+        Assert.Empty(ship.Document.Shipment);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(0, await db.IvTrxBatchDetails.CountAsync());
+    }
+
+    [Fact]
+    public async Task Idempotent_CreateOrReplace_does_not_accumulate_details()
+    {
+        await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        var again = await ShipAsync(sut, save.InvNo!, overwriteExisting: true);
+        Assert.True(again.Succeeded, again.ErrorMessage);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(1, await db.IvTrxBatches.CountAsync(x => x.TrxType == IvTrxTypes.SalesOut));
+        Assert.Equal(1, await db.IvTrxBatchDetails.CountAsync());
+        Assert.Equal(10m, await db.IvTrxBatchDetails.SumAsync(x => x.FrStdQty ?? 0m));
+    }
+
+    [Fact]
+    public async Task Two_tenant_LocationCode_reservations_do_not_cross()
+    {
+        await SeedBalLocAsync(10m, locationCode: "SITE");
+        await SeedBalLocAsync(10m, locationCode: "OTHER", lot: "L-OTHER");
+
+        var numbering = new FakeDocumentNumberingService();
+        var site = CreateSut(location: "SITE", numbering: numbering);
+        var other = CreateSut(location: "OTHER", numbering: numbering);
+
+        var saveA = await site.SaveNewAsync(Request(qty: 6m, price: 10m));
+        Assert.True(saveA.Succeeded, saveA.ErrorMessage);
+        Assert.True((await ShipAsync(site, saveA.InvNo!)).Succeeded);
+
+        var saveB = await other.SaveNewAsync(Request(qty: 6m, price: 10m));
+        Assert.True(saveB.Succeeded, saveB.ErrorMessage);
+        Assert.NotEqual(saveA.InvNo, saveB.InvNo);
+        var shipB = await ShipAsync(other, saveB.InvNo!);
+        Assert.True(shipB.Succeeded, shipB.ErrorMessage);
+        Assert.Equal(6m, shipB.Document!.Shipment.Sum(x => x.FrStdQty));
+        Assert.True(shipB.Document.ShipmentComplete);
+    }
+
+    [Fact]
+    public async Task Edit_short_submit_fails_and_preserves_reservation()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        var version = (await sut.GetAsync(save.InvNo!)).Document!.RowVersion;
+
+        var failed = await sut.ReplaceShipmentLineAsync(
+            save.InvNo!,
+            1,
+            [new SaInvoiceShipmentLotRequest { FromBalLocId = balId, IssueQty = 8m }],
+            version);
+        Assert.False(failed.Succeeded);
+        Assert.Contains("must equal", failed.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        var after = await sut.GetAsync(save.InvNo!);
+        Assert.Equal(10m, after.Document!.Shipment.Sum(x => x.FrStdQty));
+    }
+
+    [Fact]
+    public async Task Edit_overlapping_lot_excludes_old_reservation_from_sum()
+    {
+        // Lot of 10: A reserved 4, B reserved 4. APPLY A 4→6 must exclude A's old 4 from SUM
+        // (without exclude, available would be 2 and APPLY would fail).
+        var balId = await SeedBalLocAsync(10m);
+        var numbering = new FakeDocumentNumberingService();
+        var sut = CreateSut(numbering: numbering);
+
+        var saveA = await sut.SaveNewAsync(Request(qty: 6m, price: 10m));
+        Assert.True(saveA.Succeeded, saveA.ErrorMessage);
+        Assert.True((await ShipAsync(sut, saveA.InvNo!)).Succeeded);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.IvTrxBatchDetails.SingleAsync(x => x.InvNo == saveA.InvNo);
+            detail.FrStdQty = 4m;
+            await db.SaveChangesAsync();
+        }
+
+        var saveB = await sut.SaveNewAsync(Request(qty: 4m, price: 10m));
+        Assert.True(saveB.Succeeded, saveB.ErrorMessage);
+        Assert.True((await ShipAsync(sut, saveB.InvNo!)).Succeeded);
+
+        var version = (await sut.GetAsync(saveA.InvNo!)).Document!.RowVersion;
+        var apply = await sut.ReplaceShipmentLineAsync(
+            saveA.InvNo!,
+            1,
+            [new SaInvoiceShipmentLotRequest { FromBalLocId = balId, IssueQty = 6m }],
+            version);
+        Assert.True(apply.Succeeded, apply.ErrorMessage);
+        Assert.Equal(6m, apply.Document!.Shipment.Sum(x => x.FrStdQty));
+        Assert.Single(apply.Document.Shipment);
+    }
+
+    [Fact]
+    public async Task Stale_APPLY_fails_with_CurrentAvailableQty_4_and_preserves_submitted_qty()
+    {
+        var balId = await SeedBalLocAsync(10m);
+        var numbering = new FakeDocumentNumberingService();
+        var sut = CreateSut(numbering: numbering);
+
+        var saveA = await sut.SaveNewAsync(Request(qty: 8m, price: 10m));
+        Assert.True((await ShipAsync(sut, saveA.InvNo!)).Succeeded);
+
+        var edit = await sut.GetShipmentEditAsync(saveA.InvNo!, 1);
+        Assert.True(edit.Succeeded, edit.ErrorMessage);
+        Assert.Equal(10m, edit.Document!.Shipment.Single().CurrentAvailableQty);
+
+        // Concurrent change after GetEdit: shrink A's reservation and let B take 6.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var detail = await db.IvTrxBatchDetails.SingleAsync(x => x.InvNo == saveA.InvNo);
+            detail.FrStdQty = 4m;
+            await db.SaveChangesAsync();
+        }
+
+        var saveB = await sut.SaveNewAsync(Request(qty: 6m, price: 10m));
+        Assert.True((await ShipAsync(sut, saveB.InvNo!)).Succeeded);
+
+        var version = (await sut.GetAsync(saveA.InvNo!)).Document!.RowVersion;
+        var failed = await sut.ReplaceShipmentLineAsync(
+            saveA.InvNo!,
+            1,
+            [new SaInvoiceShipmentLotRequest { FromBalLocId = balId, IssueQty = 8m }],
+            version);
+        Assert.False(failed.Succeeded);
+        Assert.Equal(4m, failed.Document!.Shipment.Single().CurrentAvailableQty);
+        Assert.Equal(8m, failed.Document.Shipment.Single().FrStdQty);
+
+        var after = await sut.GetAsync(saveA.InvNo!);
+        Assert.Equal(4m, after.Document!.Shipment.Sum(x => x.FrStdQty));
+    }
+
+    [Fact]
+    public async Task Duplicate_FromBalLocId_on_one_line_rejected()
+    {
+        var balId = await SeedBalLocAsync(100m);
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        var version = (await sut.GetAsync(save.InvNo!)).Document!.RowVersion;
+
+        var failed = await sut.ReplaceShipmentLineAsync(
+            save.InvNo!,
+            1,
+            [
+                new SaInvoiceShipmentLotRequest { FromBalLocId = balId, IssueQty = 6m },
+                new SaInvoiceShipmentLotRequest { FromBalLocId = balId, IssueQty = 4m }
+            ],
+            version);
+        Assert.False(failed.Succeeded);
+        Assert.Contains("Duplicate", failed.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(10m, (await sut.GetAsync(save.InvNo!)).Document!.Shipment.Sum(x => x.FrStdQty));
+    }
+
+    [Fact]
+    public async Task Stale_Post_fails_when_other_NEW_SP_over_reserves_before_locks()
+    {
+        var balId = await SeedBalLocAsync(10m);
+        var numbering = new FakeDocumentNumberingService();
+        var sut = CreateSut(numbering: numbering);
+
+        var saveA = await sut.SaveNewAsync(Request(qty: 10m, price: 10m));
+        Assert.True((await ShipAsync(sut, saveA.InvNo!)).Succeeded);
+
+        // Simulate another NEW SP that reserved 6 on the same slice before Post locks.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var aBatch = await db.IvTrxBatches.SingleAsync(x => x.RefNo == saveA.InvNo);
+            var spoiler = new IvTrxBatch
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                BatchNo = aBatch.BatchNo + 1,
+                TrxDtTime = FixedToday,
+                TrxType = IvTrxTypes.SalesOut,
+                BatchStatus = IvBatchStatuses.New,
+                RefNo = "SPOIL-INV",
+                LocationCode = "SITE",
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "admin"
+            };
+            spoiler.Details.Add(new IvTrxBatchDetail
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                BatchNo = spoiler.BatchNo,
+                TrxLineNo = 1,
+                TrxType = IvTrxTypes.SalesOut,
+                ICode = "A100",
+                FrWarehouse = "MAIN",
+                FrLocation = "BIN1",
+                FrLotNo = string.Empty,
+                FrStdQty = 6m,
+                FrStdUom = "EA",
+                IStatus = "ACTIVE",
+                FromBalLocId = balId,
+                InvNo = "SPOIL-INV",
+                SoLineNo = 1,
+                LocationCode = "SITE"
+            });
+            db.IvTrxBatches.Add(spoiler);
+            await db.SaveChangesAsync();
+        }
+
+        var post = await sut.PostAsync([saveA.InvNo!]);
+        Assert.False(post.Succeeded);
+        Assert.Contains(post.Posting, x => !x.Succeeded);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var invoice = await db.SaInvoices.SingleAsync(x => x.InvNo == saveA.InvNo);
+            Assert.Equal(SaInvoiceStatuses.New, invoice.Status);
+            var batch = await db.IvTrxBatches.SingleAsync(x => x.RefNo == saveA.InvNo);
+            Assert.Equal(IvBatchStatuses.New, batch.BatchStatus);
+            Assert.Equal(10m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Overwrite_releases_ineligible_old_lot()
+    {
+        var oldId = await SeedBalLocAsync(10m, lot: "OLD", transDate: FixedToday.AddDays(-2));
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 5m, price: 10m));
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var old = await db.IvBalLocs.SingleAsync(x => x.Id == oldId);
+            old.IStatus = "DAMAGED";
+            await db.SaveChangesAsync();
+        }
+
+        var newer = await SeedBalLocAsync(20m, lot: "NEW", transDate: FixedToday.AddDays(-1));
+        var rebuild = await ShipAsync(sut, save.InvNo!, overwriteExisting: true);
+        Assert.True(rebuild.Succeeded, rebuild.ErrorMessage);
+        Assert.DoesNotContain(rebuild.Document!.Shipment, x => x.FromBalLocId == oldId);
+        Assert.Contains(rebuild.Document.Shipment, x => x.FromBalLocId == newer);
+    }
+
+    [Fact]
+    public async Task DecPoint_header_rounds_to_zero_decimals()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1.005m, price: 10m, cust: "CUSTDEC"));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.Equal(10.05m, save.Document!.Lines[0].Amount);
+        Assert.Equal(10m, save.Document.TotAmnt);
+    }
+
+    [Fact]
+    public async Task Invoice_delete_requires_rowversion()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        var noToken = await sut.DeleteAsync([new SaInvoiceKeyedRequest { InvNo = save.InvNo! }]);
+        Assert.False(noToken.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.Concurrency, noToken.ErrorKind);
+
+        var stale = await sut.DeleteAsync(
+            [new SaInvoiceKeyedRequest { InvNo = save.InvNo!, RowVersion = [9, 9, 9, 9, 9, 9, 9, 9] }]);
+        Assert.False(stale.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.Concurrency, stale.ErrorKind);
+
+        var ok = await sut.DeleteAsync(
+            [new SaInvoiceKeyedRequest { InvNo = save.InvNo!, RowVersion = save.Document!.RowVersion }]);
+        Assert.True(ok.Succeeded, ok.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Invoice_rollback_blocked_by_posted_credit_note()
+    {
+        var sut = CreateSut();
+        await SeedBalLocAsync(10m);
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        Assert.True((await sut.PostAsync([save.InvNo!])).Succeeded);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.SaCdns.Add(new SaCdn
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                DocNo = "CN0001",
+                DocDate = FixedToday,
+                Status = CdnStatuses.Posted,
+                Type = CdnTypes.CreditNote,
+                CustCode = "CUST01",
+                InvNo = save.InvNo
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var rollback = await sut.RollbackAsync([save.InvNo!]);
+        Assert.False(rollback.Succeeded);
+        Assert.Contains("CN0001", rollback.Posting[0].ErrorMessage ?? string.Empty);
+    }
+
+    /// <summary>
+    /// The e-Invoice payload is frozen while the document is in flight or live at MyInvois. An unpost
+    /// would leave a MyInvois document pointing at an invoice the ERP no longer treats as posted, so
+    /// rollback is refused with the same locked set the edit/delete paths use.
+    /// </summary>
+    [Theory]
+    [InlineData(EInvoiceStatuses.Submitting)]
+    [InlineData(EInvoiceStatuses.Submitted)]
+    [InlineData(EInvoiceStatuses.Valid)]
+    public async Task Invoice_rollback_is_blocked_while_the_einvoice_is_locked(string irbmStatus)
+    {
+        var sut = CreateSut();
+        await SeedBalLocAsync(10m);
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        Assert.True((await sut.PostAsync([save.InvNo!])).Succeeded);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                "UPDATE SaInvoice SET IrbmStatus = {0}, RowVersion = randomblob(8)", irbmStatus);
+        }
+
+        var rollback = await sut.RollbackAsync([save.InvNo!]);
+
+        Assert.False(rollback.Succeeded);
+        Assert.Contains("e-Invoice status", rollback.Posting[0].ErrorMessage ?? string.Empty);
+
+        // Nothing moved: the invoice is still posted and the stock batch is untouched.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(SaInvoiceStatuses.Posted, (await db.SaInvoices.SingleAsync()).Status);
+            Assert.Equal(IvBatchStatuses.Posted,
+                (await db.IvTrxBatches.SingleAsync(x => x.TrxType == IvTrxTypes.SalesOut)).BatchStatus);
+        }
+    }
+
+    [Fact]
+    public async Task Invoice_rollback_is_allowed_once_the_einvoice_is_cancelled()
+    {
+        var sut = CreateSut();
+        await SeedBalLocAsync(10m);
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        Assert.True((await ShipAsync(sut, save.InvNo!)).Succeeded);
+        Assert.True((await sut.PostAsync([save.InvNo!])).Succeeded);
+
+        // CANCELLED is not in the locked set: the MyInvois document is no longer live.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                "UPDATE SaInvoice SET IrbmStatus = 'CANCELLED', RowVersion = randomblob(8)");
+        }
+
+        var rollback = await sut.RollbackAsync([save.InvNo!]);
+
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(SaInvoiceStatuses.New, (await db.SaInvoices.SingleAsync()).Status);
+        }
+    }
+
+    [Fact]
+    public async Task Invoice_delete_blocked_by_draft_credit_note()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.SaCdns.Add(new SaCdn
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                DocNo = "CN0009",
+                DocDate = FixedToday,
+                Status = CdnStatuses.New,
+                Type = CdnTypes.CreditNote,
+                CustCode = "CUST01",
+                InvNo = save.InvNo
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var del = await sut.DeleteAsync(
+            [new SaInvoiceKeyedRequest { InvNo = save.InvNo!, RowVersion = save.Document!.RowVersion }]);
+        Assert.False(del.Succeeded);
+        Assert.Contains("CN0009", del.ErrorMessage ?? string.Empty);
+    }
+
+    private async Task<int> SeedBalLocAsync(
+        decimal qty,
+        DateTime? transDate = null,
+        string lot = "",
+        string? locationCode = "SITE")
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var bal = new IvBalLoc
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            ICode = "A100",
+            WhCode = "MAIN",
+            LocCode = "BIN1",
+            LotNo = lot,
+            IStatus = "ACTIVE",
+            StdQty = qty,
+            StdUom = "EA",
+            TransDate = transDate ?? FixedToday,
+            LocationCode = locationCode
+        };
+        db.IvBalLocs.Add(bal);
+        await db.SaveChangesAsync();
+        return bal.Id;
+    }
+
+    private static SaInvoiceSaveRequest Request(
+        decimal qty,
+        decimal price,
+        string cust = "CUST01",
+        DateTime? date = null,
+        string? currency = null,
+        string? iCode = "A100") =>
+        new()
+        {
+            InvDate = date ?? FixedToday,
+            CustCode = cust,
+            Currency = currency ?? (string.Equals(cust, "CUSTUSD", StringComparison.OrdinalIgnoreCase) ? "USD" : "MYR"),
+            PayCode = "NET30",
+            SalesmanCode = "SM1",
+            Lines = [Line(iCode ?? "A100", qty, price)]
+        };
+
+    private static SaInvoiceLineRequest Line(string iCode, decimal qty, decimal price, bool inclusive = false) =>
+        new()
+        {
+            ICode = iCode,
+            Qty = qty,
+            UnitPrice = price,
+            FrWarehouse = "MAIN",
+            IsInclusive = inclusive
+        };
+
+    /// <summary>
+    /// Phase 2: the e-Invoice structural edit lock. The UI disables the fields, but the service layer is
+    /// the authority - another API or background process must not be able to change the payload under a
+    /// submission.
+    /// </summary>
+    [Fact]
+    public async Task Update_and_delete_are_refused_while_the_einvoice_status_is_locked()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveNewAsync(Request(qty: 1m, price: 10m));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+
+        // A submission accepted by MyInvois freezes the payload. RowVersion is seeded as well: SQLite
+        // never generates a rowversion for us, and the update path needs a usable token to reach the
+        // lock check at all.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                "UPDATE SaInvoice SET IrbmStatus = 'VALID', RowVersion = randomblob(8)");
+        }
+
+        var probe = await sut.GetAsync(save.InvNo!);
+        Assert.NotEmpty(probe.Document!.RowVersion);
+
+        var update = await UpdateDocAsync(sut, save.InvNo!, Request(qty: 2m, price: 10m));
+        Assert.False(update.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.BusinessRule, update.ErrorKind);
+        Assert.Contains("e-Invoice status", update.ErrorMessage);
+
+        // Delete rejects an absent token before it gets to the lock, so the token has to be real here too.
+        var delete = await sut.DeleteAsync(
+            [new SaInvoiceKeyedRequest { InvNo = save.InvNo!, RowVersion = probe.Document.RowVersion }]);
+        Assert.False(delete.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.BusinessRule, delete.ErrorKind);
+        Assert.Contains("e-Invoice status", delete.ErrorMessage);
+
+        // Nothing changed, and the lock survives the failed attempts.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var invoice = await db.SaInvoices.Include(x => x.Details).SingleAsync();
+            Assert.Equal(1m, invoice.Details.Single().Qty);
+            Assert.Equal(EInvoiceStatuses.Valid, invoice.IrbmStatus);
+        }
+    }
+
+    private async Task<SaInvoiceOperationResult> ShipAsync(
+        SaInvoiceService sut,
+        string invNo,
+        bool overwriteExisting = false,
+        byte[]? rowVersion = null)
+    {
+        var token = rowVersion;
+        if (token is null || token.Length == 0)
+        {
+            var current = await sut.GetAsync(invNo);
+            Assert.True(current.Succeeded, current.ErrorMessage);
+            token = current.Document!.RowVersion;
+        }
+
+        return await sut.AddShipmentAsync(invNo, overwriteExisting, token);
+    }
+
+    private async Task<SaInvoiceOperationResult> UpdateDocAsync(
+        SaInvoiceService sut,
+        string invNo,
+        SaInvoiceSaveRequest request)
+    {
+        if (request.RowVersion is null || request.RowVersion.Length == 0)
+        {
+            var current = await sut.GetAsync(invNo);
+            Assert.True(current.Succeeded, current.ErrorMessage);
+            request.RowVersion = current.Document!.RowVersion;
+        }
+
+        return await sut.UpdateAsync(invNo, request);
+    }
+
+    private SaInvoiceService CreateSut(
+        IvInventoryPostingService? posting = null,
+        string location = "SITE",
+        IDocumentNumberingService? numbering = null,
+        IInventoryTenantContext? tenant = null)
+    {
+        tenant ??= InventoryTenantTestHelper.CreateTenantContext(location: location);
+        var postingRepo = new IvStockPostingRepository();
+        var salesOrders = new SaSoRepository();
+        var docApplication = new SaDocApplicationService(salesOrders, new SaDoRepository());
+        return new(
+            _factory,
+            tenant,
+            Access().Object,
+            new RunningNumberService(),
+            numbering ?? new FakeDocumentNumberingService(),
+            new FixedCurrentDateService(FixedToday),
+            new SaInvoiceRepository(),
+            new SaCustRepository(_factory),
+            new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory),
+            new IvStockTransactionRepository(),
+            postingRepo,
+            posting ?? CreatePosting(),
+            new IvSpShipmentService(postingRepo, new IvStockTransactionRepository(), new RunningNumberService()),
+            salesOrders,
+            docApplication,
+            new SaCustLookupService(_factory, tenant),
+            NullLogger<SaInvoiceService>.Instance);
+    }
+
+    private IvInventoryPostingService CreatePosting() =>
+        new(
+            _factory,
+            InventoryTenantTestHelper.CreateTenantContext(),
+            Access().Object,
+            new IvStockPostingRepository(),
+            new IvStockCommonRepository(_factory),
+            new PoOrderRepository(),
+            NullLogger<IvInventoryPostingService>.Instance);
+
+    private static Mock<IAccessRightService> Access()
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        return access;
+    }
+
+    private IIvInventoryLookupService CreateInventoryLookups(string company = "DEMO", string branch = "HQ")
+    {
+        var current = new Mock<ICurrentUserService>();
+        current.SetupGet(x => x.IsAuthenticated).Returns(true);
+        current.SetupGet(x => x.CompanyCode).Returns(company);
+        current.SetupGet(x => x.BranchCode).Returns(branch);
+        return new IvInventoryLookupService(
+            current.Object,
+            new IvStockMasterRepository(_factory),
+            new IvStockCommonRepository(_factory),
+            _factory);
+    }
+}

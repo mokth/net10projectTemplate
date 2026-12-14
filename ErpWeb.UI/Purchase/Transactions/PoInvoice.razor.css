@@ -1,0 +1,8 @@
+/* Relies on SaDocPage.razor.css for sdoc-* chrome. */
+
+.poinvoice-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}

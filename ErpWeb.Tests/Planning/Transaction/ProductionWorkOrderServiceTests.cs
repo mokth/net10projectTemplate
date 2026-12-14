@@ -1,0 +1,2515 @@
+using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Menus;
+using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Planning;
+using ErpWeb.Core.Production;
+using ErpWeb.Model.Data;
+using ErpWeb.Model.Entities.Inventory;
+using ErpWeb.Model.Entities.Planning;
+using ErpWeb.Model.Entities.Production;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Moq;
+
+namespace ErpWeb.Tests.Planning.Transaction;
+[Trait(TestCategories.Name, TestCategories.Planning)]
+public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
+{
+    private readonly SqliteConnection _connection;
+    private readonly IDbContextFactory<AppDbContext> _factory;
+
+    public ProductionWorkOrderServiceTests()
+    {
+        _connection = new SqliteConnection("DataSource=:memory:");
+        _connection.Open();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connection)
+            .Options;
+        _factory = new TestDbContextFactory(options);
+        using var db = _factory.CreateDbContext();
+        db.Database.EnsureCreated();
+    }
+
+    public async Task InitializeAsync()
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        db.IvStockMasters.AddRange(
+            Stock("DEMO", "FG001", "Finished Good", "PCS", PrMfgTypes.Make),
+            Stock("DEMO", "RM001", "Raw Material", "KG", PrMfgTypes.Buy));
+
+        var header = new PrBomHdr
+        {
+            CompanyCode = "DEMO",
+            ProdCode = "FG001",
+            DefinitionCode = PrProductDefinitionCodes.Standard,
+            DefinitionName = PrProductDefinitionCodes.StandardName,
+            IsDefaultDefinition = true,
+            Version = 3,
+            Status = PrBomStatuses.Active,
+            EffectiveFrom = new DateTime(2026, 1, 1),
+            BaseQty = 5m,
+            BaseUom = "PCS",
+            BranchCode = "HQ",
+            LocationCode = "SITE",
+            RowVersion = [1]
+        };
+        header.Lines.Add(new PrDefBOM
+        {
+            CompanyCode = "DEMO",
+            ProdCode = "FG001",
+            ICode = "RM001",
+            IName = "Raw Material",
+            StdQty = 2m,
+            StdUom = "KG",
+            SeqNo = 1,
+            ScrapPercent = 10m,
+            Tolerance = 0.25m,
+            Warehouse = "WH01",
+            BranchCode = "HQ",
+            LocationCode = "SITE",
+            RowVersion = [1]
+        });
+        db.PrBomHdrs.Add(header);
+        await db.SaveChangesAsync();
+    }
+
+    public Task DisposeAsync()
+    {
+        _connection.Dispose();
+        return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Process_preview_uses_active_bom_and_does_not_persist()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+
+        var result = await sut.ProcessPreviewAsync(Request(10m));
+
+        Assert.True(result.Succeeded, result.Message);
+        var preview = Assert.IsType<ProductionWorkOrderPreview>(result.Data);
+        Assert.Equal(3, preview.SourceBomVersion);
+        Assert.Equal(5m, preview.BomBaseQty);
+        Assert.Equal(64, preview.SnapshotHash.Length);
+        var material = Assert.Single(preview.Materials);
+        Assert.Equal("RM001", material.ComponentCode);
+        Assert.Equal(3, material.SourceBomVersion);
+        Assert.Equal(5m, material.BomOutputQty);
+        Assert.Equal("PCS", material.BomOutputUom);
+        Assert.Equal(0.88m, material.RequiredQty);
+        Assert.Equal(0.25m, material.Tolerance);
+        Assert.Single(preview.RouteSteps);
+        Assert.Single(preview.Operations);
+        Assert.Equal(new DateTime(2026, 10, 1), preview.ScheduleAnchorDateTime);
+        Assert.Equal(ProductionSchedulingDirections.Forward, preview.SchedulingDirection);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.False(await db.ProductionWorkOrders.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Preview_snapshots_routing_from_the_selected_bom_revision()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.PrWorkCentres.Add(new PrWorkCentre
+            {
+                WrkCtrCd = "WC01", WrkCtrDes = "Mixing", CompCode = "DEMO"
+            });
+            db.PrProcesses.Add(new PrProcess
+            {
+                ProcessCd = "MIX", ProcessDes = "Mix", WorkCentre = "WC01", CompCode = "DEMO"
+            });
+            var header = await db.PrBomHdrs.SingleAsync(x => x.ProdCode == "FG001");
+            var seededOperation = new PrBomOperation
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                OutputItemCode = "FG001",
+                CentralSequence = 10,
+                OutputBaseQty = 5m,
+                OutputUom = "PCS",
+                OperationCode = "MIX",
+                ProcessSequence = 10,
+                IsFinalOperation = true,
+                RowVersion = [1],
+                Machines =
+                [
+                    new PrBomMachineOption
+                    {
+                        MachineCode = "MX01",
+                        MachineDescription = "Mixer snapshot",
+                        ResourceSequence = 10,
+                        IsPrimary = true,
+                        CycleSeconds = 30m,
+                        SetupSeconds = 60m,
+                        QueueSeconds = 30m,
+                        ParallelMachineCount = 1,
+                        RowVersion = [1],
+                        Labours =
+                        [
+                            new PrBomLabourStandard
+                            {
+                                LabourCode = "LAB01",
+                                LabourDescription = "Labour snapshot",
+                                CostPerOutputUnit = 2m,
+                                RowVersion = [1]
+                            }
+                        ]
+                    }
+                ]
+            };
+            header.RouteSteps.Add(new PrBomRouteStep
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                StageSequence = 10,
+                OutputItemCode = "FG001",
+                OutputType = PrRouteOutputTypes.FinishedGoods,
+                StandardOutputQty = 1m,
+                OutputUom = "PCS",
+                RowVersion = [1],
+                Operations = { seededOperation }
+            });
+            header.Operations.Add(seededOperation);
+            var material = await db.PrDefBOMs.SingleAsync(x => x.BomHdrId == header.Uid);
+            material.Operation = seededOperation;
+            await db.SaveChangesAsync();
+        }
+
+        var preview = await CreateSut().ProcessPreviewAsync(Request(10m));
+
+        Assert.True(preview.Succeeded, preview.Message);
+        var operation = Assert.Single(preview.Data!.Operations);
+        Assert.Equal("WC01", operation.WorkCentreCode);
+        Assert.Equal("MIX", operation.OperationCode);
+        Assert.True(operation.IsFinalOperation);
+        Assert.Equal(2m, operation.PlannedOutputQty);
+        var machine = Assert.Single(operation.Machines);
+        Assert.Equal(60m, machine.SetupSeconds);
+        Assert.Equal(1m, machine.PlannedRunMinutes);
+        Assert.Equal(30m, machine.QueueSeconds);
+        var labour = Assert.Single(machine.Labours);
+        Assert.Equal(2m, labour.Rate);
+        Assert.Equal(4m, labour.PlannedAmount);
+        Assert.Single(preview.Data.RouteSteps);
+    }
+
+    [Fact]
+    public async Task Preview_and_create_use_the_same_current_snapshot_pipeline()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var request = Request(10m);
+
+        var preview = await sut.ProcessPreviewAsync(request);
+        var created = await sut.CreateDraftAsync(request);
+
+        Assert.True(preview.Succeeded, preview.Message);
+        Assert.True(created.Succeeded, created.Message);
+        Assert.Equal(preview.Data!.SourceBomHdrId, created.Data!.SourceBomHdrId);
+        Assert.Equal(preview.Data.SourceBomVersion, created.Data.SourceBomVersion);
+        Assert.Equal(preview.Data.ScheduleAnchorDateTime, created.Data.ScheduleAnchorDateTime);
+        Assert.Equal(preview.Data.PlannedStartDate, created.Data.PlannedStartDate);
+        Assert.Equal(preview.Data.PlannedCompletionDate, created.Data.PlannedCompletionDate);
+        Assert.Equal(preview.Data.SnapshotHash, created.Data.SnapshotHash);
+        Assert.Equal(
+            preview.Data.Materials.Select(x => (x.ComponentCode, x.RequiredQty)),
+            created.Data.Materials.Select(x => (x.ComponentCode, x.RequiredQty)));
+        Assert.Equal(
+            preview.Data.Operations.Select(x => (x.OperationCode, x.PlannedStartDate, x.PlannedCompletionDate)),
+            created.Data.Operations.Select(x => (x.OperationCode, x.PlannedStartDate, x.PlannedCompletionDate)));
+    }
+
+    [Fact]
+    public async Task Refresh_definition_preserves_the_stored_planner_anchor()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var request = Request(10m);
+        request.SchedulingDirection = ProductionSchedulingDirections.Backward;
+        request.PlannedCompletionDate = new DateTime(2026, 10, 3, 14, 30, 0);
+        var expectedAnchor = new DateTime(2026, 10, 4).AddTicks(-1);
+
+        var created = await sut.CreateDraftAsync(request);
+        Assert.True(created.Succeeded, created.Message);
+        Assert.Equal(expectedAnchor, created.Data!.ScheduleAnchorDateTime);
+
+        var preview = await sut.PreviewRefreshFromDefinitionAsync(created.Data.WorkOrderNo);
+        Assert.True(preview.Succeeded, preview.Message);
+
+        var refreshed = await sut.RefreshDraftFromDefinitionAsync(new ProductionWorkOrderRefreshConfirm
+        {
+            WorkOrderNo = created.Data.WorkOrderNo,
+            RowVersion = preview.Data!.RowVersion,
+            SourceProductDefinitionRevisionId = preview.Data.SourceProductDefinitionRevisionId ?? 0,
+            DefinitionSourceHashVersion = preview.Data.DefinitionSourceHashVersion,
+            DefinitionSourceHash = preview.Data.DefinitionSourceHash,
+            Reason = "Refresh anchor regression"
+        });
+
+        Assert.True(refreshed.Succeeded, refreshed.Message);
+        Assert.Equal(expectedAnchor, refreshed.Data!.ScheduleAnchorDateTime);
+    }
+
+    [Theory]
+    [InlineData(ProductionSchedulingDirections.Forward, 0, 0, 0, 0)]
+    [InlineData(ProductionSchedulingDirections.Backward, 23, 59, 59, 999)]
+    public void Planner_date_anchor_is_a_direction_aware_neutral_boundary(
+        string direction,
+        int hour,
+        int minute,
+        int second,
+        int millisecond)
+    {
+        var date = new DateTime(2026, 10, 3, 12, 34, 56);
+
+        var anchor = ProductionSchedulingDirections.NormalizePlannerDateAnchor(date, direction);
+
+        Assert.Equal(date.Date, anchor.Date);
+        Assert.Equal(hour, anchor.Hour);
+        Assert.Equal(minute, anchor.Minute);
+        Assert.Equal(second, anchor.Second);
+        Assert.Equal(millisecond, anchor.Millisecond);
+        if (direction == ProductionSchedulingDirections.Backward)
+        {
+            Assert.Equal(9_999, anchor.Ticks % TimeSpan.TicksPerMillisecond);
+        }
+    }
+
+    [Fact]
+    public async Task Select_draft_machine_flips_selection_and_preserves_anchor()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.PrWorkCentres.Add(new PrWorkCentre
+            {
+                WrkCtrCd = "WC01", WrkCtrDes = "Mixing", CompCode = "DEMO"
+            });
+            var header = await db.PrBomHdrs.SingleAsync(x => x.ProdCode == "FG001");
+            var seededOperation = new PrBomOperation
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                OutputItemCode = "FG001",
+                CentralSequence = 10,
+                OutputBaseQty = 5m,
+                OutputUom = "PCS",
+                OperationCode = "MIX",
+                ProcessSequence = 10,
+                ProcessType = PrProcessTypes.Machine,
+                IsFinalOperation = true,
+                RowVersion = [1],
+                Machines =
+                [
+                    new PrBomMachineOption
+                    {
+                        MachineCode = "MX01",
+                        IsPrimary = true,
+                        Priority = 1,
+                        CycleSeconds = 30m,
+                        OutputPerCycle = 1m,
+                        ParallelMachineCount = 1,
+                        RowVersion = [1]
+                    },
+                    new PrBomMachineOption
+                    {
+                        MachineCode = "MX02",
+                        IsPrimary = false,
+                        Priority = 2,
+                        CycleSeconds = 45m,
+                        OutputPerCycle = 1m,
+                        ParallelMachineCount = 1,
+                        RowVersion = [1]
+                    }
+                ]
+            };
+            header.RouteSteps.Add(new PrBomRouteStep
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                StageSequence = 10,
+                OutputItemCode = "FG001",
+                OutputType = PrRouteOutputTypes.FinishedGoods,
+                StandardOutputQty = 1m,
+                OutputUom = "PCS",
+                RowVersion = [1],
+                Operations = { seededOperation }
+            });
+            header.Operations.Add(seededOperation);
+            var material = await db.PrDefBOMs.SingleAsync(x => x.BomHdrId == header.Uid);
+            material.Operation = seededOperation;
+            await db.SaveChangesAsync();
+        }
+
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var operation = Assert.Single(created.Data!.Operations);
+        Assert.Equal(2, operation.Machines.Count);
+        var selected = Assert.Single(operation.Machines, m => m.IsSelected);
+        Assert.Equal("MX01", selected.MachineCode);
+        var alternate = Assert.Single(operation.Machines, m => !m.IsSelected);
+        var anchor = created.Data.ScheduleAnchorDateTime;
+
+        var switched = await sut.SelectDraftMachineAsync(new ProductionWorkOrderMachineSelectRequest
+        {
+            WorkOrderNo = created.Data.WorkOrderNo,
+            RowVersion = created.Data.RowVersion,
+            SnapshotRevision = created.Data.SnapshotRevision,
+            SnapshotHash = created.Data.SnapshotHash,
+            WorkOrderOperationId = alternate.WorkOrderOperationId,
+            WorkOrderMachineId = alternate.Uid
+        });
+
+        Assert.True(switched.Succeeded, switched.Message);
+        var after = Assert.Single(switched.Data!.Operations);
+        Assert.Equal("MX02", Assert.Single(after.Machines, m => m.IsSelected).MachineCode);
+        Assert.False(Assert.Single(after.Machines, m => m.MachineCode == "MX01").IsSelected);
+        Assert.Equal(anchor, switched.Data.ScheduleAnchorDateTime);
+        Assert.Equal(created.Data.SnapshotRevision + 1, switched.Data.SnapshotRevision);
+        Assert.Contains(switched.Data.AuditEvents, e => e.EventType == ProductionAuditEventTypes.MachineSelected);
+
+        var noop = await sut.SelectDraftMachineAsync(new ProductionWorkOrderMachineSelectRequest
+        {
+            WorkOrderNo = switched.Data.WorkOrderNo,
+            RowVersion = switched.Data.RowVersion,
+            SnapshotRevision = switched.Data.SnapshotRevision,
+            SnapshotHash = switched.Data.SnapshotHash,
+            WorkOrderOperationId = alternate.WorkOrderOperationId,
+            WorkOrderMachineId = Assert.Single(after.Machines, m => m.IsSelected).Uid
+        });
+        Assert.True(noop.Succeeded, noop.Message);
+        Assert.Equal(switched.Data.SnapshotRevision, noop.Data!.SnapshotRevision);
+    }
+
+    [Fact]
+    public async Task Substitute_draft_material_uses_exact_source_revision_alternate()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.Add(Stock("DEMO", "RM001A", "Alternate resin", "KG", PrMfgTypes.Buy));
+            var header = await db.PrBomHdrs.SingleAsync(x => x.ProdCode == "FG001");
+            var primary = await db.PrDefBOMs.SingleAsync(x => x.BomHdrId == header.Uid);
+            primary.BomDefault = true;
+            primary.AlternateGroupCode = "RESIN";
+            await SeedManualCurrentRouteAsync(db, header);
+            var operation = header.Operations.Single();
+            primary.Operation = operation;
+            db.PrDefBOMs.Add(new PrDefBOM
+            {
+                BomHdrId = header.Uid,
+                CompanyCode = "DEMO",
+                ProdCode = "FG001",
+                ICode = "RM001A",
+                IName = "Alternate resin",
+                StdQty = 2.5m,
+                StdUom = "KG",
+                SeqNo = 2,
+                ScrapPercent = 5m,
+                Warehouse = "WH01",
+                BomDefault = false,
+                AlternateGroupCode = "RESIN",
+                Operation = operation,
+                BranchCode = "HQ",
+                LocationCode = "SITE",
+                RowVersion = [1]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var material = Assert.Single(created.Data!.Materials);
+        Assert.Equal("RM001", material.ComponentCode);
+        Assert.Equal("RESIN", material.AlternateGroupCode);
+        var anchor = created.Data.ScheduleAnchorDateTime;
+
+        var alternates = await sut.GetDraftMaterialAlternatesAsync(created.Data.WorkOrderNo, material.Uid);
+        Assert.True(alternates.Succeeded, alternates.Message);
+        var candidate = Assert.Single(alternates.Data!);
+        Assert.Equal("RM001A", candidate.ComponentCode);
+
+        var substituted = await sut.SubstituteDraftMaterialAsync(new ProductionWorkOrderMaterialSubstituteRequest
+        {
+            WorkOrderNo = created.Data.WorkOrderNo,
+            RowVersion = created.Data.RowVersion,
+            SnapshotRevision = created.Data.SnapshotRevision,
+            SnapshotHash = created.Data.SnapshotHash,
+            WorkOrderMaterialId = material.Uid,
+            ReplacementSourceBomLineId = candidate.SourceBomLineId
+        });
+
+        Assert.True(substituted.Succeeded, substituted.Message);
+        var replaced = Assert.Single(substituted.Data!.Materials);
+        Assert.Equal("RM001A", replaced.ComponentCode);
+        Assert.Equal("RESIN", replaced.AlternateGroupCode);
+        Assert.Equal(anchor, substituted.Data.ScheduleAnchorDateTime);
+        Assert.Equal(created.Data.SnapshotRevision + 1, substituted.Data.SnapshotRevision);
+        Assert.Contains(substituted.Data.AuditEvents, e => e.EventType == ProductionAuditEventTypes.MaterialSubstituted);
+    }
+
+    [Fact]
+    public async Task Snapshot_excludes_non_default_bom_alternates()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.Add(Stock("DEMO", "RM001A", "Alternate resin", "KG", PrMfgTypes.Buy));
+            var header = await db.PrBomHdrs.SingleAsync(x => x.ProdCode == "FG001");
+            var primary = await db.PrDefBOMs.SingleAsync(x => x.BomHdrId == header.Uid);
+            primary.BomDefault = true;
+            primary.AlternateGroupCode = "RESIN";
+            db.PrDefBOMs.Add(new PrDefBOM
+            {
+                BomHdrId = header.Uid,
+                CompanyCode = "DEMO",
+                ProdCode = "FG001",
+                ICode = "RM001A",
+                IName = "Alternate resin",
+                StdQty = 2.5m,
+                StdUom = "KG",
+                SeqNo = 2,
+                Warehouse = "WH01",
+                BomDefault = false,
+                AlternateGroupCode = "RESIN",
+                BranchCode = "HQ",
+                LocationCode = "SITE",
+                RowVersion = [1]
+            });
+            await SeedManualCurrentRouteAsync(db, header);
+            await db.SaveChangesAsync();
+        }
+
+        var preview = await CreateSut().ProcessPreviewAsync(Request(10m));
+        Assert.True(preview.Succeeded, preview.Message);
+        Assert.Equal("RM001", Assert.Single(preview.Data!.Materials).ComponentCode);
+    }
+
+    [Fact]
+    public async Task Save_reload_and_master_change_preserve_snapshot()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+
+        Assert.True(save.Succeeded, save.Message);
+        Assert.Equal("WO00000001", save.Data!.WorkOrderNo);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, save.Data.Status);
+        Assert.Equal(4.4m, Assert.Single(save.Data.Materials).RequiredQty);
+        Assert.Equal(ProductionAuditEventTypes.Created, Assert.Single(save.Data.AuditEvents).EventType);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var source = await db.PrDefBOMs.SingleAsync(x => x.ICode == "RM001");
+            source.StdQty = 99m;
+            source.RowVersion = Guid.NewGuid().ToByteArray();
+            await db.SaveChangesAsync();
+        }
+
+        var reload = await sut.GetAsync(save.Data.WorkOrderNo);
+        Assert.True(reload.Succeeded, reload.Message);
+        Assert.Equal(4.4m, Assert.Single(reload.Data!.Materials).RequiredQty);
+        Assert.Equal(save.Data.SnapshotHash, reload.Data.SnapshotHash);
+    }
+
+    [Fact]
+    public async Task Nested_phantom_material_keeps_its_own_bom_revision_and_line_snapshots()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.AddRange(
+                Stock("DEMO", "PH001", "Current phantom", "BOX", PrMfgTypes.Phantom),
+                Stock("DEMO", "RM002", "Current nested material", "EA", PrMfgTypes.Buy));
+
+            var root = await db.PrBomHdrs.SingleAsync(x => x.ProdCode == "FG001");
+            db.PrDefBOMs.Add(new PrDefBOM
+            {
+                BomHdrId = root.Uid,
+                CompanyCode = "DEMO",
+                ProdCode = "FG001",
+                ICode = "PH001",
+                IName = "Phantom snapshot",
+                StdQty = 1m,
+                StdUom = "BOX",
+                SeqNo = 2,
+                Warehouse = "WH01",
+                BranchCode = "HQ",
+                LocationCode = "SITE",
+                RowVersion = [1]
+            });
+
+            var phantom = new PrBomHdr
+            {
+                CompanyCode = "DEMO",
+                ProdCode = "PH001",
+                Version = 7,
+                Status = PrBomStatuses.Active,
+                EffectiveFrom = new DateTime(2026, 1, 1),
+                BaseQty = 2m,
+                BaseUom = "BOX",
+                BranchCode = "HQ",
+                LocationCode = "SITE",
+                RowVersion = [1]
+            };
+            phantom.Lines.Add(new PrDefBOM
+            {
+                CompanyCode = "DEMO",
+                ProdCode = "PH001",
+                ICode = "RM002",
+                IName = "Nested material snapshot",
+                StdQty = 3m,
+                StdUom = "L",
+                SeqNo = 1,
+                ScrapPercent = 5m,
+                Tolerance = 0.1m,
+                Warehouse = "WH02",
+                BranchCode = "HQ",
+                LocationCode = "BIN-A",
+                RowVersion = [1]
+            });
+            db.PrBomHdrs.Add(phantom);
+            await db.SaveChangesAsync();
+        }
+
+        var workOrders = CreateSut();
+        var save = await workOrders.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var nested = Assert.Single(save.Data!.Materials, x => x.ComponentCode == "RM002");
+        Assert.Equal(7, nested.SourceBomVersion);
+        Assert.Equal(2m, nested.BomOutputQty);
+        Assert.Equal("BOX", nested.BomOutputUom);
+        Assert.Equal("PH001", nested.ParentProductCode);
+        Assert.Equal("Nested material snapshot", nested.ComponentDescription);
+        Assert.Equal("L", nested.RequiredUom);
+        Assert.Equal("WH02", nested.WarehouseCode);
+        Assert.Equal("BIN-A", nested.LocationCode);
+        Assert.Equal(3.15m, nested.RequiredQty);
+
+        var productDefinitions = CreateProductDefinitionSut();
+        var deleteCheck = await productDefinitions.CanDeleteAsync([new PrProductDefinitionKey { ProdCode = "PH001", DefinitionCode = PrProductDefinitionCodes.Standard }]);
+        Assert.True(deleteCheck.Succeeded, deleteCheck.Message);
+        Assert.False(deleteCheck.Data!.CanDelete);
+    }
+
+    [Fact]
+    public async Task Release_freezes_snapshot_and_has_no_inventory_side_effect()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var release = await sut.ReleaseAsync(save.Data!.WorkOrderNo, save.Data.RowVersion);
+
+        Assert.True(release.Succeeded, release.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, release.Data!.Status);
+        Assert.NotNull(release.Data.ReleasedDate);
+        Assert.Contains(release.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+
+        var editRequest = Request(12m);
+        editRequest.WorkOrderNo = release.Data.WorkOrderNo;
+        editRequest.RowVersion = release.Data.RowVersion;
+        var edit = await sut.SaveDraftAsync(editRequest);
+        Assert.False(edit.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, edit.ErrorCode);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.False(await db.IvTrxBatches.AnyAsync());
+        Assert.False(await db.IvTrxHistories.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Draft_cancel_requires_reason_and_blocks_release()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var noReason = await sut.CancelDraftAsync(save.Data!.WorkOrderNo, save.Data.RowVersion, " ");
+        Assert.False(noReason.Succeeded);
+        Assert.Contains("CancellationReason", noReason.ValidationErrors.Keys);
+
+        var cancel = await sut.CancelDraftAsync(save.Data.WorkOrderNo, save.Data.RowVersion, "Demand withdrawn");
+        Assert.True(cancel.Succeeded, cancel.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Cancelled, cancel.Data!.Status);
+        Assert.Equal("Demand withdrawn", cancel.Data.CancellationReason);
+
+        var release = await sut.ReleaseAsync(cancel.Data.WorkOrderNo, cancel.Data.RowVersion);
+        Assert.False(release.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, release.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Virgin_draft_can_be_hard_deleted_and_returns_its_number()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var deleted = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = save.Data!.WorkOrderNo,
+            RowVersion = save.Data.RowVersion
+        });
+
+        Assert.True(deleted.Succeeded, deleted.Message);
+        Assert.Equal(save.Data.WorkOrderNo, deleted.Data);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.False(await db.ProductionWorkOrders.AnyAsync(x => x.WorkOrderNo == save.Data.WorkOrderNo));
+    }
+
+    [Fact]
+    public async Task Hard_delete_removes_the_complete_snapshot_graph_in_explicit_order()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        long workOrderId;
+        long routeStepId;
+        long operationId;
+        long machineId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders
+                .Include(x => x.RouteSteps).ThenInclude(x => x.Operations)
+                .Include(x => x.Operations)
+                .SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            var operation = order.Operations.Single();
+            var machine = new ProductionWorkOrderMachine
+            {
+                OperationId = operation.Uid,
+                MachineCode = "MC01",
+                Priority = 1,
+                IsDefault = true,
+                IsSelected = true,
+                ParallelMachineCount = 1,
+                CycleQuantityMode = ProductionMachineCycleQuantityModes.Discrete,
+                OutputPerCycle = 1m
+            };
+            db.ProductionWorkOrderMachines.Add(machine);
+            db.ProductionWorkOrderLabours.AddRange(
+                new ProductionWorkOrderLabour
+                {
+                    OperationId = operation.Uid,
+                    LabourCode = "OPLAB",
+                    RateBasis = ProductionLabourRateBases.PerOutputUnit,
+                    Rate = 1m,
+                    ContributesToPlan = true,
+                    PlannedAmount = 1m
+                },
+                new ProductionWorkOrderLabour
+                {
+                    Machine = machine,
+                    LabourCode = "MACHLAB",
+                    RateBasis = ProductionLabourRateBases.PerOutputUnit,
+                    Rate = 1m,
+                    ContributesToPlan = true,
+                    PlannedAmount = 1m
+                });
+            db.ProductionWorkOrderResources.Add(new ProductionWorkOrderResource
+            {
+                OperationId = operation.Uid,
+                SequenceNo = 1,
+                ResourceType = "MACHINE",
+                ResourceCode = "MC01"
+            });
+            await db.SaveChangesAsync();
+
+            workOrderId = order.Uid;
+            routeStepId = order.RouteSteps.Single().Uid;
+            operationId = operation.Uid;
+            machineId = machine.Uid;
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var deleted = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.True(deleted.Succeeded, deleted.Message);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.False(await verify.ProductionWorkOrders.AnyAsync(x => x.Uid == workOrderId));
+        Assert.False(await verify.ProductionWorkOrderRouteSteps.AnyAsync(x => x.Uid == routeStepId));
+        Assert.False(await verify.ProductionWorkOrderOperations.AnyAsync(x => x.Uid == operationId));
+        Assert.False(await verify.ProductionWorkOrderMaterials.AnyAsync(x => x.WorkOrderId == workOrderId));
+        Assert.False(await verify.ProductionWorkOrderMachines.AnyAsync(x => x.Uid == machineId));
+        Assert.False(await verify.ProductionWorkOrderLabours.AnyAsync(
+            x => x.OperationId == operationId || x.MachineId == machineId));
+        Assert.False(await verify.ProductionWorkOrderResources.AnyAsync(x => x.OperationId == operationId));
+        Assert.False(await verify.ProductionAuditEvents.AnyAsync(x => x.WorkOrderId == workOrderId));
+    }
+
+    [Fact]
+    public async Task Hard_delete_does_not_reuse_the_running_work_order_number()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var first = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(first.Succeeded, first.Message);
+
+        var deleted = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = first.Data!.WorkOrderNo,
+            RowVersion = first.Data.RowVersion
+        });
+        Assert.True(deleted.Succeeded, deleted.Message);
+
+        var second = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(second.Succeeded, second.Message);
+        Assert.Equal("WO00000002", second.Data!.WorkOrderNo);
+        Assert.NotEqual(first.Data.WorkOrderNo, second.Data.WorkOrderNo);
+    }
+
+    [Fact]
+    public async Task Hard_delete_requires_delete_permission_server_side()
+    {
+        await SeedManualCurrentRouteAsync();
+        var creator = CreateSut();
+        var save = await creator.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var denied = CreateSut(deniedPermission: PermissionCodes.Delete);
+        var result = await denied.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = save.Data!.WorkOrderNo,
+            RowVersion = save.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, result.ErrorCode);
+        var reload = await creator.GetAsync(save.Data.WorkOrderNo);
+        Assert.True(reload.Succeeded, reload.Message);
+    }
+
+    [Fact]
+    public async Task Hard_delete_rejects_a_stale_row_version_without_removing_children()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+        var stale = save.Data!.RowVersion.ToArray();
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == save.Data.WorkOrderNo);
+            order.Remark = "Changed by another user";
+            order.RowVersion = Guid.NewGuid().ToByteArray();
+            await db.SaveChangesAsync();
+        }
+
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = save.Data.WorkOrderNo,
+            RowVersion = stale
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Concurrency, result.ErrorCode);
+        var reload = await sut.GetAsync(save.Data.WorkOrderNo);
+        Assert.True(reload.Succeeded, reload.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reload.Data!.Status);
+    }
+
+    [Theory]
+    [InlineData(ProductionWorkOrderStatuses.Released)]
+    [InlineData(ProductionWorkOrderStatuses.InProgress)]
+    [InlineData(ProductionWorkOrderStatuses.Completed)]
+    [InlineData(ProductionWorkOrderStatuses.Closed)]
+    [InlineData(ProductionWorkOrderStatuses.Cancelled)]
+    public async Task Hard_delete_rejects_non_draft_statuses(string status)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            order.Status = status;
+            order.RowVersion = Guid.NewGuid().ToByteArray();
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, result.ErrorCode);
+        Assert.True((await sut.GetAsync(save.Data.WorkOrderNo)).Succeeded);
+    }
+
+    [Fact]
+    public async Task Released_then_reopened_draft_cannot_be_hard_deleted()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+
+        var reopened = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Correct a customer quantity"
+        });
+        Assert.True(reopened.Succeeded, reopened.Message);
+
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = reopened.Data!.WorkOrderNo,
+            RowVersion = reopened.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+        Assert.Contains("previously released", result.Message, StringComparison.OrdinalIgnoreCase);
+        var reload = await sut.GetAsync(reopened.Data.WorkOrderNo);
+        Assert.True(reload.Succeeded, reload.Message);
+        Assert.Contains(reload.Data!.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+        Assert.Contains(reload.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.ReopenedForEdit);
+    }
+
+    [Theory]
+    [InlineData("header")]
+    [InlineData("operation")]
+    [InlineData("material")]
+    public async Task Hard_delete_blocks_nonzero_execution_projections(string projection)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders
+                .Include(x => x.Operations)
+                .Include(x => x.Materials)
+                .SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            switch (projection)
+            {
+                case "header":
+                    order.GoodQty = 1m;
+                    break;
+                case "operation":
+                    order.Operations.Single().ProcessedQty = 1m;
+                    break;
+                case "material":
+                    order.Materials.Single().IssuedQty = 1m;
+                    break;
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Hard_delete_blocks_any_change_order_history()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            db.ProductionChangeOrders.Add(new ProductionChangeOrder
+            {
+                WorkOrderId = order.Uid,
+                CompanyCode = order.CompanyCode,
+                BranchCode = order.BranchCode,
+                ChangeOrderNo = "CO-DELETE-TEST",
+                SourceSnapshotRevision = order.SnapshotRevision,
+                ProposedSnapshotRevision = order.SnapshotRevision + 1,
+                Status = ProductionChangeOrderStatuses.Rejected,
+                Reason = "Historical delete blocker",
+                RowVersion = Guid.NewGuid().ToByteArray()
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(ProductionPostingLinkStatuses.Draft)]
+    [InlineData(ProductionPostingLinkStatuses.Pending)]
+    [InlineData(ProductionPostingLinkStatuses.Succeeded)]
+    public async Task Hard_delete_blocks_posting_link_history(string status)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+        await SeedPostingLinkAsync(save.Data!.WorkOrderNo, status);
+
+        var latest = await sut.GetAsync(save.Data.WorkOrderNo);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Hard_delete_blocks_material_issue_line_history()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+            var order = await db.ProductionWorkOrders
+                .Include(x => x.Operations)
+                .Include(x => x.Materials)
+                .SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            db.ProductionMaterialIssueLines.Add(new ProductionMaterialIssueLine
+            {
+                CompanyCode = order.CompanyCode,
+                BranchCode = order.BranchCode,
+                PostingLinkId = 90001,
+                InventoryBatchId = 90001,
+                InventoryBatchDetailId = 90001,
+                InventoryBatchNo = 90001,
+                DocumentRevision = 1,
+                InventoryTrxLineNo = 1,
+                WorkOrderId = order.Uid,
+                WorkOrderOperationId = order.Operations.Single().Uid,
+                WorkOrderMaterialId = order.Materials.Single().Uid,
+                IssueQty = 1m,
+                BaseQty = 1m,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Hard_delete_blocks_material_movement_history_even_when_reversed()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await SeedIssueAndReversalMovementsAsync(save.Data!.WorkOrderNo);
+
+        var latest = await sut.GetAsync(save.Data.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Hard_delete_blocks_production_output_history()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders
+                .Include(x => x.RouteSteps)
+                .Include(x => x.Operations)
+                .SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            db.ProductionOutputs.Add(new ProductionOutput
+            {
+                CompanyCode = order.CompanyCode,
+                BranchCode = order.BranchCode,
+                DocumentNo = "OUT-DELETE-TEST",
+                Status = ProductionOutputStatuses.New,
+                WorkOrderId = order.Uid,
+                RouteStepId = order.RouteSteps.Single().Uid,
+                WorkOrderOperationId = order.Operations.Single().Uid,
+                ProductionDate = DateTime.UtcNow,
+                GoodQty = 0m,
+                ScrapQty = 0m,
+                RejectQty = 0m,
+                HoldQty = 0m,
+                OutputUom = "PCS",
+                OutputItemCode = "FG001",
+                OutputLotNo = "",
+                SnapshotRevision = order.SnapshotRevision,
+                SnapshotHash = order.SnapshotHash,
+                PostingRequestId = "POST-DELETE-TEST",
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "tester",
+                RowVersion = [1]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Hard_delete_blocks_production_balance_lot_history()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            db.ProductionBalLots.Add(new ProductionBalLot
+            {
+                CompanyCode = order.CompanyCode,
+                BranchCode = order.BranchCode,
+                Kind = "WIP",
+                ItemCode = "FG001",
+                Description = "Delete blocker",
+                Qty = 1m,
+                Uom = "PCS",
+                BaseQty = 1m,
+                BaseUom = "PCS",
+                ConversionFactorToBase = 1m,
+                TotalCost = 1m,
+                AverageUnitCost = 1m,
+                WorkOrderId = order.Uid,
+                WorkOrderNo = order.WorkOrderNo,
+                WarehouseCode = "WH01",
+                LocationCode = "SITE",
+                LotNo = "LOT-DELETE-TEST"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Hard_delete_blocks_production_balance_movement_history_without_direct_fk()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            db.ProductionBalLotMovements.Add(new ProductionBalLotMovement
+            {
+                ProductionBalLotId = 90002,
+                MovementType = "PRODUCE",
+                Qty = 1m,
+                Uom = "PCS",
+                BaseQty = 1m,
+                BaseUom = "PCS",
+                UnitCost = 1m,
+                TotalCost = 1m,
+                WorkOrderId = order.Uid,
+                PostingLinkId = 90002,
+                DocumentType = "TEST",
+                DocumentNo = "BAL-DELETE-TEST",
+                MovementDate = DateTime.UtcNow,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Hard_delete_blocks_finished_good_lot_lineage()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+            var order = await db.ProductionWorkOrders
+                .Include(x => x.RouteSteps)
+                .Include(x => x.Operations)
+                .SingleAsync(x => x.WorkOrderNo == save.Data!.WorkOrderNo);
+            db.ProductionFinishedGoodLotOriginRows.Add(new ProductionFinishedGoodLotOrigin
+            {
+                LotId = 90003,
+                CompanyCode = order.CompanyCode,
+                OriginatingBranch = order.BranchCode,
+                WorkOrderId = order.Uid,
+                RouteStepId = order.RouteSteps.Single().Uid,
+                OperationId = order.Operations.Single().Uid,
+                PhysicalLotNo = "FG-DELETE-TEST"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(save.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var result = await sut.DeleteDraftAsync(new ProductionWorkOrderDeleteRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Stale_row_version_is_rejected()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+        var staleToken = save.Data!.RowVersion.ToArray();
+
+        var firstEdit = Request(12m);
+        firstEdit.WorkOrderNo = save.Data.WorkOrderNo;
+        firstEdit.RowVersion = staleToken;
+        var first = await sut.SaveDraftAsync(firstEdit);
+        Assert.True(first.Succeeded, first.Message);
+
+        var staleEdit = Request(14m);
+        staleEdit.WorkOrderNo = save.Data.WorkOrderNo;
+        staleEdit.RowVersion = staleToken;
+        var second = await sut.SaveDraftAsync(staleEdit);
+
+        Assert.False(second.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Concurrency, second.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Release_detects_snapshot_tampering_even_when_header_token_is_current()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var material = await db.ProductionWorkOrderMaterials.SingleAsync();
+            material.RequiredQty = 999m;
+            material.RowVersion = Guid.NewGuid().ToByteArray();
+            await db.SaveChangesAsync();
+        }
+
+        var release = await sut.ReleaseAsync(save.Data!.WorkOrderNo, save.Data.RowVersion);
+        Assert.False(release.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Concurrency, release.ErrorCode);
+        Assert.Contains("integrity hash", release.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Release_detects_case_only_snapshot_text_tampering()
+    {
+        var sut = CreateSut();
+        var save = await sut.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync();
+            order.ProductDescription = order.ProductDescription!.ToUpperInvariant();
+            await db.SaveChangesAsync();
+        }
+
+        var release = await sut.ReleaseAsync(save.Data!.WorkOrderNo, save.Data.RowVersion);
+        Assert.False(release.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Concurrency, release.ErrorCode);
+        Assert.Contains("integrity hash", release.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Branch_scope_cannot_read_another_branch_work_order()
+    {
+        var hq = CreateSut(branch: "HQ");
+        var save = await hq.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var other = CreateSut(branch: "B02");
+        var result = await other.GetAsync(save.Data!.WorkOrderNo);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.NotFound, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Missing_action_permission_is_denied_server_side()
+    {
+        var sut = CreateSut(deniedPermission: PermissionCodes.Add);
+        var result = await sut.SaveDraftAsync(Request(10m));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Save_normalizes_quantity_and_rejects_unimplemented_source_types()
+    {
+        var sut = CreateSut();
+        var rounded = await sut.SaveDraftAsync(Request(1.23456m));
+        Assert.True(rounded.Succeeded, rounded.Message);
+        Assert.Equal(1.2346m, rounded.Data!.PlannedQty);
+
+        var unsupported = Request(1m);
+        unsupported.SourceType = ProductionSourceTypes.SalesOrder;
+        var rejected = await sut.SaveDraftAsync(unsupported);
+
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, rejected.ErrorCode);
+        Assert.Contains("SourceType", rejected.ValidationErrors.Keys);
+    }
+
+    [Fact]
+    public async Task Release_requires_approve_permission_server_side()
+    {
+        var creator = CreateSut();
+        var save = await creator.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var withoutApproval = CreateSut(deniedPermission: PermissionCodes.Approve);
+        var release = await withoutApproval.ReleaseAsync(save.Data!.WorkOrderNo, save.Data.RowVersion);
+
+        Assert.False(release.Succeeded);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, release.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Create_header_update_and_release_use_the_version2_snapshot()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.PrBomHdrs.Include(x => x.Lines).SingleAsync(x => x.ProdCode == "FG001");
+            var operation = new PrBomOperation
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                OutputItemCode = "FG001",
+                CentralSequence = 10,
+                OperationCode = "FIN",
+                ProcessSequence = 10,
+                ProcessType = PrProcessTypes.Manual,
+                StandardDurationMinutes = 30m,
+                IsFinalOperation = true,
+                OutputBaseQty = 5m,
+                OutputUom = "PCS",
+                RowVersion = [1]
+            };
+            var step = new PrBomRouteStep
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                StageSequence = 10,
+                OutputItemCode = "FG001",
+                OutputType = PrRouteOutputTypes.FinishedGoods,
+                StandardOutputQty = 1m,
+                OutputUom = "PCS",
+                RowVersion = [1],
+                Operations = { operation }
+            };
+            header.RouteSteps.Add(step);
+            header.Operations.Add(operation);
+            header.Lines.Single().Operation = operation;
+            await db.SaveChangesAsync();
+        }
+
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var detail = created.Data!;
+        Assert.Equal(ProductionSnapshotFormatVersions.Current, detail.SnapshotFormatVersion);
+        Assert.False(detail.IsLegacySnapshot);
+        var route = Assert.Single(detail.RouteSteps);
+        Assert.Equal("FG001", route.OutputItemCode);
+        Assert.NotNull(route.PlannedStartDateTime);
+        var firstHash = detail.SnapshotHash;
+        Assert.Equal(1, detail.SnapshotRevision);
+
+        var updated = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
+        {
+            WorkOrderNo = detail.WorkOrderNo,
+            PlannedQty = detail.PlannedQty,
+            SchedulingDirection = detail.SchedulingDirection,
+            ScheduleAnchorDateTime = detail.ScheduleAnchorDateTime,
+            Remark = "Remark only",
+            RowVersion = detail.RowVersion
+        });
+        Assert.True(updated.Succeeded, updated.Message);
+        Assert.Equal(2, updated.Data!.SnapshotRevision);
+        Assert.NotEqual(firstHash, updated.Data.SnapshotHash);
+        Assert.Equal(detail.PlannedQty, updated.Data.PlannedQty);
+
+        var released = await sut.ReleaseCurrentAsync(new ProductionWorkOrderReleaseRequest
+        {
+            WorkOrderNo = updated.Data.WorkOrderNo,
+            RowVersion = updated.Data.RowVersion,
+            SnapshotRevision = updated.Data.SnapshotRevision,
+            SnapshotHash = updated.Data.SnapshotHash,
+            SourceProductDefinitionRevisionId = updated.Data.SourceProductDefinitionRevisionId
+        });
+        Assert.True(released.Succeeded, released.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, released.Data!.Status);
+
+        var refresh = await sut.PreviewRefreshFromDefinitionAsync(updated.Data.WorkOrderNo);
+        Assert.False(refresh.Succeeded);
+    }
+
+    [Fact]
+    public async Task Release_stays_blocked_when_the_feature_is_disabled()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.PrBomHdrs.Include(x => x.Lines).SingleAsync(x => x.ProdCode == "FG001");
+            var operation = new PrBomOperation
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                OutputItemCode = "FG001",
+                CentralSequence = 10,
+                OperationCode = "FIN",
+                ProcessSequence = 10,
+                ProcessType = PrProcessTypes.Manual,
+                StandardDurationMinutes = 30m,
+                IsFinalOperation = true,
+                OutputBaseQty = 5m,
+                OutputUom = "PCS",
+                RowVersion = [1]
+            };
+            var step = new PrBomRouteStep
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                StageSequence = 10,
+                OutputItemCode = "FG001",
+                OutputType = PrRouteOutputTypes.FinishedGoods,
+                StandardOutputQty = 1m,
+                OutputUom = "PCS",
+                RowVersion = [1],
+                Operations = { operation }
+            };
+            header.RouteSteps.Add(step);
+            header.Operations.Add(operation);
+            header.Lines.Single().Operation = operation;
+            await db.SaveChangesAsync();
+        }
+
+        var sut = CreateSut(releaseEnabled: false);
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+
+        var released = await sut.ReleaseCurrentAsync(new ProductionWorkOrderReleaseRequest
+        {
+            WorkOrderNo = created.Data!.WorkOrderNo,
+            RowVersion = created.Data.RowVersion,
+            SnapshotRevision = created.Data.SnapshotRevision,
+            SnapshotHash = created.Data.SnapshotHash,
+            SourceProductDefinitionRevisionId = created.Data.SourceProductDefinitionRevisionId
+        });
+
+        Assert.False(released.Succeeded);
+        Assert.Contains(ProductionReadinessErrorCodes.ReleaseDisabled, released.Message, StringComparison.Ordinal);
+        var reload = await sut.GetAsync(created.Data.WorkOrderNo);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reload.Data!.Status);
+    }
+
+    [Fact]
+    public async Task Create_and_release_builds_current_snapshot_and_releases()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await sut.CreateAndReleaseAsync(Request(10m));
+
+        Assert.True(released.Succeeded, released.Message);
+        var detail = released.Data!;
+        Assert.Equal(ProductionWorkOrderStatuses.Released, detail.Status);
+        Assert.Equal(ProductionSnapshotFormatVersions.Current, detail.SnapshotFormatVersion);
+        Assert.False(detail.IsLegacySnapshot);
+        Assert.NotNull(detail.SourceProductDefinitionRevisionId);
+        Assert.False(string.IsNullOrWhiteSpace(detail.DefinitionSourceHash));
+        Assert.NotEmpty(detail.RouteSteps);
+        Assert.NotEmpty(detail.Operations);
+        Assert.NotEmpty(detail.Materials);
+        Assert.NotNull(detail.ReleasedDate);
+        Assert.Equal(1, detail.AuditEvents.Count(x => x.EventType == ProductionAuditEventTypes.Created));
+        Assert.Equal(1, detail.AuditEvents.Count(x => x.EventType == ProductionAuditEventTypes.Released));
+        Assert.DoesNotContain(detail.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Refreshed);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var stored = await db.ProductionWorkOrders.SingleAsync();
+        Assert.Equal(ProductionSnapshotHashVersions.Current, stored.SnapshotHashVersion);
+        Assert.False(await db.IvTrxBatches.AnyAsync());
+        Assert.False(await db.IvTrxHistories.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Save_draft_from_local_planner_date_can_release()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var request = Request(10m);
+        request.PlannedStartDate = DateTime.SpecifyKind(new DateTime(2026, 10, 1), DateTimeKind.Local);
+        request.PlannedCompletionDate = DateTime.SpecifyKind(new DateTime(2026, 10, 3), DateTimeKind.Local);
+
+        var created = await sut.CreateDraftAsync(request);
+        Assert.True(created.Succeeded, created.Message);
+
+        var released = await ReleaseCurrentAsync(sut, created.Data!);
+        Assert.True(released.Succeeded, released.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, released.Data!.Status);
+    }
+
+    [Fact]
+    public async Task Create_and_release_failure_does_not_leave_draft()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut(readiness: new RejectingReadinessValidator());
+        var released = await sut.CreateAndReleaseAsync(Request(10m));
+
+        Assert.False(released.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, released.ErrorCode);
+        Assert.Contains(ProductionReadinessErrorCodes.NoRoute, released.Message, StringComparison.Ordinal);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.False(await db.ProductionWorkOrders.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Create_and_release_rolls_back_when_release_feature_disabled()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut(releaseEnabled: false);
+        var released = await sut.CreateAndReleaseAsync(Request(10m));
+
+        Assert.False(released.Succeeded);
+        Assert.Contains(ProductionReadinessErrorCodes.ReleaseDisabled, released.Message, StringComparison.Ordinal);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.False(await db.ProductionWorkOrders.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Create_and_release_requires_add_permission()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut(deniedPermission: PermissionCodes.Add);
+        var released = await sut.CreateAndReleaseAsync(Request(10m));
+
+        Assert.False(released.Succeeded);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, released.ErrorCode);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.False(await db.ProductionWorkOrders.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Create_and_release_requires_release_permission()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut(deniedPermission: PermissionCodes.Approve);
+        var released = await sut.CreateAndReleaseAsync(Request(10m));
+
+        Assert.False(released.Succeeded);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, released.ErrorCode);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.False(await db.ProductionWorkOrders.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Update_and_release_applies_qty_recalculation_then_releases()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var before = created.Data!;
+        var beforeQty = Assert.Single(before.Materials).RequiredQty;
+
+        var released = await sut.UpdateAndReleaseAsync(UpdateAndRelease(before, plannedQty: 20m));
+
+        Assert.True(released.Succeeded, released.Message);
+        var detail = released.Data!;
+        Assert.Equal(ProductionWorkOrderStatuses.Released, detail.Status);
+        Assert.Equal(20m, detail.PlannedQty);
+        var material = Assert.Single(detail.Materials);
+        Assert.Equal(beforeQty * 2m, material.RequiredQty);
+        Assert.True(detail.SnapshotRevision > before.SnapshotRevision);
+        Assert.NotEqual(before.SnapshotHash, detail.SnapshotHash);
+        Assert.NotNull(detail.RouteSteps.First().PlannedStartDateTime);
+        Assert.Contains(detail.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+    }
+
+    [Fact]
+    public async Task Update_and_release_applies_header_change_then_releases()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+
+        var released = await sut.UpdateAndReleaseAsync(UpdateAndRelease(created.Data!, remark: "Ship note"));
+
+        Assert.True(released.Succeeded, released.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, released.Data!.Status);
+        Assert.Equal("Ship note", released.Data.Remark);
+        Assert.Equal(created.Data!.PlannedQty, released.Data.PlannedQty);
+        Assert.Contains(released.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.DraftUpdated);
+        Assert.Contains(released.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+    }
+
+    [Fact]
+    public async Task Update_and_release_rejects_stale_rowversion()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var stale = created.Data!;
+
+        var saved = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
+        {
+            WorkOrderNo = stale.WorkOrderNo,
+            PlannedQty = stale.PlannedQty,
+            SchedulingDirection = stale.SchedulingDirection,
+            ScheduleAnchorDateTime = stale.ScheduleAnchorDateTime,
+            Remark = "Saved first",
+            RowVersion = stale.RowVersion
+        });
+        Assert.True(saved.Succeeded, saved.Message);
+
+        var raced = await sut.UpdateAndReleaseAsync(UpdateAndRelease(stale, remark: "Should not persist"));
+
+        Assert.False(raced.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Concurrency, raced.ErrorCode);
+        var reload = await sut.GetAsync(stale.WorkOrderNo);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reload.Data!.Status);
+        Assert.Equal("Saved first", reload.Data.Remark);
+        Assert.Equal(saved.Data!.SnapshotRevision, reload.Data.SnapshotRevision);
+        Assert.Equal(saved.Data.SnapshotHash, reload.Data.SnapshotHash);
+    }
+
+    [Fact]
+    public async Task Release_does_not_auto_refresh_changed_product_definition()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var draft = created.Data!;
+        var materialQty = Assert.Single(draft.Materials).RequiredQty;
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.PrBomHdrs.Include(x => x.Lines).SingleAsync(x => x.ProdCode == "FG001");
+            header.Version = 9;
+            header.Lines.Single().StdQty = 50m;
+            await db.SaveChangesAsync();
+        }
+
+        var released = await ReleaseCurrentAsync(sut, draft);
+        Assert.True(released.Succeeded, released.Message);
+        Assert.Equal(draft.SourceProductDefinitionRevisionId, released.Data!.SourceProductDefinitionRevisionId);
+        Assert.Equal(draft.SourceBomVersion, released.Data.SourceBomVersion);
+        Assert.Equal(draft.DefinitionSourceHash, released.Data.DefinitionSourceHash);
+        Assert.Equal(draft.SnapshotHash, released.Data.SnapshotHash);
+        Assert.Equal(materialQty, Assert.Single(released.Data.Materials).RequiredQty);
+        Assert.DoesNotContain(released.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Refreshed);
+    }
+
+    [Fact]
+    public async Task Update_header_rejects_corrupted_saved_snapshot()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        await TamperMaterialQtyAsync();
+
+        var updated = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
+        {
+            WorkOrderNo = created.Data!.WorkOrderNo,
+            PlannedQty = created.Data.PlannedQty,
+            SchedulingDirection = created.Data.SchedulingDirection,
+            ScheduleAnchorDateTime = created.Data.ScheduleAnchorDateTime,
+            Remark = "Should not repair the hash",
+            RowVersion = created.Data.RowVersion
+        });
+
+        Assert.False(updated.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, updated.ErrorCode);
+        Assert.Contains(ProductionReadinessErrorCodes.SnapshotHashInvalid, updated.Message, StringComparison.Ordinal);
+        await AssertSnapshotUnchangedAsync(sut, created.Data);
+    }
+
+    [Fact]
+    public async Task Update_and_release_rejects_corrupted_saved_snapshot()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        await TamperMaterialQtyAsync();
+
+        var released = await sut.UpdateAndReleaseAsync(UpdateAndRelease(created.Data!, remark: "Should not release"));
+
+        Assert.False(released.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, released.ErrorCode);
+        Assert.Contains(ProductionReadinessErrorCodes.SnapshotHashInvalid, released.Message, StringComparison.Ordinal);
+        await AssertSnapshotUnchangedAsync(sut, created.Data!);
+    }
+
+    [Fact]
+    public async Task Legacy_snapshot_release_requires_explicit_refresh()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync();
+            order.SnapshotFormatVersion = ProductionSnapshotFormatVersions.FullHierarchyV2;
+            order.IsLegacySnapshot = true;
+            await db.SaveChangesAsync();
+        }
+
+        var released = await sut.ReleaseAsync(created.Data!.WorkOrderNo, created.Data.RowVersion);
+        Assert.False(released.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, released.ErrorCode);
+        Assert.Contains(
+            ProductionReadinessErrorCodes.LegacySnapshotRefreshRequired,
+            released.Message,
+            StringComparison.Ordinal);
+
+        var reload = await sut.GetAsync(created.Data.WorkOrderNo);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reload.Data!.Status);
+        Assert.DoesNotContain(reload.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+    }
+
+    [Fact]
+    public async Task Work_order_snapshot_blocks_product_definition_delete()
+    {
+        var workOrders = CreateSut();
+        var save = await workOrders.SaveDraftAsync(Request(10m));
+        Assert.True(save.Succeeded, save.Message);
+
+        var productDefinitions = CreateProductDefinitionSut();
+
+        var check = await productDefinitions.CanDeleteAsync([new PrProductDefinitionKey { ProdCode = "FG001", DefinitionCode = PrProductDefinitionCodes.Standard }]);
+        Assert.True(check.Succeeded, check.Message);
+        Assert.False(check.Data!.CanDelete);
+        Assert.Contains(check.Data.References, x => x.ReferenceType == "Production Work Order" && x.Count == 1);
+
+        var delete = await productDefinitions.DeleteAsync([new PrProductDefinitionKey { ProdCode = "FG001", DefinitionCode = PrProductDefinitionCodes.Standard }]);
+        Assert.False(delete.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, delete.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_returns_clean_released_order_to_draft_with_complete_aggregate()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var released = await ReleaseCurrentAsync(sut, created.Data!);
+        Assert.True(released.Succeeded, released.Message);
+        var before = released.Data!;
+        Assert.True(before.RouteSteps.Count > 0);
+        Assert.True(before.Materials.Count > 0);
+        Assert.True(before.Operations.Count > 0);
+        var snapshotRevision = before.SnapshotRevision;
+        var snapshotHash = before.SnapshotHash;
+        var definitionCode = before.SourceDefinitionCode;
+        var scheduleAnchor = before.ScheduleAnchorDateTime;
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = before.WorkOrderNo,
+            RowVersion = before.RowVersion,
+            Reason = "  Customer changed required quantity  "
+        });
+
+        Assert.True(reopen.Succeeded, reopen.Message);
+        var after = reopen.Data!;
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, after.Status);
+        Assert.Null(after.ReleasedDate);
+        Assert.Null(after.ReleasedBy);
+        Assert.Equal(snapshotRevision, after.SnapshotRevision);
+        Assert.Equal(snapshotHash, after.SnapshotHash);
+        Assert.Equal(definitionCode, after.SourceDefinitionCode);
+        Assert.Equal(scheduleAnchor, after.ScheduleAnchorDateTime);
+        Assert.Equal(before.RouteSteps.Count, after.RouteSteps.Count);
+        Assert.Equal(before.Materials.Count, after.Materials.Count);
+        Assert.Equal(before.Operations.Count, after.Operations.Count);
+        Assert.Equal(before.SourceBomHdrId, after.SourceBomHdrId);
+        Assert.Equal(before.SourceBomVersion, after.SourceBomVersion);
+        Assert.Equal(before.SourceProductDefinitionRevisionId, after.SourceProductDefinitionRevisionId);
+        var reopenAudit = Assert.Single(
+            after.AuditEvents,
+            x => x.EventType == ProductionAuditEventTypes.ReopenedForEdit);
+        Assert.Equal("Customer changed required quantity", reopenAudit.Reason);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, reopenAudit.FromStatus);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reopenAudit.ToStatus);
+        Assert.Contains(after.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+    }
+
+    [Theory]
+    [InlineData(ProductionWorkOrderStatuses.Draft)]
+    [InlineData(ProductionWorkOrderStatuses.InProgress)]
+    [InlineData(ProductionWorkOrderStatuses.Completed)]
+    [InlineData(ProductionWorkOrderStatuses.Closed)]
+    [InlineData(ProductionWorkOrderStatuses.Cancelled)]
+    public async Task Reopen_for_edit_rejects_non_released_status(string status)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == created.Data!.WorkOrderNo);
+            order.Status = status;
+            order.ReleasedDate = status == ProductionWorkOrderStatuses.Draft ? null : DateTime.UtcNow;
+            order.ReleasedBy = status == ProductionWorkOrderStatuses.Draft ? null : "tester";
+            order.RowVersion = Guid.NewGuid().ToByteArray();
+            await db.SaveChangesAsync();
+        }
+
+        var latest = await sut.GetAsync(created.Data!.WorkOrderNo);
+        Assert.True(latest.Succeeded, latest.Message);
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = latest.Data!.WorkOrderNo,
+            RowVersion = latest.Data.RowVersion,
+            Reason = "Force status matrix"
+        });
+
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, reopen.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_requires_reason_and_enforces_max_length()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        var blank = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "   "
+        });
+        Assert.False(blank.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, blank.ErrorCode);
+        Assert.Contains("Reason", blank.ValidationErrors.Keys);
+
+        var tooLong = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = new string('x', 501)
+        });
+        Assert.False(tooLong.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Validation, tooLong.ErrorCode);
+
+        var accepted = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = new string('y', 500)
+        });
+        Assert.True(accepted.Succeeded, accepted.Message);
+        Assert.Equal(500, accepted.Data!.AuditEvents
+            .Single(x => x.EventType == ProductionAuditEventTypes.ReopenedForEdit)
+            .Reason!.Length);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_requires_reopen_permission()
+    {
+        await SeedManualCurrentRouteAsync();
+        var creator = CreateSut();
+        var released = await CreateReleasedAsync(creator);
+        var denied = CreateSut(deniedPermission: PermissionCodes.Reopen);
+
+        var reopen = await denied.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Need reopen"
+        });
+
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, reopen.ErrorCode);
+        var latest = await creator.GetAsync(released.WorkOrderNo);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, latest.Data!.Status);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_rejects_stale_row_version_before_in_use_blockers()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        var staleToken = released.RowVersion.ToArray();
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == released.WorkOrderNo);
+            order.Remark = "Changed by another user";
+            order.GoodQty = 1m; // post-lock blocker — must not win over explicit RowVersion compare
+            order.RowVersion = Guid.NewGuid().ToByteArray();
+            await db.SaveChangesAsync();
+        }
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = staleToken,
+            Reason = "Stale token with blocker present"
+        });
+
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.Concurrency, reopen.ErrorCode);
+        Assert.DoesNotContain(
+            await LoadAuditTypesAsync(released.WorkOrderNo),
+            x => x == ProductionAuditEventTypes.ReopenedForEdit);
+    }
+
+    [Theory]
+    [InlineData(ProductionPostingLinkStatuses.Draft)]
+    [InlineData(ProductionPostingLinkStatuses.Pending)]
+    [InlineData(ProductionPostingLinkStatuses.Succeeded)]
+    [InlineData(ProductionPostingLinkStatuses.Reversed)]
+    public async Task Reopen_for_edit_blocks_when_posting_link_has_execution_status(string linkStatus)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await SeedPostingLinkAsync(released.WorkOrderNo, linkStatus);
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Blocked by posting link"
+        });
+
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, reopen.ErrorCode);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, (await sut.GetAsync(released.WorkOrderNo)).Data!.Status);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_blocks_when_any_material_movement_exists_including_net_zero_reversal()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await SeedIssueAndReversalMovementsAsync(released.WorkOrderNo);
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Net zero history"
+        });
+
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, reopen.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(nameof(ProductionWorkOrderOperation.ProcessedQty))]
+    [InlineData(nameof(ProductionWorkOrderOperation.InputQty))]
+    [InlineData(nameof(ProductionWorkOrderOperation.GoodQty))]
+    public async Task Reopen_for_edit_blocks_when_operation_execution_projection_is_nonzero(string field)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders
+                .Include(x => x.Operations)
+                .SingleAsync(x => x.WorkOrderNo == released.WorkOrderNo);
+            var op = order.Operations.First();
+            typeof(ProductionWorkOrderOperation).GetProperty(field)!.SetValue(op, 1m);
+            await db.SaveChangesAsync();
+        }
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Operation started"
+        });
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, reopen.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_blocks_when_header_execution_projection_is_nonzero()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == released.WorkOrderNo);
+            order.GoodQty = 1m;
+            await db.SaveChangesAsync();
+        }
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Header output"
+        });
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, reopen.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(nameof(ProductionWorkOrderMaterial.PickedQty))]
+    [InlineData(nameof(ProductionWorkOrderMaterial.ReservedQty))]
+    [InlineData(nameof(ProductionWorkOrderMaterial.IssuedQty))]
+    public async Task Reopen_for_edit_blocks_when_material_execution_projection_is_nonzero(string field)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var material = await db.ProductionWorkOrderMaterials
+                .FirstAsync(x => x.WorkOrder!.WorkOrderNo == released.WorkOrderNo);
+            typeof(ProductionWorkOrderMaterial).GetProperty(field)!.SetValue(material, 1m);
+            await db.SaveChangesAsync();
+        }
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Material projection"
+        });
+        Assert.False(reopen.Succeeded);
+        Assert.Equal(IvMasterErrorCode.InUse, reopen.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(ProductionChangeOrderStatuses.Draft, true)]
+    [InlineData(ProductionChangeOrderStatuses.Requested, true)]
+    [InlineData(ProductionChangeOrderStatuses.Approved, true)]
+    [InlineData(ProductionChangeOrderStatuses.Applied, true)]
+    [InlineData(ProductionChangeOrderStatuses.Rejected, false)]
+    [InlineData(ProductionChangeOrderStatuses.Cancelled, false)]
+    public async Task Reopen_for_edit_respects_change_order_status(string changeStatus, bool shouldBlock)
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == released.WorkOrderNo);
+            db.ProductionChangeOrders.Add(new ProductionChangeOrder
+            {
+                WorkOrderId = order.Uid,
+                CompanyCode = order.CompanyCode,
+                BranchCode = order.BranchCode,
+                ChangeOrderNo = "CO-" + Guid.NewGuid().ToString("N")[..8],
+                SourceSnapshotRevision = order.SnapshotRevision,
+                ProposedSnapshotRevision = order.SnapshotRevision + 1,
+                Status = changeStatus,
+                Reason = "Test change order",
+                RowVersion = Guid.NewGuid().ToByteArray()
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Change order check"
+        });
+
+        if (shouldBlock)
+        {
+            Assert.False(reopen.Succeeded);
+            Assert.Equal(IvMasterErrorCode.InUse, reopen.ErrorCode);
+        }
+        else
+        {
+            Assert.True(reopen.Succeeded, reopen.Message);
+            Assert.Equal(ProductionWorkOrderStatuses.Draft, reopen.Data!.Status);
+        }
+    }
+
+    [Fact]
+    public async Task Reopen_for_edit_then_draft_edit_and_release_again()
+    {
+        await SeedManualCurrentRouteAsync();
+        var sut = CreateSut();
+        var released = await CreateReleasedAsync(sut);
+        var beforeHash = released.SnapshotHash;
+        var beforeRevision = released.SnapshotRevision;
+
+        var reopen = await sut.ReopenForEditAsync(new ProductionWorkOrderReopenRequest
+        {
+            WorkOrderNo = released.WorkOrderNo,
+            RowVersion = released.RowVersion,
+            Reason = "Qty correction"
+        });
+        Assert.True(reopen.Succeeded, reopen.Message);
+        Assert.Equal(beforeRevision, reopen.Data!.SnapshotRevision);
+        Assert.Equal(beforeHash, reopen.Data.SnapshotHash);
+
+        var updated = await sut.UpdateDraftHeaderAsync(new ProductionWorkOrderHeaderUpdate
+        {
+            WorkOrderNo = reopen.Data.WorkOrderNo,
+            PlannedQty = 12m,
+            SchedulingDirection = reopen.Data.SchedulingDirection,
+            ScheduleAnchorDateTime = reopen.Data.ScheduleAnchorDateTime,
+            Remark = "Edited after reopen",
+            RowVersion = reopen.Data.RowVersion
+        });
+        Assert.True(updated.Succeeded, updated.Message);
+        Assert.True(updated.Data!.SnapshotRevision > beforeRevision);
+        Assert.NotEqual(beforeHash, updated.Data.SnapshotHash);
+
+        var releasedAgain = await ReleaseCurrentAsync(sut, updated.Data);
+        Assert.True(releasedAgain.Succeeded, releasedAgain.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Released, releasedAgain.Data!.Status);
+        Assert.Equal(2, releasedAgain.Data.AuditEvents.Count(x => x.EventType == ProductionAuditEventTypes.Released));
+        Assert.Contains(releasedAgain.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.ReopenedForEdit);
+    }
+
+    private async Task<ProductionWorkOrderDetail> CreateReleasedAsync(ProductionWorkOrderService sut)
+    {
+        var created = await sut.CreateDraftAsync(Request(10m));
+        Assert.True(created.Succeeded, created.Message);
+        var released = await ReleaseCurrentAsync(sut, created.Data!);
+        Assert.True(released.Succeeded, released.Message);
+        return released.Data!;
+    }
+
+    private static Task<IvMasterOperationResult<ProductionWorkOrderDetail>> ReleaseCurrentAsync(
+        ProductionWorkOrderService sut,
+        ProductionWorkOrderDetail detail) =>
+        sut.ReleaseCurrentAsync(new ProductionWorkOrderReleaseRequest
+        {
+            WorkOrderNo = detail.WorkOrderNo,
+            RowVersion = detail.RowVersion,
+            SnapshotRevision = detail.SnapshotRevision,
+            SnapshotHash = detail.SnapshotHash,
+            SourceProductDefinitionRevisionId = detail.SourceProductDefinitionRevisionId
+        });
+
+    private async Task SeedPostingLinkAsync(string workOrderNo, string status)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var order = await db.ProductionWorkOrders.SingleAsync(x => x.WorkOrderNo == workOrderNo);
+        db.ProductionPostingLinks.Add(new ProductionPostingLink
+        {
+            CompanyCode = order.CompanyCode,
+            BranchCode = order.BranchCode,
+            CommandType = ProductionPostingCommandTypes.MaterialIssuePost,
+            PostingRequestId = Guid.NewGuid().ToString("N"),
+            WorkOrderId = order.Uid,
+            InventoryBatchNo = Random.Shared.Next(10000, 99999),
+            SnapshotRevision = order.SnapshotRevision,
+            SnapshotHash = order.SnapshotHash,
+            Status = status,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "tester"
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SeedIssueAndReversalMovementsAsync(string workOrderNo)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+        var order = await db.ProductionWorkOrders
+            .Include(x => x.Materials)
+            .Include(x => x.Operations)
+            .SingleAsync(x => x.WorkOrderNo == workOrderNo);
+        var material = order.Materials.First();
+        var operation = order.Operations.First();
+        var link = new ProductionPostingLink
+        {
+            CompanyCode = order.CompanyCode,
+            BranchCode = order.BranchCode,
+            CommandType = ProductionPostingCommandTypes.MaterialIssuePost,
+            PostingRequestId = Guid.NewGuid().ToString("N"),
+            WorkOrderId = order.Uid,
+            InventoryBatchNo = 88001,
+            SnapshotRevision = order.SnapshotRevision,
+            SnapshotHash = order.SnapshotHash,
+            Status = ProductionPostingLinkStatuses.Failed,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "tester"
+        };
+        db.ProductionPostingLinks.Add(link);
+        await db.SaveChangesAsync();
+
+        var issue = new ProductionMaterialMovement
+        {
+            CompanyCode = order.CompanyCode,
+            BranchCode = order.BranchCode,
+            WorkOrderId = order.Uid,
+            WorkOrderMaterialId = material.Uid,
+            WorkOrderOperationId = operation.Uid,
+            MovementType = ProductionMaterialMovementTypes.Issue,
+            MovementDate = DateTime.UtcNow,
+            ItemCode = material.ComponentCode,
+            Qty = 100m,
+            Uom = material.RequiredUom ?? "KG",
+            BaseQty = 100m,
+            BaseUom = material.BaseUom ?? "KG",
+            ConversionFactorToBase = 1m,
+            WarehouseCode = material.WarehouseCode ?? "WH01",
+            LocationCode = material.LocationCode ?? "",
+            LotNo = "",
+            FromBalLocId = 1,
+            ItemStatus = "A",
+            InventoryBatchId = 1,
+            InventoryBatchNo = 88001,
+            InventoryBatchDetailId = 1,
+            InventoryTrxLineNo = 1,
+            UnitCost = 1m,
+            TotalCost = 100m,
+            PostingLinkId = link.Uid,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "tester"
+        };
+        db.ProductionMaterialMovements.Add(issue);
+        await db.SaveChangesAsync();
+
+        db.ProductionMaterialMovements.Add(new ProductionMaterialMovement
+        {
+            CompanyCode = issue.CompanyCode,
+            BranchCode = issue.BranchCode,
+            WorkOrderId = issue.WorkOrderId,
+            WorkOrderMaterialId = issue.WorkOrderMaterialId,
+            WorkOrderOperationId = issue.WorkOrderOperationId,
+            MovementType = ProductionMaterialMovementTypes.IssueReversal,
+            MovementDate = DateTime.UtcNow,
+            ItemCode = issue.ItemCode,
+            Qty = 100m,
+            Uom = issue.Uom,
+            BaseQty = 100m,
+            BaseUom = issue.BaseUom,
+            ConversionFactorToBase = 1m,
+            WarehouseCode = issue.WarehouseCode,
+            LocationCode = issue.LocationCode,
+            LotNo = "",
+            FromBalLocId = 1,
+            ItemStatus = "A",
+            InventoryBatchId = 1,
+            InventoryBatchNo = 88001,
+            InventoryBatchDetailId = 2,
+            InventoryTrxLineNo = 2,
+            UnitCost = 1m,
+            TotalCost = 100m,
+            PostingLinkId = link.Uid,
+            OriginalMovementId = issue.Uid,
+            CreatedDate = DateTime.UtcNow,
+            CreatedBy = "tester"
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<IReadOnlyList<string>> LoadAuditTypesAsync(string workOrderNo)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var orderId = await db.ProductionWorkOrders
+            .Where(x => x.WorkOrderNo == workOrderNo)
+            .Select(x => x.Uid)
+            .SingleAsync();
+        return await db.ProductionAuditEvents
+            .Where(x => x.WorkOrderId == orderId)
+            .Select(x => x.EventType)
+            .ToListAsync();
+    }
+
+    private PrProductDefService CreateProductDefinitionSut()
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(
+                MenuCodes.PlanningProductDef,
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        return new PrProductDefService(
+            _factory,
+            InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
+            access.Object,
+            new IvUomConversionService(_factory));
+    }
+
+    private static ProductionWorkOrderUpdateAndReleaseRequest UpdateAndRelease(
+        ProductionWorkOrderDetail detail,
+        decimal? plannedQty = null,
+        string? remark = null) => new()
+    {
+        WorkOrderNo = detail.WorkOrderNo,
+        PlannedQty = plannedQty ?? detail.PlannedQty,
+        SchedulingDirection = detail.SchedulingDirection,
+        ScheduleAnchorDateTime = detail.ScheduleAnchorDateTime,
+        SourceReference = detail.SourceReference,
+        Remark = remark ?? detail.Remark,
+        RowVersion = detail.RowVersion,
+        SnapshotRevision = detail.SnapshotRevision,
+        SnapshotHash = detail.SnapshotHash,
+        SourceProductDefinitionRevisionId = detail.SourceProductDefinitionRevisionId
+    };
+
+    private async Task TamperMaterialQtyAsync()
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var material = await db.ProductionWorkOrderMaterials.SingleAsync();
+        material.RequiredQty = 999m;
+        material.RowVersion = Guid.NewGuid().ToByteArray();
+        await db.SaveChangesAsync();
+    }
+
+    private async Task AssertSnapshotUnchangedAsync(ProductionWorkOrderService sut, ProductionWorkOrderDetail before)
+    {
+        var reload = await sut.GetAsync(before.WorkOrderNo);
+        Assert.True(reload.Succeeded, reload.Message);
+        Assert.Equal(ProductionWorkOrderStatuses.Draft, reload.Data!.Status);
+        Assert.Equal(before.SnapshotRevision, reload.Data.SnapshotRevision);
+        Assert.Equal(before.SnapshotHash, reload.Data.SnapshotHash);
+        Assert.Equal(before.Remark, reload.Data.Remark);
+        Assert.DoesNotContain(reload.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.Released);
+        Assert.DoesNotContain(reload.Data.AuditEvents, x => x.EventType == ProductionAuditEventTypes.DraftUpdated);
+    }
+
+    private ProductionWorkOrderService CreateSut(
+        string branch = "HQ",
+        string? deniedPermission = null,
+        bool releaseEnabled = true,
+        IWorkOrderReadinessValidator? readiness = null)
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(
+                MenuCodes.PlanningWorkOrder,
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string permission, CancellationToken _) =>
+                !string.Equals(permission, deniedPermission, StringComparison.OrdinalIgnoreCase));
+
+        var productAccess = new Mock<IAccessRightService>();
+        productAccess.Setup(x => x.CanAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(branch: branch, location: "SITE");
+        var explosion = new BomExplosionService(_factory, tenant, productAccess.Object);
+        var uom = new IvUomConversionService(_factory);
+        var quantities = new WorkOrderQuantityCalculator(uom);
+        return new ProductionWorkOrderService(
+            _factory,
+            tenant,
+            access.Object,
+            new RunningNumberService(),
+            explosion,
+            new FakeProductionCalendarScheduleDataLoader(),
+            new WorkOrderSnapshotBuilder(_factory, new ProductDefinitionSnapshotLoader(_factory), quantities),
+            quantities,
+            new WorkOrderScheduleCalculator(new AlwaysOpenWorkOrderCalendarProvider()),
+            readiness ?? new WorkOrderReadinessValidator(),
+            Microsoft.Extensions.Options.Options.Create(new ProductionWorkOrderOptions { ReleaseEnabled = releaseEnabled }));
+    }
+
+    private async Task SeedManualCurrentRouteAsync(AppDbContext? db = null, PrBomHdr? header = null)
+    {
+        var ownsContext = db is null;
+        db ??= await _factory.CreateDbContextAsync();
+        try
+        {
+            header ??= await db.PrBomHdrs
+                .Include(x => x.Lines)
+                .Include(x => x.RouteSteps)
+                .Include(x => x.Operations)
+                .SingleAsync(x => x.ProdCode == "FG001");
+            if (header.RouteSteps.Count > 0)
+            {
+                return;
+            }
+
+            var operation = new PrBomOperation
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                OutputItemCode = "FG001",
+                CentralSequence = 10,
+                OperationCode = "FIN",
+                ProcessSequence = 10,
+                ProcessType = PrProcessTypes.Manual,
+                StandardDurationMinutes = 30m,
+                IsFinalOperation = true,
+                OutputBaseQty = 5m,
+                OutputUom = "PCS",
+                RowVersion = [1]
+            };
+            header.RouteSteps.Add(new PrBomRouteStep
+            {
+                CompanyCode = "DEMO",
+                WorkCentreCode = "WC01",
+                StageSequence = 10,
+                OutputItemCode = "FG001",
+                OutputType = PrRouteOutputTypes.FinishedGoods,
+                StandardOutputQty = 1m,
+                OutputUom = "PCS",
+                RowVersion = [1],
+                Operations = { operation }
+            });
+            header.Operations.Add(operation);
+            foreach (var line in header.Lines.Where(l => l.Operation is null && l.OperationId is null))
+            {
+                line.Operation = operation;
+            }
+
+            await db.SaveChangesAsync();
+        }
+        finally
+        {
+            if (ownsContext)
+            {
+                await db.DisposeAsync();
+            }
+        }
+    }
+
+    private static ProductionWorkOrderDraftRequest Request(decimal quantity) => new()
+    {
+        ProductCode = "FG001",
+        PlannedQty = quantity,
+        DefinitionCode = PrProductDefinitionCodes.Standard,
+        PlannedStartDate = new DateTime(2026, 10, 1),
+        PlannedCompletionDate = new DateTime(2026, 10, 3),
+        SchedulingDirection = ProductionSchedulingDirections.Forward,
+        SourceType = ProductionSourceTypes.Manual,
+        Remark = "Phase 1 test"
+    };
+
+    private sealed class RejectingReadinessValidator : IWorkOrderReadinessValidator
+    {
+        public WorkOrderReadinessReport Validate(ProductionWorkOrder workOrder, WorkOrderReadinessContext context)
+        {
+            var report = new WorkOrderReadinessReport();
+            report.Add(ProductionReadinessErrorCodes.NoRoute, "Forced readiness failure for atomic rollback.");
+            return report;
+        }
+    }
+
+    private static IvStockMaster Stock(
+        string company,
+        string code,
+        string description,
+        string uom,
+        string mfgType) => new()
+    {
+        CompanyCode = company,
+        ICode = code,
+        IDesc = description,
+        StdUom = uom,
+        DefWarehouse = "WH01",
+        MfgType = mfgType,
+        IsActive = true,
+        RowVersion = [1]
+    };
+}
+
