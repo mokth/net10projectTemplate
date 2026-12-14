@@ -1,6 +1,6 @@
 # productionv2 backdated replay impact manifest
 
-**Temporary closure (14 December 2026):** At the owner's request, this plan is temporarily closed; resume only when the owner asks. Standard Cost role/GL setup remains on hold until the accounting setup is ready, staging work is deferred during development, and the owner will handle deployment setup and manual UAT. This is not a production GO; backdated replay and Production/Subcon remain off.
+**Temporary closure (14 December 2026):** At the owner's request, the current development work is completed for now and this plan is temporarily closed; resume only when the owner asks. Standard Cost role/GL setup remains on hold until the accounting setup is ready, staging work is deferred during development, and the owner will handle deployment setup and manual UAT. These items remain open. This is not a production GO; backdated replay and Production/Subcon remain off.
 
 **Owner hold (14 December 2026):** The owner has put item 2, Standard Cost role setup and the manual GL process, on hold until the accounting system/setup is ready. The implementation remains in place; role grants and accounting entries have not been made. This hold does not constitute production approval.
 
