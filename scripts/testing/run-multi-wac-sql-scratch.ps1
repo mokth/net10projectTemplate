@@ -243,6 +243,7 @@ param(
     [switch]$ValuationCountBoundary,
     [switch]$StandardFinalDepletion,
     [switch]$StandardOperatorRevaluation,
+    [switch]$CostingMenuSetup,
     [switch]$LegacyPartialReclose,
     [switch]$StockCardReplay,
     [switch]$StandardStockCardReplay,
@@ -250,6 +251,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CostingMenuSetup) {
+    $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
+    if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
+}
 if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose -or $GoodsReceiptDraftClose -or $MiscIssueDraftClose -or $ProductionMiDraftClose -or $StockReturningCdnDraftClose -or $ShipmentRebuildClose) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
@@ -392,7 +397,8 @@ try {
     }
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
-    $testName = if ($CrossEpochClose) { 'SqlServer_cross_epoch_valuation_and_competing_closes_refuse_atomically' }
+    $testName = if ($CostingMenuSetup) { 'SqlServer_costing_menu_setup_requires_permissions_and_is_atomic' }
+        elseif ($CrossEpochClose) { 'SqlServer_cross_epoch_valuation_and_competing_closes_refuse_atomically' }
         elseif ($MiscReceiptDraftClose) { 'SqlServer_misc_receipt_drafts_serialize_with_period_close' }
         elseif ($GoodsReceiptDraftClose) { 'SqlServer_goods_receipt_drafts_serialize_with_period_close' }
         elseif ($MiscIssueDraftClose) { 'SqlServer_misc_issue_drafts_serialize_with_period_close' }
