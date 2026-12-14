@@ -56,7 +56,8 @@ public sealed class CostingTraceService : ICostingTraceService
                 && x.BranchCode == scope.BranchCode
                 && x.ItemCode == item
                 && x.StockPosting!.SealedAtUtc != null)
-            .OrderBy(x => x.StockPosting!.PostingSequence)
+            .OrderBy(x => x.EffectiveAt)
+            .ThenBy(x => x.StockPosting!.PostingSequence)
             .ThenBy(x => x.PostingLineNo)
             .ThenBy(x => x.SplitOrdinal)
             .Select(x => new FactRow(
@@ -78,6 +79,12 @@ public sealed class CostingTraceService : ICostingTraceService
                 x.ReversesValuationFactId != null))
             .ToListAsync(cancellationToken);
 
+        // Date-only picker values arrive at midnight; include the full selected date while
+        // preserving exact upper bounds when a caller supplies a non-zero time of day.
+        DateTime? toExclusive = query.To is DateTime toDate && toDate.TimeOfDay == TimeSpan.Zero
+            ? toDate.Date.AddDays(1)
+            : null;
+
         decimal qty = 0m;
         decimal value = 0m;
         var anchorQty = 0m;
@@ -86,6 +93,13 @@ public sealed class CostingTraceService : ICostingTraceService
         foreach (var fact in facts)
         {
             var beforeWindow = query.From is not null && fact.EffectiveAt < query.From.Value;
+            if (!beforeWindow)
+            {
+                if (toExclusive is DateTime exclusiveEnd && fact.EffectiveAt >= exclusiveEnd)
+                    break;
+                if (toExclusive is null && query.To is DateTime exactTo && fact.EffectiveAt > exactTo)
+                    break;
+            }
             qty = StockLedgerPrecision.Quantity(qty + (fact.Direction * fact.BaseQty));
             value = StockLedgerPrecision.Money(value + (fact.Direction * fact.CostAmount));
             if (beforeWindow)
@@ -94,8 +108,6 @@ public sealed class CostingTraceService : ICostingTraceService
                 anchorValue = value;
                 continue;
             }
-            if (query.To is not null && fact.EffectiveAt > query.To.Value)
-                continue;
 
             var average = qty == 0m ? 0m : StockLedgerPrecision.Money(value / qty);
             var displayed = string.IsNullOrWhiteSpace(query.WarehouseCode)

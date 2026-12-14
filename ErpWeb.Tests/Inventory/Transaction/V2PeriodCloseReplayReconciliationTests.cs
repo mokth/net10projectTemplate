@@ -1064,7 +1064,7 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
                 SourceDocumentType = "MR", SourceDocumentId = "DIAG-BROKEN", SourceDocumentNo = "DIAG-BROKEN",
                 DocumentRevision = 1, PostingRole = "REVERSAL", ReversesPostingId = brokenOrigPost.Id,
                 SourceSnapshotJson = "{}", SourceSnapshotHash = new string('B', 64),
-                EffectiveAt = TodayOct.AddDays(3), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
+                EffectiveAt = TodayOct.AddDays(3).AddHours(14), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
                 PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
             };
             db.StockPostings.Add(brokenRevPost);
@@ -1074,7 +1074,7 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
                 CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
                 StockPostingId = brokenOrigPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
                 SourceDocumentType = "MR", SourceDocumentId = "DIAG-BROKEN", SourceDocumentNo = "DIAG-BROKEN",
-                EffectiveAt = TodayOct.AddDays(3), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
+                EffectiveAt = TodayOct.AddDays(3).AddHours(14), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
                 ItemCode = "DIAG-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = 2m,
                 CostMethod = StockCostMethods.MovingAverage, UnitCost = 5m, CostAmount = 10m, BaseCostAmount = 10m,
                 ValuationSource = StockValuationSources.MovingAverage,
@@ -1087,13 +1087,48 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
                 CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
                 StockPostingId = brokenRevPost.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
                 SourceDocumentType = "MR", SourceDocumentId = "DIAG-BROKEN", SourceDocumentNo = "DIAG-BROKEN",
-                EffectiveAt = TodayOct.AddDays(3), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
+                EffectiveAt = TodayOct.AddDays(3).AddHours(14), BusinessDate = TodayOct.AddDays(3), PeriodKey = "2026-10",
                 ItemCode = "DIAG-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = -1, BaseQty = 2m,
                 CostMethod = StockCostMethods.MovingAverage, UnitCost = 4m, CostAmount = 8m, BaseCostAmount = 8m,
                 ValuationSource = StockValuationSources.MovingAverage,
                 ValuationStatus = StockValuationStatuses.Reversed,
                 ReversesValuationFactId = brokenOrigFact.Id, CreatedAtUtc = now, CreatedBy = "tester"
             });
+
+            // Out-of-sequence effective dates + same-day timestamps for Costing Center trace check.
+            var traceSpecs = new[]
+            {
+                ("TRACE-IN", new DateTime(2026, 10, 15, 14, 30, 0), 4m, 40m),
+                ("TRACE-AFTER", new DateTime(2026, 10, 20, 10, 0, 0), 2m, 20m),
+                ("TRACE-BEFORE", new DateTime(2026, 10, 5, 10, 0, 0), 5m, 50m)
+            };
+            foreach (var (docNo, when, qty, cost) in traceSpecs)
+            {
+                var p = new StockPosting
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                    PostingSequence = ++seq, RequestId = Guid.NewGuid(), CommandType = "MR",
+                    RequestFingerprint = new string('A', 64), SourceModule = "INVENTORY",
+                    SourceDocumentType = "MR", SourceDocumentId = docNo, SourceDocumentNo = docNo,
+                    DocumentRevision = 1, PostingRole = "PRIMARY",
+                    SourceSnapshotJson = "{}", SourceSnapshotHash = new string('B', 64),
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    PostedAtUtc = now, PostedBy = "tester", SealedAtUtc = now
+                };
+                db.StockPostings.Add(p);
+                await db.SaveChangesAsync();
+                db.StockValuationFacts.Add(new StockValuationFact
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", LedgerEpochId = epoch.Id,
+                    StockPostingId = p.Id, PostingLineNo = 1, SplitOrdinal = 0, SourceLineId = "1",
+                    SourceDocumentType = "MR", SourceDocumentId = docNo, SourceDocumentNo = docNo,
+                    EffectiveAt = when, BusinessDate = when.Date, PeriodKey = "2026-10",
+                    ItemCode = "TRACE-ITEM", BaseUom = "EA", MovementCode = "MR", Direction = 1, BaseQty = qty,
+                    CostMethod = StockCostMethods.MovingAverage, UnitCost = 10m, CostAmount = cost, BaseCostAmount = cost,
+                    ValuationSource = StockValuationSources.MovingAverage,
+                    ValuationStatus = StockValuationStatuses.Valued, CreatedAtUtc = now, CreatedBy = "tester"
+                });
+            }
             await db.SaveChangesAsync();
         }
 
@@ -1102,8 +1137,22 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
             .ReturnsAsync(true);
         var tenant = InventoryTenantTestHelper.CreateTenantContext();
         var health = await new CostingDiagnosticService(_factory, tenant, access.Object)
-            .SearchAsync(new CostingHealthQuery(ItemCode: "DIAG-ITEM", FindingCode: CostingFindingCodes.ReversalLineageBroken));
+            .SearchAsync(new CostingHealthQuery(
+                ItemCode: "DIAG-ITEM",
+                From: TodayOct.AddDays(3),
+                To: TodayOct.AddDays(3),
+                FindingCode: CostingFindingCodes.ReversalLineageBroken));
         Assert.Equal("DIAG-BROKEN", Assert.Single(health.Findings).SourceDocumentNo);
+
+        var trace = await new CostingTraceService(_factory, tenant, access.Object)
+            .GetItemTimelineAsync(new CostingTraceQuery(
+                "TRACE-ITEM", From: new DateTime(2026, 10, 10), To: new DateTime(2026, 10, 15)));
+        Assert.Equal(5m, trace.Anchor.OpeningQty);
+        Assert.Equal(50m, trace.Anchor.OpeningValue);
+        var traceLine = Assert.Single(trace.Lines);
+        Assert.Equal("TRACE-IN", traceLine.SourceDocumentNo);
+        Assert.Equal(9m, traceLine.QuantityAfter);
+        Assert.Equal(90m, traceLine.InventoryValueAfter);
 
         var impact = await new CostingTraceService(_factory, tenant, access.Object)
             .GetBackdateImpactAsync("DIAG-ITEM", TodayOct);

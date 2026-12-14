@@ -824,6 +824,62 @@ public sealed partial class CostingDiagnosticCenterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Trace_orders_by_effective_date_so_out_of_sequence_facts_do_not_corrupt_anchor_or_window()
+    {
+        var oct20 = await AddPostingAsync("MR", "101", isSealed: true, effective: new DateTime(2026, 10, 20, 10, 0, 0));
+        var oct25 = await AddPostingAsync("MR", "102", isSealed: true, effective: new DateTime(2026, 10, 25, 10, 0, 0));
+        var oct05 = await AddPostingAsync("MR", "103", isSealed: true, effective: new DateTime(2026, 10, 5, 10, 0, 0));
+        var oct15 = await AddPostingAsync("MR", "104", isSealed: true, effective: new DateTime(2026, 10, 15, 10, 0, 0));
+        await AddFactAsync(oct20, direction: 1, qty: 10m, value: 100m, warehouse: "MAIN", effective: new DateTime(2026, 10, 20, 10, 0, 0));
+        await AddFactAsync(oct25, direction: 1, qty: 2m, value: 20m, warehouse: "MAIN", effective: new DateTime(2026, 10, 25, 10, 0, 0));
+        await AddFactAsync(oct05, direction: 1, qty: 5m, value: 50m, warehouse: "MAIN", effective: new DateTime(2026, 10, 5, 10, 0, 0));
+        await AddFactAsync(oct15, direction: 1, qty: 4m, value: 40m, warehouse: "MAIN", effective: new DateTime(2026, 10, 15, 10, 0, 0));
+
+        var service = new CostingTraceService(_factory, new Tenant(), new Access(viewCost: true));
+        // Date-only To (midnight from DxDateEdit) includes same-day timed postings and excludes post-window Oct 25.
+        var page = await service.GetItemTimelineAsync(new CostingTraceQuery(
+            "ITEM-1", From: new DateTime(2026, 10, 10), To: new DateTime(2026, 10, 20)));
+
+        Assert.Equal(5m, page.Anchor.OpeningQty);
+        Assert.Equal(50m, page.Anchor.OpeningValue);
+        Assert.Equal(10m, page.Anchor.OpeningAverage);
+        Assert.Equal(2, page.Lines.Count);
+        Assert.Equal(new DateTime(2026, 10, 15, 10, 0, 0), page.Lines[0].EffectiveAt);
+        Assert.Equal(9m, page.Lines[0].QuantityAfter);
+        Assert.Equal(90m, page.Lines[0].InventoryValueAfter);
+        Assert.Equal(new DateTime(2026, 10, 20, 10, 0, 0), page.Lines[1].EffectiveAt);
+        Assert.Equal(19m, page.Lines[1].QuantityAfter);
+        Assert.Equal(190m, page.Lines[1].InventoryValueAfter);
+
+        // An explicit non-midnight timestamp To remains an exact upper bound.
+        var exact = await service.GetItemTimelineAsync(new CostingTraceQuery(
+            "ITEM-1", From: new DateTime(2026, 10, 10), To: new DateTime(2026, 10, 20, 9, 0, 0)));
+        var onlyOct15 = Assert.Single(exact.Lines);
+        Assert.Equal(new DateTime(2026, 10, 15, 10, 0, 0), onlyOct15.EffectiveAt);
+        Assert.Equal(9m, onlyOct15.QuantityAfter);
+    }
+
+    [Fact]
+    public async Task Health_date_only_to_filter_includes_same_day_timed_postings_and_preserves_exact_timestamps()
+    {
+        await AddPostingAsync("MR", "201", isSealed: false, effective: new DateTime(2026, 10, 15, 14, 30, 0));
+        await AddPostingAsync("MR", "202", isSealed: false, effective: new DateTime(2026, 10, 16, 8, 0, 0));
+
+        var service = new CostingDiagnosticService(_factory, new Tenant(), new Access(viewCost: true));
+        var sameDay = await service.SearchAsync(new CostingHealthQuery(
+            From: new DateTime(2026, 10, 15),
+            To: new DateTime(2026, 10, 15),
+            FindingCode: CostingFindingCodes.UnsealedPosting));
+        Assert.Equal("201", Assert.Single(sameDay.Findings).SourceDocumentNo);
+
+        var exactBefore = await service.SearchAsync(new CostingHealthQuery(
+            From: new DateTime(2026, 10, 15),
+            To: new DateTime(2026, 10, 15, 12, 0, 0),
+            FindingCode: CostingFindingCodes.UnsealedPosting));
+        Assert.Empty(exactBefore.Findings);
+    }
+
+    [Fact]
     public async Task Resolver_routes_sales_returns_and_receipts_from_stored_evidence()
     {
         var invoice = await AddPostingAsync("SP", "21", isSealed: true);

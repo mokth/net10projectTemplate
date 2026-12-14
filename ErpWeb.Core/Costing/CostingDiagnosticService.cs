@@ -598,7 +598,17 @@ public sealed partial class CostingDiagnosticService : ICostingDiagnosticService
         if (query.From is DateTime from)
             rows = rows.Where(x => x.EffectiveAt >= from);
         if (query.To is DateTime to)
-            rows = rows.Where(x => x.EffectiveAt <= to);
+        {
+            if (to.TimeOfDay == TimeSpan.Zero)
+            {
+                var toExclusive = to.Date.AddDays(1);
+                rows = rows.Where(x => x.EffectiveAt < toExclusive);
+            }
+            else
+            {
+                rows = rows.Where(x => x.EffectiveAt <= to);
+            }
+        }
         if (!string.IsNullOrWhiteSpace(query.ItemCode))
         {
             var item = query.ItemCode.Trim();
