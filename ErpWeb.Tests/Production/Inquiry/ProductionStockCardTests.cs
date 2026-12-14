@@ -188,6 +188,139 @@ public sealed class ProductionStockCardTests : IAsyncDisposable
         Assert.Equal(0, card.Watermark);
     }
 
+    [Theory]
+    [InlineData("inactive-movement")]
+    [InlineData("no-active")]
+    [InlineData("mismatched-movement")]
+    [InlineData("multiple-active")]
+    public async Task Production_history_refuses_ambiguous_sealed_epochs(string scenario)
+    {
+        await SeedLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var active = await db.StockLedgerEpochs.SingleAsync();
+            if (scenario == "no-active")
+            {
+                active.Status = StockLedgerEpochStatuses.Retired;
+                await db.SaveChangesAsync();
+            }
+            else
+            {
+                if (scenario == "multiple-active")
+                {
+                    // Simulate a missing deployment index only in this isolated SQLite database.
+                    await db.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS \"UQ_StockLedgerEpoch_ActiveBranch\";");
+                }
+                var other = new StockLedgerEpoch
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = active.EffectiveFrom,
+                    Version = 2, Status = scenario == "multiple-active"
+                        ? StockLedgerEpochStatuses.Active : StockLedgerEpochStatuses.Retired,
+                    MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('D', 64)
+                };
+                db.StockLedgerEpochs.Add(other);
+                await db.SaveChangesAsync();
+                if (scenario == "inactive-movement")
+                {
+                    var lotId = await db.ProductionBalLots.Select(x => x.Uid).SingleAsync();
+                    await AddMovementAsync(db, other.Id, lotId, 6, new DateTime(2026, 10, 8),
+                        ProductionBalLotMovementTypes.Issue, 5m, "ISSUE", "IP-OLD-EPOCH");
+                }
+                else if (scenario == "mismatched-movement")
+                {
+                    (await db.ProductionBalLotMovements.OrderBy(x => x.Uid).FirstAsync()).LedgerEpochId = other.Id;
+                    await db.SaveChangesAsync();
+                }
+            }
+        }
+
+        var service = CreateService();
+        var query = new ProductionStockHistoryQuery
+        {
+            ItemCode = "RM-1", BaseUom = "EA", From = new DateTime(2026, 10, 1),
+            To = new DateTime(2026, 11, 1), AsOf = new DateTime(2026, 11, 1)
+        };
+        var card = await service.GetCardAsync(query);
+        Assert.False(card.Succeeded);
+        Assert.Null(card.Data);
+        Assert.Contains("ledger", card.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var movements = await service.GetMovementsAsync(query);
+        Assert.False(movements.Succeeded);
+        Assert.Null(movements.Data);
+        var asOf = await service.GetAsOfAsync(query);
+        Assert.False(asOf.Succeeded);
+        Assert.Null(asOf.Data);
+        var reconcile = await service.ReconcileAsync(query);
+        Assert.False(reconcile.Succeeded);
+        Assert.Null(reconcile.Data);
+    }
+
+    [Fact]
+    public async Task Production_history_ignores_unsealed_movement_in_an_inactive_epoch()
+    {
+        await SeedLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", EffectiveFrom = new DateTime(2026, 10, 1),
+                Version = 2, Status = StockLedgerEpochStatuses.Prepared,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('E', 64)
+            };
+            db.StockLedgerEpochs.Add(epoch);
+            await db.SaveChangesAsync();
+            var lotId = await db.ProductionBalLots.Select(x => x.Uid).SingleAsync();
+            var movementId = await AddMovementAsync(db, epoch.Id, lotId, 6, new DateTime(2026, 10, 8),
+                ProductionBalLotMovementTypes.Issue, 5m, "ISSUE", "IP-UNSEALED");
+            var postingId = (await db.ProductionBalLotMovements.SingleAsync(x => x.Uid == movementId)).StockPostingId;
+            (await db.StockPostings.SingleAsync(x => x.Id == postingId)).SealedAtUtc = null;
+            await db.SaveChangesAsync();
+        }
+        var result = await CreateService().GetCardAsync(new ProductionStockHistoryQuery
+        {
+            ItemCode = "RM-1", BaseUom = "EA", From = new DateTime(2026, 10, 5), To = new DateTime(2026, 10, 16)
+        });
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal((ProductionStockCoverageCodes.V2, 50m, 40m),
+            (result.Data!.CoverageCode, result.Data.OpeningQty, result.Data.ClosingQty));
+    }
+
+    [Fact]
+    public async Task Production_history_ignores_another_branch_inactive_history()
+    {
+        await SeedLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var epoch = new StockLedgerEpoch
+            {
+                CompanyCode = "DEMO", BranchCode = "BR2", EffectiveFrom = new DateTime(2026, 10, 1),
+                Version = 2, Status = StockLedgerEpochStatuses.Retired,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('F', 64)
+            };
+            var lot = new ProductionBalLot
+            {
+                CompanyCode = "DEMO", BranchCode = "BR2", Kind = ProductionBalLotKinds.MaterialIn,
+                ItemCode = "RM-1", Qty = 5m, Uom = "EA", BaseQty = 5m, BaseUom = "EA",
+                ConversionFactorToBase = 1m, WorkOrderId = 1, WorkOrderNo = "WO-OTHER",
+                WarehouseCode = "WH1", LocationCode = "BIN1", LotNo = "LOT-2",
+                BalanceStage = "MATERIAL", ProductionLocationId = 1, StockStatusCode = "AVAILABLE",
+                PoolCode = "LOT-2", OriginType = "OPENING"
+            };
+            db.StockLedgerEpochs.Add(epoch);
+            db.ProductionBalLots.Add(lot);
+            await db.SaveChangesAsync();
+            await AddMovementAsync(db, epoch.Id, lot.Uid, 1, new DateTime(2026, 10, 8),
+                ProductionBalLotMovementTypes.Issue, 5m, "ISSUE", "IP-OTHER", branchCode: "BR2");
+        }
+        var result = await CreateService().GetCardAsync(new ProductionStockHistoryQuery
+        {
+            ItemCode = "RM-1", BaseUom = "EA", From = new DateTime(2026, 10, 5), To = new DateTime(2026, 10, 16)
+        });
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal((ProductionStockCoverageCodes.V2, 50m, 40m),
+            (result.Data!.CoverageCode, result.Data.OpeningQty, result.Data.ClosingQty));
+    }
+
     [Fact]
     public async Task Document_type_display_filter_does_not_change_opening()
     {
@@ -323,12 +456,13 @@ public sealed class ProductionStockCardTests : IAsyncDisposable
         decimal qty,
         string documentType,
         string documentNo,
-        long? originalMovementId = null)
+        long? originalMovementId = null,
+        string branchCode = "HQ")
     {
         var posting = new StockPosting
         {
             CompanyCode = "DEMO",
-            BranchCode = "HQ",
+            BranchCode = branchCode,
             LedgerEpochId = epochId,
             PostingSequence = sequence,
             RequestId = Guid.NewGuid(),
@@ -369,7 +503,7 @@ public sealed class ProductionStockCardTests : IAsyncDisposable
             StockPostingId = posting.Id,
             PostingLineNo = 1,
             CompanyCode = "DEMO",
-            BranchCode = "HQ",
+            BranchCode = branchCode,
             ItemCode = "RM-1",
             BalanceStage = "MATERIAL",
             ProductionLocationCode = "LINE-1",

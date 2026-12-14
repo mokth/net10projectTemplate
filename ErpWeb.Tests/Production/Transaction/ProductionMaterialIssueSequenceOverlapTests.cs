@@ -192,6 +192,45 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
         var reposted = await output.PostAsync(draft.Data.Uid);
         Assert.True(reposted.Succeeded, reposted.Message);
         await AssertQuantityAsync(40m);
+
+        long retiredId;
+        long movementId;
+        decimal[] balancesBefore;
+        int postingCountBefore;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var active = await db.StockLedgerEpochs.SingleAsync(x => x.Status == StockLedgerEpochStatuses.Active);
+            var retired = new StockLedgerEpoch
+            {
+                CompanyCode = active.CompanyCode, BranchCode = active.BranchCode,
+                EffectiveFrom = active.EffectiveFrom, Version = 2, Status = StockLedgerEpochStatuses.Retired,
+                MigrationBatchId = Guid.NewGuid(), ReconciliationManifestHash = new string('D', 64)
+            };
+            db.StockLedgerEpochs.Add(retired);
+            await db.SaveChangesAsync();
+            retiredId = retired.Id;
+            var movement = await db.ProductionBalLotMovements.OrderBy(x => x.Uid)
+                .FirstAsync(x => x.ProductionOutputId == draft.Data.Uid);
+            movementId = movement.Uid;
+            movement.LedgerEpochId = retiredId;
+            await db.SaveChangesAsync();
+            balancesBefore = await db.ProductionBalLots.OrderBy(x => x.Uid).Select(x => x.BaseQty).ToArrayAsync();
+            postingCountBefore = await db.StockPostings.CountAsync();
+        }
+
+        query.AsOf = query.To;
+        var inconsistentCard = await history.GetCardAsync(query);
+        Assert.False(inconsistentCard.Succeeded);
+        Assert.Contains("ledger", inconsistentCard.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.False((await history.GetMovementsAsync(query)).Succeeded);
+        Assert.False((await history.GetAsOfAsync(query)).Succeeded);
+        Assert.False((await history.ReconcileAsync(query)).Succeeded);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Equal(balancesBefore, await db.ProductionBalLots.OrderBy(x => x.Uid).Select(x => x.BaseQty).ToArrayAsync());
+            Assert.Equal(postingCountBefore, await db.StockPostings.CountAsync());
+            Assert.Equal(retiredId, (await db.ProductionBalLotMovements.SingleAsync(x => x.Uid == movementId)).LedgerEpochId);
+        }
     }
 
     internal static async Task VerifySqlServerWacReceiptEditRaceAsync(

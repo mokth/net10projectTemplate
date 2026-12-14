@@ -1,5 +1,6 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.StockLedger;
@@ -41,7 +42,10 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockCardResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
             return IvMasterOperationResult<ProductionStockCardResult>.Ok(EmptyCard(ProductionStockCoverageCodes.NoActiveEpoch));
 
@@ -95,7 +99,10 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockMovementResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
         {
             return IvMasterOperationResult<ProductionStockMovementResult>.Ok(new ProductionStockMovementResult
@@ -140,7 +147,10 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockAsOfResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
         {
             return IvMasterOperationResult<ProductionStockAsOfResult>.Ok(new ProductionStockAsOfResult
@@ -196,7 +206,10 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var scope = _tenant.TryBranchScope()!;
-        var epoch = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        var epochResult = await LoadActiveEpochAsync(db, scope, cancellationToken);
+        if (epochResult.IsUnresolved)
+            return IvMasterOperationResult<ProductionStockReconcileResult>.Fail(IvMasterErrorCode.Validation, UnresolvedEpochMessage);
+        var epoch = epochResult.Epoch;
         if (epoch is null)
         {
             return IvMasterOperationResult<ProductionStockReconcileResult>.Ok(new ProductionStockReconcileResult
@@ -330,12 +343,40 @@ public sealed class ProductionStockHistoryService : IProductionStockHistoryServi
         return true;
     }
 
-    private static async Task<StockLedgerEpoch?> LoadActiveEpochAsync(
-        AppDbContext db, InventoryTenantScope scope, CancellationToken cancellationToken) =>
-        await db.StockLedgerEpochs.AsNoTracking().SingleOrDefaultAsync(x =>
-            x.CompanyCode == scope.CompanyCode
-            && x.BranchCode == scope.BranchCode
-            && x.Status == StockLedgerEpochStatuses.Active, cancellationToken);
+    private static async Task<(StockLedgerEpoch? Epoch, bool IsUnresolved)> LoadActiveEpochAsync(
+        AppDbContext db, InventoryTenantScope scope, CancellationToken cancellationToken)
+    {
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(
+                db, scope.CompanyCode, scope.BranchCode!, cancellationToken))
+            return (null, true);
+
+        // Take two rather than SingleOrDefault: staging may not yet have the uniqueness index.
+        var active = await db.StockLedgerEpochs.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode
+                && x.Status == StockLedgerEpochStatuses.Active)
+            .Take(2).ToListAsync(cancellationToken);
+        if (active.Count > 1)
+            return (null, true);
+
+        var epoch = active.SingleOrDefault();
+        // Production movements can exist without inventory valuation facts, so the valuation
+        // epoch guard alone cannot establish that a production balance is complete.
+        var movements = from movement in db.ProductionBalLotMovements.AsNoTracking()
+                        join posting in db.StockPostings.AsNoTracking()
+                            on movement.StockPostingId equals (long?)posting.Id
+                        where movement.LedgerVersion == 2
+                            && movement.CompanyCode == scope.CompanyCode && movement.BranchCode == scope.BranchCode
+                            && posting.CompanyCode == scope.CompanyCode && posting.BranchCode == scope.BranchCode
+                            && posting.SealedAtUtc != null
+                        select new { MovementEpoch = movement.LedgerEpochId, PostingEpoch = posting.LedgerEpochId };
+        var inconsistent = epoch is null
+            ? await movements.AnyAsync(cancellationToken)
+            : await movements.AnyAsync(x => x.PostingEpoch != epoch.Id || x.MovementEpoch != epoch.Id, cancellationToken);
+        return inconsistent ? (null, true) : (epoch, false);
+    }
+
+    private const string UnresolvedEpochMessage =
+        "Production stock history is unavailable because ledger epochs or sealed production movements are inconsistent. Reconcile the ledger epochs before reviewing production balances.";
 
     private static async Task<long> ResolveWatermarkAsync(
         AppDbContext db,
