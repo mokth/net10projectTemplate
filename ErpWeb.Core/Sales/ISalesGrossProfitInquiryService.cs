@@ -2,8 +2,8 @@ namespace ErpWeb.Core.Sales;
 
 /// <summary>
 /// Stage 5 gross-profit read model. COGS is resolved only from the exact valuation owner and
-/// source line; lines with unresolved COGS or invoice-linked note revenue remain visible but are
-/// excluded from final totals.
+/// source line, with matched stock-return costs deducted from outbound costs. Lines with unresolved
+/// COGS or invoice-linked note revenue remain visible but are excluded from final totals.
 /// </summary>
 public interface ISalesGrossProfitInquiryService
 {

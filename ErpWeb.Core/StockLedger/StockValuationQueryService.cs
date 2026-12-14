@@ -36,6 +36,14 @@ public interface IStockValuationQueryService
         DateTime asOf,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Returns the invoice's gross outbound cost before customer stock returns.
+    /// </summary>
+    /// <remarks>
+    /// The cost uses current resolved valuation evidence and may change after supported replay.
+    /// Use the gross-profit inquiry for cost net of matched returns. Check IsFullyResolved
+    /// before treating the returned total as final.
+    /// </remarks>
     Task<SalesInvoiceCogsResult> GetInvoiceCogsAsync(
         string invoiceNo,
         CancellationToken cancellationToken = default);

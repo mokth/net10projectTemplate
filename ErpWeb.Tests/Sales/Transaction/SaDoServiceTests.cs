@@ -2103,6 +2103,26 @@ public class SaDoServiceTests : IAsyncLifetime
         Assert.Equal(60m, row2.NetSales);
         Assert.Equal(14m, row1.GrossProfit);
         Assert.Equal(42m, row2.GrossProfit);
+
+        // Invoice cost remains gross; only the matched return reduces the profit inquiry's cost.
+        var valuation = new StockValuationQueryService(_factory, tenant);
+        var gross1 = await valuation.GetInvoiceCogsAsync(inv1.InvoiceNo);
+        var gross2 = await valuation.GetInvoiceCogsAsync(inv2.InvoiceNo);
+        Assert.True(gross1.IsFullyResolved);
+        Assert.True(gross2.IsFullyResolved);
+        Assert.Equal(12m, gross1.TotalCogs);
+        Assert.Equal(18m, gross2.TotalCogs);
+
+        var currentNote = await note.GetAsync(savedNote.DocNo!);
+        var rolledBack = await note.RollbackAsync([new SaCdnKeyedRequest
+        {
+            DocNo = savedNote.DocNo!, RowVersion = currentNote.Document!.RowVersion
+        }]);
+        Assert.True(rolledBack.Succeeded, rolledBack.ErrorMessage);
+        var afterRollback = (await inquiry.SearchAsync(new SalesGrossProfitInquiryQuery { ItemCode = "A100" })).Rows;
+        Assert.Equal(12m, afterRollback.Single(r => r.Invoice == inv1.InvoiceNo).Cogs);
+        Assert.Equal(18m, afterRollback.Single(r => r.Invoice == inv2.InvoiceNo).Cogs);
+        Assert.Equal(12m, (await valuation.GetInvoiceCogsAsync(inv1.InvoiceNo)).TotalCogs);
     }
 
     [Fact]
