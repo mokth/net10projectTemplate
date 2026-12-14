@@ -3532,6 +3532,139 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Authorized_standard_revision_and_revaluation_are_atomic_and_retryable()
+    {
+        await SeedStandardRevisionChangeAsync();
+        var service = CreateAuthorizedStandardRevision();
+        var result = await service.PreviewAsync("STD-PC", new StandardCostComponents(12m, 0m, 0m, 0m, 0m));
+        Assert.True(result.Succeeded, result.Message);
+        var preview = Assert.IsType<StandardCostRevisionPreview>(result.Preview);
+        Assert.Equal((10m, 100m, 12m, 120m, 20m, 2),
+            (preview.Quantity, preview.CurrentValue, preview.NewUnitCost, preview.TargetValue, preview.Adjustment, preview.Revision));
+
+        Assert.False((await CreateAuthorizedStandardRevision(PermissionCodes.Approve)
+            .ExecuteAsync(preview, "Approved cost revision")).Succeeded);
+        Assert.False((await CreateAuthorizedStandardRevision(PermissionCodes.RepairCost)
+            .ExecuteAsync(preview, "Approved cost revision")).Succeeded);
+        Assert.False((await service.ExecuteAsync(preview with { TargetValue = 999m }, "Approved cost revision")).Succeeded);
+        await AssertStandardRevisionStateAsync("STD-PC", 10m, 100m, 1);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.False(await db.StockPostings.AnyAsync(x => x.RequestId == preview.RequestId));
+
+        var applied = await service.ExecuteAsync(preview, "Approved cost revision");
+        Assert.True(applied.Succeeded, applied.Message);
+        Assert.False(applied.WasReplay);
+        var retry = await service.ExecuteAsync(preview, "Approved cost revision");
+        Assert.True(retry.Succeeded, retry.Message);
+        Assert.True(retry.WasReplay);
+        Assert.Equal(applied.StockPostingId, retry.StockPostingId);
+        Assert.False((await service.ExecuteAsync(preview, "Different reason")).Succeeded);
+        await AssertStandardRevisionStateAsync("STD-PC", 10m, 120m, 2);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var resolver = new ItemStandardCostResolver();
+            Assert.Equal(10m, (await resolver.ResolveAsync(db, "DEMO", "HQ", "STD-PC", TodayOct.AddDays(-1))).TotalStandardCost);
+            Assert.Equal(12m, (await resolver.ResolveAsync(db, "DEMO", "HQ", "STD-PC", TodayOct)).TotalStandardCost);
+            var revisions = await db.ItemStandardCostRevisions.OrderBy(x => x.Revision).ToArrayAsync();
+            Assert.Equal(TodayOct, revisions[0].EffectiveTo);
+            Assert.Equal("Approved cost revision", revisions[1].Reason);
+            Assert.False(string.IsNullOrWhiteSpace(revisions[1].ApprovedBy));
+            Assert.NotEqual(default, revisions[1].ApprovedAtUtc);
+        }
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct);
+        var batch = await PostMiAsync(issue, "STD-PC", TodayOct, 10m);
+        await AssertStandardRevisionStateAsync("STD-PC", 0m, 0m, 2);
+        Assert.True((await issue.RollbackAsync([batch])).Succeeded);
+        await AssertStandardRevisionStateAsync("STD-PC", 10m, 120m, 2);
+        Assert.True((await issue.PostAsync([batch])).Succeeded);
+        await AssertStandardRevisionStateAsync("STD-PC", 0m, 0m, 2);
+    }
+
+    [Fact]
+    public async Task Authorized_standard_revision_refuses_same_day_activity_and_stale_preview()
+    {
+        await SeedStandardRevisionChangeAsync();
+        var service = CreateAuthorizedStandardRevision();
+        var components = new StandardCostComponents(12m, 0m, 0m, 0m, 0m);
+        var preview = await service.PreviewAsync("STD-PC", components);
+        Assert.True(preview.Succeeded, preview.Message);
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, TodayOct);
+        await PostMiAsync(issue, "STD-PC", TodayOct, 1m);
+        var stale = await service.ExecuteAsync(preview.Preview!, "Approved cost revision");
+        Assert.False(stale.Succeeded);
+        var now = await service.PreviewAsync("STD-PC", components);
+        Assert.False(now.Succeeded);
+        Assert.Contains("activity", now.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await AssertStandardRevisionStateAsync("STD-PC", 9m, 90m, 1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Authorized_standard_revision_can_initialize_an_item_without_stock(bool existingEmptyState)
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+            if (existingEmptyState)
+            {
+                db.StockCostStates.Add(new StockCostState
+                {
+                    CompanyCode = "DEMO", BranchCode = "HQ", ItemCode = "STD-PC", CostMethod = StockCostMethods.Standard
+                });
+                await db.SaveChangesAsync();
+            }
+        }
+        var service = CreateAuthorizedStandardRevision();
+        var result = await service.PreviewAsync("STD-PC", new StandardCostComponents(11m, 0m, 0m, 0m, 0m));
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal((0m, 0m, 0m), (result.Preview!.Quantity, result.Preview.CurrentValue, result.Preview.Adjustment));
+        var applied = await service.ExecuteAsync(result.Preview, "Initial approved cost");
+        Assert.True(applied.Succeeded, applied.Message);
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "STD-PC", TodayOct, 3m, 11m);
+        await AssertStandardRevisionStateAsync("STD-PC", 3m, 33m, 1);
+    }
+
+    private async Task SeedStandardRevisionChangeAsync()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedStandardPolicyAsync(db);
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "STD-PC", 10m);
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, TodayOct);
+        await PostMrAsync(receipt, "STD-PC", new DateTime(2026, 9, 5), 10m, 10m);
+        var close = await CreatePeriodCloseService(TodayOct).CloseAsync(
+            new IvPeriodCloseRequest { PeriodFrom = SepFrom, PeriodTo = SepTo });
+        Assert.True(close.Succeeded, close.ErrorMessage);
+    }
+
+    private AuthorizedStandardCostRevisionService CreateAuthorizedStandardRevision(string? deniedPermission = null, DateTime? today = null)
+    {
+        var access = new Mock<IAccessRightService>();
+        access.Setup(x => x.CanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        if (deniedPermission is not null)
+            access.Setup(x => x.CanAsync(It.IsAny<string>(), deniedPermission, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        var date = today ?? TodayOct;
+        return new AuthorizedStandardCostRevisionService(_factory, InventoryTenantTestHelper.CreateTenantContext(), access.Object,
+            new FixedCurrentDateService(date, date.AddHours(12)), InventoryLedgerTestFixture.CreateCoordinator(_factory),
+            new StockValueAdjustmentWriter());
+    }
+
+    private async Task AssertStandardRevisionStateAsync(string item, decimal quantity, decimal value, int revisionCount)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        var state = await db.StockCostStates.SingleAsync(x => x.ItemCode == item && x.CostMethod == StockCostMethods.Standard);
+        Assert.Equal((quantity, value), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal(quantity, (await db.IvBalLocs.Where(x => x.ICode == item).ToArrayAsync()).Sum(x => x.StdQty));
+        var facts = await db.StockValuationFacts.Where(x => x.ItemCode == item).ToArrayAsync();
+        Assert.Equal(quantity, facts.Sum(x => x.Direction * x.BaseQty));
+        Assert.Equal(value, facts.Sum(x => x.Direction * x.CostAmount));
+        Assert.Equal(revisionCount, await db.ItemStandardCostRevisions.CountAsync(x => x.ItemCode == item));
+    }
+
+    [Fact]
     public async Task Authorized_standard_revaluation_preserves_closed_snapshot_and_same_day_issue_lifecycle()
     {
         await SeedStandardOperatorRevaluationAsync();
@@ -3781,6 +3914,87 @@ public sealed class V2PeriodCloseReplayReconciliationTests : IAsyncLifetime
         Assert.True(retry.Succeeded, retry.Message);
         Assert.True(retry.WasReplay);
         await CloseStandardOperatorOctoberAsync();
+        await ExerciseStandardRevisionOnSqlAsync(failure);
+    }
+
+    private async Task ExerciseStandardRevisionOnSqlAsync(FailStandardRevaluationSealInterceptor failure)
+    {
+        var date = new DateTime(2026, 11, 15);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.Add(new IvStockMaster
+            {
+                CompanyCode = "DEMO", ICode = "STD-REV", IDesc = "Standard Revision Item",
+                IClassCode = "RAW", StdUom = "EA", StockControl = true, IsActive = true
+            });
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "STD-REV", 10m);
+        }
+        var receipt = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, date);
+        await PostMrAsync(receipt, "STD-REV", new DateTime(2026, 11, 1), 10m, 10m);
+        var service = CreateAuthorizedStandardRevision(today: date);
+        var proposed = await service.PreviewAsync("STD-REV", new StandardCostComponents(12m, 0m, 0m, 0m, 0m));
+        Assert.True(proposed.Succeeded, proposed.Message);
+        var preview = proposed.Preview!;
+
+        var connectionString = Environment.GetEnvironmentVariable(IvMultiWacReceiptSqlServerTests.ConnectionEnvironment)!;
+        await using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await using var command = connection.CreateCommand();
+            command.Transaction = (Microsoft.Data.SqlClient.SqlTransaction)transaction;
+            command.CommandText = "SELECT [Id] FROM dbo.ItemStandardCostRevision WITH (UPDLOCK,HOLDLOCK) WHERE [CompanyCode] = 'DEMO' AND [BranchCode] = 'HQ' AND [ItemCode] = 'STD-REV'";
+            Assert.NotNull(await command.ExecuteScalarAsync());
+            var busy = await service.ExecuteAsync(preview, "Approved cost revision").WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.False(busy.Succeeded);
+            Assert.Contains("Retry", busy.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            await transaction.RollbackAsync();
+        }
+        await AssertStandardRevisionStateAsync("STD-REV", 10m, 100m, 1);
+        failure.Arm();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ExecuteAsync(preview, "Approved cost revision"));
+        await AssertStandardRevisionStateAsync("STD-REV", 10m, 100m, 1);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Null((await db.ItemStandardCostRevisions.SingleAsync(x => x.ItemCode == "STD-REV")).EffectiveTo);
+            Assert.False(await db.StockPostings.AnyAsync(x => x.RequestId == preview.RequestId));
+        }
+
+        var attempts = await Task.WhenAll(service.ExecuteAsync(preview, "Approved cost revision"),
+            service.ExecuteAsync(preview, "Approved cost revision"));
+        Assert.All(attempts, x => Assert.True(x.Succeeded, x.Message));
+        Assert.Single(attempts, x => x.WasReplay);
+        Assert.Equal(attempts[0].StockPostingId, attempts[1].StockPostingId);
+        await AssertStandardRevisionStateAsync("STD-REV", 10m, 120m, 2);
+        await using (var db = await _factory.CreateDbContextAsync())
+            Assert.NotNull((await db.StockPostings.SingleAsync(x => x.RequestId == preview.RequestId)).SealedAtUtc);
+        var issue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, date);
+        var batch = await PostMiAsync(issue, "STD-REV", date, 10m);
+        await AssertStandardRevisionStateAsync("STD-REV", 0m, 0m, 2);
+        Assert.True((await issue.RollbackAsync([batch])).Succeeded);
+        await AssertStandardRevisionStateAsync("STD-REV", 10m, 120m, 2);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.Add(new IvStockMaster
+            {
+                CompanyCode = "DEMO", ICode = "STD-RACE", IDesc = "Standard Revision Race Item",
+                IClassCode = "RAW", StdUom = "EA", StockControl = true, IsActive = true
+            });
+            await db.SaveChangesAsync();
+            await InventoryLedgerTestFixture.SeedStandardCostAsync(db, "STD-RACE", 10m);
+        }
+        await PostMrAsync(receipt, "STD-RACE", new DateTime(2026, 11, 1), 10m, 10m);
+        var racePreview = await service.PreviewAsync("STD-RACE", new StandardCostComponents(12m, 0m, 0m, 0m, 0m));
+        Assert.True(racePreview.Succeeded, racePreview.Message);
+        var raceIssue = InventoryLedgerTestFixture.CreateMiscIssue(_factory, date);
+        var changeTask = service.ExecuteAsync(racePreview.Preview!, "Approved cost revision");
+        var issueTask = PostMiAsync(raceIssue, "STD-RACE", date, 1m);
+        await Task.WhenAll(changeTask, issueTask).WaitAsync(TimeSpan.FromSeconds(30));
+        var change = await changeTask;
+        await AssertStandardRevisionStateAsync("STD-RACE", 9m, change.Succeeded ? 108m : 90m,
+            change.Succeeded ? 2 : 1);
     }
 
     private async Task CloseStandardOperatorOctoberAsync()
