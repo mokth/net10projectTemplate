@@ -30,6 +30,9 @@ public sealed partial class ProductionFinishedGoodReceiptService(
     ILogger<ProductionFinishedGoodReceiptService>? logger = null,
     IQaPhysicalHoldAuthorization? qaPhysical = null) : IProductionFinishedGoodReceiptService
 {
+    internal static Action? TestHookBeforeQuickCreateIntentInsert;
+    internal static Action? TestHookAfterQuickCreateCommit;
+
     private const string Menu = MenuCodes.PlanningFinishedGoodReceipt;
     private static IvMasterOperationResult<T> Fail<T>(string message, IvMasterErrorCode code = IvMasterErrorCode.Validation,
         ErpWeb.Core.Services.ErpOperatorError? operatorError = null) =>
@@ -410,22 +413,161 @@ public sealed partial class ProductionFinishedGoodReceiptService(
         return result;
     }
 
-    public Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> SaveAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct = default)
+    public async Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> SaveAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct = default)
+    {
+        var result = await SaveCoreAsync(request, ct);
+        if (!result.Succeeded || result.Data is null)
+            return Fail<FinishedGoodReceiptDocument>(result.Message ?? "Unable to save Finished Good Receipt.", result.ErrorCode, result.OperatorError);
+        if (result.Data.WasDeletedAfterCommit || result.Data.CurrentDocument is null)
+            return Fail<FinishedGoodReceiptDocument>(
+                "The Finished Good Receipt created for this CreateRequestId was deleted after creation; manual reconciliation is required.",
+                IvMasterErrorCode.Concurrency);
+        return IvMasterOperationResult<FinishedGoodReceiptDocument>.Ok(result.Data.CurrentDocument);
+    }
+
+    public Task<IvMasterOperationResult<FinishedGoodReceiptQuickCreateResult>> SaveWithDurableIntentAsync(
+        FinishedGoodReceiptSaveRequest request, CancellationToken ct = default)
         => SaveCoreAsync(request, ct);
 
-    private async Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> SaveCoreAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct)
+    private static string CreateFgRequestFingerprint(FinishedGoodReceiptSaveRequest request)
     {
+        var lines = (request.Lines ?? [])
+            .Select(x => new
+            {
+                x.ProductionBalLotId,
+                Quantity = IvQty.Round(x.Quantity),
+                Warehouse = (x.Warehouse ?? string.Empty).Trim(),
+                Location = (x.Location ?? string.Empty).Trim(),
+                LotNo = (x.LotNo ?? string.Empty).Trim(),
+                ExpiryDate = x.ExpiryDate?.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
+            })
+            .ToArray();
+        return StockPostingFingerprint.Create(new
+        {
+            Version = 1,
+            request.WorkOrderId,
+            EffectiveDateTicks = request.EffectiveDate.Ticks,
+            RefNo = (request.RefNo ?? string.Empty).Trim(),
+            Remarks = (request.Remarks ?? string.Empty).Trim(),
+            Lines = lines,
+        }, new { }).RequestFingerprint;
+    }
+
+    private static Task<ProductionQuickEntryCreateIntent?> FindQuickFgIntentAsync(
+        AppDbContext db, InventoryTenantScope scope, string createRequestId, CancellationToken ct) =>
+        db.ProductionQuickEntryCreateIntents.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.CompanyCode == scope.CompanyCode
+            && x.BranchCode == scope.BranchCode
+            && x.DocumentKind == ProductionQuickEntryDocumentKinds.FgReceipt
+            && x.CreateRequestId == createRequestId, ct);
+
+    private async Task<IvMasterOperationResult<FinishedGoodReceiptQuickCreateResult>> BuildQuickFgReplayResultAsync(
+        AppDbContext db,
+        InventoryTenantScope scope,
+        ProductionQuickEntryCreateIntent intent,
+        string requestFingerprint,
+        CancellationToken ct)
+    {
+        if (!string.Equals(intent.RequestFingerprint, requestFingerprint, StringComparison.Ordinal))
+            return Fail<FinishedGoodReceiptQuickCreateResult>(
+                "CreateRequestId was already used with a different Finished Good Receipt payload.",
+                IvMasterErrorCode.Concurrency);
+
+        var receiptId = checked((int)intent.AuthoritativeDocumentId);
+        var existingRow = await db.ProductionFinishedGoodReceiptRows
+            .Include(x => x.Batch)
+            .SingleOrDefaultAsync(x =>
+                x.BatchId == receiptId
+                && x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode, ct);
+        if (existingRow is null)
+        {
+            return IvMasterOperationResult<FinishedGoodReceiptQuickCreateResult>.Ok(new FinishedGoodReceiptQuickCreateResult
+            {
+                WasReplay = true,
+                AuthoritativeDocumentId = receiptId,
+                AuthoritativeDocumentNo = intent.AuthoritativeDocumentNo,
+                OriginalDocumentRevision = intent.OriginalDocumentRevision,
+                OriginalRowVersion = intent.OriginalRowVersion.ToArray(),
+                CurrentDocument = null,
+                WasDeletedAfterCommit = true,
+                WasChangedAfterCommit = true,
+            });
+        }
+
+        existingRow.Sources = await db.ProductionFinishedGoodSourceRows
+            .Where(x => x.BatchId == existingRow.BatchId && x.DocumentRevision == existingRow.DocumentRevision)
+            .Include(x => x.Detail)
+            .OrderBy(x => x.Id)
+            .ToListAsync(ct);
+        var current = await MapAsync(db, existingRow, ct);
+        var changedAfterCommit = !string.Equals(current.Status, IvBatchStatuses.New, StringComparison.Ordinal)
+            || existingRow.DeletedAtUtc is not null
+            || existingRow.Batch.DeletedAtUtc is not null
+            || current.Revision != intent.OriginalDocumentRevision
+            || !current.RowVersion.SequenceEqual(intent.OriginalRowVersion);
+
+        return IvMasterOperationResult<FinishedGoodReceiptQuickCreateResult>.Ok(new FinishedGoodReceiptQuickCreateResult
+        {
+            WasReplay = true,
+            AuthoritativeDocumentId = receiptId,
+            AuthoritativeDocumentNo = intent.AuthoritativeDocumentNo,
+            OriginalDocumentRevision = intent.OriginalDocumentRevision,
+            OriginalRowVersion = intent.OriginalRowVersion.ToArray(),
+            CurrentDocument = current,
+            WasDeletedAfterCommit = false,
+            WasChangedAfterCommit = changedAfterCommit,
+        });
+    }
+
+    private async Task<IvMasterOperationResult<FinishedGoodReceiptQuickCreateResult>> SaveCoreAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct)
+    {
+        InventoryTenantScope? resolvedScope = null;
+        string? createToken = null;
+        string? createFingerprint = null;
         try
         {
             var scope = await ScopeAsync(request.Id == 0 ? PermissionCodes.Add : PermissionCodes.Edit, ct);
+            resolvedScope = scope;
+            if (request.CreateRequestId.HasValue)
+            {
+                if (request.CreateRequestId.Value == Guid.Empty)
+                    throw new FgException("CreateRequestId cannot be an empty GUID.");
+                if (request.Id != 0)
+                    throw new FgException("CreateRequestId can only be supplied when creating a new Finished Good Receipt.");
+                if (request.EffectiveDate == default)
+                    throw new FgException("An explicit effective date/time is required for tokenized Finished Good Receipt creation.");
+                createToken = request.CreateRequestId.Value.ToString("N");
+                createFingerprint = CreateFgRequestFingerprint(request);
+            }
             if (request.Lines.Count == 0 || request.Lines.Count > 200) throw new FgException("Enter between one and 200 source lines.");
             var date = request.EffectiveDate == default ? clock.Now : request.EffectiveDate;
             var requestedRefNo = request.RefNo?.Trim();
             if (requestedRefNo?.Length > 30 || request.Remarks?.Length > 200) throw new FgException("Reference is limited to 30 and remarks to 200 characters.");
             await using var db = await factory.CreateDbContextAsync(ct);
+            if (createToken is not null && request.QuickEntryActionId is long actionId)
+            {
+                var actionValid = await db.ProductionQuickEntryActions.AsNoTracking().AnyAsync(x =>
+                    x.Uid == actionId
+                    && x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.DocumentKind == ProductionQuickEntryDocumentKinds.FgReceipt
+                    && x.CreateRequestId == createToken, ct);
+                if (!actionValid)
+                    throw new FgException("Quick-entry action context is invalid or does not match this CreateRequestId.");
+            }
             db.FinishedGoodReceiptWrite = true;
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, ct);
+            if (createToken is not null)
+            {
+                var existingIntent = await FindQuickFgIntentAsync(db, scope, createToken, ct);
+                if (existingIntent is not null)
+                {
+                    await tx.CommitAsync(ct);
+                    return await BuildQuickFgReplayResultAsync(db, scope, existingIntent, createFingerprint!, ct);
+                }
+            }
             if (await IvPeriodCloseGuard.EnsureOpenAsync(db, scope.CompanyCode, scope.BranchCode!, date, ct)
                 is string periodError) throw new FgException(periodError);
             var order = await db.ProductionWorkOrders.SingleOrDefaultAsync(x => x.Uid == request.WorkOrderId && x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode, ct)
@@ -435,6 +577,7 @@ public sealed partial class ProductionFinishedGoodReceiptService(
             if (request.Id == 0)
             {
                 r = new() { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!, WorkOrderId = order.Uid,
+                    RowVersion = createToken is not null && !db.Database.IsSqlServer() ? [0, 0, 0, 0, 0, 0, 0, 1] : [],
                     Batch = new() { CompanyCode = scope.CompanyCode, BranchCode = scope.BranchCode!,
                         BatchNo = await numbers.GetNextAsync(db, scope.CompanyCode, RunningNumberKeys.IvBatch, ct), TrxType = IvTrxTypes.FinishedGoods,
                         BatchStatus = "NEW", CreatedDate = clock.Now, CreatedBy = User(scope) } };
@@ -504,12 +647,63 @@ public sealed partial class ProductionFinishedGoodReceiptService(
                 });
                 await db.SaveChangesAsync(ct);
             }
+            var committedRevision = r.DocumentRevision;
+            var committedRowVersion = r.RowVersion.ToArray();
+            var committedDocNo = r.Batch.BatchNo.ToString(CultureInfo.InvariantCulture);
+            if (createToken is not null)
+            {
+                TestHookBeforeQuickCreateIntentInsert?.Invoke();
+                db.ProductionQuickEntryCreateIntents.Add(new ProductionQuickEntryCreateIntent
+                {
+                    CompanyCode = scope.CompanyCode,
+                    BranchCode = scope.BranchCode!,
+                    DocumentKind = ProductionQuickEntryDocumentKinds.FgReceipt,
+                    CreateRequestId = createToken,
+                    FingerprintVersion = 1,
+                    RequestFingerprint = createFingerprint!,
+                    AuthoritativeDocumentId = r.BatchId,
+                    AuthoritativeDocumentNo = committedDocNo,
+                    OriginalDocumentRevision = committedRevision,
+                    OriginalRowVersion = committedRowVersion,
+                    BatchActionId = request.QuickEntryActionId,
+                    CreatedDate = clock.Now,
+                    CreatedBy = User(scope),
+                });
+                await db.SaveChangesAsync(ct);
+            }
             await tx.CommitAsync(ct);
-            return IvMasterOperationResult<FinishedGoodReceiptDocument>.Ok(await MapAsync(db, r, ct));
+            if (createToken is not null)
+                TestHookAfterQuickCreateCommit?.Invoke();
+
+            var mapped = await MapAsync(db, r, ct);
+            var changedAfterCommit = !string.Equals(mapped.Status, IvBatchStatuses.New, StringComparison.Ordinal)
+                || mapped.Revision != committedRevision
+                || !mapped.RowVersion.SequenceEqual(committedRowVersion);
+            return IvMasterOperationResult<FinishedGoodReceiptQuickCreateResult>.Ok(new FinishedGoodReceiptQuickCreateResult
+            {
+                WasReplay = false,
+                AuthoritativeDocumentId = r.BatchId,
+                AuthoritativeDocumentNo = committedDocNo,
+                OriginalDocumentRevision = committedRevision,
+                OriginalRowVersion = committedRowVersion,
+                CurrentDocument = mapped,
+                WasDeletedAfterCommit = false,
+                WasChangedAfterCommit = changedAfterCommit,
+            });
         }
-        catch (FgException e) { return Fail<FinishedGoodReceiptDocument>(e.Message, e.Code); }
-        catch (DbUpdateConcurrencyException) { return Fail<FinishedGoodReceiptDocument>("The receipt changed. Reload before saving.", IvMasterErrorCode.Concurrency); }
-        catch (InvalidOperationException e) { return Fail<FinishedGoodReceiptDocument>(e.Message); }
+        catch (FgException e) { return Fail<FinishedGoodReceiptQuickCreateResult>(e.Message, e.Code); }
+        catch (DbUpdateConcurrencyException) { return Fail<FinishedGoodReceiptQuickCreateResult>("The receipt changed. Reload before saving.", IvMasterErrorCode.Concurrency); }
+        catch (DbUpdateException) when (createToken is not null && resolvedScope is not null)
+        {
+            await using var reconcileDb = await factory.CreateDbContextAsync(ct);
+            var replayIntent = await FindQuickFgIntentAsync(reconcileDb, resolvedScope, createToken, ct);
+            if (replayIntent is not null)
+                return await BuildQuickFgReplayResultAsync(reconcileDb, resolvedScope, replayIntent, createFingerprint!, ct);
+            return Fail<FinishedGoodReceiptQuickCreateResult>(
+                "Finished Good Receipt creation conflicted with another request; reconcile with the same CreateRequestId.",
+                IvMasterErrorCode.Concurrency);
+        }
+        catch (InvalidOperationException e) { return Fail<FinishedGoodReceiptQuickCreateResult>(e.Message); }
     }
 
     private static async Task<decimal> DestinationFactorAsync(AppDbContext db, string company, IvStockMaster item, string baseUom, CancellationToken ct)

@@ -8,6 +8,9 @@ public interface IProductionOutputService
     Task<IvMasterOperationResult<ProductionOutputDetail>> CreateAsync(
         ProductionOutputCreateRequest request, CancellationToken cancellationToken = default);
 
+    Task<IvMasterOperationResult<ProductionOutputQuickCreateResult>> CreateWithDurableIntentAsync(
+        ProductionOutputQuickCreateRequest request, CancellationToken cancellationToken = default);
+
     Task<IvMasterOperationResult<ProductionOutputDetail>> UpdateAsync(
         ProductionOutputUpdateRequest request, CancellationToken cancellationToken = default);
 
@@ -15,6 +18,9 @@ public interface IProductionOutputService
 
     Task<IvMasterOperationResult<ProductionOutputDetail>> PostAsync(
         long outputId, CancellationToken cancellationToken = default);
+
+    Task<IvMasterOperationResult<ProductionOutputDetail>> PostAsync(
+        ProductionOutputPostRequest request, CancellationToken cancellationToken = default);
 
     Task<IvMasterOperationResult<ProductionOutputDetail>> RollbackAsync(
         ProductionOutputRollbackRequest request, CancellationToken cancellationToken = default);
@@ -73,6 +79,30 @@ public sealed class ProductionOutputUpdateRequest : ProductionOutputCreateReques
     public long OutputId { get; set; }
     public byte[] RowVersion { get; set; } = [];
 }
+
+public sealed class ProductionOutputQuickCreateRequest
+{
+    public required ProductionOutputCreateRequest Create { get; init; }
+    public long? QuickEntryActionId { get; init; }
+}
+
+public sealed record ProductionOutputQuickCreateResult
+{
+    public bool WasReplay { get; init; }
+    public long AuthoritativeDocumentId { get; init; }
+    public string AuthoritativeDocumentNo { get; init; } = string.Empty;
+    public int OriginalDocumentRevision { get; init; }
+    public byte[] OriginalRowVersion { get; init; } = [];
+    public ProductionOutputDetail? CurrentDocument { get; init; }
+    public bool WasDeletedAfterCommit { get; init; }
+    public bool WasChangedAfterCommit { get; init; }
+}
+
+public sealed record ProductionOutputPostRequest(
+    long OutputId,
+    byte[] ExpectedRowVersion,
+    int ExpectedDocumentRevision,
+    string? ExpectedContentFingerprint = null);
 
 public sealed class ProductionOutputRollbackRequest
 {

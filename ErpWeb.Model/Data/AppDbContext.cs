@@ -360,6 +360,10 @@ public class AppDbContext : DbContext
     public DbSet<ProductionLocation> ProductionLocations => Set<ProductionLocation>();
     public DbSet<ProductionOutput> ProductionOutputs => Set<ProductionOutput>();
     public DbSet<ProductionOutputMaterial> ProductionOutputMaterials => Set<ProductionOutputMaterial>();
+    public DbSet<ProductionQuickEntryCreateIntent> ProductionQuickEntryCreateIntents => Set<ProductionQuickEntryCreateIntent>();
+    public DbSet<ProductionQuickEntryBatch> ProductionQuickEntryBatches => Set<ProductionQuickEntryBatch>();
+    public DbSet<ProductionQuickEntryAction> ProductionQuickEntryActions => Set<ProductionQuickEntryAction>();
+    public DbSet<ProductionQuickEntryWorkingDraft> ProductionQuickEntryWorkingDrafts => Set<ProductionQuickEntryWorkingDraft>();
     public DbSet<WipItemBalLoc> WipItemBalLocs => Set<WipItemBalLoc>();
     public DbSet<PrSchDailyProd> PrSchDailyProds => Set<PrSchDailyProd>();
 

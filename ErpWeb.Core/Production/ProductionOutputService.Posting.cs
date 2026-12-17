@@ -12,9 +12,113 @@ namespace ErpWeb.Core.Production;
 
 public sealed partial class ProductionOutputService
 {
-    public async Task<IvMasterOperationResult<ProductionOutputDetail>> PostAsync(
-        long outputId, CancellationToken cancellationToken = default)
+    public Task<IvMasterOperationResult<ProductionOutputDetail>> PostAsync(
+        long outputId, CancellationToken cancellationToken = default) =>
+        PostCoreAsync(outputId, expectedRowVersion: null, expectedDocumentRevision: null, expectedContentFingerprint: null, cancellationToken);
+
+    public Task<IvMasterOperationResult<ProductionOutputDetail>> PostAsync(
+        ProductionOutputPostRequest request, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.OutputId <= 0)
+            return Task.FromResult(Fail("Production output is required."));
+        if (request.ExpectedDocumentRevision <= 0)
+            return Task.FromResult(Fail("Expected document revision is required.", IvMasterErrorCode.Concurrency));
+        if (request.ExpectedRowVersion is not { Length: > 0 })
+            return Task.FromResult(Fail("Expected document version is required.", IvMasterErrorCode.Concurrency));
+
+        return PostCoreAsync(
+            request.OutputId,
+            request.ExpectedRowVersion,
+            request.ExpectedDocumentRevision,
+            request.ExpectedContentFingerprint,
+            cancellationToken);
+    }
+
+    internal static string ComputeConfirmedContentFingerprint(ProductionOutputDetail detail) =>
+        ErpWeb.Core.StockLedger.StockPostingFingerprint.Create(new
+        {
+            detail.Uid,
+            detail.DocumentNo,
+            detail.DocumentRevision,
+            detail.WorkOrderId,
+            detail.WorkOrderOperationId,
+            detail.RouteStepId,
+            ProductionDateTicks = detail.ProductionDate.Ticks,
+            ShiftCode = Normalize(detail.ShiftCode) ?? string.Empty,
+            ActualMachineCode = Normalize(detail.ActualMachineCode) ?? string.Empty,
+            OperatorCode = Normalize(detail.OperatorCode) ?? string.Empty,
+            GoodQty = IvQty.Round(detail.GoodQty),
+            ScrapQty = IvQty.Round(detail.ScrapQty),
+            RejectQty = IvQty.Round(detail.RejectQty),
+            HoldQty = IvQty.Round(detail.HoldQty),
+            detail.OutputItemCode,
+            detail.OutputUom,
+            OutputLotNo = (detail.OutputLotNo ?? string.Empty).Trim(),
+            WipConsumptionPolicy = ProductionWipConsumptionPolicies.NormalizeOrStrict(detail.WipConsumptionPolicy),
+            Materials = (detail.Materials ?? [])
+                .OrderBy(x => x.IsHandoff)
+                .ThenBy(x => x.IsHandoff ? 0L : x.WorkOrderMaterialId)
+                .Select(x => new
+                {
+                    x.IsHandoff,
+                    WorkOrderMaterialId = x.IsHandoff ? 0L : x.WorkOrderMaterialId,
+                    ConsumeQty = IvQty.Round(x.ConsumeQty),
+                    StandardQty = IvQty.Round(x.StandardQty),
+                    VarianceQty = IvQty.Round(x.VarianceQty),
+                    VarianceReasonCode = ProductionMaterialVarianceReasonCodes.Normalize(x.VarianceReasonCode) ?? string.Empty,
+                    VarianceReasonText = (x.VarianceReasonText ?? string.Empty).Trim(),
+                })
+                .ToArray()
+        }, new { }).RequestFingerprint;
+
+    internal static string ComputeConfirmedContentFingerprint(
+        ProductionOutput output,
+        IReadOnlyCollection<ProductionOutputMaterial> materials) =>
+        ErpWeb.Core.StockLedger.StockPostingFingerprint.Create(new
+        {
+            output.Uid,
+            output.DocumentNo,
+            output.DocumentRevision,
+            output.WorkOrderId,
+            output.WorkOrderOperationId,
+            output.RouteStepId,
+            ProductionDateTicks = output.ProductionDate.Ticks,
+            ShiftCode = Normalize(output.ShiftCode) ?? string.Empty,
+            ActualMachineCode = Normalize(output.ActualMachineCode) ?? string.Empty,
+            OperatorCode = Normalize(output.OperatorCode) ?? string.Empty,
+            GoodQty = IvQty.Round(output.GoodQty),
+            ScrapQty = IvQty.Round(output.ScrapQty),
+            RejectQty = IvQty.Round(output.RejectQty),
+            HoldQty = IvQty.Round(output.HoldQty),
+            output.OutputItemCode,
+            output.OutputUom,
+            OutputLotNo = (output.OutputLotNo ?? string.Empty).Trim(),
+            WipConsumptionPolicy = ProductionWipConsumptionPolicies.NormalizeOrStrict(output.WipConsumptionPolicy),
+            Materials = (materials ?? [])
+                .OrderBy(x => x.IsHandoff)
+                .ThenBy(x => x.IsHandoff ? 0L : (x.WorkOrderMaterialId ?? 0L))
+                .Select(x => new
+                {
+                    x.IsHandoff,
+                    WorkOrderMaterialId = x.IsHandoff ? 0L : (x.WorkOrderMaterialId ?? 0L),
+                    ConsumeQty = IvQty.Round(x.ConsumeQty),
+                    StandardQty = IvQty.Round(x.StandardQty),
+                    VarianceQty = IvQty.Round(x.VarianceQty),
+                    VarianceReasonCode = ProductionMaterialVarianceReasonCodes.Normalize(x.VarianceReasonCode) ?? string.Empty,
+                    VarianceReasonText = (x.VarianceReasonText ?? string.Empty).Trim(),
+                })
+                .ToArray()
+        }, new { }).RequestFingerprint;
+
+    private async Task<IvMasterOperationResult<ProductionOutputDetail>> PostCoreAsync(
+        long outputId,
+        byte[]? expectedRowVersion,
+        int? expectedDocumentRevision,
+        string? expectedContentFingerprint,
+        CancellationToken cancellationToken)
+    {
+        var isGuarded = expectedRowVersion is not null || expectedDocumentRevision.HasValue;
         if (!await CanAccessAsync(PermissionCodes.Post, cancellationToken))
             return Fail("Access denied.", IvMasterErrorCode.AccessDenied);
         var scope = WriteScope();
@@ -42,10 +146,56 @@ public sealed partial class ProductionOutputService
                 return Fail("The Daily Production Work Order changed while posting; reload and retry.", IvMasterErrorCode.Concurrency);
             if (output.DeletedAtUtc is not null)
                 return Fail(TransactionLifecycleGuard.ArchivedError(output.DeletedAtUtc, "This production output")!);
-            if (output.Status == ProductionOutputStatuses.Posted)
-                return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
-            if (output.Status != ProductionOutputStatuses.New)
-                return Fail("Only NEW drafts can be posted.");
+            if (isGuarded)
+            {
+                if (output.DocumentRevision != expectedDocumentRevision!.Value)
+                    return Fail("The Daily Production document revision changed (for example after rollback or external update). Reload and reconfirm before posting.", IvMasterErrorCode.Concurrency);
+
+                if (output.Status == ProductionOutputStatuses.Posted)
+                {
+                    var postedLink = await LockOutputPostLinkAsync(db, scope.CompanyCode, scope.BranchCode!, output.Uid, output.DocumentRevision, cancellationToken);
+                    var hasSealedPosting = output.PostingId is long postedId
+                        && postedLink is not null
+                        && postedLink.Status == ProductionPostingLinkStatuses.Succeeded
+                        && await db.StockPostings.AsNoTracking().AnyAsync(x =>
+                            x.Id == postedId
+                            && x.CompanyCode == scope.CompanyCode
+                            && x.BranchCode == scope.BranchCode
+                            && x.SourceDocumentType == ProductionDocumentTypes.ProductionOutput
+                            && x.SourceDocumentId == output.Uid.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                            && x.DocumentRevision == output.DocumentRevision
+                            && x.PostingRole == "PRIMARY"
+                            && x.SealedAtUtc != null, cancellationToken);
+                    if (!hasSealedPosting)
+                        return Fail("The Daily Production document is marked POSTED without sealed posting evidence for this revision; manual reconciliation is required.", IvMasterErrorCode.Concurrency);
+
+                    if (string.IsNullOrWhiteSpace(expectedContentFingerprint))
+                        return Fail("The Daily Production document is already POSTED; reload to reconcile.", IvMasterErrorCode.Concurrency);
+
+                    var postedMaterials = await db.ProductionOutputMaterials.AsNoTracking()
+                        .Where(x => x.ProductionOutputId == output.Uid && x.DocumentRevision == output.DocumentRevision)
+                        .OrderBy(x => x.IsHandoff).ThenBy(x => x.WorkOrderMaterialId)
+                        .ToListAsync(cancellationToken);
+                    var actualFingerprint = ComputeConfirmedContentFingerprint(output, postedMaterials);
+                    if (!string.Equals(actualFingerprint, expectedContentFingerprint, StringComparison.Ordinal))
+                        return Fail("The Daily Production document was modified and posted externally with different content; manual review is required.", IvMasterErrorCode.Concurrency);
+
+                    await tx.CommitAsync(cancellationToken);
+                    return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
+                }
+
+                if (output.Status != ProductionOutputStatuses.New)
+                    return Fail("Only NEW drafts can be posted.");
+                if (!output.RowVersion.SequenceEqual(expectedRowVersion!))
+                    return Fail("The Daily Production draft was modified by another user. Reload and reconfirm before posting.", IvMasterErrorCode.Concurrency);
+            }
+            else
+            {
+                if (output.Status == ProductionOutputStatuses.Posted)
+                    return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
+                if (output.Status != ProductionOutputStatuses.New)
+                    return Fail("Only NEW drafts can be posted.");
+            }
             if (TransactionPostingDateGuard.FutureDateError(output.ProductionDate, _clock.Today)
                 is string futureDateError)
                 return Fail(futureDateError);
@@ -56,7 +206,11 @@ public sealed partial class ProductionOutputService
             if (link.DocumentRevision != output.DocumentRevision)
                 return Fail("The current posting link revision does not match the Daily Production document.", IvMasterErrorCode.Concurrency);
             if (link.Status == ProductionPostingLinkStatuses.Succeeded)
+            {
+                if (isGuarded)
+                    return Fail("The posting link is marked SUCCEEDED while the Daily Production document is still NEW; manual reconciliation is required.", IvMasterErrorCode.Concurrency);
                 return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
+            }
             if (link.Status != ProductionPostingLinkStatuses.Draft)
                 return Fail("Posting link is not in DRAFT status.");
 

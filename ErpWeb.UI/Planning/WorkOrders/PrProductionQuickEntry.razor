@@ -1,0 +1,1073 @@
+@page "/planning/production-quick-entry"
+@using ErpWeb.Core.Production
+@using ErpWeb.Model.Entities.Production
+@using Microsoft.AspNetCore.Components.Routing
+@inherits PageBase
+
+<PageTitle>Production Quick Entry</PageTitle>
+<NavigationLock ConfirmExternalNavigation="HasUnsavedEdits" OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" />
+
+<MenuAuthorize MenuCode="@MenuCodes.PlanningProductionQuickEntry">
+    <div class="iv-page pr-dp-page pr-qe-page">
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="iv-toast iv-toast--ok" role="status">
+                <span>@StatusMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true">
+                <i class="fa-solid fa-bolt"></i>
+            </div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Planning · Production</p>
+                <h1 class="iv-title">Production Quick Entry</h1>
+                <div class="iv-chips">
+                    <span class="iv-chip">BATCH WORKFLOW</span>
+                    @if (Capabilities.FeatureEnabled)
+                    {
+                        <span class="iv-chip">ENABLED</span>
+                    }
+                    else
+                    {
+                        <span class="iv-chip pr-qe-chip--warn">FEATURE DISABLED</span>
+                    }
+                    @if (HasUnsavedEdits)
+                    {
+                        <span class="iv-chip pr-qe-chip--warn">UNSAVED EDITS</span>
+                    }
+                </div>
+            </div>
+            <div class="iv-hero__kpi">
+                <span>@(ActiveTabIndex == 0 ? "Entered output rows" : ActiveTabIndex == 1 ? "Selected FG rows" : "Tracked batches")</span>
+                <strong>@(ActiveTabIndex == 0 ? DailyEnteredCount : ActiveTabIndex == 1 ? FgSelectedCount : BatchTotalCount)</strong>
+            </div>
+        </header>
+
+        @if (IsBootstrapping)
+        {
+            <section class="iv-card">
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            </section>
+        }
+        else if (!Capabilities.FeatureEnabled)
+        {
+            <section class="iv-card">
+                <div class="pr-dp-empty">
+                    <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-lock"></i></div>
+                    <h3>Production Quick Entry is disabled for this company/branch</h3>
+                    <p>Enable <strong>Production Quick Entry</strong> in System Settings to activate batch Daily Production and Finished Goods entry. Standard Daily Production and Finished Good Receipt screens remain available.</p>
+                </div>
+            </section>
+        }
+        else
+        {
+            <section class="iv-card pr-qe-tabs-card">
+                <DxTabs ActiveTabIndex="@ActiveTabIndex" ActiveTabIndexChanged="@OnActiveTabChangedAsync">
+                    <DxTab Text="Daily Output" />
+                    <DxTab Text="Finished Goods Receipt" />
+                    <DxTab Text="Pending / Results" />
+                </DxTabs>
+            </section>
+
+            @if (ActiveTabIndex == 0)
+            {
+                @if (!Capabilities.CanDailyAccess)
+                {
+                    <section class="iv-card">
+                        <div class="pr-dp-empty">
+                            <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-shield-halved"></i></div>
+                            <h3>Daily Production access is required</h3>
+                            <p>Request <strong>Daily Production (PLN_DAILY_PRODUCTION)</strong> permissions to enter or post daily output.</p>
+                        </div>
+                    </section>
+                }
+                else
+                {
+                    @if (Capabilities.DailyQaGateBlocked)
+                    {
+                        <section class="iv-card pr-qe-banner pr-qe-banner--warn" role="status">
+                            <strong>Posting blocked — QA gate frozen</strong>
+                            <p>@(Capabilities.DailyQaGateMessage ?? "Quality authorization is frozen for Daily Production. Contact an administrator. Inspection records remain record-only.")</p>
+                        </section>
+                    }
+
+                    @if (DailyDuplicateWarnings.Count > 0)
+                    {
+                        <section class="iv-card pr-qe-banner pr-qe-banner--info" role="status">
+                            <strong>Duplicate-entry warning (@DailyDuplicateWarnings.Count existing document(s) found)</strong>
+                            <p>Existing NEW or same-day POSTED Daily Production documents exist for loaded operations. Repeated runs on different shifts, machines, or lots remain allowed — verify before saving.</p>
+                        </section>
+                    }
+
+                    @if (HasRecoverableDailyDraft)
+                    {
+                        <section class="iv-card pr-qe-banner pr-qe-banner--info" role="status">
+                            <div class="pr-qe-banner__row">
+                                <div>
+                                    <strong>Saved working draft available</strong>
+                                    <p>Last saved @DailyDraftUpdatedAt?.ToString("dd MMM yyyy HH:mm"). Restore unsubmitted quantities or abandon the working draft.</p>
+                                </div>
+                                <div class="pr-dp-commandbar__right">
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Restore Draft" Click="@RestoreDailyWorkingDraftAsync" Enabled="@(!IsSubmitting)" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Abandon Draft" Click="@AbandonDailyWorkingDraftAsync" Enabled="@(!IsSubmitting)" />
+                                </div>
+                            </div>
+                        </section>
+                    }
+
+                    <section class="iv-card">
+                        <div class="pr-dp-section-head">
+                            <div>
+                                <p class="iv-eyebrow">Session Defaults &amp; Filters</p>
+                                <strong>Daily Output — Quick Entry</strong>
+                                <small>Header defaults apply to newly loaded or untouched rows only and never overwrite row-level overrides.</small>
+                            </div>
+                            <div class="pr-qe-kpis">
+                                <span class="iv-chip">Eligible: @DailyRows.Count</span>
+                                <span class="iv-chip">Entered: @DailyEnteredCount</span>
+                                <span class="iv-chip">Saved: @DailySavedCount</span>
+                                <span class="iv-chip">Posted: @DailyPostedCount</span>
+                                @if (DailyBlockedCount > 0)
+                                {
+                                    <span class="iv-chip pr-qe-chip--err">Blocked: @DailyBlockedCount</span>
+                                }
+                                @if (DailyUnknownCount > 0)
+                                {
+                                    <span class="iv-chip pr-qe-chip--warn">Unknown: @DailyUnknownCount</span>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="pr-qe-defaults-grid">
+                            <div class="iv-field">
+                                <label class="iv-field__label">Production date/time *</label>
+                                <DxDateEdit Date="@DailyEffectiveDate"
+                                            DateChanged="@((DateTime v) => OnDailyEffectiveDateChanged(v))"
+                                            DateExpression="@(() => DailyEffectiveDate)"
+                                            TimeSectionVisible="true"
+                                            Format="dd/MM/yyyy HH:mm"
+                                            CssClass="w-100"
+                                            InputCssClass="required-field" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Shift</label>
+                                <DxComboBox Data="@DailyShifts"
+                                            Value="@DailyDefaultShift"
+                                            ValueChanged="@((string? v) => OnDailyDefaultShiftChanged(v))"
+                                            ValueExpression="@(() => DailyDefaultShift)"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="Optional shift..."
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Work Centre</label>
+                                <DxComboBox Data="@DailyFilterOptions.WorkCentres"
+                                            @bind-Value="@DailyFilterWorkCentre"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="All work centres"
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Planned Machine</label>
+                                <DxComboBox Data="@DailyFilterOptions.Machines"
+                                            @bind-Value="@DailyFilterPlannedMachine"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="All planned machines"
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Default Operator</label>
+                                <DxComboBox Data="@DailyOperators"
+                                            Value="@DailyDefaultOperator"
+                                            ValueChanged="@((string? v) => OnDailyDefaultOperatorChanged(v))"
+                                            ValueExpression="@(() => DailyDefaultOperator)"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="Optional operator..."
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Work Order</label>
+                                <DxComboBox Data="@DailyFilterOptions.WorkOrders"
+                                            @bind-Value="@DailyFilterWorkOrder"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="All work orders"
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                        </div>
+
+                        <div class="pr-dp-commandbar pr-qe-toolbar">
+                            <div class="pr-dp-commandbar__left">
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Load Jobs" IconCssClass="fa-solid fa-rotate" Click="@LoadDailyJobsAsync" Enabled="@(!IsSubmitting)" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Add Row" IconCssClass="fa-solid fa-plus" Click="@OpenAddRowPopupAsync" Enabled="@(!IsSubmitting)" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Save Working Draft" IconCssClass="fa-regular fa-floppy-disk" Click="@SaveDailyWorkingDraftAsync" Enabled="@(!IsSubmitting && DailyRows.Count > 0)" />
+                            </div>
+                            <div class="pr-dp-commandbar__right">
+                                @if (Capabilities.CanDailyAdd)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Save All" IconCssClass="fa-solid fa-floppy-disk" Click="@(() => OpenDailyConfirmPopup(ProductionQuickEntryModes.SaveOnly))" Enabled="@(!IsSubmitting && DailyEnteredCount > 0)" />
+                                }
+                                @if (Capabilities.CanDailyPost && !Capabilities.DailyQaGateBlocked)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Post Selected" IconCssClass="fa-solid fa-check" Click="@(() => OpenDailyConfirmPopup(ProductionQuickEntryModes.PostOnly))" Enabled="@(!IsSubmitting && DailySelectedSavedCount > 0)" />
+                                }
+                                @if (Capabilities.CanDailyAdd && Capabilities.CanDailyPost && !Capabilities.DailyQaGateBlocked)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Save &amp; Post All" IconCssClass="fa-solid fa-check-double" Click="@(() => OpenDailyConfirmPopup(ProductionQuickEntryModes.SaveAndPost))" Enabled="@(!IsSubmitting && DailyEnteredCount > 0)" />
+                                }
+                                @if (LastPostedFinalFgWorkOrderIds.Count > 0 && Capabilities.CanFgAccess)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Prepare FG Receipt" IconCssClass="fa-solid fa-boxes-stacked" Click="@PrepareFgFromLastPostedAsync" Enabled="@(!IsSubmitting)" />
+                                }
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="View Results" IconCssClass="fa-solid fa-list-check" Click="@(() => OpenResultsTabAsync())" Enabled="@(!IsSubmitting)" />
+                            </div>
+                        </div>
+
+                        @if (DailyTotalsByUom.Count > 0)
+                        {
+                            <div class="pr-qe-uom-totals">
+                                <span>Advisory entered Good totals by UOM:</span>
+                                @foreach (var uomTotal in DailyTotalsByUom)
+                                {
+                                    <span class="iv-chip code-style">@uomTotal.Value.ToString("n4") @uomTotal.Key</span>
+                                }
+                            </div>
+                        }
+                    </section>
+
+                    <section class="iv-card">
+                        @if (DailyRows.Count == 0)
+                        {
+                            <div class="pr-dp-empty">
+                                <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-industry"></i></div>
+                                <h3>No operations loaded</h3>
+                                <p>Click <strong>Load Jobs</strong> to load eligible Work Order operations or <strong>Add Row</strong> to pick a specific operation.</p>
+                            </div>
+                        }
+                        else
+                        {
+                            <DxGrid Data="@DailyRows"
+                                    KeyFieldName="@nameof(QuickDailyRowVm.ClientRowKey)"
+                                    ShowFilterRow="false"
+                                    ShowGroupPanel="false"
+                                    ShowSearchBox="false"
+                                    TextWrapEnabled="false"
+                                    PageSize="50"
+                                    ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                                <Columns>
+                                    <DxGridDataColumn Caption="Sel" Width="56px" MinWidth="50">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <DxCheckBox @bind-Checked="@row.Selected" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Details" Width="96px" MinWidth="90">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                      Text="Details"
+                                                      SizeMode="SizeMode.Small"
+                                                      Click="@(() => OpenDailyRowDetailAsync(row))"
+                                                      Enabled="@(!IsSubmitting)" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.PlannedMachineCode)" Caption="Planned Mach." Width="125px" MinWidth="105" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.WorkOrderNo)" Caption="Work Order" Width="135px" MinWidth="120" />
+                                    <DxGridDataColumn Caption="Product / Item" Width="190px" MinWidth="160">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <div class="pr-qe-cell-stack">
+                                                <strong class="code-style">@row.ProductCode</strong>
+                                                <small>@row.OutputItemCode</small>
+                                            </div>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Process" Width="140px" MinWidth="120">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <div class="pr-qe-cell-stack">
+                                                <strong>@row.OperationCode</strong>
+                                                <small>@row.WorkCentreCode</small>
+                                            </div>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.PostedRemainingQty)" Caption="Posted Rem." DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" Width="115px" MinWidth="100" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.OutputUom)" Caption="UOM" Width="75px" MinWidth="65" />
+                                    <DxGridDataColumn Caption="Good *" Width="125px" MinWidth="110" TextAlignment="GridTextAlignment.Right">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <DxSpinEdit Value="@row.GoodQty"
+                                                        ValueChanged="@((decimal? v) => OnDailyGoodChanged(row, v))"
+                                                        ValueExpression="@(() => row.GoodQty)"
+                                                        MinValue="0m"
+                                                        DisplayFormat="n4"
+                                                        ShowSpinButtons="false"
+                                                        Enabled="@(!IsSubmitting && row.IsEditable)"
+                                                        InputCssClass="required-field pr-qe-num" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Scrap" Width="110px" MinWidth="95" TextAlignment="GridTextAlignment.Right">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <DxSpinEdit Value="@row.ScrapQty"
+                                                        ValueChanged="@((decimal? v) => OnDailyScrapChanged(row, v))"
+                                                        ValueExpression="@(() => row.ScrapQty)"
+                                                        MinValue="0m"
+                                                        DisplayFormat="n4"
+                                                        ShowSpinButtons="false"
+                                                        Enabled="@(!IsSubmitting && row.IsEditable)"
+                                                        InputCssClass="pr-qe-num" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Reject" Width="110px" MinWidth="95" TextAlignment="GridTextAlignment.Right">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <DxSpinEdit Value="@row.RejectQty"
+                                                        ValueChanged="@((decimal? v) => OnDailyRejectChanged(row, v))"
+                                                        ValueExpression="@(() => row.RejectQty)"
+                                                        MinValue="0m"
+                                                        DisplayFormat="n4"
+                                                        ShowSpinButtons="false"
+                                                        Enabled="@(!IsSubmitting && row.IsEditable)"
+                                                        InputCssClass="pr-qe-num" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Hold" Width="110px" MinWidth="95" TextAlignment="GridTextAlignment.Right">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <DxSpinEdit Value="@row.HoldQty"
+                                                        ValueChanged="@((decimal? v) => OnDailyHoldChanged(row, v))"
+                                                        ValueExpression="@(() => row.HoldQty)"
+                                                        MinValue="0m"
+                                                        DisplayFormat="n4"
+                                                        ShowSpinButtons="false"
+                                                        Enabled="@(!IsSubmitting && row.IsEditable)"
+                                                        InputCssClass="pr-qe-num" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Materials" Width="125px" MinWidth="110">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <span class="pr-dp-pill">@(row.UseStandardMaterials ? "Standard" : "Override")</span>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Status / Document" MinWidth="210">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickDailyRowVm)cell.DataItem;
+                                            }
+                                            <div class="pr-qe-cell-stack">
+                                                <strong>@row.DisplayStatus</strong>
+                                                @if (!string.IsNullOrWhiteSpace(row.SavedDocumentNo))
+                                                {
+                                                    <a href="@row.OpenDocumentUrl" class="code-style">@row.SavedDocumentNo</a>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(row.LastError))
+                                                {
+                                                    <small class="pr-qe-err-text">@row.LastError</small>
+                                                }
+                                            </div>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                </Columns>
+                            </DxGrid>
+                        }
+                    </section>
+                }
+            }
+            else if (ActiveTabIndex == 1)
+            {
+                @if (!Capabilities.CanFgAccess)
+                {
+                    <section class="iv-card">
+                        <div class="pr-dp-empty">
+                            <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-shield-halved"></i></div>
+                            <h3>Finished Good Receipt access is required</h3>
+                            <p>Request <strong>Finished Good Receipt (PLN_FINISHED_GOOD_RECEIPT)</strong> permissions to receive finished goods.</p>
+                        </div>
+                    </section>
+                }
+                else
+                {
+                    @if (Capabilities.FgQaGateBlocked)
+                    {
+                        <section class="iv-card pr-qe-banner pr-qe-banner--warn" role="status">
+                            <strong>Posting blocked — contact administrator</strong>
+                            <p>@(Capabilities.FgQaGateMessage ?? "Final Finished Goods QA authorization is frozen. Inspection records are record-only and cannot unblock posting.")</p>
+                        </section>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(FgPreparedHeading))
+                    {
+                        <section class="iv-card pr-qe-banner pr-qe-banner--info" role="status">
+                            <strong>@FgPreparedHeading</strong>
+                            <p>Verify actual physical handover quantities and destination warehouse/location before saving or posting. Good output is never copied automatically as warehouse receipt.</p>
+                        </section>
+                    }
+
+                    <section class="iv-card">
+                        <div class="pr-dp-section-head">
+                            <div>
+                                <p class="iv-eyebrow">Warehouse Handover Defaults &amp; Filters</p>
+                                <strong>Finished Goods — Quick Receipt</strong>
+                                <small>Lines are grouped into separate standard single-WO FG Receipt documents (at most @Capabilities.MaxLinesPerFgReceipt lines each). Receive quantity stays in source UOM.</small>
+                            </div>
+                            <div class="pr-qe-kpis">
+                                <span class="iv-chip">Sources: @FgRows.Count</span>
+                                <span class="iv-chip">Selected: @FgSelectedCount</span>
+                                <span class="iv-chip">Entered: @FgEnteredCount</span>
+                            </div>
+                        </div>
+
+                        <div class="pr-qe-defaults-grid">
+                            <div class="iv-field">
+                                <label class="iv-field__label">Receipt date/time *</label>
+                                <DxDateEdit @bind-Date="@FgEffectiveDate"
+                                            TimeSectionVisible="true"
+                                            Format="dd/MM/yyyy HH:mm"
+                                            CssClass="w-100"
+                                            InputCssClass="required-field" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Default Warehouse *</label>
+                                <DxComboBox Data="@Warehouses"
+                                            Value="@FgDefaultWarehouse"
+                                            ValueChanged="@((string? v) => OnFgDefaultWarehouseChangedAsync(v))"
+                                            ValueExpression="@(() => FgDefaultWarehouse)"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="Select active warehouse..."
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100"
+                                            InputCssClass="required-field" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Default Location</label>
+                                <DxComboBox Data="@FgDefaultLocations"
+                                            Value="@FgDefaultLocation"
+                                            ValueChanged="@((string? v) => OnFgDefaultLocationChanged(v))"
+                                            ValueExpression="@(() => FgDefaultLocation)"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="Optional location..."
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Work Centre</label>
+                                <DxComboBox Data="@FgFilterOptions.WorkCentres"
+                                            @bind-Value="@FgFilterWorkCentre"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="All work centres"
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Work Order</label>
+                                <DxComboBox Data="@FgFilterOptions.WorkOrders"
+                                            @bind-Value="@FgFilterWorkOrder"
+                                            ValueFieldName="Code"
+                                            TextFieldName="Label"
+                                            NullText="All work orders"
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            CssClass="w-100" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Remarks</label>
+                                <DxTextBox @bind-Text="@FgDefaultRemarks" maxlength="200" NullText="Optional batch remarks" CssClass="w-100" />
+                            </div>
+                        </div>
+
+                        <div class="pr-dp-commandbar pr-qe-toolbar">
+                            <div class="pr-dp-commandbar__left">
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Load Available FG" IconCssClass="fa-solid fa-rotate" Click="@LoadFgSourcesAsync" Enabled="@(!IsSubmitting)" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Select Source-Ready" IconCssClass="fa-solid fa-check-square" Click="@SelectSourceReadyFgRows" Enabled="@(!IsSubmitting && FgRows.Count > 0)" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Fill Selected Available Qty" IconCssClass="fa-solid fa-fill-drip" Click="@FillSelectedFgAvailableQty" Enabled="@(!IsSubmitting && FgSelectedCount > 0)" />
+                            </div>
+                            <div class="pr-dp-commandbar__right">
+                                @if (Capabilities.CanFgAdd)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Save All" IconCssClass="fa-solid fa-floppy-disk" Click="@(() => OpenFgConfirmPopup(ProductionQuickEntryModes.SaveOnly))" Enabled="@(!IsSubmitting && FgEnteredCount > 0)" />
+                                }
+                                @if (Capabilities.CanFgAdd && Capabilities.CanFgPost && !Capabilities.FgQaGateBlocked)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Save &amp; Post All" IconCssClass="fa-solid fa-check-double" Click="@(() => OpenFgConfirmPopup(ProductionQuickEntryModes.SaveAndPost))" Enabled="@(!IsSubmitting && FgEnteredCount > 0)" />
+                                }
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="View Results" IconCssClass="fa-solid fa-list-check" Click="@(() => OpenResultsTabAsync())" Enabled="@(!IsSubmitting)" />
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="iv-card">
+                        @if (FgRows.Count == 0)
+                        {
+                            <div class="pr-dp-empty">
+                                <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-boxes-stacked"></i></div>
+                                <h3>No available Finished Goods sources loaded</h3>
+                                <p>Click <strong>Load Available FG</strong> to query eligible final production lots.</p>
+                            </div>
+                        }
+                        else
+                        {
+                            <DxGrid Data="@FgRows"
+                                    KeyFieldName="@nameof(QuickFgRowVm.ClientRowKey)"
+                                    ShowFilterRow="false"
+                                    ShowGroupPanel="false"
+                                    ShowSearchBox="false"
+                                    TextWrapEnabled="false"
+                                    PageSize="50"
+                                    ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                                <Columns>
+                                    <DxGridDataColumn Caption="Sel" Width="56px" MinWidth="50">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickFgRowVm)cell.DataItem;
+                                            }
+                                            <DxCheckBox @bind-Checked="@row.Selected" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn FieldName="@nameof(QuickFgRowVm.WorkOrderNo)" Caption="Work Order" Width="130px" MinWidth="115" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickFgRowVm.ItemCode)" Caption="Item" Width="140px" MinWidth="120" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickFgRowVm.SourceLot)" Caption="Source Lot" Width="135px" MinWidth="115" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickFgRowVm.AvailableQty)" Caption="Available" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" Width="115px" MinWidth="100" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickFgRowVm.SourceUom)" Caption="UOM" Width="75px" MinWidth="65" />
+                                    <DxGridDataColumn Caption="Receive *" Width="125px" MinWidth="110" TextAlignment="GridTextAlignment.Right">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickFgRowVm)cell.DataItem;
+                                            }
+                                            <DxSpinEdit Value="@row.ReceiveQty"
+                                                        ValueChanged="@((decimal? v) => OnFgReceiveQtyChanged(row, v))"
+                                                        ValueExpression="@(() => row.ReceiveQty)"
+                                                        MinValue="0m"
+                                                        DisplayFormat="n4"
+                                                        ShowSpinButtons="false"
+                                                        Enabled="@(!IsSubmitting)"
+                                                        InputCssClass="required-field pr-qe-num" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Warehouse *" Width="165px" MinWidth="145">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickFgRowVm)cell.DataItem;
+                                            }
+                                            <DxComboBox Data="@Warehouses"
+                                                        Value="@row.Warehouse"
+                                                        ValueChanged="@((string? v) => OnFgRowWarehouseChangedAsync(row, v))"
+                                                        ValueExpression="@(() => row.Warehouse)"
+                                                        ValueFieldName="Code"
+                                                        TextFieldName="Label"
+                                                        NullText="Warehouse..."
+                                                        SearchMode="ListSearchMode.AutoSearch"
+                                                        CssClass="w-100"
+                                                        InputCssClass="required-field" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Location" Width="145px" MinWidth="125">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickFgRowVm)cell.DataItem;
+                                            }
+                                            <DxComboBox Data="@row.Locations"
+                                                        @bind-Value="@row.Location"
+                                                        ValueFieldName="Code"
+                                                        TextFieldName="Label"
+                                                        NullText="Location..."
+                                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                        SearchMode="ListSearchMode.AutoSearch"
+                                                        CssClass="w-100" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Dest. Lot" Width="135px" MinWidth="115">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickFgRowVm)cell.DataItem;
+                                            }
+                                            <DxTextBox @bind-Text="@row.DestinationLotNo"
+                                                       maxlength="50"
+                                                       Enabled="@(!IsSubmitting && row.LotControl)"
+                                                       NullText="@(row.LotControl ? row.SourceLot : "Non-lot")"
+                                                       CssClass="w-100" />
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn Caption="Status" MinWidth="220">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (QuickFgRowVm)cell.DataItem;
+                                            }
+                                            <div class="pr-qe-cell-stack">
+                                                <strong>@row.ReadinessStatusLabel</strong>
+                                                @if (!string.IsNullOrWhiteSpace(row.ReadinessDetail))
+                                                {
+                                                    <small class="pr-qe-err-text">@row.ReadinessDetail</small>
+                                                }
+                                            </div>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                </Columns>
+                            </DxGrid>
+                        }
+                    </section>
+                }
+            }
+            else
+            {
+                <section class="iv-card">
+                    <div class="pr-dp-section-head">
+                        <div>
+                            <p class="iv-eyebrow">Workflow Journal &amp; Recovery</p>
+                            <strong>Pending / Results</strong>
+                            <small>Authoritative document status is refreshed from Daily Production and Finished Good Receipt services. Unknown outcomes are reconciled before retry.</small>
+                        </div>
+                        <div class="pr-dp-commandbar__right">
+                            @if (Capabilities.CanSuperviseBranch)
+                            {
+                                <DxCheckBox Checked="@IncludeBranchBatches"
+                                            CheckedChanged="@((bool v) => OnIncludeBranchBatchesChangedAsync(v))"
+                                            CheckedExpression="@(() => IncludeBranchBatches)">
+                                    Show branch batches (Supervisor)
+                                </DxCheckBox>
+                            }
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Refresh" IconCssClass="fa-solid fa-rotate" Click="@LoadBatchesAsync" Enabled="@(!IsSubmitting)" />
+                        </div>
+                    </div>
+
+                    @if (Batches.Count == 0)
+                    {
+                        <div class="pr-dp-empty">
+                            <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-list-check"></i></div>
+                            <h3>No Quick Entry batches recorded yet</h3>
+                            <p>Saved and posted sessions will appear here for status tracking, document links, and interrupted-session recovery.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <DxGrid Data="@Batches"
+                                KeyFieldName="@nameof(QuickEntryBatchSummary.BatchId)"
+                                ShowFilterRow="false"
+                                ShowGroupPanel="false"
+                                ShowSearchBox="false"
+                                TextWrapEnabled="false"
+                                PageSize="25"
+                                ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                            <Columns>
+                                <DxGridDataColumn Caption="Action" Width="95px" MinWidth="90">
+                                    <CellDisplayTemplate Context="cell">
+                                        @{
+                                            var b = (QuickEntryBatchSummary)cell.DataItem;
+                                        }
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Inspect" SizeMode="SizeMode.Small" Click="@(() => SelectBatchAsync(b.BatchId))" Enabled="@(!IsSubmitting)" />
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.BatchId)" Caption="Batch #" Width="85px" MinWidth="75" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.BatchKind)" Caption="Kind" Width="135px" MinWidth="120" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.Status)" Caption="Status" Width="125px" MinWidth="110" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.EffectiveDate)" Caption="Effective Date" DisplayFormat="dd/MM/yyyy HH:mm" Width="150px" MinWidth="140" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.TotalActions)" Caption="Total" Width="75px" MinWidth="65" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.SavedCount)" Caption="Saved" Width="75px" MinWidth="65" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.PostedCount)" Caption="Posted" Width="80px" MinWidth="70" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.BlockedCount)" Caption="Blocked" Width="85px" MinWidth="75" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.UnknownCount)" Caption="Unknown" Width="90px" MinWidth="80" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.CreatedBy)" Caption="User" Width="105px" MinWidth="90" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryBatchSummary.CreatedDate)" Caption="Created" DisplayFormat="dd/MM/yyyy HH:mm" Width="150px" MinWidth="140" />
+                            </Columns>
+                        </DxGrid>
+                    }
+                </section>
+
+                @if (SelectedBatch is not null)
+                {
+                    <section class="iv-card">
+                        <div class="pr-dp-section-head">
+                            <div>
+                                <p class="iv-eyebrow">Batch #@SelectedBatch.BatchId · @SelectedBatch.BatchKind</p>
+                                <strong>Batch Actions (@SelectedBatch.Status)</strong>
+                                <small>Created by @SelectedBatch.CreatedBy on @SelectedBatch.CreatedDate.ToString("dd MMM yyyy HH:mm")</small>
+                            </div>
+                            <div class="pr-dp-commandbar__right">
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Refresh Live State" IconCssClass="fa-solid fa-rotate" Click="@(() => SelectBatchAsync(SelectedBatch.BatchId))" Enabled="@(!IsSubmitting)" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Retry Failed (Save)" IconCssClass="fa-solid fa-rotate-right" Click="@(() => RetrySelectedBatchAsync(postAfterSave: false))" Enabled="@(!IsSubmitting)" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Retry / Post Saved" IconCssClass="fa-solid fa-check" Click="@OpenRetryPostConfirmPopup" Enabled="@(!IsSubmitting)" />
+                            </div>
+                        </div>
+
+                        <DxGrid Data="@SelectedBatch.Actions"
+                                KeyFieldName="@nameof(QuickEntryActionResult.ActionId)"
+                                ShowFilterRow="false"
+                                ShowGroupPanel="false"
+                                ShowSearchBox="false"
+                                TextWrapEnabled="false"
+                                PageSize="50"
+                                ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                            <Columns>
+                                <DxGridDataColumn Caption="Recovery" Width="115px" MinWidth="105">
+                                    <CellDisplayTemplate Context="cell">
+                                        @{
+                                            var a = (QuickEntryActionResult)cell.DataItem;
+                                        }
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Reconcile" SizeMode="SizeMode.Small" Click="@(() => ReconcileSingleActionAsync(a.ActionId))" Enabled="@(!IsSubmitting)" />
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.SequenceNo)" Caption="#" Width="55px" MinWidth="50" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.WorkOrderNo)" Caption="Work Order" Width="130px" MinWidth="115" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.OperationCode)" Caption="Op / Group" Width="140px" MinWidth="120" />
+                                <DxGridDataColumn Caption="Document" Width="145px" MinWidth="130">
+                                    <CellDisplayTemplate Context="cell">
+                                        @{
+                                            var a = (QuickEntryActionResult)cell.DataItem;
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(a.AuthoritativeDocumentNo) && !string.IsNullOrWhiteSpace(a.OpenDocumentUrl))
+                                        {
+                                            <a href="@a.OpenDocumentUrl" class="code-style">@a.AuthoritativeDocumentNo</a>
+                                        }
+                                        else
+                                        {
+                                            <span>—</span>
+                                        }
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.Status)" Caption="Action Status" Width="165px" MinWidth="145" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.CurrentDocumentStatus)" Caption="Live Doc Status" Width="130px" MinWidth="115" />
+                                <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.AttemptCount)" Caption="Attempts" Width="85px" MinWidth="75" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn Caption="Error / Warnings" MinWidth="240">
+                                    <CellDisplayTemplate Context="cell">
+                                        @{
+                                            var a = (QuickEntryActionResult)cell.DataItem;
+                                        }
+                                        <div class="pr-qe-cell-stack">
+                                            @if (!string.IsNullOrWhiteSpace(a.LastError))
+                                            {
+                                                <small class="pr-qe-err-text">[@a.ErrorCategory] @a.LastError</small>
+                                            }
+                                            @if (a.Warnings.Count > 0)
+                                            {
+                                                <small>@string.Join(" ", a.Warnings)</small>
+                                            }
+                                        </div>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                            </Columns>
+                        </DxGrid>
+                    </section>
+                }
+            }
+        }
+    </div>
+
+    @* ── Add Row Eligible Operation Picker Popup ───────────────────────────────── *@
+    <DxPopup Visible="@AddRowPopupVisible"
+             HeaderText="Add Eligible Operation Row"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             ShowFooter="true"
+             Width="860px"
+             Closed="@(() => AddRowPopupVisible = false)">
+        <BodyContentTemplate>
+            <div class="erp-inline-search erp-inline-search--popup">
+                <label class="erp-inline-search__caption" for="pr-qe-op-search">Work Order</label>
+                <div class="erp-inline-search__editor">
+                    <DxTextBox InputId="pr-qe-op-search"
+                               Text="@AddRowSearchWo"
+                               TextChanged="@((string v) => OnAddRowSearchChanged(v))"
+                               TextExpression="@(() => AddRowSearchWo)"
+                               BindValueMode="BindValueMode.OnInput"
+                               NullText="Filter by Work Order number..."
+                               ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                               CssClass="w-100" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          IconCssClass="fa-solid fa-magnifying-glass"
+                          CssClass="erp-inline-search__button"
+                          Click="@SearchAddRowOperationsAsync"
+                          aria-label="Search eligible operations"
+                          title="Search eligible operations" />
+            </div>
+
+            <div class="pr-qe-popup-grid">
+                <DxGrid Data="@AddRowCandidates"
+                        KeyFieldName="@nameof(ProductionEligibleOperationRow.WorkOrderOperationId)"
+                        ShowFilterRow="false"
+                        ShowGroupPanel="false"
+                        ShowSearchBox="false"
+                        TextWrapEnabled="false"
+                        PageSize="20"
+                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                    <Columns>
+                        <DxGridDataColumn Caption="Add" Width="80px" MinWidth="75">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var op = (ProductionEligibleOperationRow)cell.DataItem;
+                                }
+                                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Add" SizeMode="SizeMode.Small" Click="@(() => AddOperationRow(op))" />
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn FieldName="@nameof(ProductionEligibleOperationRow.WorkOrderNo)" Caption="Work Order" Width="130px" MinWidth="115" />
+                        <DxGridDataColumn FieldName="@nameof(ProductionEligibleOperationRow.ProductCode)" Caption="Product" Width="140px" MinWidth="120" />
+                        <DxGridDataColumn FieldName="@nameof(ProductionEligibleOperationRow.WorkCentreCode)" Caption="Work Centre" Width="125px" MinWidth="110" />
+                        <DxGridDataColumn FieldName="@nameof(ProductionEligibleOperationRow.OperationCode)" Caption="Process" Width="120px" MinWidth="105" />
+                        <DxGridDataColumn FieldName="@nameof(ProductionEligibleOperationRow.SelectedMachineCode)" Caption="Planned Mach." Width="120px" MinWidth="105" />
+                        <DxGridDataColumn FieldName="@nameof(ProductionEligibleOperationRow.RemainingQty)" Caption="Remaining" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" Width="110px" MinWidth="95" />
+                    </Columns>
+                </DxGrid>
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Close" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => AddRowPopupVisible = false)" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    @* ── Daily Row Details & Material Override Popup ───────────────────────────── *@
+    <DxPopup Visible="@DetailPopupVisible"
+             HeaderText="@(EditingDetailRow is null ? "Row Details" : $"Row Details — {EditingDetailRow.WorkOrderNo} / {EditingDetailRow.OperationCode}")"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             ShowFooter="true"
+             Width="920px"
+             Closed="@(() => DetailPopupVisible = false)">
+        <BodyContentTemplate>
+            @if (EditingDetailRow is not null)
+            {
+                <div class="pr-qe-defaults-grid">
+                    <div class="iv-field">
+                        <label class="iv-field__label">Row Production Date/Time *</label>
+                        <DxDateEdit @bind-Date="@EditingDetailRow.ProductionDate"
+                                    TimeSectionVisible="true"
+                                    Format="dd/MM/yyyy HH:mm"
+                                    CssClass="w-100"
+                                    InputCssClass="required-field" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Actual Machine (Process-valid)</label>
+                        <DxComboBox Data="@DetailLookups.Machines"
+                                    Value="@EditingDetailRow.ActualMachineCode"
+                                    ValueChanged="@((string? v) => OnDetailActualMachineChanged(v))"
+                                    ValueExpression="@(() => EditingDetailRow.ActualMachineCode)"
+                                    ValueFieldName="Code"
+                                    TextFieldName="Label"
+                                    NullText="Optional actual machine"
+                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                    SearchMode="ListSearchMode.AutoSearch"
+                                    CssClass="w-100" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Actual Operator</label>
+                        <DxComboBox Data="@DetailLookups.Operators"
+                                    Value="@EditingDetailRow.OperatorCode"
+                                    ValueChanged="@((string? v) => OnDetailOperatorChanged(v))"
+                                    ValueExpression="@(() => EditingDetailRow.OperatorCode)"
+                                    ValueFieldName="Code"
+                                    TextFieldName="Label"
+                                    NullText="Optional actual operator"
+                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                    SearchMode="ListSearchMode.AutoSearch"
+                                    CssClass="w-100" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Output Lot</label>
+                        <DxTextBox @bind-Text="@EditingDetailRow.OutputLotNo" maxlength="50" NullText="Leave blank to use document no" CssClass="w-100" />
+                    </div>
+                </div>
+
+                <div class="pr-qe-mat-toggle">
+                    <DxCheckBox Checked="@EditingDetailRow.UseStandardMaterials"
+                                CheckedChanged="@((bool v) => OnDetailUseStandardMaterialsChangedAsync(v))"
+                                CheckedExpression="@(() => EditingDetailRow.UseStandardMaterials)">
+                        Use server-side standard consumption (recommended for normal runs)
+                    </DxCheckBox>
+                </div>
+
+                @if (!EditingDetailRow.UseStandardMaterials)
+                {
+                    <p class="pr-dp-count">Submitting explicit material overrides sends the complete non-handoff operation material set. Handoff lines are controlled by the server and read-only.</p>
+                    <DxGrid Data="@EditingDetailRow.MaterialEdits"
+                            KeyFieldName="@nameof(QuickDailyMaterialEditVm.WorkOrderMaterialId)"
+                            ShowFilterRow="false"
+                            ShowGroupPanel="false"
+                            ShowSearchBox="false"
+                            TextWrapEnabled="false"
+                            PageSize="50"
+                            ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                        <Columns>
+                            <DxGridDataColumn FieldName="@nameof(QuickDailyMaterialEditVm.ComponentCode)" Caption="Component" Width="135px" MinWidth="115" />
+                            <DxGridDataColumn FieldName="@nameof(QuickDailyMaterialEditVm.RequiredUom)" Caption="UOM" Width="70px" MinWidth="60" />
+                            <DxGridDataColumn FieldName="@nameof(QuickDailyMaterialEditVm.StandardQty)" Caption="Standard" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" Width="105px" MinWidth="95" />
+                            <DxGridDataColumn FieldName="@nameof(QuickDailyMaterialEditVm.MaxConsumeQty)" Caption="Max" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" Width="105px" MinWidth="95" />
+                            <DxGridDataColumn Caption="Actual Consume *" Width="125px" MinWidth="110" TextAlignment="GridTextAlignment.Right">
+                                <CellDisplayTemplate Context="cell">
+                                    @{
+                                        var m = (QuickDailyMaterialEditVm)cell.DataItem;
+                                    }
+                                    @if (m.IsHandoff)
+                                    {
+                                        <span>@m.StandardQty.ToString("n4") (Handoff)</span>
+                                    }
+                                    else
+                                    {
+                                        <DxSpinEdit @bind-Value="@m.ConsumeQty" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" InputCssClass="required-field pr-qe-num" />
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn Caption="Variance Reason" Width="165px" MinWidth="145">
+                                <CellDisplayTemplate Context="cell">
+                                    @{
+                                        var m = (QuickDailyMaterialEditVm)cell.DataItem;
+                                    }
+                                    @if (!m.IsHandoff)
+                                    {
+                                        <DxComboBox Data="@VarianceReasonChoices"
+                                                    @bind-Value="@m.VarianceReasonCode"
+                                                    ValueFieldName="Code"
+                                                    TextFieldName="Label"
+                                                    NullText="Reason if varied..."
+                                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                    CssClass="w-100" />
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn Caption="Reason Note" MinWidth="150">
+                                <CellDisplayTemplate Context="cell">
+                                    @{
+                                        var m = (QuickDailyMaterialEditVm)cell.DataItem;
+                                    }
+                                    @if (!m.IsHandoff)
+                                    {
+                                        <DxTextBox @bind-Text="@m.VarianceReasonText" maxlength="200" CssClass="w-100" />
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                        </Columns>
+                    </DxGrid>
+                }
+            }
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Close" RenderStyle="ButtonRenderStyle.Primary" Click="@CloseDailyRowDetail" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    @* ── Daily Output Batch Confirmation Popup ─────────────────────────────────── *@
+    <DxPopup Visible="@DailyConfirmPopupVisible"
+             HeaderText="@DailyConfirmTitle"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             ShowFooter="true"
+             Width="520px"
+             Closed="@(() => DailyConfirmPopupVisible = false)">
+        <BodyContentTemplate>
+            <p>@DailyConfirmBody</p>
+            <p class="pr-dp-count">Scope: <strong>@DailyConfirmScopeSummary</strong>. Each document executes atomically in sequence; partial failures leave safe drafts or unsubmitted rows without rolling back independent successes.</p>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => DailyConfirmPopupVisible = false)" Enabled="@(!IsSubmitting)" />
+            <DxButton Text="Confirm &amp; Run" RenderStyle="@(PendingDailyMode == ProductionQuickEntryModes.SaveOnly ? ButtonRenderStyle.Primary : ButtonRenderStyle.Success)" Click="@ExecuteConfirmedDailyBatchAsync" Enabled="@(!IsSubmitting)" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    @* ── FG Receipt Batch Confirmation Popup ───────────────────────────────────── *@
+    <DxPopup Visible="@FgConfirmPopupVisible"
+             HeaderText="@FgConfirmTitle"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             ShowFooter="true"
+             Width="540px"
+             Closed="@(() => FgConfirmPopupVisible = false)">
+        <BodyContentTemplate>
+            <p>@FgConfirmBody</p>
+            <p class="pr-dp-count">Lines will be grouped by Work Order and receipt date/time into separate standard Finished Good Receipt documents (at most @Capabilities.MaxLinesPerFgReceipt lines each).</p>
+            @if (PendingFgMode == ProductionQuickEntryModes.SaveAndPost)
+            {
+                <div class="pr-qe-handover-confirm">
+                    <DxCheckBox @bind-Checked="@FgPhysicalHandoverConfirmed">
+                        I confirm physical finished goods quantities, lots, and destination warehouses/locations have been verified.
+                    </DxCheckBox>
+                </div>
+            }
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => FgConfirmPopupVisible = false)" Enabled="@(!IsSubmitting)" />
+            <DxButton Text="Confirm &amp; Run"
+                      RenderStyle="@(PendingFgMode == ProductionQuickEntryModes.SaveOnly ? ButtonRenderStyle.Primary : ButtonRenderStyle.Success)"
+                      Click="@ExecuteConfirmedFgBatchAsync"
+                      Enabled="@(!IsSubmitting && (PendingFgMode == ProductionQuickEntryModes.SaveOnly || FgPhysicalHandoverConfirmed))" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    @* ── Retry/Post Saved Batch Confirmation Popup ─────────────────────────────── *@
+    <DxPopup Visible="@RetryPostConfirmVisible"
+             HeaderText="Confirm Retry / Post Saved Documents"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             ShowFooter="true"
+             Width="520px"
+             Closed="@(() => RetryPostConfirmVisible = false)">
+        <BodyContentTemplate>
+            <p>Reconcile any unknown actions and retry eligible failed/saved actions in Batch #@(SelectedBatch?.BatchId)?</p>
+            @if (SelectedBatch?.BatchKind == ProductionQuickEntryDocumentKinds.FgReceipt)
+            {
+                <div class="pr-qe-handover-confirm">
+                    <DxCheckBox @bind-Checked="@RetryFgHandoverConfirmed">
+                        I confirm physical finished goods handover quantities and destinations before posting.
+                    </DxCheckBox>
+                </div>
+            }
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => RetryPostConfirmVisible = false)" Enabled="@(!IsSubmitting)" />
+            <DxButton Text="Confirm Retry &amp; Post"
+                      RenderStyle="ButtonRenderStyle.Success"
+                      Click="@ConfirmRetryPostBatchAsync"
+                      Enabled="@(!IsSubmitting && (SelectedBatch?.BatchKind != ProductionQuickEntryDocumentKinds.FgReceipt || RetryFgHandoverConfirmed))" />
+        </FooterContentTemplate>
+    </DxPopup>
+</MenuAuthorize>
