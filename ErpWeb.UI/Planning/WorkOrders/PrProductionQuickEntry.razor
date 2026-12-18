@@ -8,7 +8,7 @@
 <NavigationLock ConfirmExternalNavigation="HasUnsavedEdits" OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" />
 
 <MenuAuthorize MenuCode="@MenuCodes.PlanningProductionQuickEntry">
-    <div class="iv-page pr-dp-page pr-qe-page">
+    <div class="iv-page pr-qe-page">
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
         {
             <div class="iv-toast iv-toast--ok" role="status">
@@ -66,8 +66,8 @@
         else if (!Capabilities.FeatureEnabled)
         {
             <section class="iv-card">
-                <div class="pr-dp-empty">
-                    <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-lock"></i></div>
+                <div class="pr-qe-empty">
+                    <div class="pr-qe-empty__icon" aria-hidden="true"><i class="fa-solid fa-lock"></i></div>
                     <h3>Production Quick Entry is disabled for this company/branch</h3>
                     <p>Enable <strong>Production Quick Entry</strong> in System Settings to activate batch Daily Production and Finished Goods entry. Standard Daily Production and Finished Good Receipt screens remain available.</p>
                 </div>
@@ -88,8 +88,8 @@
                 @if (!Capabilities.CanDailyAccess)
                 {
                     <section class="iv-card">
-                        <div class="pr-dp-empty">
-                            <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-shield-halved"></i></div>
+                        <div class="pr-qe-empty">
+                            <div class="pr-qe-empty__icon" aria-hidden="true"><i class="fa-solid fa-shield-halved"></i></div>
                             <h3>Daily Production access is required</h3>
                             <p>Request <strong>Daily Production (PLN_DAILY_PRODUCTION)</strong> permissions to enter or post daily output.</p>
                         </div>
@@ -121,7 +121,7 @@
                                     <strong>Saved working draft available</strong>
                                     <p>Last saved @DailyDraftUpdatedAt?.ToString("dd MMM yyyy HH:mm"). Restore unsubmitted quantities or abandon the working draft.</p>
                                 </div>
-                                <div class="pr-dp-commandbar__right">
+                                <div class="pr-qe-commandbar__right">
                                     <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Restore Draft" Click="@RestoreDailyWorkingDraftAsync" Enabled="@(!IsSubmitting)" />
                                     <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Abandon Draft" Click="@AbandonDailyWorkingDraftAsync" Enabled="@(!IsSubmitting)" />
                                 </div>
@@ -130,7 +130,7 @@
                     }
 
                     <section class="iv-card">
-                        <div class="pr-dp-section-head">
+                        <div class="pr-qe-section-head">
                             <div>
                                 <p class="iv-eyebrow">Session Defaults &amp; Filters</p>
                                 <strong>Daily Output — Quick Entry</strong>
@@ -224,13 +224,13 @@
                             </div>
                         </div>
 
-                        <div class="pr-dp-commandbar pr-qe-toolbar">
-                            <div class="pr-dp-commandbar__left">
+                        <div class="pr-qe-commandbar pr-qe-toolbar">
+                            <div class="pr-qe-commandbar__left">
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Load Jobs" IconCssClass="fa-solid fa-rotate" Click="@LoadDailyJobsAsync" Enabled="@(!IsSubmitting)" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Add Row" IconCssClass="fa-solid fa-plus" Click="@OpenAddRowPopupAsync" Enabled="@(!IsSubmitting)" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Save Working Draft" IconCssClass="fa-regular fa-floppy-disk" Click="@SaveDailyWorkingDraftAsync" Enabled="@(!IsSubmitting && DailyRows.Count > 0)" />
                             </div>
-                            <div class="pr-dp-commandbar__right">
+                            <div class="pr-qe-commandbar__right">
                                 @if (Capabilities.CanDailyAdd)
                                 {
                                     <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Save All" IconCssClass="fa-solid fa-floppy-disk" Click="@(() => OpenDailyConfirmPopup(ProductionQuickEntryModes.SaveOnly))" Enabled="@(!IsSubmitting && DailyEnteredCount > 0)" />
@@ -266,8 +266,8 @@
                     <section class="iv-card">
                         @if (DailyRows.Count == 0)
                         {
-                            <div class="pr-dp-empty">
-                                <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-industry"></i></div>
+                            <div class="pr-qe-empty">
+                                <div class="pr-qe-empty__icon" aria-hidden="true"><i class="fa-solid fa-industry"></i></div>
                                 <h3>No operations loaded</h3>
                                 <p>Click <strong>Load Jobs</strong> to load eligible Work Order operations or <strong>Add Row</strong> to pick a specific operation.</p>
                             </div>
@@ -394,7 +394,7 @@
                                             @{
                                                 var row = (QuickDailyRowVm)cell.DataItem;
                                             }
-                                            <span class="pr-dp-pill">@(row.UseStandardMaterials ? "Standard" : "Override")</span>
+                                            <span class="pr-qe-pill">@(row.UseStandardMaterials ? "Standard" : "Override")</span>
                                         </CellDisplayTemplate>
                                     </DxGridDataColumn>
                                     <DxGridDataColumn Caption="Status / Document" MinWidth="210">
@@ -426,8 +426,8 @@
                 @if (!Capabilities.CanFgAccess)
                 {
                     <section class="iv-card">
-                        <div class="pr-dp-empty">
-                            <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-shield-halved"></i></div>
+                        <div class="pr-qe-empty">
+                            <div class="pr-qe-empty__icon" aria-hidden="true"><i class="fa-solid fa-shield-halved"></i></div>
                             <h3>Finished Good Receipt access is required</h3>
                             <p>Request <strong>Finished Good Receipt (PLN_FINISHED_GOOD_RECEIPT)</strong> permissions to receive finished goods.</p>
                         </div>
@@ -452,7 +452,7 @@
                     }
 
                     <section class="iv-card">
-                        <div class="pr-dp-section-head">
+                        <div class="pr-qe-section-head">
                             <div>
                                 <p class="iv-eyebrow">Warehouse Handover Defaults &amp; Filters</p>
                                 <strong>Finished Goods — Quick Receipt</strong>
@@ -529,13 +529,13 @@
                             </div>
                         </div>
 
-                        <div class="pr-dp-commandbar pr-qe-toolbar">
-                            <div class="pr-dp-commandbar__left">
+                        <div class="pr-qe-commandbar pr-qe-toolbar">
+                            <div class="pr-qe-commandbar__left">
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Load Available FG" IconCssClass="fa-solid fa-rotate" Click="@LoadFgSourcesAsync" Enabled="@(!IsSubmitting)" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Select Source-Ready" IconCssClass="fa-solid fa-check-square" Click="@SelectSourceReadyFgRows" Enabled="@(!IsSubmitting && FgRows.Count > 0)" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Fill Selected Available Qty" IconCssClass="fa-solid fa-fill-drip" Click="@FillSelectedFgAvailableQty" Enabled="@(!IsSubmitting && FgSelectedCount > 0)" />
                             </div>
-                            <div class="pr-dp-commandbar__right">
+                            <div class="pr-qe-commandbar__right">
                                 @if (Capabilities.CanFgAdd)
                                 {
                                     <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Save All" IconCssClass="fa-solid fa-floppy-disk" Click="@(() => OpenFgConfirmPopup(ProductionQuickEntryModes.SaveOnly))" Enabled="@(!IsSubmitting && FgEnteredCount > 0)" />
@@ -552,8 +552,8 @@
                     <section class="iv-card">
                         @if (FgRows.Count == 0)
                         {
-                            <div class="pr-dp-empty">
-                                <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-boxes-stacked"></i></div>
+                            <div class="pr-qe-empty">
+                                <div class="pr-qe-empty__icon" aria-hidden="true"><i class="fa-solid fa-boxes-stacked"></i></div>
                                 <h3>No available Finished Goods sources loaded</h3>
                                 <p>Click <strong>Load Available FG</strong> to query eligible final production lots.</p>
                             </div>
@@ -664,13 +664,13 @@
             else
             {
                 <section class="iv-card">
-                    <div class="pr-dp-section-head">
+                    <div class="pr-qe-section-head">
                         <div>
                             <p class="iv-eyebrow">Workflow Journal &amp; Recovery</p>
                             <strong>Pending / Results</strong>
                             <small>Authoritative document status is refreshed from Daily Production and Finished Good Receipt services. Unknown outcomes are reconciled before retry.</small>
                         </div>
-                        <div class="pr-dp-commandbar__right">
+                        <div class="pr-qe-commandbar__right">
                             @if (Capabilities.CanSuperviseBranch)
                             {
                                 <DxCheckBox Checked="@IncludeBranchBatches"
@@ -685,8 +685,8 @@
 
                     @if (Batches.Count == 0)
                     {
-                        <div class="pr-dp-empty">
-                            <div class="pr-dp-empty__icon" aria-hidden="true"><i class="fa-solid fa-list-check"></i></div>
+                        <div class="pr-qe-empty">
+                            <div class="pr-qe-empty__icon" aria-hidden="true"><i class="fa-solid fa-list-check"></i></div>
                             <h3>No Quick Entry batches recorded yet</h3>
                             <p>Saved and posted sessions will appear here for status tracking, document links, and interrupted-session recovery.</p>
                         </div>
@@ -729,13 +729,13 @@
                 @if (SelectedBatch is not null)
                 {
                     <section class="iv-card">
-                        <div class="pr-dp-section-head">
+                        <div class="pr-qe-section-head">
                             <div>
                                 <p class="iv-eyebrow">Batch #@SelectedBatch.BatchId · @SelectedBatch.BatchKind</p>
                                 <strong>Batch Actions (@SelectedBatch.Status)</strong>
                                 <small>Created by @SelectedBatch.CreatedBy on @SelectedBatch.CreatedDate.ToString("dd MMM yyyy HH:mm")</small>
                             </div>
-                            <div class="pr-dp-commandbar__right">
+                            <div class="pr-qe-commandbar__right">
                                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Refresh Live State" IconCssClass="fa-solid fa-rotate" Click="@(() => SelectBatchAsync(SelectedBatch.BatchId))" Enabled="@(!IsSubmitting)" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Retry Failed (Save)" IconCssClass="fa-solid fa-rotate-right" Click="@(() => RetrySelectedBatchAsync(postAfterSave: false))" Enabled="@(!IsSubmitting)" />
                                 <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Retry / Post Saved" IconCssClass="fa-solid fa-check" Click="@OpenRetryPostConfirmPopup" Enabled="@(!IsSubmitting)" />
@@ -929,7 +929,7 @@
 
                 @if (!EditingDetailRow.UseStandardMaterials)
                 {
-                    <p class="pr-dp-count">Submitting explicit material overrides sends the complete non-handoff operation material set. Handoff lines are controlled by the server and read-only.</p>
+                    <p class="pr-qe-count">Submitting explicit material overrides sends the complete non-handoff operation material set. Handoff lines are controlled by the server and read-only.</p>
                     <DxGrid Data="@EditingDetailRow.MaterialEdits"
                             KeyFieldName="@nameof(QuickDailyMaterialEditVm.WorkOrderMaterialId)"
                             ShowFilterRow="false"
@@ -1006,7 +1006,7 @@
              Closed="@(() => DailyConfirmPopupVisible = false)">
         <BodyContentTemplate>
             <p>@DailyConfirmBody</p>
-            <p class="pr-dp-count">Scope: <strong>@DailyConfirmScopeSummary</strong>. Each document executes atomically in sequence; partial failures leave safe drafts or unsubmitted rows without rolling back independent successes.</p>
+            <p class="pr-qe-count">Scope: <strong>@DailyConfirmScopeSummary</strong>. Each document executes atomically in sequence; partial failures leave safe drafts or unsubmitted rows without rolling back independent successes.</p>
         </BodyContentTemplate>
         <FooterContentTemplate>
             <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => DailyConfirmPopupVisible = false)" Enabled="@(!IsSubmitting)" />
@@ -1024,7 +1024,7 @@
              Closed="@(() => FgConfirmPopupVisible = false)">
         <BodyContentTemplate>
             <p>@FgConfirmBody</p>
-            <p class="pr-dp-count">Lines will be grouped by Work Order and receipt date/time into separate standard Finished Good Receipt documents (at most @Capabilities.MaxLinesPerFgReceipt lines each).</p>
+            <p class="pr-qe-count">Lines will be grouped by Work Order and receipt date/time into separate standard Finished Good Receipt documents (at most @Capabilities.MaxLinesPerFgReceipt lines each).</p>
             @if (PendingFgMode == ProductionQuickEntryModes.SaveAndPost)
             {
                 <div class="pr-qe-handover-confirm">
