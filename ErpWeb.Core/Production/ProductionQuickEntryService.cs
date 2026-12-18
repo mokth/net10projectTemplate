@@ -423,13 +423,42 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
 
         var seq = 0;
         var seenCreateTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var preparedTokens = new List<(QuickEntryDailyRowCommand Row, string CreateToken, bool IsNewCreate)>(orderedRows.Count);
         foreach (var (row, _) in orderedRows)
         {
-            var meta = opMeta[row.WorkOrderOperationId];
-            var createGuid = row.CreateRequestId == Guid.Empty ? Guid.NewGuid() : row.CreateRequestId;
-            var createToken = createGuid.ToString("N");
+            var isNewCreate = !row.ExistingOutputId.HasValue;
+            // Existing-document follow-up batches (PostOnly / update+post) already have an authoritative
+            // document ID and never call CreateWithDurableIntentAsync; give each action its own unique
+            // action token so UQ_PrQuickEntryAction_CreateRequest never collides with the prior create batch.
+            var createToken = isNewCreate
+                ? (row.CreateRequestId == Guid.Empty ? Guid.NewGuid() : row.CreateRequestId).ToString("N")
+                : Guid.NewGuid().ToString("N");
             if (!seenCreateTokens.Add(createToken))
                 createToken = Guid.NewGuid().ToString("N");
+            preparedTokens.Add((row, createToken, isNewCreate));
+        }
+
+        var newCreateTokens = preparedTokens.Where(x => x.IsNewCreate).Select(x => x.CreateToken).ToList();
+        if (newCreateTokens.Count > 0)
+        {
+            var prior = await prepDb.ProductionQuickEntryActions.AsNoTracking()
+                .Where(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode
+                    && x.DocumentKind == ProductionQuickEntryDocumentKinds.DailyOutput
+                    && newCreateTokens.Contains(x.CreateRequestId))
+                .Select(x => new { x.BatchId, x.Uid, x.WorkOrderNo, x.OperationCode, x.Status })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (prior is not null)
+            {
+                return IvMasterOperationResult<QuickEntryBatchResult>.Fail(
+                    IvMasterErrorCode.Concurrency,
+                    $"Row {prior.WorkOrderNo} / {prior.OperationCode} is already tracked in Batch #{prior.BatchId} (Action #{prior.Uid}, status {prior.Status}). Open Pending / Results to reconcile or retry it, or click Load Jobs / Abandon Draft to enter a new row.");
+            }
+        }
+
+        foreach (var (row, createToken, _) in preparedTokens)
+        {
+            var meta = opMeta[row.WorkOrderOperationId];
 
             var frozen = new FrozenDailyOutputPayload
             {
@@ -485,7 +514,17 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
         }
 
         prepDb.ProductionQuickEntryBatches.Add(batch);
-        await prepDb.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await prepDb.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex)
+        {
+            _logger.LogWarning(ex, "Quick Entry Daily Output batch creation hit a duplicate create token or database constraint.");
+            return IvMasterOperationResult<QuickEntryBatchResult>.Fail(
+                IvMasterErrorCode.Concurrency,
+                "One or more submitted rows already belong to an existing Quick Entry batch. Open Pending / Results to reconcile or retry, or reload jobs before retrying.");
+        }
 
         var actionIds = batch.Actions.OrderBy(x => x.SequenceNo).Select(x => x.Uid).ToList();
         var warningsByAction = new Dictionary<long, List<string>>();
@@ -1225,14 +1264,20 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
                 confirmedRv = rv;
                 var loaded = await _outputs.GetAsync(docId, ct);
                 if (loaded.Succeeded && loaded.Data is not null)
+                {
                     confirmedDetail = loaded.Data;
+                    docNo = confirmedDetail.DocumentNo;
+                }
             }
 
             if (!postAfterSave)
                 return (ProductionQuickEntryActionStatuses.DraftSaved, warnings);
 
-            // Transition to POSTING under fresh CAS claim so stale workers cannot advance post state.
-            var postClaim = await TryClaimActionAsync(scope, actionId, ProductionQuickEntryActionStatuses.Posting, ct);
+            // Transition to POSTING under fresh CAS claim when we just completed CREATING -> DRAFT_SAVED.
+            // When targetInFlightStatus was already POSTING (PostOnly on an existing draft), we already hold the claim.
+            var postClaim = targetInFlightStatus == ProductionQuickEntryActionStatuses.Posting
+                ? claim
+                : await TryClaimActionAsync(scope, actionId, ProductionQuickEntryActionStatuses.Posting, ct);
             if (postClaim is null)
                 return (ProductionQuickEntryActionStatuses.DraftSaved, warnings);
 
@@ -1403,7 +1448,9 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
             if (!postAfterSave)
                 return (ProductionQuickEntryActionStatuses.DraftSaved, warnings);
 
-            var postClaim = await TryClaimActionAsync(scope, actionId, ProductionQuickEntryActionStatuses.Posting, ct);
+            var postClaim = targetInFlight == ProductionQuickEntryActionStatuses.Posting
+                ? claim
+                : await TryClaimActionAsync(scope, actionId, ProductionQuickEntryActionStatuses.Posting, ct);
             if (postClaim is null)
                 return (ProductionQuickEntryActionStatuses.DraftSaved, warnings);
             claim = postClaim;

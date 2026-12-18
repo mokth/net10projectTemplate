@@ -505,6 +505,148 @@ public sealed class ProductionQuickEntryServiceTests : IAsyncDisposable
         Assert.Equal(stdMat.VarianceQty, qeMat.VarianceQty);
     }
 
+    [Fact]
+    public async Task DailyOutput_SaveOnly_Then_PostOnly_InSeparateBatch_SucceedsWithoutCreateTokenCollision()
+    {
+        var (woId, opId, _) = await SeedOutputGraphAsync("WO-POST-SEP", finalFg: true);
+        var svc = CreateQuickEntryService();
+
+        var clientKey = Guid.NewGuid();
+        var createToken = Guid.NewGuid();
+
+        var saveRes = await svc.ExecuteDailyOutputBatchAsync(new QuickEntryDailyBatchRequest
+        {
+            RequestedMode = ProductionQuickEntryModes.SaveOnly,
+            SessionEffectiveDate = _now,
+            Rows =
+            [
+                new QuickEntryDailyRowCommand
+                {
+                    ClientRowKey = clientKey,
+                    CreateRequestId = createToken,
+                    WorkOrderId = woId,
+                    WorkOrderNo = "WO-POST-SEP",
+                    WorkOrderOperationId = opId,
+                    OperationCode = "OP10",
+                    WorkCentreCode = "WC01",
+                    StageSequence = 10,
+                    ProcessSequence = 10,
+                    ProductionDate = _now,
+                    GoodQty = 5m,
+                    OutputLotNo = "LOT-SEP-1",
+                    UseStandardMaterials = true,
+                }
+            ]
+        });
+
+        Assert.True(saveRes.Succeeded, saveRes.Message);
+        var savedAction = Assert.Single(saveRes.Data!.Actions);
+        Assert.Equal(ProductionQuickEntryActionStatuses.DraftSaved, savedAction.Status);
+        Assert.NotNull(savedAction.AuthoritativeDocumentId);
+        Assert.NotNull(savedAction.CurrentRowVersion);
+
+        // Follow-up PostOnly batch on the same UI row (reusing the same client CreateRequestId) must not collide.
+        var postRes = await svc.ExecuteDailyOutputBatchAsync(new QuickEntryDailyBatchRequest
+        {
+            RequestedMode = ProductionQuickEntryModes.PostOnly,
+            SessionEffectiveDate = _now,
+            Rows =
+            [
+                new QuickEntryDailyRowCommand
+                {
+                    ClientRowKey = clientKey,
+                    CreateRequestId = createToken,
+                    WorkOrderId = woId,
+                    WorkOrderNo = "WO-POST-SEP",
+                    WorkOrderOperationId = opId,
+                    OperationCode = "OP10",
+                    WorkCentreCode = "WC01",
+                    StageSequence = 10,
+                    ProcessSequence = 10,
+                    ProductionDate = _now,
+                    GoodQty = 5m,
+                    OutputLotNo = "LOT-SEP-1",
+                    UseStandardMaterials = true,
+                    ExistingOutputId = savedAction.AuthoritativeDocumentId,
+                    ExpectedDocumentRevision = savedAction.CurrentDocumentRevision,
+                    ExpectedRowVersion = savedAction.CurrentRowVersion,
+                    EditedAfterSave = false,
+                }
+            ]
+        });
+
+        Assert.True(postRes.Succeeded, postRes.Message);
+        Assert.Equal(1, postRes.Data!.PostedCount);
+        Assert.Contains(woId, postRes.Data.PostedFinalFgWorkOrderIds);
+        var postedAction = Assert.Single(postRes.Data.Actions);
+        Assert.Equal(ProductionQuickEntryActionStatuses.Posted, postedAction.Status);
+        Assert.Equal(savedAction.AuthoritativeDocumentNo, postedAction.AuthoritativeDocumentNo);
+    }
+
+    [Fact]
+    public async Task DailyOutput_ResubmittingAlreadyTrackedCreateRequestId_FailsClosedWithActionableMessage()
+    {
+        var (woId, opId, _) = await SeedOutputGraphAsync("WO-DUP-TOK", finalFg: true);
+        var svc = CreateQuickEntryService();
+
+        var createToken = Guid.NewGuid();
+        var firstRes = await svc.ExecuteDailyOutputBatchAsync(new QuickEntryDailyBatchRequest
+        {
+            RequestedMode = ProductionQuickEntryModes.SaveOnly,
+            SessionEffectiveDate = _now,
+            Rows =
+            [
+                new QuickEntryDailyRowCommand
+                {
+                    ClientRowKey = Guid.NewGuid(),
+                    CreateRequestId = createToken,
+                    WorkOrderId = woId,
+                    WorkOrderNo = "WO-DUP-TOK",
+                    WorkOrderOperationId = opId,
+                    OperationCode = "OP10",
+                    WorkCentreCode = "WC01",
+                    StageSequence = 10,
+                    ProcessSequence = 10,
+                    ProductionDate = _now,
+                    GoodQty = 3m,
+                    OutputLotNo = "LOT-DUP-1",
+                    UseStandardMaterials = true,
+                }
+            ]
+        });
+        Assert.True(firstRes.Succeeded, firstRes.Message);
+
+        // Resubmitting a restored draft row with the same CreateRequestId (without ExistingOutputId)
+        // must fail closed cleanly with an actionable message instead of throwing DbUpdateException.
+        var duplicateRes = await svc.ExecuteDailyOutputBatchAsync(new QuickEntryDailyBatchRequest
+        {
+            RequestedMode = ProductionQuickEntryModes.SaveOnly,
+            SessionEffectiveDate = _now,
+            Rows =
+            [
+                new QuickEntryDailyRowCommand
+                {
+                    ClientRowKey = Guid.NewGuid(),
+                    CreateRequestId = createToken,
+                    WorkOrderId = woId,
+                    WorkOrderNo = "WO-DUP-TOK",
+                    WorkOrderOperationId = opId,
+                    OperationCode = "OP10",
+                    WorkCentreCode = "WC01",
+                    StageSequence = 10,
+                    ProcessSequence = 10,
+                    ProductionDate = _now,
+                    GoodQty = 3m,
+                    OutputLotNo = "LOT-DUP-1",
+                    UseStandardMaterials = true,
+                }
+            ]
+        });
+
+        Assert.False(duplicateRes.Succeeded);
+        Assert.Contains($"Batch #{firstRes.Data!.BatchId}", duplicateRes.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     private ProductionOutputService CreateOutputService(bool allowPost = true)
     {
         var access = BuildAccess(allowDailyPost: allowPost);
