@@ -17,6 +17,8 @@ namespace ErpWeb.Core.Production;
 public sealed partial class ProductionOutputService : IProductionOutputService
 {
     internal static Action? TestHookAfterOutputValuation;
+    internal static Action? TestHookBeforeQuickCreateIntentInsert;
+    internal static Action? TestHookAfterQuickCreateCommit;
 
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
@@ -230,6 +232,292 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         }
     }
 
+    public async Task<IvMasterOperationResult<ProductionOutputQuickCreateResult>> CreateWithDurableIntentAsync(
+        ProductionOutputQuickCreateRequest quickRequest, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(quickRequest);
+        var request = quickRequest.Create ?? throw new ArgumentNullException(nameof(quickRequest.Create));
+
+        if (!await CanAccessAsync(PermissionCodes.Add, cancellationToken))
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.AccessDenied, "Access denied.");
+
+        if (!Guid.TryParseExact(request.CreateRequestId, "N", out _))
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "CreateRequestId must be a GUID in N format.");
+        if (request.ProductionDate == default)
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "An explicit production date/time is required.");
+
+        var createFingerprint = CreateRequestFingerprint(request);
+        var scope = WriteScope();
+        if (scope is null)
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.InvalidScope, "A company, branch and user scope is required.");
+
+        if ((request.OutputLotNo?.Trim().Length ?? 0) > 50)
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "Output lot number is limited to 50 characters.");
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+
+        if (quickRequest.QuickEntryActionId is long actionId)
+        {
+            var actionValid = await db.ProductionQuickEntryActions.AsNoTracking().AnyAsync(x =>
+                x.Uid == actionId
+                && x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode
+                && x.DocumentKind == ProductionQuickEntryDocumentKinds.DailyOutput
+                && x.CreateRequestId == request.CreateRequestId, cancellationToken);
+            if (!actionValid)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(
+                    IvMasterErrorCode.Validation,
+                    "Quick-entry action context is invalid or does not match this CreateRequestId.");
+        }
+
+        var executionWorkOrderId = await db.ProductionWorkOrderOperations.AsNoTracking()
+            .Where(x => x.Uid == request.WorkOrderOperationId
+                && x.WorkOrder != null
+                && x.WorkOrder.CompanyCode == scope.CompanyCode
+                && x.WorkOrder.BranchCode == scope.BranchCode)
+            .Select(x => (long?)x.WorkOrder!.Uid)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (executionWorkOrderId is null)
+        {
+            // Mapping lookup must survive even if the operation is no longer present.
+            var existingIntent = await FindQuickOutputIntentAsync(db, scope, request.CreateRequestId, cancellationToken);
+            if (existingIntent is not null)
+                return await BuildQuickOutputReplayResultAsync(db, scope, existingIntent, createFingerprint, cancellationToken);
+
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(
+                IvMasterErrorCode.NotFound, "Work Order operation was not found.");
+        }
+
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await ProductionWorkOrderExecutionLock.AcquireAsync(
+                db, scope.CompanyCode, scope.BranchCode!, executionWorkOrderId.Value, cancellationToken);
+
+            var existingIntent = await FindQuickOutputIntentAsync(db, scope, request.CreateRequestId, cancellationToken);
+            if (existingIntent is not null)
+            {
+                await tx.CommitAsync(cancellationToken);
+                return await BuildQuickOutputReplayResultAsync(db, scope, existingIntent, createFingerprint, cancellationToken);
+            }
+
+            var unmappedLive = await db.ProductionOutputs.AsNoTracking().SingleOrDefaultAsync(x =>
+                x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode
+                && x.CreateRequestId == request.CreateRequestId, cancellationToken);
+            if (unmappedLive is not null)
+            {
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(
+                    IvMasterErrorCode.Concurrency,
+                    "CreateRequestId already exists on a Daily Production document without a quick-entry intent mapping; manual reconciliation is required.");
+            }
+
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(db, scope.CompanyCode, scope.BranchCode!,
+                    request.ProductionDate, cancellationToken) is string periodError)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, periodError);
+
+            var wipConsumptionPolicy = await ResolveWipConsumptionPolicyAsync(scope.CompanyCode, cancellationToken);
+            var operation = await LoadOperationGraphAsync(db, scope, request.WorkOrderOperationId, cancellationToken);
+            if (operation is null)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.NotFound, "Work Order operation was not found.");
+
+            var validation = ValidateQuantities(request);
+            if (validation is not null)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, validation);
+
+            var routeStep = operation.RouteStep;
+            if (routeStep is null)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "The Work Order operation has no route step.");
+            var order = operation.WorkOrder;
+            if (order is null)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "The Work Order operation has no Work Order.");
+
+            if (order.Status is not (ProductionWorkOrderStatuses.Released or ProductionWorkOrderStatuses.InProgress))
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "Work Order must be RELEASED or IN_PROGRESS.");
+            if (string.IsNullOrWhiteSpace(routeStep.OutputType))
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "Route step OutputType is missing; refresh and release the Work Order snapshot.");
+            if (routeStep.YieldPercent is not null and not 100m)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "Non-100% yield is not supported in this milestone.");
+            if (!ProductionSnapshotHashVersions.SupportsDailyProduction(order.SnapshotHashVersion))
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "Work Order snapshot must be refreshed to the current production costing contract before Daily Production.");
+            if (IvQty.Round(operation.PlannedOutputQty - operation.GoodQty) <= 0m)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, "The Work Order operation has no remaining Good quantity.");
+
+            var sequenceGraph = await LoadSequenceGraphAsync(db, order.Uid, cancellationToken);
+            var sequence = _operationEligibility.Evaluate(operation, sequenceGraph.RouteSteps, sequenceGraph.Operations);
+            if (!sequence.IsEligible)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, sequence.BlockingReason!);
+
+            var referenceError = await ValidateReferencesAsync(
+                db, scope, operation, request.ShiftCode, request.ActualMachineCode, request.OperatorCode, cancellationToken);
+            if (referenceError is not null)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, referenceError);
+
+            var now = _clock.Now;
+            var user = TruncateUser(scope.UserId);
+            var documentNo = await AllocateDocumentNoAsync(db, scope.CompanyCode, cancellationToken);
+            var outputLotNo = ResolveOutputLotNo(request.OutputLotNo, documentNo);
+
+            var output = new ProductionOutput
+            {
+                CompanyCode = scope.CompanyCode,
+                BranchCode = scope.BranchCode!,
+                DocumentNo = documentNo,
+                Status = ProductionOutputStatuses.New,
+                WipConsumptionPolicy = wipConsumptionPolicy,
+                WorkOrderId = order.Uid,
+                RouteStepId = routeStep.Uid,
+                WorkOrderOperationId = operation.Uid,
+                ProductionDate = request.ProductionDate,
+                ShiftCode = Normalize(request.ShiftCode),
+                PlannedMachineCode = SelectedMachine(operation)?.MachineCode,
+                ActualMachineCode = Normalize(request.ActualMachineCode),
+                OperatorCode = Normalize(request.OperatorCode),
+                GoodQty = IvQty.Round(request.GoodQty),
+                ScrapQty = IvQty.Round(request.ScrapQty),
+                RejectQty = IvQty.Round(request.RejectQty),
+                HoldQty = IvQty.Round(request.HoldQty),
+                OutputUom = routeStep.OutputUom ?? operation.PlannedOutputUom ?? order.OutputUom ?? string.Empty,
+                OutputItemCode = routeStep.OutputItemCode,
+                OutputType = routeStep.OutputType,
+                OutputLotNo = outputLotNo,
+                SnapshotRevision = order.SnapshotRevision,
+                SnapshotHash = order.SnapshotHash ?? string.Empty,
+                CreateRequestId = request.CreateRequestId,
+                CreateRequestFingerprint = createFingerprint,
+                CreatedDate = now,
+                CreatedBy = user,
+                RowVersion = db.Database.IsSqlServer() ? [] : [0, 0, 0, 0, 0, 0, 0, 1],
+            };
+            db.ProductionOutputs.Add(output);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var materialError = await PersistMaterialFactsAsync(
+                db, scope, output, operation, request.Materials ?? [], interactive: true, cancellationToken);
+            if (materialError is not null)
+                return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Validation, materialError);
+
+            db.ProductionPostingLinks.Add(new ProductionPostingLink
+            {
+                CompanyCode = scope.CompanyCode,
+                BranchCode = scope.BranchCode!,
+                CommandType = ProductionPostingCommandTypes.OutputPost,
+                PostingRequestId = Guid.NewGuid().ToString("N"),
+                DocumentRevision = output.DocumentRevision,
+                WorkOrderId = order.Uid,
+                ProductionDocumentType = ProductionDocumentTypes.ProductionOutput,
+                ProductionDocumentNo = documentNo,
+                ProductionDocumentLineId = output.Uid,
+                SnapshotRevision = order.SnapshotRevision,
+                SnapshotHash = order.SnapshotHash,
+                Status = ProductionPostingLinkStatuses.Draft,
+                CreatedDate = now,
+                CreatedBy = user,
+            });
+            await db.SaveChangesAsync(cancellationToken);
+
+            // Capture committed draft evidence after final document SaveChanges and before commit.
+            var committedRevision = output.DocumentRevision;
+            var committedRowVersion = output.RowVersion.ToArray();
+
+            TestHookBeforeQuickCreateIntentInsert?.Invoke();
+            db.ProductionQuickEntryCreateIntents.Add(new ProductionQuickEntryCreateIntent
+            {
+                CompanyCode = scope.CompanyCode,
+                BranchCode = scope.BranchCode!,
+                DocumentKind = ProductionQuickEntryDocumentKinds.DailyOutput,
+                CreateRequestId = request.CreateRequestId,
+                FingerprintVersion = 1,
+                RequestFingerprint = createFingerprint,
+                AuthoritativeDocumentId = output.Uid,
+                AuthoritativeDocumentNo = documentNo,
+                OriginalDocumentRevision = committedRevision,
+                OriginalRowVersion = committedRowVersion,
+                BatchActionId = quickRequest.QuickEntryActionId,
+                CreatedDate = now,
+                CreatedBy = user,
+            });
+            await db.SaveChangesAsync(cancellationToken);
+
+            await tx.CommitAsync(cancellationToken);
+            TestHookAfterQuickCreateCommit?.Invoke();
+
+            var current = await MapDetailAsync(db, scope, output.Uid, cancellationToken);
+            var changedAfterCommit = current is not null
+                && (!string.Equals(current.Status, ProductionOutputStatuses.New, StringComparison.Ordinal)
+                    || current.DocumentRevision != committedRevision
+                    || !current.RowVersion.SequenceEqual(committedRowVersion));
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Ok(new ProductionOutputQuickCreateResult
+            {
+                WasReplay = false,
+                AuthoritativeDocumentId = output.Uid,
+                AuthoritativeDocumentNo = documentNo,
+                OriginalDocumentRevision = committedRevision,
+                OriginalRowVersion = committedRowVersion,
+                CurrentDocument = current,
+                WasDeletedAfterCommit = current is null,
+                WasChangedAfterCommit = changedAfterCommit,
+            });
+        }
+        catch (DbUpdateException)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            await using var reconcileDb = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            var replayIntent = await FindQuickOutputIntentAsync(reconcileDb, scope, request.CreateRequestId, cancellationToken);
+            if (replayIntent is not null)
+                return await BuildQuickOutputReplayResultAsync(reconcileDb, scope, replayIntent, createFingerprint, cancellationToken);
+
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(
+                IvMasterErrorCode.Concurrency,
+                "Daily Production creation conflicted with another request; reconcile with the same CreateRequestId.");
+        }
+        catch (ProductionWorkOrderExecutionLockException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(IvMasterErrorCode.Concurrency, ex.Message);
+        }
+    }
+
+    private static Task<ProductionQuickEntryCreateIntent?> FindQuickOutputIntentAsync(
+        AppDbContext db, InventoryTenantScope scope, string createRequestId, CancellationToken ct) =>
+        db.ProductionQuickEntryCreateIntents.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.CompanyCode == scope.CompanyCode
+            && x.BranchCode == scope.BranchCode
+            && x.DocumentKind == ProductionQuickEntryDocumentKinds.DailyOutput
+            && x.CreateRequestId == createRequestId, ct);
+
+    private static async Task<IvMasterOperationResult<ProductionOutputQuickCreateResult>> BuildQuickOutputReplayResultAsync(
+        AppDbContext db,
+        InventoryTenantScope scope,
+        ProductionQuickEntryCreateIntent intent,
+        string requestFingerprint,
+        CancellationToken ct)
+    {
+        if (!string.Equals(intent.RequestFingerprint, requestFingerprint, StringComparison.Ordinal))
+            return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Fail(
+                IvMasterErrorCode.Concurrency,
+                "CreateRequestId was already used with a different Daily Production payload.");
+
+        var current = await MapDetailAsync(db, scope, intent.AuthoritativeDocumentId, ct);
+        var deletedAfterCommit = current is null;
+        var changedAfterCommit = current is not null
+            && (!string.Equals(current.Status, ProductionOutputStatuses.New, StringComparison.Ordinal)
+                || current.DocumentRevision != intent.OriginalDocumentRevision
+                || !current.RowVersion.SequenceEqual(intent.OriginalRowVersion));
+
+        return IvMasterOperationResult<ProductionOutputQuickCreateResult>.Ok(new ProductionOutputQuickCreateResult
+        {
+            WasReplay = true,
+            AuthoritativeDocumentId = intent.AuthoritativeDocumentId,
+            AuthoritativeDocumentNo = intent.AuthoritativeDocumentNo,
+            OriginalDocumentRevision = intent.OriginalDocumentRevision,
+            OriginalRowVersion = intent.OriginalRowVersion.ToArray(),
+            CurrentDocument = current,
+            WasDeletedAfterCommit = deletedAfterCommit,
+            WasChangedAfterCommit = changedAfterCommit,
+        });
+    }
+
     public async Task<IvMasterOperationResult<ProductionOutputDetail>> UpdateAsync(
         ProductionOutputUpdateRequest request, CancellationToken cancellationToken = default)
     {
@@ -245,49 +533,107 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         if (validation is not null) return Fail(validation);
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        var output = await db.ProductionOutputs.SingleOrDefaultAsync(x =>
-            x.Uid == request.OutputId
-            && x.CompanyCode == scope.CompanyCode
-            && x.BranchCode == scope.BranchCode, cancellationToken);
-        if (output is null) return Fail("Production output was not found.", IvMasterErrorCode.NotFound);
-        if (output.DeletedAtUtc is not null)
-            return Fail(TransactionLifecycleGuard.ArchivedError(output.DeletedAtUtc, "This production output")!);
-        if (output.Status != ProductionOutputStatuses.New)
-            return Fail("Only NEW drafts can be edited.");
-        if (!output.RowVersion.SequenceEqual(request.RowVersion ?? []))
+        var executionWorkOrderId = await db.ProductionOutputs.AsNoTracking()
+            .Where(x => x.Uid == request.OutputId
+                && x.CompanyCode == scope.CompanyCode
+                && x.BranchCode == scope.BranchCode)
+            .Select(x => (long?)x.WorkOrderId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (executionWorkOrderId is null)
+            return Fail("Production output was not found.", IvMasterErrorCode.NotFound);
+
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await ProductionWorkOrderExecutionLock.AcquireAsync(
+                db, scope.CompanyCode, scope.BranchCode!, executionWorkOrderId.Value, cancellationToken);
+            var output = await LockOutputAsync(db, scope.CompanyCode, scope.BranchCode!, request.OutputId, cancellationToken);
+            if (output is null) return Fail("Production output was not found.", IvMasterErrorCode.NotFound);
+            if (output.WorkOrderId != executionWorkOrderId.Value)
+                return Fail("The document was changed by another user.", IvMasterErrorCode.Concurrency);
+            if (output.DeletedAtUtc is not null)
+                return Fail(TransactionLifecycleGuard.ArchivedError(output.DeletedAtUtc, "This production output")!);
+            if (output.Status != ProductionOutputStatuses.New)
+                return Fail("Only NEW drafts can be edited.");
+            if (!output.RowVersion.SequenceEqual(request.RowVersion ?? []))
+                return Fail("The document was changed by another user.", IvMasterErrorCode.Concurrency);
+            if (request.WorkOrderOperationId != output.WorkOrderOperationId)
+                return Fail("The Work Order operation cannot be changed after the draft is created.");
+            if (await IvPeriodCloseGuard.EnsureOpenAsync(db, scope.CompanyCode, scope.BranchCode!,
+                    request.ProductionDate, cancellationToken) is string periodError)
+                return Fail(periodError);
+
+            var operation = await LoadOperationGraphAsync(db, scope, output.WorkOrderOperationId, cancellationToken);
+            if (operation is null)
+                return Fail("The saved Work Order operation was not found.", IvMasterErrorCode.NotFound);
+
+            var referenceError = await ValidateReferenceChangesAsync(
+                db, scope, operation, output, request, cancellationToken);
+            if (referenceError is not null)
+                return Fail(referenceError);
+
+            db.Entry(output).Property(x => x.RowVersion).OriginalValue = request.RowVersion ?? [];
+
+            output.ProductionDate = request.ProductionDate;
+            output.ShiftCode = Normalize(request.ShiftCode);
+            output.ActualMachineCode = Normalize(request.ActualMachineCode);
+            output.OperatorCode = Normalize(request.OperatorCode);
+            output.GoodQty = IvQty.Round(request.GoodQty);
+            output.ScrapQty = IvQty.Round(request.ScrapQty);
+            output.RejectQty = IvQty.Round(request.RejectQty);
+            output.HoldQty = IvQty.Round(request.HoldQty);
+            output.OutputLotNo = ResolveOutputLotNo(request.OutputLotNo, output.DocumentNo);
+            output.ModifiedDate = _clock.Now;
+            output.ModifiedBy = TruncateUser(scope.UserId);
+            // Force parent rowversion advancement even on material-only or same-clock edits so
+            // guarded posting rejects any concurrent draft mutation.
+            db.Entry(output).Property(x => x.WorkOrderOperationId).IsModified = true;
+            if (!db.Database.IsSqlServer())
+                output.RowVersion = AdvanceNonSqlServerRowVersion(output.RowVersion);
+
+            var materialError = await PersistMaterialFactsAsync(
+                db, scope, output, operation, request.Materials ?? [], interactive: true, cancellationToken);
+            if (materialError is not null)
+                return Fail(materialError);
+
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+            return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
             return Fail("The document was changed by another user.", IvMasterErrorCode.Concurrency);
-        if (request.WorkOrderOperationId != output.WorkOrderOperationId)
-            return Fail("The Work Order operation cannot be changed after the draft is created.");
-        if (await IvPeriodCloseGuard.EnsureOpenAsync(db, scope.CompanyCode, scope.BranchCode!,
-                request.ProductionDate, cancellationToken) is string periodError)
-            return Fail(periodError);
+        }
+        catch (ProductionWorkOrderExecutionLockException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return Fail(ex.Message, IvMasterErrorCode.Concurrency);
+        }
+    }
 
-        var operation = await LoadOperationGraphAsync(db, scope, output.WorkOrderOperationId, cancellationToken);
-        if (operation is null)
-            return Fail("The saved Work Order operation was not found.", IvMasterErrorCode.NotFound);
+    private static byte[] AdvanceNonSqlServerRowVersion(byte[]? current)
+    {
+        var next = new byte[8];
+        if (current is { Length: > 0 })
+        {
+            var copyLen = Math.Min(current.Length, 8);
+            Array.Copy(current, 0, next, 8 - copyLen, copyLen);
+        }
 
-        var referenceError = await ValidateReferenceChangesAsync(
-            db, scope, operation, output, request, cancellationToken);
-        if (referenceError is not null)
-            return Fail(referenceError);
+        for (var i = next.Length - 1; i >= 0; i--)
+        {
+            if (next[i] < byte.MaxValue)
+            {
+                next[i]++;
+                return next;
+            }
 
-        output.ProductionDate = request.ProductionDate;
-        output.ShiftCode = Normalize(request.ShiftCode);
-        output.ActualMachineCode = Normalize(request.ActualMachineCode);
-        output.OperatorCode = Normalize(request.OperatorCode);
-        output.GoodQty = IvQty.Round(request.GoodQty);
-        output.ScrapQty = IvQty.Round(request.ScrapQty);
-        output.RejectQty = IvQty.Round(request.RejectQty);
-        output.HoldQty = IvQty.Round(request.HoldQty);
-        output.OutputLotNo = ResolveOutputLotNo(request.OutputLotNo, output.DocumentNo);
-        output.ModifiedDate = _clock.Now;
-        output.ModifiedBy = TruncateUser(scope.UserId);
-        var materialError = await PersistMaterialFactsAsync(
-            db, scope, output, operation, request.Materials ?? [], interactive: true, cancellationToken);
-        if (materialError is not null)
-            return Fail(materialError);
-        await db.SaveChangesAsync(cancellationToken);
-        return Ok(await MapDetailAsync(db, scope, output.Uid, cancellationToken));
+            next[i] = 0;
+        }
+
+        next[7] = 1;
+        return next;
     }
 
     public async Task<IvMasterOperationResult<bool>> DeleteAsync(long outputId, CancellationToken cancellationToken = default)

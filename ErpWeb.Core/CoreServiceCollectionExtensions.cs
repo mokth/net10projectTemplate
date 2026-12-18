@@ -281,6 +281,7 @@ public static class CoreServiceCollectionExtensions
         services.AddScoped<IProductionStockAdjustmentService, ProductionStockAdjustmentService>();
         services.AddScoped<IProductionWorkOrderTransferService, ProductionWorkOrderTransferService>();
         services.AddScoped<IProductionOutputService, ProductionOutputService>();
+        services.AddScoped<IProductionQuickEntryService, ProductionQuickEntryService>();
         services.AddScoped<IProductionBalanceInquiryService, ProductionBalanceInquiryService>();
         services.AddScoped<IProductionMaterialConsumeVarianceInquiryService, ProductionMaterialConsumeVarianceInquiryService>();
         services.AddScoped<IProductionStockHistoryService, ProductionStockHistoryService>();

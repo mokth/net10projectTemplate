@@ -12,6 +12,7 @@ public interface IProductionFinishedGoodReceiptService
     Task<IvMasterOperationResult<FinishedGoodCostTrace>> GetCostTraceAsync(
         int receiptId, long sourceId, CancellationToken ct = default);
     Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> SaveAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct = default);
+    Task<IvMasterOperationResult<FinishedGoodReceiptQuickCreateResult>> SaveWithDurableIntentAsync(FinishedGoodReceiptSaveRequest request, CancellationToken ct = default);
     Task<IvMasterOperationResult<bool>> DeleteAsync(int id, byte[] expectedVersion, CancellationToken ct = default);
     Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> PostAsync(FinishedGoodReceiptCommand request, CancellationToken ct = default);
     Task<IvMasterOperationResult<FinishedGoodReceiptDocument>> RollbackAsync(FinishedGoodReceiptCommand request, CancellationToken ct = default);
@@ -122,7 +123,25 @@ public sealed class FinishedGoodReceiptSaveRequest
     public DateTime EffectiveDate { get; set; }
     public string? RefNo { get; set; }
     public string? Remarks { get; set; }
+    /// <summary>
+    /// Optional stable create-idempotency token for NEW receipts (Id == 0).
+    /// Legacy callers omit this (null) and retain unchanged behaviour.
+    /// </summary>
+    public Guid? CreateRequestId { get; set; }
+    public long? QuickEntryActionId { get; set; }
     public List<FinishedGoodReceiptLineInput> Lines { get; set; } = [];
+}
+
+public sealed record FinishedGoodReceiptQuickCreateResult
+{
+    public bool WasReplay { get; init; }
+    public int AuthoritativeDocumentId { get; init; }
+    public string AuthoritativeDocumentNo { get; init; } = string.Empty;
+    public int OriginalDocumentRevision { get; init; }
+    public byte[] OriginalRowVersion { get; init; } = [];
+    public FinishedGoodReceiptDocument? CurrentDocument { get; init; }
+    public bool WasDeletedAfterCommit { get; init; }
+    public bool WasChangedAfterCommit { get; init; }
 }
 public sealed class FinishedGoodReceiptLineInput
 {

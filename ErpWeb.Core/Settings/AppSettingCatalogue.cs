@@ -58,6 +58,7 @@ public static class AppSettingCatalogue
     {
         public const string AllowPartialCompletion = "ALLOW_PARTIAL_COMPLETION";
         public const string WipConsumptionPolicy = "WIP_CONSUMPTION_POLICY";
+        public const string ProductionQuickEntryEnabled = "PRODUCTION_QUICK_ENTRY_ENABLED";
     }
 
     public static class QaKeys
@@ -206,6 +207,15 @@ public static class AppSettingCatalogue
         Description: "STRICT uses this Work Order's route-step WIP. SHARED_BOM_WIP allows eligible stocked BOM WIP from the same company, branch, and production location.",
         DisplayName: "WIP Consumption Source");
 
+    public static readonly AppSettingDefinition ProductionQuickEntryEnabled = new(
+        AppSettingModules.Production,
+        ProductionKeys.ProductionQuickEntryEnabled,
+        AppSettingType.Flag,
+        AppSettingScope.Company | AppSettingScope.Branch,
+        "false",
+        Description: "Enable Production Quick Entry batch operator workflow for Daily Production and Finished Goods Receipt. Opt-in per company or branch.",
+        DisplayName: "Production Quick Entry");
+
     public static readonly AppSettingDefinition QaRequireInspectionOnReceipt = new(
         AppSettingModules.Qa,
         QaKeys.RequireInspectionOnReceipt,
@@ -237,6 +247,7 @@ public static class AppSettingCatalogue
         PlanningMachineScheduleSegmentWriteEnabled,
         ProductionAllowPartialCompletion,
         ProductionWipConsumptionPolicy,
+        ProductionQuickEntryEnabled,
         QaRequireInspectionOnReceipt
     ];
 

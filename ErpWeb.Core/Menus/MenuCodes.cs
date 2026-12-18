@@ -274,6 +274,7 @@ public static class MenuCodes
     public const string PlanningMachineSchedulePlanner = "PLN_MACHINE_SCHEDULE";
     public const string PlanningMaterialIssue = "PLN_MATERIAL_ISSUE";
     public const string PlanningDailyProduction = "PLN_DAILY_PRODUCTION";
+    public const string PlanningProductionQuickEntry = "PLN_PRODUCTION_QUICK_ENTRY";
     public const string PlanningProductionBalance = "PLN_PRODUCTION_BALANCE";
     public const string PlanningFinishedGoodReceipt = "PLN_FINISHED_GOOD_RECEIPT";
     public const string PlanningStockReturn = "PLN_STOCK_RETURN";

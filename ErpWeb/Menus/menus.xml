@@ -349,6 +349,8 @@
               Icon="fa-solid fa-right-left" />
         <Menu Code="PLN_MAC_MAINT" Name="Machine Maintenance" Route="/planning/machine-maintenance" SortOrder="8"
             Icon="fa-solid fa-screwdriver-wrench" />
+        <Menu Code="PLN_PRODUCTION_QUICK_ENTRY" Name="Production Quick Entry" Route="/planning/production-quick-entry" SortOrder="9"
+            Icon="fa-solid fa-bolt" />
     </Menu>
     <Menu Code="PLN_INQUIRY" Name="Inquiry" SortOrder="3" Icon="fa-solid fa-magnifying-glass-chart">
       <Menu Code="PLN_MAC_SUMMARY" Name="Machine Maintenance Summary" Route="/planning/machine-maintenance-summary" SortOrder="1"
