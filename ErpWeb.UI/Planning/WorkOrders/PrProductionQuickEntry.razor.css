@@ -32,7 +32,7 @@
     margin-bottom: 16px;
 }
 
-.pr-qe-section-head > div {
+.pr-qe-section-head > div:first-child {
     display: flex;
     flex-direction: column;
     gap: 4px;
