@@ -580,7 +580,7 @@ public partial class PrProductionQuickEntry : PageBase
             }
 
             ApplyDailyBatchResult(res.Data);
-            StatusMessage = $"Batch #{res.Data.BatchId} ({res.Data.Status}): {res.Data.PostedCount} posted, {res.Data.SavedCount} saved, {res.Data.BlockedCount} blocked, {res.Data.UnknownCount} unknown.";
+            SetBatchSummaryFeedback("Batch", res.Data);
         }
         finally
         {
@@ -731,52 +731,59 @@ public partial class PrProductionQuickEntry : PageBase
         FgPreparedHeading = null;
         try
         {
-            var res = await FgReceipts.SearchSourcesAsync(new FinishedGoodSourceQuery
-            {
-                WorkOrderNo = NullIfEmpty(FgFilterWorkOrder),
-                WorkCentreCode = NullIfEmpty(FgFilterWorkCentre),
-                Skip = 0,
-                Take = 100,
-            });
-            if (!res.Succeeded || res.Data is null)
-            {
-                ErrorMessage = res.Message ?? "Unable to load eligible FG sources.";
-                return;
-            }
-
-            FgRows = res.Data.Rows.Select(s =>
-            {
-                var costReady = string.Equals(s.Readiness, "Ready", StringComparison.OrdinalIgnoreCase);
-                var label = Capabilities.FgQaGateBlocked
-                    ? "Posting blocked — contact administrator"
-                    : costReady ? "Source ready — verify receipt" : "Posting checks pending";
-                var detail = Capabilities.FgQaGateBlocked ? Capabilities.FgQaGateMessage : (costReady ? null : s.Readiness);
-                return new QuickFgRowVm
-                {
-                    ClientRowKey = Guid.NewGuid(),
-                    ProductionBalLotId = s.Id,
-                    WorkOrderId = s.WorkOrderId,
-                    WorkOrderNo = s.WorkOrderNo,
-                    ItemCode = s.ItemCode,
-                    SourceLot = s.LotNo,
-                    SourceUom = s.Uom,
-                    AvailableQty = s.AvailableQty,
-                    LotControl = s.LotControl,
-                    IsSourceReady = costReady && !Capabilities.FgQaGateBlocked,
-                    ReadinessStatusLabel = label,
-                    ReadinessDetail = detail,
-                    Warehouse = FgDefaultWarehouse ?? string.Empty,
-                    Location = FgDefaultLocation ?? string.Empty,
-                    Locations = FgDefaultLocations.ToList(),
-                    DestinationLotNo = s.LotControl ? s.LotNo : string.Empty,
-                };
-            }).ToList();
-            StatusMessage = $"Loaded {FgRows.Count} available FG source lot(s).";
+            var loaded = await RefreshFgSourcesCoreAsync();
+            if (loaded)
+                StatusMessage = $"Loaded {FgRows.Count} available FG source lot(s).";
         }
         finally
         {
             IsSubmitting = false;
         }
+    }
+
+    private async Task<bool> RefreshFgSourcesCoreAsync()
+    {
+        var res = await FgReceipts.SearchSourcesAsync(new FinishedGoodSourceQuery
+        {
+            WorkOrderNo = NullIfEmpty(FgFilterWorkOrder),
+            WorkCentreCode = NullIfEmpty(FgFilterWorkCentre),
+            Skip = 0,
+            Take = 100,
+        });
+        if (!res.Succeeded || res.Data is null)
+        {
+            ErrorMessage = res.Message ?? "Unable to load eligible FG sources.";
+            return false;
+        }
+
+        FgRows = res.Data.Rows.Select(s =>
+        {
+            var costReady = string.Equals(s.Readiness, "Ready", StringComparison.OrdinalIgnoreCase);
+            var label = Capabilities.FgQaGateBlocked
+                ? "Posting blocked — contact administrator"
+                : costReady ? "Source ready — verify receipt" : "Posting checks pending";
+            var detail = Capabilities.FgQaGateBlocked ? Capabilities.FgQaGateMessage : (costReady ? null : s.Readiness);
+            return new QuickFgRowVm
+            {
+                ClientRowKey = Guid.NewGuid(),
+                ProductionBalLotId = s.Id,
+                WorkOrderId = s.WorkOrderId,
+                WorkOrderNo = s.WorkOrderNo,
+                ItemCode = s.ItemCode,
+                SourceLot = s.LotNo,
+                SourceUom = s.Uom,
+                AvailableQty = s.AvailableQty,
+                LotControl = s.LotControl,
+                IsSourceReady = costReady && !Capabilities.FgQaGateBlocked,
+                ReadinessStatusLabel = label,
+                ReadinessDetail = detail,
+                Warehouse = FgDefaultWarehouse ?? string.Empty,
+                Location = FgDefaultLocation ?? string.Empty,
+                Locations = FgDefaultLocations.ToList(),
+                DestinationLotNo = s.LotControl ? s.LotNo : string.Empty,
+            };
+        }).ToList();
+        return true;
     }
 
     protected void SelectSourceReadyFgRows()
@@ -847,7 +854,12 @@ public partial class PrProductionQuickEntry : PageBase
             }
 
             SelectedBatch = res.Data;
-            StatusMessage = $"FG Batch #{res.Data.BatchId} ({res.Data.Status}): {res.Data.PostedCount} posted, {res.Data.SavedCount} saved, {res.Data.BlockedCount} blocked, {res.Data.UnknownCount} unknown.";
+            if (res.Data.PostedCount > 0 || res.Data.SavedCount > 0)
+            {
+                FgPreparedHeading = null;
+                await RefreshFgSourcesCoreAsync();
+            }
+            SetBatchSummaryFeedback("FG Batch", res.Data);
             await OpenResultsTabAsync(res.Data.BatchId);
         }
         finally
@@ -958,11 +970,26 @@ public partial class PrProductionQuickEntry : PageBase
             }
             SelectedBatch = res.Data;
             await LoadBatchesAsync();
-            StatusMessage = $"Batch #{res.Data.BatchId} retry complete: {res.Data.PostedCount} posted, {res.Data.SavedCount} saved, {res.Data.BlockedCount} blocked, {res.Data.UnknownCount} unknown.";
+            SetBatchSummaryFeedback("Batch retry", res.Data);
         }
         finally
         {
             IsSubmitting = false;
+        }
+    }
+
+    private void SetBatchSummaryFeedback(string prefix, QuickEntryBatchResult data)
+    {
+        var summary = $"{prefix} #{data.BatchId} ({data.Status}): {data.PostedCount} posted, {data.SavedCount} saved, {data.BlockedCount} blocked, {data.UnknownCount} unknown.";
+        if (data.UnknownCount > 0 || data.BlockedCount > 0)
+        {
+            StatusMessage = null;
+            ErrorMessage = summary;
+        }
+        else
+        {
+            ErrorMessage = null;
+            StatusMessage = summary;
         }
     }
 
