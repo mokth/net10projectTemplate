@@ -25,6 +25,7 @@ public partial class PrWorkOrderList : PageBase, IDisposable
     protected bool IsBootstrapping = true;
     protected bool FilterPopupVisible;
     protected string? StatusMessage;
+    protected string? PopupErrorMessage;
     protected string SearchText = string.Empty;
     protected int TotalCount;
     protected bool CanAdd;
@@ -250,6 +251,7 @@ public partial class PrWorkOrderList : PageBase, IDisposable
 
         ReopenTarget = latest.Data;
         ReopenReason = string.Empty;
+        PopupErrorMessage = null;
         ReopenConfirmVisible = true;
     }
 
@@ -263,6 +265,7 @@ public partial class PrWorkOrderList : PageBase, IDisposable
         ReopenConfirmVisible = false;
         ReopenTarget = null;
         ReopenReason = string.Empty;
+        PopupErrorMessage = null;
     }
 
     private async Task BeginDeleteAsync(ProductionWorkOrderListRow row)
@@ -295,6 +298,7 @@ public partial class PrWorkOrderList : PageBase, IDisposable
         }
 
         DeleteTarget = latest.Data;
+        PopupErrorMessage = null;
         DeleteConfirmVisible = true;
     }
 
@@ -307,6 +311,7 @@ public partial class PrWorkOrderList : PageBase, IDisposable
 
         DeleteConfirmVisible = false;
         DeleteTarget = null;
+        PopupErrorMessage = null;
     }
 
     protected async Task ConfirmDeleteAsync()
@@ -317,6 +322,7 @@ public partial class PrWorkOrderList : PageBase, IDisposable
         }
 
         IsDeleting = true;
+        PopupErrorMessage = null;
         ErrorMessage = null;
         StatusMessage = null;
         try
@@ -329,12 +335,13 @@ public partial class PrWorkOrderList : PageBase, IDisposable
             });
             if (!result.Succeeded || result.Data is null)
             {
-                ErrorMessage = result.Message ?? "Unable to delete the Draft Work Order.";
+                PopupErrorMessage = result.Message ?? "Unable to delete the Draft Work Order.";
                 return;
             }
 
             DeleteConfirmVisible = false;
             DeleteTarget = null;
+            PopupErrorMessage = null;
             await ReloadGridAsync();
             StatusMessage = $"Draft Work Order {result.Data} deleted.";
         }
@@ -354,17 +361,18 @@ public partial class PrWorkOrderList : PageBase, IDisposable
         var reason = (ReopenReason ?? string.Empty).Trim();
         if (reason.Length == 0)
         {
-            ErrorMessage = "Reopen reason is required.";
+            PopupErrorMessage = "Reopen reason is required.";
             return;
         }
 
         if (reason.Length > 500)
         {
-            ErrorMessage = "Reopen reason must be 500 characters or fewer.";
+            PopupErrorMessage = "Reopen reason must be 500 characters or fewer.";
             return;
         }
 
         IsReopening = true;
+        PopupErrorMessage = null;
         ErrorMessage = null;
         try
         {
@@ -377,13 +385,14 @@ public partial class PrWorkOrderList : PageBase, IDisposable
 
             if (!result.Succeeded || result.Data is null)
             {
-                ErrorMessage = result.Message ?? "Unable to reopen the Work Order.";
+                PopupErrorMessage = result.Message ?? "Unable to reopen the Work Order.";
                 return;
             }
 
             ReopenConfirmVisible = false;
             ReopenTarget = null;
             ReopenReason = string.Empty;
+            PopupErrorMessage = null;
             Navigation.NavigateTo(
                 $"/planning/work-orders/edit/{Uri.EscapeDataString(result.Data.WorkOrderNo)}");
         }

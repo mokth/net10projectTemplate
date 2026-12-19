@@ -3244,7 +3244,7 @@ public class PoInvoiceServiceTests : IAsyncLifetime
             Options.Create(new AttachmentStorageOptions { RootPath = Path.Combine(Path.GetTempPath(), "erp-po-ref-tests") }),
             Options.Create(new PoOrderOptions()), NullLogger<PoOrderAttachmentService>.Instance,
             TestDisabledProcurementApprovalGuard.Instance);
-        return new PoOrderService(
+        return new PoOrderService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory, tenant, access.Object, new FakePoOrderDocumentNumberingService(),
             new FixedCurrentDateService(FixedToday), new PoOrderRepository(),
             Options.Create(new PoOrderOptions()), attach,

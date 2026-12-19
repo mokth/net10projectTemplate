@@ -53,6 +53,23 @@ public partial class SmartLookupInput<TItem> : IAsyncDisposable
 
     public ValueTask FocusInputAsync() => _input?.FocusAsync() ?? ValueTask.CompletedTask;
 
+    /// <summary>
+    /// Re-synchronizes display state from the parent's current committed value (for example,
+    /// when a confirmation popup rejects a newly picked value).
+    /// </summary>
+    public void SyncFromParent(string? value, string? displayText = null, string? secondaryText = null)
+    {
+        CancelPendingWork();
+        var trimmedValue = value?.Trim();
+        var trimmedDisplay = displayText?.Trim();
+        var trimmedSecondary = secondaryText?.Trim();
+        _state.SyncFromExternal(trimmedValue, trimmedDisplay ?? trimmedValue, trimmedSecondary, cancelPending: true);
+        _lastSyncedValue = trimmedValue;
+        _lastSyncedDisplay = trimmedDisplay;
+        _lastSyncedSecondary = trimmedSecondary;
+        StateHasChanged();
+    }
+
     private string? EffectiveSecondaryText =>
         _state.SecondaryText ?? SecondaryText;
 
@@ -252,6 +269,7 @@ public partial class SmartLookupInput<TItem> : IAsyncDisposable
         {
             if (_state.TryApplyError(request.Value.Sequence, ex.Message))
             {
+                await InvokeAsync(StateHasChanged);
                 await ScheduleNotFoundRestoreAsync(request.Value.Sequence);
             }
 
@@ -289,6 +307,7 @@ public partial class SmartLookupInput<TItem> : IAsyncDisposable
 
         if (_state.TryApplyNotFound(request.Value.Sequence, message))
         {
+            await InvokeAsync(StateHasChanged);
             await ScheduleNotFoundRestoreAsync(request.Value.Sequence);
         }
     }

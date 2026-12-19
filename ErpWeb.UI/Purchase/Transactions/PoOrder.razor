@@ -2,10 +2,16 @@
 @page "/purchase/orders/{Mode:regex(^(new|edit|view|copy|revise)$)}/{PoNo}"
 @page "/purchase/orders/view/{PoNo}/{PoRelNo:int}"
 
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>@PageHeading</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.PurchaseOrder">
     <SaDocPage>
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -261,6 +267,42 @@
                             </DxFormLayoutItem>
                         </Items>
                     </DxFormLayoutGroup>
+                    @if (PoFieldDrafts.Count > 0)
+                    {
+                        <DxFormLayoutGroup ColSpanMd="12">
+                            <HeaderContentTemplate>Additional references</HeaderContentTemplate>
+                            <Items>
+                                @foreach (var field in PoFieldDrafts)
+                                {
+                                    <DxFormLayoutItem @key="field.Key" Caption="@field.View.Label" ColSpanMd="4">
+                                        <Template>
+                                            @if (field.View.Kind == ErpWeb.Extensions.Abstractions.SoExtensionFieldKind.Text)
+                                            {
+                                                <DxTextBox Text="@(field.Value?.Text)" TextChanged="@((string value) => ChangePoText(field, value))"
+                                                           Enabled="@CanEditPoField(field)" MaxLength="@(field.View.Editable?.Definition.MaxLength ?? 200)" CssClass="erp-form-control--lg" />
+                                            }
+                                            else if (field.View.Kind == ErpWeb.Extensions.Abstractions.SoExtensionFieldKind.Boolean)
+                                            {
+                                                <DxCheckBox T="bool?" Checked="@(field.Value?.Boolean)" CheckedChanged="@((bool? value) => ChangePoBoolean(field, value))"
+                                                            AllowIndeterminateState="true" Enabled="@CanEditPoField(field)" />
+                                            }
+                                            else if (field.View.Kind == ErpWeb.Extensions.Abstractions.SoExtensionFieldKind.Date)
+                                            {
+                                                <DxDateEdit T="DateTime?" Date="@field.Date" DateChanged="@((DateTime? value) => ChangePoDate(field, value))"
+                                                            DisplayFormat="dd/MM/yyyy" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" Enabled="@CanEditPoField(field)" CssClass="erp-form-control--md" />
+                                            }
+                                            else if (field.View.Kind == ErpWeb.Extensions.Abstractions.SoExtensionFieldKind.Decimal)
+                                            {
+                                                <DxSpinEdit T="decimal?" Value="@(field.Value?.Decimal)" ValueChanged="@((decimal? value) => ChangePoDecimal(field, value))"
+                                                            Increment="0.0001m" DisplayFormat="0.####" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" Enabled="@CanEditPoField(field)" CssClass="erp-form-control--md" />
+                                            }
+                                            @FieldError(field.Key)
+                                        </Template>
+                                    </DxFormLayoutItem>
+                                }
+                            </Items>
+                        </DxFormLayoutGroup>
+                    }
                 </DxFormLayout>
 
                 <div class="sdoc-address-tabs">
@@ -942,6 +984,8 @@
         </DxPopup>
     </SaDocPage>
 </MenuAuthorize>
+}
+
 
 @code {
     private RenderFragment FieldError(string field) => __builder =>

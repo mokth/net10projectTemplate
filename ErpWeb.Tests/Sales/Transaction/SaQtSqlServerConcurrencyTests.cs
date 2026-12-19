@@ -277,7 +277,7 @@ public class SaQtSqlServerConcurrencyTests
         var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "SITE");
         var access = Access().Object;
         var numbering = new DocumentNumberingService(tenant);
-        return new SaQtService(
+        return new SaQtService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             factory,
             tenant,
             access,
@@ -285,7 +285,7 @@ public class SaQtSqlServerConcurrencyTests
             new FixedCurrentDateService(FixedToday),
             new SaQtRepository(),
             new SaCustRepository(factory),
-            new SaSoService(
+            new SaSoService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
                 factory,
                 tenant,
                 access,

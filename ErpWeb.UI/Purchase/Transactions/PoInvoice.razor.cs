@@ -3,13 +3,17 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Security;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.Extensions.Abstractions;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Purchase.Transactions;
 
-public partial class PoInvoice : PageBase
+public partial class PoInvoice : CommercialPageBase
 {
+    private Task<bool> CheckInvoiceAccessAsync(CancellationToken cancellationToken = default) =>
+        CheckInvoicePageAsync(ExtensionPageRoute.PurchaseInvoiceMenu, ExtensionPageRoute.EntryScreenKind, cancellationToken);
+
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public string? DocNo { get; set; }
 
@@ -141,6 +145,7 @@ public partial class PoInvoice : PageBase
     /// </summary>
     protected override async Task OnParametersSetAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         await base.OnParametersSetAsync();
 
         var key = $"{Mode}:{DocNo}";
@@ -161,7 +166,9 @@ public partial class PoInvoice : PageBase
         _canAddCreditNote = false;
         _canAddDebitNote = false;
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var lookups = await Invoices.GetLookupsAsync();
+        if (!await CheckInvoiceAccessAsync()) return;
         if (lookups.Succeeded && lookups.Lookups is not null)
         {
             TaxGroups = lookups.Lookups.TaxGroups.ToList();
@@ -173,7 +180,9 @@ public partial class PoInvoice : PageBase
 
         if (!IsNew && !string.IsNullOrWhiteSpace(DocNo))
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.GetAsync(DocNo);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded || result.Document is null)
             {
                 ErrorMessage = result.ErrorMessage ?? "Document was not found.";
@@ -207,8 +216,11 @@ public partial class PoInvoice : PageBase
             && !string.IsNullOrWhiteSpace(Model.DocNo);
         if (postedInvoice)
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             _canAddCreditNote = await AccessRights.CanAsync(MenuCodes.PurchaseCreditNote, PermissionCodes.Add);
+            if (!await CheckInvoiceAccessAsync()) return;
             _canAddDebitNote = await AccessRights.CanAsync(MenuCodes.PurchaseDebitNote, PermissionCodes.Add);
+            if (!await CheckInvoiceAccessAsync()) return;
         }
 
         IsLoading = false;
@@ -250,7 +262,9 @@ public partial class PoInvoice : PageBase
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var defaults = await Invoices.GetVendorDefaultsAsync(Model.VendorCode, Model.DocDate);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (!defaults.Succeeded || defaults.VendorDefaults is null)
         {
             return;
@@ -309,11 +323,13 @@ public partial class PoInvoice : PageBase
         PoPickerLoading = true;
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.SearchInvoiceablePoLinesAsync(
                 Model.VendorCode,
                 PoPickerSearchText,
                 skip: append ? PoPickerRows.Count : 0,
                 take: 50);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage;
@@ -394,7 +410,9 @@ public partial class PoInvoice : PageBase
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.CopyFromInvoiceAsync(Model.InvNo);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (!result.Succeeded || result.Document is null)
         {
             ErrorMessage = result.ErrorMessage ?? "Unable to copy invoice.";
@@ -445,9 +463,11 @@ public partial class PoInvoice : PageBase
         try
         {
             var request = BuildRequest();
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = IsNew
                 ? await Invoices.SaveNewAsync(request)
                 : await Invoices.UpdateAsync(Model.DocNo, request);
+            if (!await CheckInvoiceAccessAsync()) return;
 
             if (!result.Succeeded || result.Document is null)
             {
@@ -486,10 +506,12 @@ public partial class PoInvoice : PageBase
         ValidationErrors.Clear();
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.PostAsync(
             [
                 new PoInvoiceKeyedRequest { DocNo = Model.DocNo, RowVersion = Model.RowVersion }
             ]);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage ?? "Post failed.";
@@ -516,10 +538,12 @@ public partial class PoInvoice : PageBase
         ValidationErrors.Clear();
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.RollbackAsync(
             [
                 new PoInvoiceKeyedRequest { DocNo = Model.DocNo, RowVersion = Model.RowVersion }
             ]);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage ?? "Rollback failed.";
@@ -537,7 +561,9 @@ public partial class PoInvoice : PageBase
 
     private async Task ReloadAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.GetAsync(Model.DocNo);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (result.Succeeded && result.Document is not null)
         {
             Model = result.Document;

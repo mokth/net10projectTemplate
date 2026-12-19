@@ -1,10 +1,16 @@
 @page "/sales/invoices/{Mode:regex(^(new|edit|view)$)}"
 @page "/sales/invoices/{Mode:regex(^(new|edit|view)$)}/{InvNo}"
 
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>@PageHeading</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.SalesInvoice">
     <SaDocPage>
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -127,7 +133,8 @@
                             <DxFormLayoutItem Caption="Department" ColSpanMd="12">
                                 <Template>
                                     <IvCodeComboBox Data="@Departments"
-                                                    @bind-Value="@Dept"
+                                                    Value="@Dept"
+                                                    ValueChanged="@(v => { Dept = v; MarkDirtyOnly(); })"
                                                     Enabled="@CanEditDocument"
                                                     NullText="Select department" />
                                     @FieldError("Dept")
@@ -136,7 +143,8 @@
                             <DxFormLayoutItem Caption="Project" ColSpanMd="12">
                                 <Template>
                                     <IvCodeComboBox Data="@Projects"
-                                                    @bind-Value="@ProjId"
+                                                    Value="@ProjId"
+                                                    ValueChanged="@(v => { ProjId = v; MarkDirtyOnly(); })"
                                                     Enabled="@CanEditDocument"
                                                     NullText="Select project" />
                                     @FieldError("ProjId")
@@ -211,7 +219,7 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Due date" ColSpanMd="12">
                                 <Template>
-                                    <DxDateEdit T="DateTime?" Value="@DueDate" ReadOnly="true" NullText="Set on save" />
+                                    <DxDateEdit T="DateTime?" Date="@DueDate" DisplayFormat="dd/MM/yyyy" ReadOnly="true" NullText="Set on save" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -269,13 +277,13 @@
                                         <DxTextBox @bind-Text="@InvAddress4" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="City *" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="City *" ColSpanMd="6">
                                     <Template>
                                         <DxTextBox @bind-Text="@InvCity" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="required-field" />
                                         @FieldError("InvCity")
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="State" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="State" ColSpanMd="6">
                                     <Template>
                                         <IvCodeComboBox Data="@States"
                                                         Value="@InvState"
@@ -284,13 +292,13 @@
                                                         NullText="Select state" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Postal *" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Postal *" ColSpanMd="6">
                                     <Template>
                                         <DxTextBox @bind-Text="@InvPostalCode" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="required-field" />
                                         @FieldError("InvPostalCode")
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Country *" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Country *" ColSpanMd="6">
                                     <Template>
                                         <IvCodeComboBox Data="@Countries"
                                                         Value="@InvCountry"
@@ -301,31 +309,32 @@
                                         @FieldError("InvCountry")
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="@(!HasContact ? "Tel *" : "Tel")" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="@(TelRequired ? "Tel *" : "Tel")" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvTel" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="@ContactRequiredCss" />
+                                        <DxTextBox @bind-Text="@InvTel" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="@TelRequiredCss" />
                                         @FieldError("InvTel")
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="@(!HasContact ? "Email *" : "Email")" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="@(EmailRequired ? "Email *" : "Email")" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvEmail" Enabled="@CanEditAddresses" InputCssClass="@ContactRequiredCss" />
+                                        <DxTextBox @bind-Text="@InvEmail" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="@EmailRequiredCss" />
+                                        @FieldError("InvEmail")
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Fax" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Fax" ColSpanMd="4">
                                     <Template>
                                         <DxTextBox @bind-Text="@InvFax" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="@(!HasBuyerId ? "TIN *" : "TIN")" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="TIN" ColSpanMd="4">
                                     <Template>
-                                        <DxTextBox @bind-Text="@BuyerTin" Enabled="@CanEditAddresses" ReadOnly="true" InputCssClass="@BuyerIdRequiredCss" />
+                                        <DxTextBox Text="@BuyerTin" ReadOnly="true" ValidationEnabled="false" />
                                         @FieldError("BuyerTin")
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="@(!HasBuyerId ? "Reg. no. *" : "Reg. no.")" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Reg. no." ColSpanMd="4">
                                     <Template>
-                                        <DxTextBox @bind-Text="@BuyerBrn" Enabled="@CanEditAddresses" ReadOnly="true" InputCssClass="@BuyerIdRequiredCss" />
+                                        <DxTextBox Text="@BuyerBrn" ReadOnly="true" ValidationEnabled="false" />
                                     </Template>
                                 </DxFormLayoutItem>
                             </DxFormLayout>
@@ -370,12 +379,12 @@
                                         <DxTextBox @bind-Text="@ShipAddress3" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="City" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="City" ColSpanMd="6">
                                     <Template>
                                         <DxTextBox @bind-Text="@ShipCity" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="State" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="State" ColSpanMd="6">
                                     <Template>
                                         <IvCodeComboBox Data="@States"
                                                         Value="@ShipState"
@@ -384,12 +393,12 @@
                                                         NullText="Select state" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Postal" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Postal" ColSpanMd="6">
                                     <Template>
                                         <DxTextBox @bind-Text="@ShipPostalCode" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Country" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Country" ColSpanMd="6">
                                     <Template>
                                         <IvCodeComboBox Data="@Countries"
                                                         Value="@ShipCountry"
@@ -398,12 +407,12 @@
                                                         NullText="Select country" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Tel" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Tel" ColSpanMd="6">
                                     <Template>
                                         <DxTextBox @bind-Text="@ShipTel" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
-                                <DxFormLayoutItem Caption="Fax" ColSpanMd="3">
+                                <DxFormLayoutItem Caption="Fax" ColSpanMd="6">
                                     <Template>
                                         <DxTextBox @bind-Text="@ShipFax" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
                                     </Template>
@@ -465,9 +474,11 @@
                                     }
                                     <div class="sdoc-row-actions">
                                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" RenderStyleMode="ButtonRenderStyleMode.Text"
-                                                  IconCssClass="fa-solid fa-pen" Click="@(() => EditLine(line))" Enabled="@CanMutateLines" />
+                                                  IconCssClass="fa-solid fa-pen" Click="@(() => EditLine(line))" Enabled="@CanMutateLines"
+                                                  title="Edit line" aria-label="Edit line" />
                                         <DxButton RenderStyle="ButtonRenderStyle.Danger" RenderStyleMode="ButtonRenderStyleMode.Text"
-                                                  IconCssClass="fa-solid fa-trash" Click="@(() => RemoveLine(line))" Enabled="@CanMutateLines" />
+                                                  IconCssClass="fa-solid fa-trash" Click="@(() => RemoveLine(line))" Enabled="@CanMutateLines"
+                                                  title="Remove line" aria-label="Remove line" />
                                     </div>
                                 </CellDisplayTemplate>
                             </DxGridCommandColumn>
@@ -486,21 +497,21 @@
                         </DxGridDataColumn>
                         <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.CustPo)" Caption="Cust PO" Width="120px" MinWidth="110" />
                         <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.SoNo)" Caption="SO No" Width="130px" MinWidth="115" />
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.CustRel)" Caption="SO Rev" Width="70px">
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.CustRel)" Caption="SO Rev" Width="75px" MinWidth="65">
                             <CellDisplayTemplate>@(((SaInvoiceLineVm)context.DataItem).SoRevDisplay)</CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.SoLine)" Caption="SO Line" Width="70px">
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.SoLine)" Caption="SO Line" Width="75px" MinWidth="65">
                             <CellDisplayTemplate>@(((SaInvoiceLineVm)context.DataItem).SoLineDisplay)</CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.DoNo)" Caption="DO No" Width="130px">
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.DoNo)" Caption="DO No" Width="135px" MinWidth="115">
                             <CellDisplayTemplate>@(((SaInvoiceLineVm)context.DataItem).SourceDoNo)</CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.DoLine)" Caption="DO Line" Width="70px">
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.DoLine)" Caption="DO Line" Width="75px" MinWidth="65">
                             <CellDisplayTemplate>@(((SaInvoiceLineVm)context.DataItem).SourceDoLine)</CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.Classification)" Caption="Class." Width="90px" />
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.Classification)" Caption="Class." Width="95px" MinWidth="80" />
                         <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.FrWarehouse)" Caption="Warehouse" Width="110px" MinWidth="105" />
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.Qty)" Caption="Qty" Width="90px" MinWidth="90" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.Qty)" Caption="Qty" Width="95px" MinWidth="90" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.UnitPrice)" Caption="Price" Width="135px" MinWidth="120" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right">
                             <CellDisplayTemplate>
                                 @{
@@ -511,10 +522,10 @@
                                 </SaPriceInfoTrigger>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.Amount)" Caption="Amount" Width="100px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.TaxAmt)" Caption="Tax" Width="90px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.NetAmount)" Caption="Net" Width="100px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn Caption="Ship" Width="120px">
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.Amount)" Caption="Amount" Width="115px" MinWidth="100" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.TaxAmt)" Caption="Tax" Width="100px" MinWidth="90" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaInvoiceLineVm.NetAmount)" Caption="Net" Width="115px" MinWidth="100" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn Caption="Ship" Width="120px" MinWidth="110">
                             <CellDisplayTemplate>
                                 @{
                                     var shipLine = (SaInvoiceLineVm)context.DataItem;
@@ -593,7 +604,7 @@
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -630,9 +641,9 @@
                                                  InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Description" ColSpanMd="8">
+                    <DxFormLayoutItem Caption="Description" ColSpanMd="12">
                         <Template>
-                            <DxTextBox @bind-Text="@Popup.IDesc" ReadOnly="true" />
+                            <DxTextBox Text="@Popup.IDesc" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="" ColSpanMd="12">
@@ -825,67 +836,74 @@
                      CssClass="sdoc-popup common-popup"
                      @bind-Visible="@SourceLookupVisible">
                 <Content>
-                    <p class="sdoc-field-hint">@SourceLookupSearchHint Results are limited to 20 headers; refine the search if needed.</p>
-                    <div class="erp-inline-search erp-inline-search--popup">
-                        <label class="erp-inline-search__caption" for="sa-invoice-source-lookup-search">Search</label>
-                        <div class="erp-inline-search__editor">
-                            <DxTextBox InputId="sa-invoice-source-lookup-search"
-                                       Text="@SourceLookupSearchText"
-                                       TextChanged="@OnSourceLookupSearchTextChanged"
-                                       TextExpression="@(() => SourceLookupSearchText)"
-                                       BindValueMode="BindValueMode.OnInput"
-                                       NullText="@SourceLookupSearchPlaceholder"
-                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                                       Enabled="@CanEditDocument" />
+                    <div class="sdoc-popup-body">
+                        <p class="sdoc-field-hint">@SourceLookupSearchHint Results are limited to 20 headers; refine the search if needed.</p>
+                        <div class="erp-inline-search erp-inline-search--popup">
+                            <label class="erp-inline-search__caption" for="sa-invoice-source-lookup-search">Search</label>
+                            <div class="erp-inline-search__editor">
+                                <DxTextBox InputId="sa-invoice-source-lookup-search"
+                                           Text="@SourceLookupSearchText"
+                                           TextChanged="@OnSourceLookupSearchTextChanged"
+                                           TextExpression="@(() => SourceLookupSearchText)"
+                                           BindValueMode="BindValueMode.OnInput"
+                                           NullText="@SourceLookupSearchPlaceholder"
+                                           ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                           @onkeydown="OnSourceLookupSearchKeyDownAsync"
+                                           Enabled="@CanEditDocument" />
+                            </div>
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      IconCssClass="fa-solid fa-magnifying-glass"
+                                      CssClass="erp-inline-search__button"
+                                      Click="@SearchSourceHeadersAsync"
+                                      Enabled="@(!SourceLookupLoading && !string.IsNullOrWhiteSpace(SourceLookupSearchText))"
+                                      aria-label="Search source documents"
+                                      title="Search source documents" />
                         </div>
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  IconCssClass="fa-solid fa-magnifying-glass"
-                                  CssClass="erp-inline-search__button"
-                                  Click="@SearchSourceHeadersAsync"
-                                  Enabled="@(!SourceLookupLoading && !string.IsNullOrWhiteSpace(SourceLookupSearchText))"
-                                  aria-label="Search source documents"
-                                  title="Search source documents" />
+                        @if (!string.IsNullOrWhiteSpace(SourceLookupError))
+                        {
+                            <p class="@(SourceHeaderOptions.Count == 0 && !SourceLookupLoading ? "sdoc-popup-error" : "sdoc-field-hint")" role="status">@SourceLookupError</p>
+                        }
+                        @if (SourceLookupLoading)
+                        {
+                            <p class="sdoc-field-hint" role="status">Searching source documents…</p>
+                        }
+                        @if (SourceHeaderOptions.Count > 0)
+                        {
+                            <DxGrid Data="@SourceHeaderOptions"
+                                    KeyFieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)"
+                                    ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                    TextWrapEnabled="false"
+                                    HorizontalScrollBarMode="ScrollBarMode.Auto"
+                                    ShowFilterRow="false"
+                                    ShowGroupPanel="false"
+                                    ShowSearchBox="false"
+                                    PageSize="20"
+                                    CssClass="sdoc-line-grid">
+                                <Columns>
+                                    <DxGridCommandColumn Caption=" " Width="100px" MinWidth="95" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                        <CellDisplayTemplate>
+                                            @{
+                                                var source = (SaDocSourceHeaderOption)context.DataItem;
+                                            }
+                                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                                      Text="@(SourceLookupForDo ? "Use DO" : "Use SO")"
+                                                      Click="@(() => ChooseSourceHeaderAsync(source.DocumentNo))"
+                                                      Enabled="@(!SourceLookupLoading)" />
+                                        </CellDisplayTemplate>
+                                    </DxGridCommandColumn>
+                                    <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)" Caption="@(SourceLookupForDo ? "DO no." : "SO no.")" Width="145px" MinWidth="125" />
+                                    <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerCode)" Caption="Customer" Width="130px" MinWidth="110" />
+                                    <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerName)" Caption="Customer name" MinWidth="180" />
+                                    <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentDate)" Caption="Date" Width="105px" MinWidth="95" DisplayFormat="dd/MM/yyyy" />
+                                    <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.Status)" Caption="Status" Width="95px" MinWidth="85" />
+                                </Columns>
+                            </DxGrid>
+                        }
                     </div>
-                    @if (!string.IsNullOrWhiteSpace(SourceLookupError))
-                    {
-                        <p class="@(SourceHeaderOptions.Count == 0 && !SourceLookupLoading ? "sdoc-popup-error" : "sdoc-field-hint")" role="status">@SourceLookupError</p>
-                    }
-                    @if (SourceLookupLoading)
-                    {
-                        <p class="sdoc-field-hint" role="status">Searching source documents…</p>
-                    }
-                    @if (SourceHeaderOptions.Count > 0)
-                    {
-                        <DxGrid Data="@SourceHeaderOptions"
-                                KeyFieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)"
-                                ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
-                                TextWrapEnabled="false"
-                                ShowFilterRow="false"
-                                ShowGroupPanel="false"
-                                ShowSearchBox="false"
-                                PageSize="20">
-                            <Columns>
-                                <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)" Caption="@(SourceLookupForDo ? "DO no." : "SO no.")" Width="155px" MinWidth="135" />
-                                <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerCode)" Caption="Customer" Width="150px" MinWidth="130" />
-                                <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerName)" Caption="Customer name" Width="250px" MinWidth="190" />
-                                <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentDate)" Caption="Date" Width="115px" MinWidth="105" DisplayFormat="dd/MM/yyyy" />
-                                <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.Status)" Caption="Status" Width="105px" MinWidth="90" />
-                                <DxGridCommandColumn Caption=" " Width="115px" MinWidth="105" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left">
-                                    <CellDisplayTemplate>
-                                        @{
-                                            var source = (SaDocSourceHeaderOption)context.DataItem;
-                                        }
-                                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                                  Text="@(SourceLookupForDo ? "Use DO" : "Use SO")"
-                                                  Click="@(() => ChooseSourceHeaderAsync(source.DocumentNo))"
-                                                  Enabled="@(!SourceLookupLoading)" />
-                                    </CellDisplayTemplate>
-                                </DxGridCommandColumn>
-                            </Columns>
-                        </DxGrid>
-                    }
-                    <div class="sdoc-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@CloseSourceLookup" />
+                    <div class="sdoc-popup-footer">
+                        <div class="sdoc-popup-footer__actions">
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@CloseSourceLookup" />
+                        </div>
                     </div>
                 </Content>
             </DxPopup>
@@ -929,6 +947,7 @@
                     <p class="sdoc-popup-hint mb-2">All remaining lines are selected. Uncheck items to skip them.</p>
                     <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@SoPickerLines"
                             TextWrapEnabled="false"
+                            HorizontalScrollBarMode="ScrollBarMode.Auto"
                             KeyFieldName="@nameof(SaSoLineDto.Line)"
                             SelectionMode="GridSelectionMode.Multiple"
                             AllowSelectRowByClick="true"
@@ -941,12 +960,12 @@
                             PageSize="10"
                             CssClass="sdoc-line-grid">
                         <Columns>
-                            <DxGridSelectionColumn Width="48px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Line)" Caption="#" Width="56px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.ICode)" Caption="Item" Width="160px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.IDesc)" Caption="Description" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Warehouse)" Caption="Warehouse" Width="110px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.RemainingBillableQty)" Caption="Billable qty" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridSelectionColumn Width="48px" MinWidth="44" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Line)" Caption="#" Width="56px" MinWidth="50" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.ICode)" Caption="Item" Width="160px" MinWidth="135" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.IDesc)" Caption="Description" MinWidth="180" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Warehouse)" Caption="Warehouse" Width="110px" MinWidth="95" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.RemainingBillableQty)" Caption="Billable qty" Width="115px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         </Columns>
                     </DxGrid>
                 }
@@ -978,6 +997,7 @@
                                    BindValueMode="BindValueMode.OnInput"
                                    NullText="Search DO / SO / item…"
                                    CssClass="w-100"
+                                   @onkeydown="OnDoPickerSearchKeyDownAsync"
                                    Enabled="@(!DoPickerLoading)" />
                     </div>
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
@@ -1003,6 +1023,7 @@
                     </p>
                     <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@DoPickerLines"
                             TextWrapEnabled="false"
+                            HorizontalScrollBarMode="ScrollBarMode.Auto"
                             KeyFieldName="@nameof(SaDoBillablePickerRow.PickerKey)"
                             SelectionMode="GridSelectionMode.Multiple"
                             AllowSelectRowByClick="true"
@@ -1015,13 +1036,13 @@
                             PageSize="10"
                             CssClass="sdoc-line-grid">
                         <Columns>
-                            <DxGridSelectionColumn Width="48px" />
-                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.DoNo)" Caption="DO" Width="120px" />
-                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.Line)" Caption="#" Width="56px" />
-                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.SoNo)" Caption="SO" Width="120px" />
-                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.ICode)" Caption="Item" Width="140px" />
-                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.IDesc)" Caption="Description" />
-                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.RemainingBillableQty)" Caption="Billable qty" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridSelectionColumn Width="48px" MinWidth="44" />
+                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.DoNo)" Caption="DO" Width="135px" MinWidth="115" />
+                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.Line)" Caption="#" Width="56px" MinWidth="50" />
+                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.SoNo)" Caption="SO" Width="135px" MinWidth="115" />
+                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.ICode)" Caption="Item" Width="145px" MinWidth="125" />
+                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.IDesc)" Caption="Description" MinWidth="180" />
+                            <DxGridDataColumn FieldName="@nameof(SaDoBillablePickerRow.RemainingBillableQty)" Caption="Billable qty" Width="115px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         </Columns>
                     </DxGrid>
                     @if (DoPickerHasMore)
@@ -1103,7 +1124,8 @@
                                   Enabled="@CanEditDocument"
                                   OnCancelled="@CloseShipmentEditor"
                                   OnApplied="@OnShipmentAppliedAsync"
-                                  OnApplyFailed="@OnShipmentApplyFailed" />
+                                  OnApplyFailed="@OnShipmentApplyFailed"
+                                  OnAccessDenied="@OnShipmentAccessDeniedAsync" />
             }
         </Content>
     </DxPopup>
@@ -1126,6 +1148,7 @@
                            VisibleChanged="@OnPriceInfoVisibleChanged" />
     </SaDocPage>
 </MenuAuthorize>
+}
 
 @code {
     private RenderFragment FieldError(string field) => __builder =>

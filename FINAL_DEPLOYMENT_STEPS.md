@@ -43,16 +43,15 @@ dotnet publish -c Release -o ./publish --no-restore
 3. **Check Navigation**: Verify all links work correctly
 4. **Check Logs**: Look in `./logs/erpweb-logfile.txt` for any errors
 
-## 🔧 Data Protection Fix
+## 🔧 Data Protection key ring
 
-The application now persists Data Protection keys to the file system to prevent antiforgery token errors when the application restarts.
+Production requires a **durable absolute key directory outside the publish folder**, configured as `DataProtection__KeysPath` on IIS. Development may still use `{ContentRoot}/DataProtection-Keys` when unset.
 
-**Key Directory**: `DataProtection-Keys/` (auto-created on first run)
-
-**Important**: 
-- This directory must be writable by the application pool identity
-- Do NOT delete this directory or the keys inside it
-- The directory is already in `.gitignore` to prevent keys from being committed
+**Important**:
+- Provision and ACL the directory before Production startup (see [DATA_PROTECTION_KEY_RING_RUNBOOK.md](DATA_PROTECTION_KEY_RING_RUNBOOK.md))
+- Do NOT package or deploy `DataProtection-Keys` from dev machines in ZIP files
+- Do NOT delete key XML during migrations; copy all keys to the new folder
+- Key XML patterns are in `.gitignore`; never commit keys
 
 ## 🔍 What Was Fixed
 

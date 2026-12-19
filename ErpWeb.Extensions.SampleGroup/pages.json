@@ -1,0 +1,3 @@
+[
+  {"pageId":"support","menuCode":"EXT_SAMPLE_SUPPORT","label":"Extension sample","behaviorVersion":1,"componentType":"ErpWeb.Extensions.SampleGroup.NoOpPanel","sortOrder":9000}
+]

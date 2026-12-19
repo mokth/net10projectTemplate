@@ -65,7 +65,8 @@ public sealed partial class ProductionWorkOrderService
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, scope, entity, cancellationToken));
         }
         catch (DbUpdateException ex) when (IsUniqueConstraint(ex))
         {
@@ -138,7 +139,8 @@ public sealed partial class ProductionWorkOrderService
             await ValidateAndApplyCurrentReleaseAsync(db, entity, scope, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, scope, entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -198,7 +200,8 @@ public sealed partial class ProductionWorkOrderService
             if (!mutation.Changed && mutation.DeliveryRequestIdToReconcile is null)
             {
                 await tx.RollbackAsync(cancellationToken);
-                return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                    await MapDetailWithLiveStockAsync(db, auth.Scope!, entity, cancellationToken));
             }
 
             await db.SaveChangesAsync(cancellationToken);
@@ -210,7 +213,8 @@ public sealed partial class ProductionWorkOrderService
                 await db.SaveChangesAsync(cancellationToken);
             }
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, auth.Scope!, entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -293,7 +297,8 @@ public sealed partial class ProductionWorkOrderService
                 "Work Order released from Delivery Request.", cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, scope, entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -351,7 +356,8 @@ public sealed partial class ProductionWorkOrderService
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, auth.Scope!, entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -439,10 +445,9 @@ public sealed partial class ProductionWorkOrderService
         CancellationToken cancellationToken = default)
     {
         request ??= new ProductionWorkOrderRefreshConfirm();
-        if (string.IsNullOrWhiteSpace(request.Reason))
-        {
-            return ValidationFailure<ProductionWorkOrderDetail>("A reason is required to refresh a Draft.", "Reason");
-        }
+        var effectiveReason = string.IsNullOrWhiteSpace(request.Reason)
+            ? "Updated draft from latest production setup."
+            : request.Reason.Trim();
 
         var auth = await AuthorizeAsync(PermissionCodes.Edit, requireWriteScope: true, cancellationToken);
         if (auth.Error is not null)
@@ -492,11 +497,12 @@ public sealed partial class ProductionWorkOrderService
 
             ReplaceSnapshot(db, entity, built.WorkOrder);
             entity.SnapshotRevision += 1;
-            StampDraftAudit(entity, auth.Scope!, ProductionAuditEventTypes.Refreshed, request.Reason.Trim());
+            StampDraftAudit(entity, auth.Scope!, ProductionAuditEventTypes.Refreshed, effectiveReason);
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, auth.Scope!, entity, cancellationToken));
         }
         catch (WorkOrderCommandException ex)
         {
@@ -600,10 +606,6 @@ public sealed partial class ProductionWorkOrderService
         CancellationToken cancellationToken = default)
     {
         request ??= new ProductionWorkOrderChangeDefinitionConfirm();
-        if (string.IsNullOrWhiteSpace(request.Reason))
-        {
-            return ValidationFailure<ProductionWorkOrderDetail>("A reason is required to change the Product Definition.", "Reason");
-        }
 
         var targetCode = PrProductDefinitionCodes.Normalize(request.TargetDefinitionCode);
         if (targetCode.Length == 0 || !PrProductDefinitionCodes.IsValidFormat(targetCode))
@@ -681,7 +683,9 @@ public sealed partial class ProductionWorkOrderService
                 FromStatus = ProductionWorkOrderStatuses.Draft,
                 ToStatus = ProductionWorkOrderStatuses.Draft,
                 SnapshotRevision = entity.SnapshotRevision,
-                Reason = request.Reason.Trim(),
+                Reason = string.IsNullOrWhiteSpace(request.Reason)
+                    ? $"Changed production setup from {oldDefinitionCode} to {entity.SourceDefinitionCode}."
+                    : request.Reason.Trim(),
                 DetailsJson = JsonSerializer.Serialize(new
                 {
                     OldDefinitionCode = oldDefinitionCode,
@@ -702,7 +706,8 @@ public sealed partial class ProductionWorkOrderService
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, auth.Scope!, entity, cancellationToken));
         }
         catch (WorkOrderCommandException ex)
         {
@@ -747,7 +752,8 @@ public sealed partial class ProductionWorkOrderService
                 "Work Order released from Delivery Request.", cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, scope, entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -1433,6 +1439,10 @@ public sealed partial class ProductionWorkOrderService
                 && x.WorkOrderId == entity.Uid
                 && x.SegmentStatus != ProductionMachineScheduleSegmentStatuses.Superseded)
             .ToListAsync(cancellationToken);
+        if (MachineSchedulePinGuard.FindPinnedBlocker(supersededSegments, "Work Order Release") is { } releasePinBlocker)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.InUse, releasePinBlocker);
+        }
         MachineScheduleSegmentPersistence.Supersede(
             supersededSegments, scope.UserId, now, "Re-release superseded the previous planning segments.");
 
@@ -1688,6 +1698,13 @@ public sealed partial class ProductionWorkOrderService
                 ? built.FailureMessage
                 : built.FailureCode + ": " + built.FailureMessage;
             return new BuiltSnapshot { Error = message, Warnings = built.Warnings };
+        }
+
+        var overrideError = await ApplyInitialOverridesAsync(
+            scope, built.WorkOrder, request.MachineOverrides, request.MaterialOverrides, cancellationToken);
+        if (overrideError is not null)
+        {
+            return new BuiltSnapshot { Error = overrideError, Warnings = built.Warnings };
         }
 
         var scheduled = await _scheduler.ScheduleAsync(built.WorkOrder, cancellationToken);

@@ -1,0 +1,5 @@
+[
+  { "ruleId": "so.project-required", "label": "Sales order project required", "behaviorVersion": 1, "documentKind": "SalesOrder", "requiredHeaderField": "ProjId", "priority": 100 },
+  { "ruleId": "so.reference-required", "label": "Sales order reference required", "behaviorVersion": 1, "documentKind": "SalesOrder", "requiredHeaderField": "Ref1", "priority": 100 },
+  { "ruleId": "po.supplier-remark-required", "label": "Purchase order supplier remark required", "behaviorVersion": 1, "documentKind": "PurchaseOrder", "requiredHeaderField": "SiRemark", "priority": 100 }
+]

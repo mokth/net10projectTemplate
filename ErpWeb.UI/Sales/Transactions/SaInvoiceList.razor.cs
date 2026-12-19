@@ -10,14 +10,18 @@ using ErpWeb.UI.Components.Common;
 using ErpWeb.UI.Components.Common.DataGrid;
 using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.Extensions.Abstractions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using Timer = System.Timers.Timer;
 
 namespace ErpWeb.UI.Sales.Transactions;
 
-public partial class SaInvoiceList : PageBase, IDisposable
+public partial class SaInvoiceList : CommercialPageBase, IDisposable
 {
+    private Task<bool> CheckInvoiceAccessAsync(CancellationToken cancellationToken = default) =>
+        CheckInvoicePageAsync(ExtensionPageRoute.SalesInvoiceMenu, ExtensionPageRoute.ListScreenKind, cancellationToken);
+
     [Inject] private ISaInvoiceService Invoices { get; set; } = default!;
     [Inject] private ISaEInvoiceService EInvoices { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
@@ -153,15 +157,25 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     protected override async Task OnPageInitializedAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         DataSource = new SaInvoiceGridDataSource(SearchPageAsync);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanAdd = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Add);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanEdit = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Edit);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanDelete = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Delete);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanPost = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Post);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanRollback = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Rollback);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanSubmitEInv = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Submit);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanCancelEInv = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Cancel);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanAccessEInvoiceTin = await AccessRights.CanAccessAsync(MenuCodes.SalesEInvoiceTin);
+        if (!await CheckInvoiceAccessAsync()) return;
         Buttons =
         [
             new() { Text = "NEW", IConClass = "fas fa-plus", Style = "primary", Enabled = CanAdd },
@@ -193,6 +207,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     protected async Task OnButtonClick(SelectedButtonInfo<SaInvoiceListRow> info)
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         var mode = (info.SelectedButton.Text ?? string.Empty).ToUpperInvariant();
 
         // A batch e-Invoice action is in flight: ignore re-entry instead of starting a second batch.
@@ -217,12 +232,13 @@ public partial class SaInvoiceList : PageBase, IDisposable
         }
     }
 
-    protected Task OnActionClick(SelectedButtonInfo<SaInvoiceListRow> info)
+    protected async Task OnActionClick(SelectedButtonInfo<SaInvoiceListRow> info)
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         if (info.SelectedRow is null)
         {
             StatusMessage = "No record selected.";
-            return Task.CompletedTask;
+            return;
         }
 
         var mode = (info.SelectedButton.Text ?? string.Empty).ToUpperInvariant();
@@ -235,13 +251,13 @@ public partial class SaInvoiceList : PageBase, IDisposable
             if (!CanEdit)
             {
                 StatusMessage = "Access Denied!!";
-                return Task.CompletedTask;
+                return;
             }
 
             if (!string.Equals(info.SelectedRow.Status, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
             {
                 ErrorMessage = "Only NEW invoices can be edited.";
-                return Task.CompletedTask;
+                return;
             }
 
             Navigation.NavigateTo($"/sales/invoices/edit/{info.SelectedRow.InvNo}");
@@ -255,13 +271,13 @@ public partial class SaInvoiceList : PageBase, IDisposable
             if (url is null)
             {
                 ErrorMessage = error;
-                return Task.CompletedTask;
+                return;
             }
 
             Navigation.NavigateTo(url);
         }
 
-        return Task.CompletedTask;
+        return;
     }
 
     protected void NavigateView(string invNo) =>
@@ -349,6 +365,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     protected async Task ConfirmActionAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         if (IsSubmitting || _selectedRows.Count == 0)
         {
             ConfirmVisible = false;
@@ -371,6 +388,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
         try
         {
             var nos = _selectedRows.Select(x => x.InvNo).ToList();
+            if (!await CheckInvoiceAccessAsync()) return;
             SaInvoiceOperationResult result = ConfirmAction switch
             {
                 "POST" => await Invoices.PostAsync(nos),
@@ -379,6 +397,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
                     .Select(x => new SaInvoiceKeyedRequest { InvNo = x.InvNo, RowVersion = x.RowVersion })
                     .ToList())
             };
+            if (!await CheckInvoiceAccessAsync()) return;
 
             if (result.Posting.Count > 0)
             {
@@ -470,8 +489,11 @@ public partial class SaInvoiceList : PageBase, IDisposable
         // The grid sets Context to the row item, so the status is available without another round trip.
         var row = info.Context as SaInvoiceListRow;
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var outcome = await EInvoicePortalLinkOpener.HandleUuidClickAsync(
-            EInvoices, JsRuntime, info, row?.IrbmStatus, CanAccessEInvoiceTin);
+            EInvoices, JsRuntime, info, row?.IrbmStatus, CanAccessEInvoiceTin,
+            checkPageAccess: () => CheckInvoiceAccessAsync());
+        if (!await CheckInvoiceAccessAsync()) return;
 
         if (outcome.NavigateUrl is not null)
         {
@@ -572,6 +594,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     private async Task BeginEInvoiceAsync(string action)
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         if (IsEInvoiceBusy)
         {
             return;
@@ -612,7 +635,9 @@ public partial class SaInvoiceList : PageBase, IDisposable
         IReadOnlyList<SaEInvoiceStatusView?> preview;
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             preview = await EInvoices.GetStatusManyAsync(keys);
+            if (!await CheckInvoiceAccessAsync()) return;
         }
         catch (Exception ex)
         {
@@ -661,12 +686,14 @@ public partial class SaInvoiceList : PageBase, IDisposable
             var keys = DistinctSelectedRows().Select(ToEInvoiceKey).ToList();
             var reason = EInvoiceCancelReason;
 
+            if (!await CheckInvoiceAccessAsync()) return;
             SaEInvoiceBatchResult result = action switch
             {
                 EInvSubmitAction => await EInvoices.SubmitManyAsync(keys),
                 EInvStatusAction => await EInvoices.RefreshManyAsync(keys),
                 _ => await EInvoices.CancelManyAsync(keys, reason)
             };
+            if (!await CheckInvoiceAccessAsync()) return;
 
             ConfirmVisible = false;
             EInvoiceCancelReason = string.Empty;
@@ -733,15 +760,37 @@ public partial class SaInvoiceList : PageBase, IDisposable
         EInvoiceProgress = null;
         _einvCts?.Dispose();
         _einvCts = new CancellationTokenSource();
+        var refreshCts = _einvCts;
+        var refreshToken = refreshCts.Token;
+        bool progressCheckRunning = false;
         try
         {
             var progress = new Progress<SaEInvoiceRefreshProgress>(p =>
             {
-                EInvoiceProgress = $"Refreshing e-Invoice status… {p.Done} of {p.Total} completed";
-                _ = InvokeAsync(StateHasChanged);
+                _ = InvokeAsync(async () =>
+                {
+                    if (_disposed || !IsEInvoiceBusy || !ReferenceEquals(_einvCts, refreshCts)
+                        || refreshToken.IsCancellationRequested || progressCheckRunning) return;
+                    progressCheckRunning = true;
+                    try
+                    {
+                        if (!await CheckInvoiceAccessAsync())
+                        {
+                            // Cancellation takes effect at the existing service's next supported boundary.
+                            if (!_disposed && ReferenceEquals(_einvCts, refreshCts)) refreshCts.Cancel();
+                            return;
+                        }
+                        if (_disposed || !IsEInvoiceBusy || !ReferenceEquals(_einvCts, refreshCts)) return;
+                        EInvoiceProgress = $"Refreshing e-Invoice status. {p.Done} of {p.Total} completed";
+                        StateHasChanged();
+                    }
+                    finally { progressCheckRunning = false; }
+                });
             });
 
-            var result = await EInvoices.RefreshSubmittedAsync(DataSource.CurrentQuery, progress, _einvCts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
+            var result = await EInvoices.RefreshSubmittedAsync(DataSource.CurrentQuery, progress, refreshToken);
+            if (!await CheckInvoiceAccessAsync()) return;
 
             if (result.Refused)
             {
@@ -899,6 +948,7 @@ public partial class SaInvoiceList : PageBase, IDisposable
 
     private async Task ReloadGridAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         SyncDataSourceFilters();
         await RefreshCompactPreviewAsync();
         _grid?.Reload();
@@ -923,7 +973,9 @@ public partial class SaInvoiceList : PageBase, IDisposable
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.SearchAsync(query);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (result.Succeeded && result.ListPage is not null)
         {
             CompactRows = result.ListPage.Rows.ToList();
@@ -943,7 +995,9 @@ public partial class SaInvoiceList : PageBase, IDisposable
         SaInvoiceListQuery query,
         CancellationToken cancellationToken)
     {
+        if (!await CheckInvoiceAccessAsync(cancellationToken)) return ([], 0);
         var result = await Invoices.SearchAsync(query, cancellationToken);
+        if (!await CheckInvoiceAccessAsync(cancellationToken)) return ([], 0);
         if (!result.Succeeded || result.ListPage is null)
         {
             await InvokeAsync(() =>

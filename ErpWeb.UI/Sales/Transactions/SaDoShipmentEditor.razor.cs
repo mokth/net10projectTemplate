@@ -1,4 +1,6 @@
 using ErpWeb.Core.Sales;
+using ErpWeb.Extensions.Abstractions;
+using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Sales.Transactions;
@@ -13,50 +15,71 @@ public partial class SaDoShipmentEditor : ComponentBase
     [Parameter] public EventCallback<SaDoDocument> OnApplied { get; set; }
     [Parameter] public EventCallback<(string Message, SaDoDocument? Document)> OnApplyFailed { get; set; }
 
+    [Parameter] public EventCallback OnAccessDenied { get; set; }
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
+
     [Inject] private ISaDoService DoService { get; set; } = default!;
 
     protected string? ErrorMessage;
+    protected bool IsLoading;
     protected bool IsSubmitting;
+    protected bool AccessDenied;
+    protected decimal AllocatedSum => _rows.Sum(x => x.IssueQty);
+    private string? _loadedDoNo;
     private int _soLineNo;
     private decimal _requestedStdQty;
     private readonly List<EditorRow> _rows = [];
 
     protected override async Task OnParametersSetAsync()
     {
-        if (SoLineNo == _soLineNo && _rows.Count > 0)
+        if (!await CheckAccessAsync()) return;
+        if (DoNo == _loadedDoNo && SoLineNo == _soLineNo && _rows.Count > 0)
         {
             return;
         }
 
+        _loadedDoNo = DoNo;
         _soLineNo = SoLineNo;
         await LoadSnapshotAsync();
     }
 
     private async Task LoadSnapshotAsync()
     {
+        IsLoading = true;
         ErrorMessage = null;
         _rows.Clear();
-        var result = await DoService.GetShipmentEditAsync(DoNo, SoLineNo);
-        if (!result.Succeeded || result.Document is null)
+        try
         {
-            ErrorMessage = result.ErrorMessage ?? "Unable to load shipment edit snapshot.";
-            return;
-        }
-
-        var line = result.Document.Lines.FirstOrDefault(x => x.Line == SoLineNo);
-        _requestedStdQty = line?.StdQty ?? 0m;
-        foreach (var lot in result.Document.Shipment.Where(x => x.Line == SoLineNo))
-        {
-            _rows.Add(new EditorRow
+            if (!await CheckAccessAsync()) return;
+            var docNo = DoNo;
+            var lineNo = SoLineNo;
+            var result = await DoService.GetShipmentEditAsync(docNo, lineNo);
+            if (!await CheckAccessAsync() || docNo != DoNo || lineNo != SoLineNo) return;
+            if (!result.Succeeded || result.Document is null)
             {
-                Key = lot.FromBalLocId ?? 0,
-                FromBalLocId = lot.FromBalLocId ?? 0,
-                FrLotNo = lot.FrLotNo,
-                FrLocation = lot.FrLocation,
-                Available = lot.CurrentAvailableQty,
-                IssueQty = lot.FrStdQty,
-                FailReason = lot.FailReason
-            });
+                ErrorMessage = result.ErrorMessage ?? "Unable to load shipment edit snapshot.";
+                return;
+            }
+
+            var line = result.Document.Lines.FirstOrDefault(x => x.Line == SoLineNo);
+            _requestedStdQty = line?.StdQty ?? 0m;
+            foreach (var lot in result.Document.Shipment.Where(x => x.Line == SoLineNo))
+            {
+                _rows.Add(new EditorRow
+                {
+                    Key = lot.FromBalLocId ?? 0,
+                    FromBalLocId = lot.FromBalLocId ?? 0,
+                    FrLotNo = lot.FrLotNo,
+                    FrLocation = lot.FrLocation,
+                    Available = lot.CurrentAvailableQty,
+                    IssueQty = lot.FrStdQty,
+                    FailReason = lot.FailReason
+                });
+            }
+        }
+        finally
+        {
+            IsLoading = false;
         }
     }
 
@@ -85,7 +108,11 @@ public partial class SaDoShipmentEditor : ComponentBase
                 })
                 .ToList();
 
-            var result = await DoService.ReplaceShipmentLineAsync(DoNo, SoLineNo, lots, RowVersion);
+            if (!await CheckAccessAsync() || DoNo != _loadedDoNo || SoLineNo != _soLineNo) return;
+            var docNo = DoNo;
+            var lineNo = SoLineNo;
+            var result = await DoService.ReplaceShipmentLineAsync(docNo, lineNo, lots, RowVersion);
+            if (!await CheckAccessAsync() || docNo != DoNo || lineNo != SoLineNo) return;
             if (result.Succeeded && result.Document is not null)
             {
                 await OnApplied.InvokeAsync(result.Document);
@@ -119,6 +146,18 @@ public partial class SaDoShipmentEditor : ComponentBase
     }
 
     private Task OnCancel() => OnCancelled.InvokeAsync();
+
+    private async Task<bool> CheckAccessAsync()
+    {
+        if (!AccessDenied && CommercialAccess is { Initial.MenuCode: ExtensionPageRoute.SalesDeliveryOrderMenu,
+                Initial.ScreenKind: ExtensionPageRoute.EntryScreenKind } access && await access.CheckAsync()) return true;
+        AccessDenied = true;
+        _rows.Clear();
+        _requestedStdQty = 0;
+        ErrorMessage = "Access changed. Reopen this page to continue.";
+        await OnAccessDenied.InvokeAsync();
+        return false;
+    }
 
     private sealed class EditorRow
     {

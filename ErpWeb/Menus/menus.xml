@@ -300,37 +300,39 @@
     <Menu Code="PLN_MASTER" Name="Master" SortOrder="1" Icon="fa-solid fa-folder-tree">
       <Menu Code="PLN_PRODUCT_DEF" Name="Production Setup" Route="/planning/product-definitions" SortOrder="1"
             Icon="fa-solid fa-diagram-project" />
-      <Menu Code="PLN_WC_HIERARCHY" Name="WC / Process / Machine" Route="/planning/hierarchy" SortOrder="2"
+      <Menu Code="PLN_PRODUCT_DEF_QUICK" Name="Production Setup (Quick)" Route="/planning/product-definitions-quick" SortOrder="2"
+            Icon="fa-solid fa-bolt" />
+      <Menu Code="PLN_WC_HIERARCHY" Name="WC / Process / Machine" Route="/planning/hierarchy" SortOrder="3"
             Icon="fa-solid fa-sitemap" />
-      <Menu Code="PLN_WORK_CENTRE" Name="Work Centres" Route="/planning/work-centres" SortOrder="3"
+      <Menu Code="PLN_WORK_CENTRE" Name="Work Centres" Route="/planning/work-centres" SortOrder="4"
             Icon="fa-solid fa-industry" />
-      <Menu Code="PLN_WORK_PROCESS" Name="Processes" Route="/planning/processes" SortOrder="4"
+      <Menu Code="PLN_WORK_PROCESS" Name="Processes" Route="/planning/processes" SortOrder="5"
             Icon="fa-solid fa-gears" />
-      <Menu Code="PLN_WORK_MACHINE" Name="Machines" Route="/planning/machines" SortOrder="5"
+      <Menu Code="PLN_WORK_MACHINE" Name="Machines" Route="/planning/machines" SortOrder="6"
             Icon="fa-solid fa-robot" />
-      <Menu Code="PLN_SHIFT" Name="Shifts" Route="/planning/shifts" SortOrder="6"
+      <Menu Code="PLN_SHIFT" Name="Shifts" Route="/planning/shifts" SortOrder="7"
             Icon="fa-solid fa-clock" />
-      <Menu Code="PLN_SHIFT_GROUP" Name="Shift Groups" Route="/planning/shift-groups" SortOrder="7"
+      <Menu Code="PLN_SHIFT_GROUP" Name="Shift Groups" Route="/planning/shift-groups" SortOrder="8"
             Icon="fa-solid fa-layer-group" />
-      <Menu Code="PLN_COMPANY_CAL" Name="Company Calendar" Route="/planning/company-calendar" SortOrder="8"
+      <Menu Code="PLN_COMPANY_CAL" Name="Company Calendar" Route="/planning/company-calendar" SortOrder="9"
             Icon="fa-solid fa-calendar" />
-      <Menu Code="PLN_MAC_SHIFT_CAL" Name="Machine Shift Calendar" Route="/planning/machine-calendars" SortOrder="9"
+      <Menu Code="PLN_MAC_SHIFT_CAL" Name="Machine Shift Calendar" Route="/planning/machine-calendars" SortOrder="10"
             Icon="fa-solid fa-calendar-days" />
-      <Menu Code="PLN_OPERATOR" Name="Operators" Route="/planning/operators" SortOrder="10"
+      <Menu Code="PLN_OPERATOR" Name="Operators" Route="/planning/operators" SortOrder="11"
             Icon="fa-solid fa-user-gear" />
-      <Menu Code="PLN_WORK_PREFIX" Name="Work Prefixes" Route="/planning/work-prefixes" SortOrder="11"
+      <Menu Code="PLN_WORK_PREFIX" Name="Work Prefixes" Route="/planning/work-prefixes" SortOrder="12"
             Icon="fa-solid fa-hashtag" />
-      <Menu Code="PLN_MAC_SEQ" Name="Machine Sequence" Route="/planning/machine-sequences" SortOrder="12"
+      <Menu Code="PLN_MAC_SEQ" Name="Machine Sequence" Route="/planning/machine-sequences" SortOrder="13"
             Icon="fa-solid fa-list-ol" />
-      <Menu Code="PLN_MAC_PREVENTIVE" Name="Machine Preventive" Route="/planning/machine-preventive" SortOrder="13"
+      <Menu Code="PLN_MAC_PREVENTIVE" Name="Machine Preventive" Route="/planning/machine-preventive" SortOrder="14"
             Icon="fa-solid fa-wrench" />
-      <Menu Code="PLN_MAINT_REASON" Name="Maintenance Reasons" Route="/planning/maintenance-reasons" SortOrder="14"
+      <Menu Code="PLN_MAINT_REASON" Name="Maintenance Reasons" Route="/planning/maintenance-reasons" SortOrder="15"
             Icon="fa-solid fa-list-check" />
-      <Menu Code="PLN_IMPORT_PRDDEF" Name="Import Product Definition" Route="/planning/import-product-def" SortOrder="15"
+      <Menu Code="PLN_IMPORT_PRDDEF" Name="Import Product Definition" Route="/planning/import-product-def" SortOrder="16"
             Icon="fa-solid fa-file-excel" />
-      <Menu Code="PLN_MACHINE_TYPE" Name="Machine Types" Route="/planning/lookups/MACHINE_TYPE" SortOrder="16"
+      <Menu Code="PLN_MACHINE_TYPE" Name="Machine Types" Route="/planning/lookups/MACHINE_TYPE" SortOrder="17"
             Icon="fa-solid fa-list-check" />
-      <Menu Code="PLN_WORK_CENTRE_CLASS" Name="Work Centre Classes" Route="/planning/lookups/WORK_CENTRE_CLASS" SortOrder="17"
+      <Menu Code="PLN_WORK_CENTRE_CLASS" Name="Work Centre Classes" Route="/planning/lookups/WORK_CENTRE_CLASS" SortOrder="18"
             Icon="fa-solid fa-list-check" />
     </Menu>
     <Menu Code="PLN_TRANSACTIONS" Name="Transactions" SortOrder="2" Icon="fa-solid fa-industry">
@@ -398,6 +400,8 @@
             Icon="fa-solid fa-building" />
       <Menu Code="ADMIN_SETTINGS" Name="System Settings" Route="/admin/settings" SortOrder="6"
             Icon="fa-solid fa-sliders" />
+      <Menu Code="ADMIN_EXTENSIONS" Name="Extension Management" Route="/admin/extensions" SortOrder="8"
+            Icon="fa-solid fa-puzzle-piece" />
       <Menu Code="ADMIN_MASTER" Name="Reference Data" SortOrder="7" Icon="fa-solid fa-database">
         <Menu Code="SA_SM_NUM" Name="Continuous Numbers" Route="/sales/numbering/continuous" SortOrder="1"
               Icon="fa-solid fa-arrow-down-1-9" />

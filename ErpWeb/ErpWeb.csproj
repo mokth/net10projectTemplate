@@ -111,4 +111,23 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ErpWeb.Extensions.Host\ErpWeb.Extensions.Host.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CustomerGroupPackage)' == 'SampleGroup'">
+    <ProjectReference Include="..\ErpWeb.Extensions.SampleGroup\ErpWeb.Extensions.SampleGroup.csproj" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(CustomerGroupPackage)' == 'SampleGroup'">
+    <DefineConstants>$(DefineConstants);ERP_SAMPLE_GROUP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CustomerGroupPackage)' == 'GroupABC'">
+    <ProjectReference Include="../GroupABC.Customization/GroupABC.Customization.csproj" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(CustomerGroupPackage)' == 'GroupABC'">
+    <DefineConstants>$(DefineConstants);ERP_GROUP_ABC</DefineConstants>
+  </PropertyGroup>
+  <Target Name="ValidateCustomerGroupPackage" BeforeTargets="PrepareForBuild"
+          Condition="'$(CustomerGroupPackage)' != '' and '$(CustomerGroupPackage)' != 'SampleGroup' and '$(CustomerGroupPackage)' != 'GroupABC'">
+    <Error Text="Unknown customer group package. Use an explicit reviewed host reference; arbitrary DLL loading is not supported." />
+  </Target>
 </Project>

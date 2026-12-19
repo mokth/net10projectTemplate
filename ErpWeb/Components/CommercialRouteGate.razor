@@ -1,0 +1,69 @@
+@using ErpWeb.Extensions.Abstractions
+@using ErpWeb.UI.Components.Pages
+@inject ICommercialPageRouter Router
+@inject ErpWeb.UI.Services.AppNavigation Navigation
+@inject AuthenticationStateProvider Authentication
+@implements IDisposable
+
+@if (_login)
+{
+    <RedirectToLogin />
+}
+else if (_access is not null)
+{
+    <CascadingValue Value="_access" @key="_generation">
+        @ChildContent
+    </CascadingValue>
+}
+else
+{
+    <LayoutView Layout="typeof(MainLayout)">
+        @if (_checking) { <p role="status">Checking access.</p> }
+        else { <p role="alert">This page is unavailable or you do not have access.</p> }
+    </LayoutView>
+}
+
+@code {
+    [Parameter, EditorRequired] public RouteData RouteData { get; set; } = default!;
+    [Parameter, EditorRequired] public RenderFragment? ChildContent { get; set; }
+    CommercialPageAccess? _access;
+    CancellationTokenSource? _pending;
+    long _generation;
+    bool _disposed, _checking, _login;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var generation = ++_generation;
+        _access?.Dispose(); _access = null;
+        _pending?.Cancel(); _pending?.Dispose(); _pending = new();
+        var token = _pending.Token;
+        _checking = true; _login = false;
+        var relative = Navigation.RelativePath;
+        var match = CommercialRouteMap.Match(RouteData.PageType);
+        string? target = null;
+        try
+        {
+            if (match is null) return;
+            if (!CommercialRouteMap.IsValidStandardInvoiceRoute(RouteData, match.Value.Menu, match.Value.Kind)) return;
+            var principal = (await Authentication.GetAuthenticationStateAsync()).User;
+            if (_disposed || generation != _generation || token.IsCancellationRequested) return;
+            if (principal.Identity?.IsAuthenticated != true) { _login = true; return; }
+            var decision = await Router.ResolveAsync(match.Value.Menu, match.Value.Kind, token);
+            if (_disposed || generation != _generation || token.IsCancellationRequested || relative != Navigation.RelativePath) return;
+            if (decision.Status == CommercialRouteStatus.Standard)
+                _access = new(Router, decision);
+            else if (decision.Status == CommercialRouteStatus.Custom)
+                target = CommercialRouteMap.ToCustomUrl(decision, relative);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally { if (!_disposed && generation == _generation) _checking = false; }
+        // Navigate outside the catch: the framework's SSR NavigationException must propagate as a redirect.
+        if (!_disposed && generation == _generation && !token.IsCancellationRequested && target is not null)
+            Navigation.NavigateTo(target, replace: true);
+    }
+
+    public void Dispose()
+    {
+        _disposed = true; ++_generation; _access?.Dispose(); _pending?.Cancel(); _pending?.Dispose();
+    }
+}

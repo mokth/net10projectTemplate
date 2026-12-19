@@ -1,11 +1,19 @@
 @page "/sales/delivery-orders/{Mode:regex(^(new|edit|view)$)}"
 @page "/sales/delivery-orders/{Mode:regex(^(new|edit|view)$)}/{DoNo}"
 
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>@PageHeading</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.SalesDeliveryOrder">
+    <NavigationLock ConfirmExternalNavigation="@HasUnsavedChanges"
+                    OnBeforeInternalNavigation="@OnBeforeInternalNavigation" />
     <SaDocPage>
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
         {
@@ -21,7 +29,7 @@
                 <span>DO date changed after shipment. Rebuild shipment before posting.</span>
             </div>
         }
-        @if (NeedsShipment)
+        @if (ShowAllocateWarning)
         {
             <div class="sdoc-toast sdoc-toast--warn" role="status">
                 <span>Allocate stock before posting.</span>
@@ -30,9 +38,21 @@
 
         @if (IsLoading)
         {
-            <div class="sdoc-loading">
+            <div class="sdoc-loading" aria-busy="true">
                 <p class="mb-0">Loading delivery order…</p>
             </div>
+        }
+        else if (LoadFailed)
+        {
+            <section class="sdoc-master">
+                <p class="mb-0">This delivery order could not be loaded. Return to the Delivery Orders list or contact your administrator.</p>
+            </section>
+            <footer class="sdoc-footer">
+                <p class="sdoc-footer__hint">Unable to load @DoNoDisplay</p>
+                <div class="sdoc-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
+                </div>
+            </footer>
         }
         else
         {
@@ -396,16 +416,18 @@
                     <Columns>
                         @if (CanEditDocument)
                         {
-                            <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" AllowReorder="false" ShowInColumnChooser="false" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (SaDoLineVm)context.DataItem;
                                     }
                                     <div class="sdoc-row-actions">
                                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" RenderStyleMode="ButtonRenderStyleMode.Text"
-                                                  IconCssClass="fa-solid fa-pen" Click="@(() => EditLine(line))" Enabled="@CanMutateLines" />
+                                                  IconCssClass="fa-solid fa-pen" Click="@(() => EditLine(line))" Enabled="@CanMutateLines"
+                                                  title="Edit line" aria-label="Edit line" />
                                         <DxButton RenderStyle="ButtonRenderStyle.Danger" RenderStyleMode="ButtonRenderStyleMode.Text"
-                                                  IconCssClass="fa-solid fa-trash" Click="@(() => RemoveLine(line))" Enabled="@CanMutateLines" />
+                                                  IconCssClass="fa-solid fa-trash" Click="@(() => RemoveLine(line))" Enabled="@CanMutateLines"
+                                                  title="Remove line" aria-label="Remove line" />
                                     </div>
                                 </CellDisplayTemplate>
                             </DxGridCommandColumn>
@@ -424,14 +446,14 @@
                         </DxGridDataColumn>
                         <DxGridDataColumn FieldName="@nameof(SaDoLineVm.CustPo)" Caption="Cust PO" Width="120px" MinWidth="110" />
                         <DxGridDataColumn FieldName="@nameof(SaDoLineVm.SoNo)" Caption="SO No" Width="130px" MinWidth="115" />
-                        <DxGridDataColumn FieldName="@nameof(SaDoLineVm.CustRel)" Caption="SO Rev" Width="70px">
+                        <DxGridDataColumn FieldName="@nameof(SaDoLineVm.CustRel)" Caption="SO Rev" Width="75px" MinWidth="65">
                             <CellDisplayTemplate>@(((SaDoLineVm)context.DataItem).SoRevDisplay)</CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaDoLineVm.SoLine)" Caption="SO Line" Width="70px">
+                        <DxGridDataColumn FieldName="@nameof(SaDoLineVm.SoLine)" Caption="SO Line" Width="75px" MinWidth="65">
                             <CellDisplayTemplate>@(((SaDoLineVm)context.DataItem).SoLineDisplay)</CellDisplayTemplate>
                         </DxGridDataColumn>
                         <DxGridDataColumn FieldName="@nameof(SaDoLineVm.FrWarehouse)" Caption="Warehouse" Width="110px" MinWidth="105" />
-                        <DxGridDataColumn FieldName="@nameof(SaDoLineVm.Qty)" Caption="Qty" Width="90px" MinWidth="90" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaDoLineVm.Qty)" Caption="Qty" Width="95px" MinWidth="90" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn Caption="Ship" Width="120px" MinWidth="110">
                             <CellDisplayTemplate>
                                 @{
@@ -448,7 +470,8 @@
                                                   IconCssClass="fa-solid fa-boxes-stacked"
                                                   Click="@(() => OpenShipmentEditor(shipLine.Line))"
                                                   Enabled="@(!IsSubmitting)"
-                                                  title="Edit shipment lots" />
+                                                  title="Edit shipment lots"
+                                                  aria-label="Edit shipment lots" />
                                     }
                                 </div>
                             </CellDisplayTemplate>
@@ -487,9 +510,9 @@
             <SaDocFlowPanel DocType="DO" DocNo="@DoNoDisplay" />
 
             <footer class="sdoc-footer">
-                <p class="sdoc-footer__hint">@(_isDirty ? "Unsaved changes" : "Ready") · @LineCountLabel</p>
+                <p class="sdoc-footer__hint">@FooterHint</p>
                 <div class="sdoc-footer__actions">
-                    @if (IsViewMode)
+                    @if (IsReadOnlyPresentation)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
                         @if (CanEditFromView)
@@ -499,7 +522,7 @@
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -513,13 +536,14 @@
     <DxPopup HeaderText="@PopupTitle"
              CloseOnOutsideClick="false"
              Width="760px"
+             MaxWidth="94vw"
              CssClass="sdoc-popup common-popup"
              @bind-Visible="@PopupVisible">
         <Content>
             <div class="sdoc-popup-body">
                 @if (!string.IsNullOrWhiteSpace(PopupError))
                 {
-                    <p class="sdoc-popup-error">@PopupError</p>
+                    <p class="sdoc-popup-error" role="alert">@PopupError</p>
                 }
                 @if (Popup.HasSource)
                 {
@@ -540,9 +564,19 @@
                                                  InputCssClass="required-field" />
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Description" ColSpanMd="8">
+                    <DxFormLayoutItem Caption="Description" ColSpanMd="12">
                         <Template>
-                            <DxTextBox @bind-Text="@Popup.IDesc" ReadOnly="true" />
+                            <DxTextBox Text="@Popup.IDesc" ReadOnly="true" ValidationEnabled="false" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Qty *" ColSpanMd="6">
+                        <Template>
+                            <DxSpinEdit Value="@Popup.Qty" ValueChanged="@((decimal v) => OnPopupQuantityChangedAsync(v))" MinValue="0.0001m" Increment="1m" DisplayFormat="n4" Enabled="@CanEditDocument" InputCssClass="required-field" ValueExpression="@(() => Popup.Qty)" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Pack" ColSpanMd="6">
+                        <Template>
+                            <DxSpinEdit Value="@(Popup.StdPackSize ?? 1m)" ReadOnly="true" Increment="0.0001m" DisplayFormat="n4" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="" ColSpanMd="12">
@@ -555,7 +589,7 @@
                     </DxFormLayoutItem>
                     @if (ShowPopupAdvanced)
                     {
-                        <DxFormLayoutItem Caption="@(Popup.StockControl ? "Warehouse *" : "Warehouse")" ColSpanMd="4">
+                        <DxFormLayoutItem Caption="@(Popup.StockControl ? "Warehouse *" : "Warehouse")" ColSpanMd="6">
                             <Template>
                                 <DxComboBox Data="@Warehouses"
                                             TextFieldName="@nameof(IvWarehouseLookupRow.WarehouseCode)"
@@ -566,19 +600,6 @@
                                             InputCssClass="@(Popup.StockControl ? "required-field" : null)" />
                             </Template>
                         </DxFormLayoutItem>
-                    }
-                    <DxFormLayoutItem Caption="Qty *" ColSpanMd="6">
-                        <Template>
-                            <DxSpinEdit Value="@Popup.Qty" ValueChanged="@((decimal v) => OnPopupQuantityChangedAsync(v))" Increment="1m" Enabled="@CanEditDocument" InputCssClass="required-field" ValueExpression="@(() => Popup.Qty)" />
-                        </Template>
-                    </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Pack" ColSpanMd="6">
-                        <Template>
-                            <DxSpinEdit Value="@(Popup.StdPackSize ?? 1m)" ReadOnly="true" Increment="0.0001m" ValidationEnabled="false" />
-                        </Template>
-                    </DxFormLayoutItem>
-                    @if (ShowPopupAdvanced)
-                    {
                         <DxFormLayoutItem Caption="Remarks" ColSpanMd="12">
                             <Template>
                                 <DxTextBox @bind-Text="@Popup.Remarks" Enabled="@CanEditDocument" />
@@ -589,10 +610,10 @@
             </div>
             <div class="sdoc-popup-footer">
                 <div class="sdoc-popup-footer__actions">
-                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => PopupVisible = false)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@(() => PopupVisible = false)" />
                     <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="@PopupPrimaryText"
-                                  Click="@OnPopupSave"
-                                  Enabled="@(string.IsNullOrWhiteSpace(_priceBlockMessage))" />
+                              Click="@OnPopupSave"
+                              Enabled="@(!IsSubmitting && string.IsNullOrWhiteSpace(_priceBlockMessage))" />
                 </div>
             </div>
         </Content>
@@ -601,13 +622,16 @@
     <DxPopup HeaderText="Discard changes?"
              CloseOnOutsideClick="false"
              Width="420px"
+             MaxWidth="94vw"
              CssClass="common-popup"
              @bind-Visible="@ConfirmDiscardVisible">
         <Content>
             <p class="sdoc-confirm__copy">Unsaved changes will be lost. This cannot be undone.</p>
-            <div class="sdoc-popup-footer__actions">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@(() => ConfirmDiscardVisible = false)" />
-                <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard" Click="@ConfirmDiscardAsync" />
+            <div class="sdoc-popup-footer">
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@KeepEditing" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard" Click="@ConfirmDiscardAsync" />
+                </div>
             </div>
         </Content>
     </DxPopup>
@@ -615,13 +639,14 @@
     <DxPopup HeaderText="Add lines from sales order"
              CloseOnOutsideClick="false"
              Width="820px"
+             MaxWidth="94vw"
              CssClass="sdoc-popup common-popup"
              @bind-Visible="@SoPickerVisible">
         <Content>
             <div class="sdoc-popup-body">
                 @if (!string.IsNullOrWhiteSpace(SoPickerError))
                 {
-                    <p class="sdoc-popup-error">@SoPickerError</p>
+                    <p class="sdoc-popup-error" role="alert">@SoPickerError</p>
                 }
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-popup-form">
                     <DxFormLayoutItem Caption="Sales order" ColSpanMd="12">
@@ -651,6 +676,7 @@
                     <p class="sdoc-popup-hint mb-2">All remaining lines are selected. Uncheck items to skip them.</p>
                     <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@SoPickerLines"
                             TextWrapEnabled="false"
+                            HorizontalScrollBarMode="ScrollBarMode.Auto"
                             KeyFieldName="@nameof(SaSoLineDto.Line)"
                             SelectionMode="GridSelectionMode.Multiple"
                             AllowSelectRowByClick="true"
@@ -663,12 +689,12 @@
                             PageSize="10"
                             CssClass="sdoc-line-grid">
                         <Columns>
-                            <DxGridSelectionColumn Width="48px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Line)" Caption="#" Width="56px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.ICode)" Caption="Item" Width="160px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.IDesc)" Caption="Description" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Warehouse)" Caption="Warehouse" Width="110px" />
-                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.BalanceQty)" Caption="Balance qty" Width="110px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridSelectionColumn Width="48px" MinWidth="44" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Line)" Caption="#" Width="56px" MinWidth="50" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.ICode)" Caption="Item" Width="160px" MinWidth="135" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.IDesc)" Caption="Description" Width="240px" MinWidth="180" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.Warehouse)" Caption="Warehouse" Width="110px" MinWidth="100" />
+                            <DxGridDataColumn FieldName="@nameof(SaSoLineDto.BalanceQty)" Caption="Balance qty" Width="115px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         </Columns>
                     </DxGrid>
                 }
@@ -687,68 +713,76 @@
 
     <DxPopup HeaderText="Find Sales Order"
              CloseOnOutsideClick="false"
-             Width="900px"
+             Width="860px"
+             MaxWidth="94vw"
+             HorizontalAlignment="HorizontalAlignment.Center"
              CssClass="sdoc-popup common-popup"
              @bind-Visible="@SoSourcePickerVisible">
         <Content>
-            <p class="sdoc-field-hint">Search by SO no., customer code, or customer name. Results are limited to the first 20 per open status.</p>
-            <div class="erp-inline-search erp-inline-search--popup">
-                <label class="erp-inline-search__caption" for="sa-do-source-lookup-search">Search</label>
-                <div class="erp-inline-search__editor">
-                    <DxTextBox InputId="sa-do-source-lookup-search"
-                               Text="@SoSourceSearchText"
-                               TextChanged="@OnSoSourceSearchTextChanged"
-                               TextExpression="@(() => SoSourceSearchText)"
-                               BindValueMode="BindValueMode.OnInput"
-                               NullText="SO no., customer code, or customer name"
-                               ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                               Enabled="@CanEditDocument" />
+            <div class="sdoc-popup-body">
+                <p class="sdoc-field-hint">Search by SO no., customer code, or customer name. Results are limited to the first 20 per open status.</p>
+                <div class="erp-inline-search erp-inline-search--popup">
+                    <label class="erp-inline-search__caption" for="sa-do-source-lookup-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="sa-do-source-lookup-search"
+                                   Text="@SoSourceSearchText"
+                                   TextChanged="@OnSoSourceSearchTextChanged"
+                                   TextExpression="@(() => SoSourceSearchText)"
+                                   BindValueMode="BindValueMode.OnInput"
+                                   NullText="SO no., customer code, or customer name"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   Enabled="@CanEditDocument" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@SearchSoSourceHeadersAsync"
+                              Enabled="@(!SoSourceLoading && !string.IsNullOrWhiteSpace(SoSourceSearchText))"
+                              aria-label="Search source sales orders"
+                              title="Search source sales orders" />
                 </div>
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                          IconCssClass="fa-solid fa-magnifying-glass"
-                          CssClass="erp-inline-search__button"
-                          Click="@SearchSoSourceHeadersAsync"
-                          Enabled="@(!SoSourceLoading && !string.IsNullOrWhiteSpace(SoSourceSearchText))"
-                          aria-label="Search source sales orders"
-                          title="Search source sales orders" />
+                @if (!string.IsNullOrWhiteSpace(SoSourceError))
+                {
+                    <p class="@(SoSourceResults.Count == 0 && !SoSourceLoading ? "sdoc-popup-error" : "sdoc-field-hint")" role="status">@SoSourceError</p>
+                }
+                @if (SoSourceLoading)
+                {
+                    <p class="sdoc-field-hint" role="status">Searching sales orders…</p>
+                }
+                @if (SoSourceResults.Count > 0)
+                {
+                    <DxGrid Data="@SoSourceResults"
+                            KeyFieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)"
+                            ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                            TextWrapEnabled="false"
+                            HorizontalScrollBarMode="ScrollBarMode.Auto"
+                            ShowFilterRow="false"
+                            ShowGroupPanel="false"
+                            ShowSearchBox="false"
+                            PageSize="20"
+                            CssClass="sdoc-line-grid">
+                        <Columns>
+                            <DxGridCommandColumn Caption=" " Width="110px" MinWidth="100" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" AllowReorder="false" ShowInColumnChooser="false" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                <CellDisplayTemplate>
+                                    @{
+                                        var source = (SaDocSourceHeaderOption)context.DataItem;
+                                    }
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Use SO" Click="@(() => ChooseSourceSoAsync(source.DocumentNo))" Enabled="@(!SoSourceLoading)" />
+                                </CellDisplayTemplate>
+                            </DxGridCommandColumn>
+                            <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)" Caption="SO no." Width="155px" MinWidth="135" />
+                            <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerCode)" Caption="Customer" Width="150px" MinWidth="130" />
+                            <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerName)" Caption="Customer name" Width="250px" MinWidth="190" />
+                            <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentDate)" Caption="Date" Width="115px" MinWidth="105" DisplayFormat="dd/MM/yyyy" />
+                            <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.Status)" Caption="Status" Width="105px" MinWidth="90" />
+                        </Columns>
+                    </DxGrid>
+                }
             </div>
-            @if (!string.IsNullOrWhiteSpace(SoSourceError))
-            {
-                <p class="@(SoSourceResults.Count == 0 && !SoSourceLoading ? "sdoc-popup-error" : "sdoc-field-hint")" role="status">@SoSourceError</p>
-            }
-            @if (SoSourceLoading)
-            {
-                <p class="sdoc-field-hint" role="status">Searching sales orders…</p>
-            }
-            @if (SoSourceResults.Count > 0)
-            {
-                <DxGrid Data="@SoSourceResults"
-                        KeyFieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)"
-                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
-                        TextWrapEnabled="false"
-                        ShowFilterRow="false"
-                        ShowGroupPanel="false"
-                        ShowSearchBox="false"
-                        PageSize="20">
-                    <Columns>
-                        <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentNo)" Caption="SO no." Width="155px" MinWidth="135" />
-                        <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerCode)" Caption="Customer" Width="150px" MinWidth="130" />
-                        <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.CustomerName)" Caption="Customer name" Width="250px" MinWidth="190" />
-                        <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.DocumentDate)" Caption="Date" Width="115px" MinWidth="105" DisplayFormat="dd/MM/yyyy" />
-                        <DxGridDataColumn FieldName="@nameof(SaDocSourceHeaderOption.Status)" Caption="Status" Width="105px" MinWidth="90" />
-                        <DxGridCommandColumn Caption=" " Width="115px" MinWidth="105" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left">
-                            <CellDisplayTemplate>
-                                @{
-                                    var source = (SaDocSourceHeaderOption)context.DataItem;
-                                }
-                                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Use SO" Click="@(() => ChooseSourceSoAsync(source.DocumentNo))" Enabled="@(!SoSourceLoading)" />
-                            </CellDisplayTemplate>
-                        </DxGridCommandColumn>
-                    </Columns>
-                </DxGrid>
-            }
-            <div class="sdoc-popup-footer__actions">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@CloseSoSourcePicker" />
+            <div class="sdoc-popup-footer">
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@CloseSoSourcePicker" />
+                </div>
             </div>
         </Content>
     </DxPopup>
@@ -756,13 +790,16 @@
     <DxPopup HeaderText="Change customer?"
              CloseOnOutsideClick="false"
              Width="420px"
+             MaxWidth="94vw"
              CssClass="common-popup"
              @bind-Visible="@ConfirmCustChangeVisible">
         <Content>
             <p class="sdoc-confirm__copy">Changing customer will clear DO lines. Continue?</p>
-            <div class="sdoc-popup-footer__actions">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelCustChange" />
-                <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Change customer" Click="@ConfirmCustChangeAsync" />
+            <div class="sdoc-popup-footer">
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelCustChange" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Change customer" Click="@ConfirmCustChangeAsync" />
+                </div>
             </div>
         </Content>
     </DxPopup>
@@ -770,13 +807,16 @@
     <DxPopup HeaderText="Post delivery order?"
              CloseOnOutsideClick="false"
              Width="520px"
+             MaxWidth="94vw"
              CssClass="common-popup"
              @bind-Visible="@ConfirmPostVisible">
         <Content>
             <p class="sdoc-confirm__copy">Post @DoNoDisplay? Posting will issue stock from the allocated shipment and apply the Delivery Order to its source Sales Order(s).</p>
-            <div class="sdoc-popup-footer__actions">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelPost" Enabled="@(!IsSubmitting)" />
-                <DxButton RenderStyle="ButtonRenderStyle.Success" Text="POST DELIVERY ORDER" Click="@ConfirmPostAsync" Enabled="@(!IsSubmitting && CanPostDeliveryOrder)" />
+            <div class="sdoc-popup-footer">
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelPost" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="@(IsSubmitting ? "Posting…" : "POST DELIVERY ORDER")" Click="@ConfirmPostAsync" Enabled="@(!IsSubmitting && CanPostDeliveryOrder)" />
+                </div>
             </div>
         </Content>
     </DxPopup>
@@ -784,13 +824,16 @@
     <DxPopup HeaderText="Overwrite shipment?"
              CloseOnOutsideClick="false"
              Width="460px"
+             MaxWidth="94vw"
              CssClass="common-popup"
              @bind-Visible="@ConfirmShipOverwriteVisible">
         <Content>
             <p class="sdoc-confirm__copy">@(_shipConfirmMessage ?? "Shipment already exists. Confirm to overwrite.")</p>
-            <div class="sdoc-popup-footer__actions">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelShipOverwrite" />
-                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Overwrite" Click="@ConfirmShipOverwriteAsync" />
+            <div class="sdoc-popup-footer">
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelShipOverwrite" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="@(IsSubmitting ? "Rebuilding…" : "Overwrite")" Click="@ConfirmShipOverwriteAsync" Enabled="@(!IsSubmitting)" />
+                </div>
             </div>
         </Content>
     </DxPopup>
@@ -798,6 +841,7 @@
     <DxPopup HeaderText="Edit shipment lots"
              CloseOnOutsideClick="false"
              Width="720px"
+             MaxWidth="94vw"
              CssClass="sdoc-popup common-popup"
              @bind-Visible="@ShipEditorVisible">
         <Content>
@@ -809,7 +853,7 @@
                                     Enabled="@CanEditDocument"
                                     OnCancelled="@CloseShipmentEditor"
                                     OnApplied="@OnShipmentAppliedAsync"
-                                    OnApplyFailed="@OnShipmentApplyFailed" />
+                                    OnApplyFailed="@OnShipmentApplyFailed" OnAccessDenied="@OnShipmentAccessDeniedAsync" />
             }
         </Content>
     </DxPopup>
@@ -817,18 +861,22 @@
     <DxPopup HeaderText="Reload required"
              CloseOnOutsideClick="false"
              Width="460px"
+             MaxWidth="94vw"
              CssClass="common-popup"
              @bind-Visible="@ConcurrencyVisible">
         <Content>
             <p class="sdoc-confirm__copy">This delivery order was changed by another user. Reload the latest version before continuing.</p>
-            <div class="sdoc-popup-footer__actions">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => ConcurrencyVisible = false)" />
-                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Reload latest" Click="@ReloadLatestAsync" />
+            <div class="sdoc-popup-footer">
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => ConcurrencyVisible = false)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Reload latest" Click="@ReloadLatestAsync" />
+                </div>
             </div>
         </Content>
     </DxPopup>
     </SaDocPage>
 </MenuAuthorize>
+}
 
 @code {
     private RenderFragment FieldError(string field) => __builder =>

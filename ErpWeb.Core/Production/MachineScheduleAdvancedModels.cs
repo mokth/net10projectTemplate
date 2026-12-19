@@ -60,6 +60,11 @@ public sealed class MachineScheduleAdvancedSegmentPreview
     public int Sequence { get; init; }
     public string Kind { get; init; } = string.Empty;
     public string Status { get; init; } = string.Empty;
+    public string PinPolicy { get; init; } = Model.Entities.Production.ProductionMachineSchedulePinPolicies.Auto;
+    public Guid? PinSlotKey { get; init; }
+    public DateTime? RequestedWindowStart { get; init; }
+    public DateTime? RequestedWindowEnd { get; init; }
+    public bool IsPinned => Model.Entities.Production.ProductionMachineSchedulePinPolicies.IsUserWindow(PinPolicy);
     public decimal PlannedOutputQty { get; init; }
     public decimal CycleCount { get; init; }
     public decimal CycleSlots { get; init; }
@@ -177,4 +182,9 @@ public interface IMachineScheduleAdvancedPlanningService
         MachineScheduleDraftRequest request, CancellationToken cancellationToken = default);
     Task<Inventory.IvMasterOperationResult<MachineScheduleDraftCommitResult>> CommitDraftAsync(
         MachineScheduleDraftRequest request, CancellationToken cancellationToken = default);
+
+    Task<Inventory.IvMasterOperationResult<MachineScheduleMultiSlotPreview>> PreviewMultiSlotAsync(
+        MachineScheduleMultiSlotRequest request, CancellationToken cancellationToken = default);
+    Task<Inventory.IvMasterOperationResult<MachineScheduleMultiSlotCommitResult>> CommitMultiSlotAsync(
+        MachineScheduleMultiSlotRequest request, CancellationToken cancellationToken = default);
 }

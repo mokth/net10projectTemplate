@@ -23,9 +23,21 @@
     font-size: 0.875rem;
 }
 
+.sdoc-next-action__action {
+    flex: 0 0 auto;
+}
+
+.sdoc-next-action__action ::deep .dxbl-btn {
+    white-space: nowrap;
+}
+
 @media (max-width: 575.98px) {
     .sdoc-next-action {
         align-items: stretch;
         flex-direction: column;
+    }
+
+    .sdoc-next-action__action ::deep .dxbl-btn {
+        width: 100%;
     }
 }

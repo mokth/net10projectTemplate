@@ -1,9 +1,15 @@
 @page "/sales/invoices"
-@inherits PageBase
+@inherits CommercialPageBase
 @using ErpWeb.UI.Components.Common
 
 <PageTitle>Sales Invoice</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.SalesInvoice">
     <div class="iv-page">
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -271,3 +277,4 @@
         </Content>
     </DxPopup>
 </MenuAuthorize>
+}

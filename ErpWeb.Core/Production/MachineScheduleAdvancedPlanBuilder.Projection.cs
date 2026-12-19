@@ -40,6 +40,11 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
         var affected = machineSegments
             .Where(x => overlappingMachineIds.Contains(x.WorkOrderMachineId))
             .ToList();
+        if (MachineSchedulePinGuard.FindPinnedBlocker(affected, "Maintenance Replan") is { } maintPinBlocker)
+        {
+            plan.Blockers.Add(maintPinBlocker);
+            return;
+        }
         var orderIds = affected.Select(x => x.WorkOrderId)
             .Append(plan.TargetOrder.Uid)
             .Distinct()
@@ -384,11 +389,14 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
 
         if (!segmentByOperation.ContainsKey(operation.Uid))
         {
+            var downstreamSegments = context.SegmentsForMachine(machine.Uid);
+            if (MachineSchedulePinGuard.FindPinnedBlocker(downstreamSegments, "downstream schedule propagation") is { } downstreamPinBlocker)
+                return MachineScheduleProjectionPlacement.Failed(downstreamPinBlocker);
             var segment = NewSegmentAsync(plan, operation, machine, placement, operation.RemainingQty,
                 machine.SetupSeconds, machine.ConversionSeconds, machine.QueueSeconds,
                 ProductionMachineScheduleSegmentKinds.Original,
                 "Replanned with the advanced schedule.",
-                context.SegmentsForMachine(machine.Uid).FirstOrDefault()?.Uid,
+                downstreamSegments.FirstOrDefault()?.Uid,
                 cancellationToken).GetAwaiter().GetResult();
             if (!plan.SegmentsByMachine.TryGetValue(machine.Uid, out var listOfSegments))
             {
@@ -397,7 +405,7 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             }
             listOfSegments.Add(segment);
             segmentByOperation[operation.Uid] = [segment];
-            context.Supersede(context.SegmentsForMachine(machine.Uid));
+            context.Supersede(downstreamSegments);
         }
 
         return new MachineScheduleProjectionPlacement(placement.Start, placement.Completion);

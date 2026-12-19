@@ -1,0 +1,1306 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>ProductionV2_MR_Posting_Full_Example.md</title>
+<meta http-equiv="Content-type" content="text/html;charset=UTF-8">
+
+<style>
+/* https://github.com/microsoft/vscode/blob/master/extensions/markdown-language-features/media/markdown.css */
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+body {
+	font-family: var(--vscode-markdown-font-family, -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", "Ubuntu", "Droid Sans", sans-serif);
+	font-size: var(--vscode-markdown-font-size, 14px);
+	padding: 0 26px;
+	line-height: var(--vscode-markdown-line-height, 22px);
+	word-wrap: break-word;
+}
+
+#code-csp-warning {
+	position: fixed;
+	top: 0;
+	right: 0;
+	color: white;
+	margin: 16px;
+	text-align: center;
+	font-size: 12px;
+	font-family: sans-serif;
+	background-color:#444444;
+	cursor: pointer;
+	padding: 6px;
+	box-shadow: 1px 1px 1px rgba(0,0,0,.25);
+}
+
+#code-csp-warning:hover {
+	text-decoration: none;
+	background-color:#007acc;
+	box-shadow: 2px 2px 2px rgba(0,0,0,.25);
+}
+
+body.scrollBeyondLastLine {
+	margin-bottom: calc(100vh - 22px);
+}
+
+body.showEditorSelection .code-line {
+	position: relative;
+}
+
+body.showEditorSelection .code-active-line:before,
+body.showEditorSelection .code-line:hover:before {
+	content: "";
+	display: block;
+	position: absolute;
+	top: 0;
+	left: -12px;
+	height: 100%;
+}
+
+body.showEditorSelection li.code-active-line:before,
+body.showEditorSelection li.code-line:hover:before {
+	left: -30px;
+}
+
+.vscode-light.showEditorSelection .code-active-line:before {
+	border-left: 3px solid rgba(0, 0, 0, 0.15);
+}
+
+.vscode-light.showEditorSelection .code-line:hover:before {
+	border-left: 3px solid rgba(0, 0, 0, 0.40);
+}
+
+.vscode-light.showEditorSelection .code-line .code-line:hover:before {
+	border-left: none;
+}
+
+.vscode-dark.showEditorSelection .code-active-line:before {
+	border-left: 3px solid rgba(255, 255, 255, 0.4);
+}
+
+.vscode-dark.showEditorSelection .code-line:hover:before {
+	border-left: 3px solid rgba(255, 255, 255, 0.60);
+}
+
+.vscode-dark.showEditorSelection .code-line .code-line:hover:before {
+	border-left: none;
+}
+
+.vscode-high-contrast.showEditorSelection .code-active-line:before {
+	border-left: 3px solid rgba(255, 160, 0, 0.7);
+}
+
+.vscode-high-contrast.showEditorSelection .code-line:hover:before {
+	border-left: 3px solid rgba(255, 160, 0, 1);
+}
+
+.vscode-high-contrast.showEditorSelection .code-line .code-line:hover:before {
+	border-left: none;
+}
+
+img {
+	max-width: 100%;
+	max-height: 100%;
+}
+
+a {
+	text-decoration: none;
+}
+
+a:hover {
+	text-decoration: underline;
+}
+
+a:focus,
+input:focus,
+select:focus,
+textarea:focus {
+	outline: 1px solid -webkit-focus-ring-color;
+	outline-offset: -1px;
+}
+
+hr {
+	border: 0;
+	height: 2px;
+	border-bottom: 2px solid;
+}
+
+h1 {
+	padding-bottom: 0.3em;
+	line-height: 1.2;
+	border-bottom-width: 1px;
+	border-bottom-style: solid;
+}
+
+h1, h2, h3 {
+	font-weight: normal;
+}
+
+table {
+	border-collapse: collapse;
+}
+
+table > thead > tr > th {
+	text-align: left;
+	border-bottom: 1px solid;
+}
+
+table > thead > tr > th,
+table > thead > tr > td,
+table > tbody > tr > th,
+table > tbody > tr > td {
+	padding: 5px 10px;
+}
+
+table > tbody > tr + tr > td {
+	border-top: 1px solid;
+}
+
+blockquote {
+	margin: 0 7px 0 5px;
+	padding: 0 16px 0 10px;
+	border-left-width: 5px;
+	border-left-style: solid;
+}
+
+code {
+	font-family: Menlo, Monaco, Consolas, "Droid Sans Mono", "Courier New", monospace, "Droid Sans Fallback";
+	font-size: 1em;
+	line-height: 1.357em;
+}
+
+body.wordWrap pre {
+	white-space: pre-wrap;
+}
+
+pre:not(.hljs),
+pre.hljs code > div {
+	padding: 16px;
+	border-radius: 3px;
+	overflow: auto;
+}
+
+pre code {
+	color: var(--vscode-editor-foreground);
+	tab-size: 4;
+}
+
+/** Theming */
+
+.vscode-light pre {
+	background-color: rgba(220, 220, 220, 0.4);
+}
+
+.vscode-dark pre {
+	background-color: rgba(10, 10, 10, 0.4);
+}
+
+.vscode-high-contrast pre {
+	background-color: rgb(0, 0, 0);
+}
+
+.vscode-high-contrast h1 {
+	border-color: rgb(0, 0, 0);
+}
+
+.vscode-light table > thead > tr > th {
+	border-color: rgba(0, 0, 0, 0.69);
+}
+
+.vscode-dark table > thead > tr > th {
+	border-color: rgba(255, 255, 255, 0.69);
+}
+
+.vscode-light h1,
+.vscode-light hr,
+.vscode-light table > tbody > tr + tr > td {
+	border-color: rgba(0, 0, 0, 0.18);
+}
+
+.vscode-dark h1,
+.vscode-dark hr,
+.vscode-dark table > tbody > tr + tr > td {
+	border-color: rgba(255, 255, 255, 0.18);
+}
+
+</style>
+
+<style>
+/* Tomorrow Theme */
+/* http://jmblog.github.com/color-themes-for-google-code-highlightjs */
+/* Original theme - https://github.com/chriskempson/tomorrow-theme */
+
+/* Tomorrow Comment */
+.hljs-comment,
+.hljs-quote {
+	color: #8e908c;
+}
+
+/* Tomorrow Red */
+.hljs-variable,
+.hljs-template-variable,
+.hljs-tag,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class,
+.hljs-regexp,
+.hljs-deletion {
+	color: #c82829;
+}
+
+/* Tomorrow Orange */
+.hljs-number,
+.hljs-built_in,
+.hljs-builtin-name,
+.hljs-literal,
+.hljs-type,
+.hljs-params,
+.hljs-meta,
+.hljs-link {
+	color: #f5871f;
+}
+
+/* Tomorrow Yellow */
+.hljs-attribute {
+	color: #eab700;
+}
+
+/* Tomorrow Green */
+.hljs-string,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-addition {
+	color: #718c00;
+}
+
+/* Tomorrow Blue */
+.hljs-title,
+.hljs-section {
+	color: #4271ae;
+}
+
+/* Tomorrow Purple */
+.hljs-keyword,
+.hljs-selector-tag {
+	color: #8959a8;
+}
+
+.hljs {
+	display: block;
+	overflow-x: auto;
+	color: #4d4d4c;
+	padding: 0.5em;
+}
+
+.hljs-emphasis {
+	font-style: italic;
+}
+
+.hljs-strong {
+	font-weight: bold;
+}
+</style>
+
+<style>
+/*
+ * Markdown PDF CSS
+ */
+
+ body {
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", "Ubuntu", "Droid Sans", sans-serif, "Meiryo";
+	padding: 0 12px;
+}
+
+pre {
+	background-color: #f8f8f8;
+	border: 1px solid #cccccc;
+	border-radius: 3px;
+	overflow-x: auto;
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+}
+
+pre:not(.hljs) {
+	padding: 23px;
+	line-height: 19px;
+}
+
+blockquote {
+	background: rgba(127, 127, 127, 0.1);
+	border-color: rgba(0, 122, 204, 0.5);
+}
+
+.emoji {
+	height: 1.4em;
+}
+
+code {
+	font-size: 14px;
+	line-height: 19px;
+}
+
+/* for inline code */
+:not(pre):not(.hljs) > code {
+	color: #C9AE75; /* Change the old color so it seems less like an error */
+	font-size: inherit;
+}
+
+/* Page Break : use <div class="page"/> or <div class="page"></div> to insert page break
+-------------------------------------------------------- */
+.page {
+	page-break-after: always;
+}
+
+</style>
+
+<script src="https://unpkg.com/mermaid/dist/mermaid.min.js"></script>
+</head>
+<body>
+  <script>
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast')
+          ? 'dark'
+          : 'default'
+    });
+  </script>
+<h1 id="productionv2--complete-mr-posting-example-start-to-end">ProductionV2 — Complete MR Posting Example (Start to End)</h1>
+<p><strong>Module:</strong> Inventory — Miscellaneous Receipt (MR)<br>
+<strong>Example date:</strong> 24 November 2026<br>
+<strong>Costing method:</strong> Weighted Average Cost (WAC)<br>
+<strong>Purpose:</strong> Explain how an MR moves from NEW to POSTED, how the historical-impact check works, when replay is required, and what happens on failure, concurrency, or rollback.</p>
+<blockquote>
+<p><strong>Important:</strong> The quantities and cost calculations below are a teaching example, not a claim that every backdated MR can be posted successfully. ProductionV2 supports specific replay scenarios; unsupported historical cases must be rejected without changing stock or valuation. The actual valuation/correction records are governed by the existing costing framework.</p>
+</blockquote>
+<hr>
+<h2 id="1-our-starting-situation">1. Our Starting Situation</h2>
+<p>Today is <strong>24 November 2026</strong>.</p>
+<p>Your company has an item:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Item Code</td>
+<td>ITEM-A</td>
+</tr>
+<tr>
+<td>Warehouse</td>
+<td>MAIN</td>
+</tr>
+<tr>
+<td>Location</td>
+<td>A01</td>
+</tr>
+<tr>
+<td>Base UOM</td>
+<td>PCS</td>
+</tr>
+<tr>
+<td>Costing Method</td>
+<td>WAC</td>
+</tr>
+<tr>
+<td>Current Stock</td>
+<td>50 PCS</td>
+</tr>
+<tr>
+<td>Current Average Cost</td>
+<td>RM10</td>
+</tr>
+<tr>
+<td>Current Stock Value</td>
+<td>RM500</td>
+</tr>
+</tbody>
+</table>
+<p>Why is the current stock only 50 PCS?</p>
+<p>Because these transactions were already posted:</p>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">In</th>
+<th style="text-align:right">Out</th>
+<th style="text-align:right">Stock Balance</th>
+<th style="text-align:right">WAC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">RM10</td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">RM10</td>
+</tr>
+</tbody>
+</table>
+<p>The 10 November MI consumed:</p>
+<p><strong>50 × RM10 = RM500</strong></p>
+<p>Today's stock is <strong>50 PCS, valued at RM500</strong>.</p>
+<hr>
+<h2 id="2-user-creates-an-mr">2. User Creates an MR</h2>
+<p>The warehouse staff discovers that 100 PCS were received on <strong>5 November</strong>, but the receipt was never entered into the system.</p>
+<p>They create an MR.</p>
+<h3 id="mr-document">MR Document</h3>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MR Number</td>
+<td>MR-0001</td>
+</tr>
+<tr>
+<td>Transaction Date</td>
+<td>5 Nov 2026</td>
+</tr>
+<tr>
+<td>Item Code</td>
+<td>ITEM-A</td>
+</tr>
+<tr>
+<td>Warehouse</td>
+<td>MAIN</td>
+</tr>
+<tr>
+<td>Location</td>
+<td>A01</td>
+</tr>
+<tr>
+<td>Quantity</td>
+<td>100 PCS</td>
+</tr>
+<tr>
+<td>Unit Cost</td>
+<td>RM20</td>
+</tr>
+<tr>
+<td>Reason</td>
+<td>Previously unrecorded stock receipt</td>
+</tr>
+<tr>
+<td>Status</td>
+<td>NEW</td>
+</tr>
+</tbody>
+</table>
+<p>For this example, assume RM20 is valid cost evidence accepted by the existing costing framework.</p>
+<p>The user clicks <strong>SAVE</strong>.</p>
+<h3 id="what-happens">What happens?</h3>
+<p>The system saves the MR document, but <strong>does not update stock or costing</strong>.</p>
+<table>
+<thead>
+<tr>
+<th>Information</th>
+<th style="text-align:right">Before Save</th>
+<th style="text-align:right">After Save</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAIN Stock</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">50</td>
+</tr>
+<tr>
+<td>Stock Value</td>
+<td style="text-align:right">RM500</td>
+<td style="text-align:right">RM500</td>
+</tr>
+<tr>
+<td>MR Status</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">NEW</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Remember:</strong> Saving an MR does not mean stock has been received into the inventory balance. Only posting does that.</p>
+<hr>
+<h2 id="3-user-clicks-post">3. User Clicks POST</h2>
+<p>The user opens MR-0001 and clicks <strong>POST</strong>.</p>
+<p>The system sees:</p>
+<ul>
+<li><strong>MR transaction date:</strong> 5 November</li>
+<li><strong>Current date:</strong> 24 November</li>
+</ul>
+<p>It must determine whether any transactions happened <strong>after the MR date</strong>.</p>
+<p>This is where the earlier <code>ReadAsync()</code> method becomes relevant.</p>
+<h3 id="check-a--find-the-mr">Check A — Find the MR</h3>
+<p>The system finds MR-0001 and confirms that the document is currently <strong>NEW</strong>.</p>
+<p>It reads the transaction date: <strong>5 November 2026</strong>.</p>
+<p>Everything in the historical-impact check is compared with this date.</p>
+<h3 id="check-b--find-the-stock-balance">Check B — Find the Stock Balance</h3>
+<p>The MR receives ITEM-A into <strong>MAIN / A01</strong>.</p>
+<p>The system locates the corresponding <code>IvBalLoc</code> record. Imagine its ID is <strong>101</strong>.</p>
+<table>
+<thead>
+<tr>
+<th>IvBalLoc ID</th>
+<th>Item</th>
+<th>Warehouse</th>
+<th>Location</th>
+<th style="text-align:right">Current Qty</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>101</td>
+<td>ITEM-A</td>
+<td>MAIN</td>
+<td>A01</td>
+<td style="text-align:right">50</td>
+</tr>
+</tbody>
+</table>
+<p>The system now knows which stock balance the MR will increase.</p>
+<h3 id="check-c--has-this-stock-moved-after-5-november">Check C — Has This Stock Moved After 5 November?</h3>
+<p>The system examines the movement history of balance 101:</p>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">Movement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN</td>
+<td style="text-align:right">+100</td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI</td>
+<td style="text-align:right">−50</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Found: MI on 10 November.</strong></p>
+<p><strong>Later physical movement = YES.</strong></p>
+<p><strong>Why?</strong> Posting the 5 November MR changes the historical quantity that existed before the 10 November MI.</p>
+<h3 id="check-d--has-costing-happened-after-5-november">Check D — Has Costing Happened After 5 November?</h3>
+<p>The system checks the valuation history for ITEM-A:</p>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN</td>
+<td style="text-align:right">RM1,000</td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI</td>
+<td style="text-align:right">RM500</td>
+</tr>
+</tbody>
+</table>
+<p>Assume the 10 November MI has an active, sealed valuation fact.</p>
+<p><strong>Later valuation = YES.</strong></p>
+<p><strong>Why?</strong> The MI was originally valued using WAC RM10, but an earlier receipt of 100 units at RM20 could change the historical average cost.</p>
+<h3 id="check-e--is-the-stock-balance-date-later">Check E — Is the Stock Balance Date Later?</h3>
+<p>The MAIN/A01 stock balance has:</p>
+<p><strong>Last transaction date = 10 November.</strong></p>
+<p>The MR is dated <strong>5 November</strong>.</p>
+<p><strong>Later balance date = YES.</strong></p>
+<hr>
+<h2 id="4-the-three-checks-are-complete">4. The Three Checks Are Complete</h2>
+<p>Your <code>ReadAsync()</code> method has finished its job.</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Result</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Later Physical</td>
+<td>YES</td>
+<td>MI happened on 10 Nov</td>
+</tr>
+<tr>
+<td>Later Valuation</td>
+<td>YES</td>
+<td>MI costing exists on 10 Nov</td>
+</tr>
+<tr>
+<td>Later Balance Date</td>
+<td>YES</td>
+<td>Balance date is 10 Nov</td>
+</tr>
+</tbody>
+</table>
+<h3 id="what-happens-next">What happens next?</h3>
+<p>The method reports these findings to the posting service.</p>
+<p><strong>It does not post the MR and does not recalculate WAC.</strong></p>
+<p>The posting service must decide:</p>
+<blockquote>
+<p>Can the existing costing framework safely insert this MR into the historical transaction sequence?</p>
+</blockquote>
+<p>There are two possible outcomes:</p>
+<ol>
+<li><strong>Replay supported:</strong> Perform the proven historical replay with full quantity and valuation checks.</li>
+<li><strong>Replay unsupported or unsafe:</strong> Reject the MR without changing stock, valuation, or status.</li>
+</ol>
+<hr>
+<h2 id="5-outcome-a--historical-replay-is-supported">5. Outcome A — Historical Replay Is Supported</h2>
+<p>Assume the existing WAC replay framework supports this particular MR and its later MI.</p>
+<p>The system reconstructs the transaction sequence in date order.</p>
+<h3 id="original-historical-transactions">Original Historical Transactions</h3>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">Qty In</th>
+<th style="text-align:right">Qty Out</th>
+<th style="text-align:right">Balance</th>
+<th style="text-align:right">WAC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">RM10</td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">RM10</td>
+</tr>
+</tbody>
+</table>
+<p>Now the system inserts MR-0001 dated 5 November.</p>
+<h3 id="new-historical-sequence">New Historical Sequence</h3>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">Qty In</th>
+<th style="text-align:right">Qty Out</th>
+<th style="text-align:right">Balance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td><strong>5 Nov</strong></td>
+<td><strong>MR-0001</strong></td>
+<td style="text-align:right"><strong>100</strong></td>
+<td style="text-align:right">—</td>
+<td style="text-align:right"><strong>200</strong></td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">150</td>
+</tr>
+</tbody>
+</table>
+<p>The historical stock quantity is valid: there is no negative balance.</p>
+<p>The new final quantity should be <strong>150 PCS</strong>.</p>
+<p>However, quantity is only half the problem. The system must also handle costing.</p>
+<hr>
+<h2 id="6-historical-replay-recalculates-wac">6. Historical Replay Recalculates WAC</h2>
+<h3 id="1-november--grn">1 November — GRN</h3>
+<p>100 PCS received at RM10.</p>
+<table>
+<thead>
+<tr>
+<th>Information</th>
+<th style="text-align:right">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Quantity</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>Total Value</td>
+<td style="text-align:right">RM1,000</td>
+</tr>
+<tr>
+<td>WAC</td>
+<td style="text-align:right">RM10</td>
+</tr>
+</tbody>
+</table>
+<h3 id="5-november--mr">5 November — MR</h3>
+<p>MR-0001 brings in <strong>100 PCS at RM20</strong>.</p>
+<p>Additional receipt value:</p>
+<p><strong>100 × RM20 = RM2,000</strong>.</p>
+<table>
+<thead>
+<tr>
+<th>Information</th>
+<th style="text-align:right">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Previous Quantity</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>Previous Value</td>
+<td style="text-align:right">RM1,000</td>
+</tr>
+<tr>
+<td>MR Quantity</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>MR Value</td>
+<td style="text-align:right">RM2,000</td>
+</tr>
+<tr>
+<td><strong>Total Quantity</strong></td>
+<td style="text-align:right"><strong>200</strong></td>
+</tr>
+<tr>
+<td><strong>Total Value</strong></td>
+<td style="text-align:right"><strong>RM3,000</strong></td>
+</tr>
+</tbody>
+</table>
+<p>New WAC:</p>
+<p><strong>RM3,000 ÷ 200 = RM15 per PCS</strong>.</p>
+<h3 id="10-november--mi">10 November — MI</h3>
+<p>The MI was originally posted at RM10:</p>
+<p><strong>50 × RM10 = RM500</strong>.</p>
+<p>With the newly inserted receipt, the historical WAC before that issue is RM15:</p>
+<p><strong>50 × RM15 = RM750</strong>.</p>
+<p>The difference in issue valuation is:</p>
+<p><strong>RM750 − RM500 = RM250</strong>.</p>
+<p>A supported replay must account for this change through the existing valuation framework; merely adding quantity to <code>IvBalLoc</code> would be insufficient.</p>
+<h3 id="final-stock-after-replay">Final Stock After Replay</h3>
+<table>
+<thead>
+<tr>
+<th>Information</th>
+<th style="text-align:right">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stock Before 10 Nov MI</td>
+<td style="text-align:right">200 PCS</td>
+</tr>
+<tr>
+<td>MI Quantity</td>
+<td style="text-align:right">−50 PCS</td>
+</tr>
+<tr>
+<td><strong>Final Quantity</strong></td>
+<td style="text-align:right"><strong>150 PCS</strong></td>
+</tr>
+<tr>
+<td>WAC</td>
+<td style="text-align:right">RM15</td>
+</tr>
+<tr>
+<td><strong>Final Stock Value</strong></td>
+<td style="text-align:right"><strong>RM2,250</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Reconciliation:</strong> RM3,000 receipt value − RM750 issue value = <strong>RM2,250</strong>.</p>
+<p>This simplified calculation illustrates the expected WAC result under the stated assumptions. The actual replay process must also meet all framework and ledger invariants.</p>
+<hr>
+<h2 id="7-what-does-productionv2-save-after-successful-posting">7. What Does ProductionV2 Save After Successful Posting?</h2>
+<p>Once replay has been validated, the system must commit the complete transaction.</p>
+<table>
+<thead>
+<tr>
+<th>Database Area</th>
+<th>Purpose</th>
+<th>Expected Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>IvTrxBatch</code></td>
+<td>MR document header</td>
+<td>Status becomes POSTED</td>
+</tr>
+<tr>
+<td><code>IvTrxBatchDetail</code></td>
+<td>MR item detail</td>
+<td>Destination stock-balance reference is recorded</td>
+</tr>
+<tr>
+<td><code>IvBalLoc</code></td>
+<td>Current physical stock</td>
+<td>ITEM-A becomes 150 PCS</td>
+</tr>
+<tr>
+<td><code>IvTrxHistory</code></td>
+<td>Physical transaction history</td>
+<td>MR movement is recorded</td>
+</tr>
+<tr>
+<td><code>StockPosting</code></td>
+<td>Authoritative posting evidence</td>
+<td>Posting is completed and sealed</td>
+</tr>
+<tr>
+<td><code>StockValuationFacts</code></td>
+<td>Valuation history</td>
+<td>Active valuation reflects the accepted replay</td>
+</tr>
+<tr>
+<td><code>StockCostState</code> and applicable costing records</td>
+<td>Costing state</td>
+<td>Consistent with the accepted WAC result</td>
+</tr>
+</tbody>
+</table>
+<p>The precise correction generations depend on the replay implementation.</p>
+<p><strong>Critical requirement:</strong> Stock, costing, document status, and posting evidence must commit together. If any required step fails, the transaction must roll back without leaving a partially posted MR.</p>
+<hr>
+<h2 id="8-outcome-b--historical-replay-is-not-supported">8. Outcome B — Historical Replay Is NOT Supported</h2>
+<p>Suppose the historical checks find later transactions, but the replay framework does not support that combination.</p>
+<p><strong>Posting is rejected.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Information</th>
+<th style="text-align:right">Before</th>
+<th style="text-align:right">After Rejected Posting</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MR Status</td>
+<td style="text-align:right">NEW</td>
+<td style="text-align:right">NEW</td>
+</tr>
+<tr>
+<td>Stock Quantity</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">50</td>
+</tr>
+<tr>
+<td>Stock Value</td>
+<td style="text-align:right">RM500</td>
+<td style="text-align:right">RM500</td>
+</tr>
+<tr>
+<td>Existing MI Cost</td>
+<td style="text-align:right">RM500</td>
+<td style="text-align:right">RM500</td>
+</tr>
+</tbody>
+</table>
+<p>Nothing should change.</p>
+<p>The user receives a message explaining that the historical transaction cannot currently be posted safely.</p>
+<p><strong>Rejecting an unsupported MR is safer than corrupting historical stock and costing.</strong></p>
+<hr>
+<h2 id="9-what-if-two-users-post-at-the-same-time">9. What If Two Users Post at the Same Time?</h2>
+<p>Imagine two users click POST simultaneously:</p>
+<ul>
+<li><strong>User A:</strong> Posts MR-0001.</li>
+<li><strong>User B:</strong> Posts another MR for ITEM-A.</li>
+</ul>
+<p>The existing framework uses a branch stock transaction lock for participating stock writers.</p>
+<table>
+<thead>
+<tr>
+<th>Sequence</th>
+<th>User A</th>
+<th>User B</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Starts posting</td>
+<td>Starts posting</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Acquires branch lock</td>
+<td>Waits</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Rechecks historical stock and costing</td>
+<td>Waits</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Posts and commits MR-0001</td>
+<td>Waits</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Releases lock</td>
+<td>Acquires lock</td>
+</tr>
+<tr>
+<td>6</td>
+<td>—</td>
+<td>Rechecks the latest committed data</td>
+</tr>
+<tr>
+<td>7</td>
+<td>—</td>
+<td>Posts safely or rejects</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Why must User B recheck?</strong> User A might have changed stock and WAC. User B cannot rely on a historical-impact decision obtained before User A committed.</p>
+<p>This is why the authoritative posting path must validate against current data while protected by the existing transaction/locking protocol.</p>
+<hr>
+<h2 id="10-what-if-the-user-wants-to-rollback-mr-0001">10. What If the User Wants to ROLLBACK MR-0001?</h2>
+<p>Assume MR-0001 was successfully posted:</p>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">Balance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN +100</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>5 Nov</td>
+<td>MR +100</td>
+<td style="text-align:right">200</td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI −50</td>
+<td style="text-align:right">150</td>
+</tr>
+</tbody>
+</table>
+<p>The user selects MR-0001 and clicks <strong>ROLLBACK</strong>.</p>
+<p>The system <strong>cannot simply subtract 100 from today's balance</strong> because MR-0001 changed the WAC of the 10 November MI.</p>
+<h3 id="historical-result-if-mr-0001-is-rolled-back-successfully">Historical Result if MR-0001 Is Rolled Back Successfully</h3>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">Balance</th>
+<th style="text-align:right">WAC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN +100</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">RM10</td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI −50</td>
+<td style="text-align:right">50</td>
+<td style="text-align:right">RM10</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Information</th>
+<th style="text-align:right">Before Rollback</th>
+<th style="text-align:right">After Successful Rollback</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Current Quantity</td>
+<td style="text-align:right">150</td>
+<td style="text-align:right">50</td>
+</tr>
+<tr>
+<td>Current Stock Value</td>
+<td style="text-align:right">RM2,250</td>
+<td style="text-align:right">RM500</td>
+</tr>
+<tr>
+<td>Historical MI Cost</td>
+<td style="text-align:right">RM750</td>
+<td style="text-align:right">RM500</td>
+</tr>
+<tr>
+<td>MR Status</td>
+<td style="text-align:right">POSTED</td>
+<td style="text-align:right">NEW</td>
+</tr>
+</tbody>
+</table>
+<p>The historical valuation changes must be handled through the existing replay/reversal mechanism.</p>
+<p>Whether rollback succeeds depends on the supported replay route, downstream dependencies, and open-period rules. If the system cannot safely reverse all affected quantities and valuation, <strong>rollback must be rejected</strong>.</p>
+<hr>
+<h2 id="11-what-if-the-mr-date-is-20-november-instead">11. What If the MR Date Is 20 November Instead?</h2>
+<p>Use the same starting situation:</p>
+<table>
+<thead>
+<tr>
+<th>Date</th>
+<th>Transaction</th>
+<th style="text-align:right">Stock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Nov</td>
+<td>GRN +100</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>10 Nov</td>
+<td>MI −50</td>
+<td style="text-align:right">50</td>
+</tr>
+<tr>
+<td>20 Nov</td>
+<td>MR +100 (NEW)</td>
+<td style="text-align:right">Not posted</td>
+</tr>
+</tbody>
+</table>
+<p>Assume there are no subsequent stock movements or valuation facts after 20 November, and all other posting validations pass.</p>
+<p>The historical-impact check finds no later activity.</p>
+<p>The normal posting path may proceed.</p>
+<h3 id="normal-posting-wac">Normal Posting WAC</h3>
+<p>Before the MR:</p>
+<p><strong>50 PCS × RM10 = RM500</strong>.</p>
+<p>The MR adds:</p>
+<p><strong>100 PCS × RM20 = RM2,000</strong>.</p>
+<table>
+<thead>
+<tr>
+<th>Information</th>
+<th style="text-align:right">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Quantity</td>
+<td style="text-align:right">150 PCS</td>
+</tr>
+<tr>
+<td>Value</td>
+<td style="text-align:right">RM2,500</td>
+</tr>
+<tr>
+<td>WAC</td>
+<td style="text-align:right">Approximately RM16.6667</td>
+</tr>
+</tbody>
+</table>
+<p>The 10 November MI <strong>remains valued at RM500</strong>.</p>
+<p><strong>Why?</strong> A receipt dated 20 November does not change the historical WAC that applied on 10 November.</p>
+<p>This illustrates the difference between ordinary posting and backdated replay.</p>
+<hr>
+<h2 id="12-complete-mr-posting-flow">12. Complete MR Posting Flow</h2>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>What ProductionV2 Does</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>User creates MR</td>
+<td>Record a receipt</td>
+</tr>
+<tr>
+<td>2</td>
+<td>User saves MR as NEW</td>
+<td>Save a document without moving stock</td>
+</tr>
+<tr>
+<td>3</td>
+<td>User clicks POST</td>
+<td>Request physical stock posting</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Check permissions</td>
+<td>Only authorized users can post</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Check document status</td>
+<td>Only eligible NEW documents can post</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Check transaction date</td>
+<td>Future dates and closed periods must be rejected</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Check later physical movements</td>
+<td>Detect possible historical quantity impact</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Check later valuation</td>
+<td>Detect possible historical costing impact</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Check later balance dates</td>
+<td>Detect chronology concerns</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Select normal posting or supported replay</td>
+<td>Use the correct posting route</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Acquire transaction lock and revalidate</td>
+<td>Prevent unsafe concurrent changes</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Validate item, warehouse, location, quantity, reason and cost evidence</td>
+<td>Prevent invalid receipts</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Update authoritative stock balance</td>
+<td>Increase received quantity</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Existing costing framework applies valuation</td>
+<td>Preserve correct WAC, FIFO or Standard Cost</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Record posting and movement history</td>
+<td>Preserve audit trail</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Change MR status to POSTED</td>
+<td>Complete the business transaction</td>
+</tr>
+<tr>
+<td>17</td>
+<td>Commit everything together</td>
+<td>Avoid partial posting</td>
+</tr>
+<tr>
+<td>18</td>
+<td>If any step fails, roll back transaction</td>
+<td>Preserve quantity and costing accuracy</td>
+</tr>
+</tbody>
+</table>
+<h3 id="flow-at-a-glance">Flow at a Glance</h3>
+<pre class="hljs"><code><div>Create MR → Save NEW → Click POST
+                        |
+                        v
+           Permissions / status / date checks
+                        |
+                        v
+               Historical-impact checks
+                        |
+              +---------+---------+
+              |                   |
+              v                   v
+       No later impact      Later impact found
+              |                   |
+              v                   v
+        Normal route       Supported replay?
+              |             /           \
+              |           YES            NO
+              |            |              |
+              |            v              v
+              |         Replay         Reject;
+              |            |         no changes
+              +------------+
+                     |
+                     v
+            Stock lock + revalidation
+                     |
+                     v
+           Post stock and valuation
+                     |
+                     v
+         History + status + audit records
+                     |
+                     v
+                 COMMIT
+           (or ROLLBACK on failure)
+</div></code></pre>
+<hr>
+<h2 id="three-things-to-remember">Three Things to Remember</h2>
+<ol>
+<li><strong>SAVE is not POST.</strong> Saving an MR keeps the document as NEW and does not change stock or costing.</li>
+<li><strong><code>ReadAsync()</code> is a detector, not a calculator.</strong> It checks whether later stock movements, valuation facts or balance dates exist. It does not perform replay or approve posting by itself.</li>
+<li><strong>A backdated MR can affect later costing.</strong> An MR dated 5 November may require correction of an MI dated 10 November. The existing costing framework must perform a proven replay or reject the posting.</li>
+</ol>
+<h3 id="example-in-one-sentence">Example in One Sentence</h3>
+<p><strong>MR dated 5 Nov → MI dated 10 Nov → Historical MI WAC may change → Recalculate safely using approved replay, or reject.</strong></p>
+<hr>
+<h3 id="repository-note">Repository Note</h3>
+<p>This explanation was cross-checked against the checked-in ProductionV2 branch of <code>mokth/net10projectTemplate</code> at commit <code>5c4f87f</code> (24 November 2026). The current MR route includes specific WAC/FIFO/Standard historical replay handlers and an unsupported-case refusal; it does <strong>not</strong> establish universal historical replay support for every transaction sequence.</p>
+
+</body>
+</html>

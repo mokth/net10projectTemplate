@@ -16,6 +16,10 @@ internal sealed class PlannedSegment
     public int Sequence { get; set; }
     public string Kind { get; init; } = ProductionMachineScheduleSegmentKinds.Original;
     public string Status { get; init; } = ProductionMachineScheduleSegmentStatuses.Planned;
+    public string PinPolicy { get; init; } = ProductionMachineSchedulePinPolicies.Auto;
+    public Guid? PinSlotKey { get; init; }
+    public DateTime? RequestedWindowStart { get; init; }
+    public DateTime? RequestedWindowEnd { get; init; }
     public long? SourceSegmentId { get; init; }
     public decimal Qty { get; init; }
     public string? Uom { get; init; }

@@ -15464,7 +15464,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
             NullLogger<PoOrderAttachmentService>.Instance,
             TestDisabledProcurementApprovalGuard.Instance);
 
-        return new PoOrderService(
+        return new PoOrderService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             tenant,
             access.Object,

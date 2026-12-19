@@ -215,7 +215,8 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
 
         var execution = await ProductionMaterialExecutionFacts.ReadAsync(db, scope.CompanyCode, scope.BranchCode!,
             entity.Materials.Select(x => x.Uid).ToArray(), cancellationToken);
-        return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity, execution));
+        return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+            await MapDetailWithLiveStockAsync(db, scope, entity, cancellationToken, execution));
     }
 
     public async Task<IvMasterOperationResult<ProductionWorkOrderPreview>> ProcessPreviewAsync(
@@ -272,7 +273,7 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
                 IvMasterErrorCode.Validation, built.Error ?? "The snapshot could not be built.");
         }
 
-        var detail = MapDetail(built.WorkOrder);
+        var detail = await MapDetailWithLiveStockAsync(db, auth.Scope!, built.WorkOrder, cancellationToken);
         return IvMasterOperationResult<ProductionWorkOrderPreview>.Ok(new ProductionWorkOrderPreview
         {
             ProductCode = detail.ProductCode,
@@ -934,7 +935,8 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
     }
 
     private static ProductionWorkOrderDetail MapDetail(ProductionWorkOrder entity,
-        IReadOnlyDictionary<long, ProductionMaterialExecutionTotals>? execution = null)
+        IReadOnlyDictionary<long, ProductionMaterialExecutionTotals>? execution = null,
+        IReadOnlyDictionary<ProductionWorkOrderMaterial, decimal?>? liveAvailable = null)
     {
         var demandAllocation = entity.DemandAllocations
             .OrderByDescending(x => x.IsActive)
@@ -1020,7 +1022,10 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
             .ToList(),
         Materials = entity.Materials
             .OrderBy(x => x.LineNo)
-            .Select(row => MapMaterial(row, execution?.GetValueOrDefault(row.Uid, ProductionMaterialExecutionTotals.Empty)))
+            .Select(row => MapMaterial(
+                row,
+                execution?.GetValueOrDefault(row.Uid, ProductionMaterialExecutionTotals.Empty),
+                liveAvailable is not null && liveAvailable.TryGetValue(row, out var avail) ? avail : null))
             .ToList(),
         Operations = entity.Operations
             .OrderBy(x => x.SequenceNo == 0 ? int.MaxValue : x.SequenceNo)
@@ -1045,7 +1050,10 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         };
     }
 
-    private static ProductionWorkOrderMaterialVm MapMaterial(ProductionWorkOrderMaterial row, ProductionMaterialExecutionTotals? execution = null) => new()
+    private static ProductionWorkOrderMaterialVm MapMaterial(
+        ProductionWorkOrderMaterial row,
+        ProductionMaterialExecutionTotals? execution = null,
+        decimal? currentAvailableQty = null) => new()
     {
         Uid = row.Uid,
         LineNo = row.LineNo,
@@ -1085,7 +1093,8 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         EffectiveSupplyQty = execution?.EffectiveSupplyQty ?? ProductionWorkOrderCalc.NetIssuedQty(row.IssuedQty, row.ReturnedQty),
         VarianceQty = row.VarianceQty,
         OpenRequirementQty = execution?.OutstandingQty(row.RequiredQty) ?? ProductionWorkOrderCalc.OpenRequirementQty(
-            row.RequiredQty, row.IssuedQty, row.ReturnedQty)
+            row.RequiredQty, row.IssuedQty, row.ReturnedQty),
+        CurrentAvailableQty = currentAvailableQty
     };
 
     private static ProductionWorkOrderOperationVm MapOperation(ProductionWorkOrderOperation row) => new()

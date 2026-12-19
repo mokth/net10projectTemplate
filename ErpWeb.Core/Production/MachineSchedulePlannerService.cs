@@ -178,6 +178,7 @@ public sealed class MachineSchedulePlannerJob
     public bool NeedsRemainingReplan { get; set; }
 
     public bool HasSegmentData { get; set; }
+    public bool HasPinnedSlots { get; set; }
     public bool HasActiveHold { get; set; }
     public string? ActiveHoldType { get; set; }
     public DateTime? ResumeNotBefore { get; set; }
@@ -209,6 +210,11 @@ public sealed class MachineSchedulePlannerSegment
     public int SegmentSequence { get; init; }
     public string SegmentKind { get; init; } = string.Empty;
     public string SegmentStatus { get; init; } = string.Empty;
+    public string PinPolicy { get; init; } = ProductionMachineSchedulePinPolicies.Auto;
+    public Guid? PinSlotKey { get; init; }
+    public DateTime? RequestedWindowStart { get; init; }
+    public DateTime? RequestedWindowEnd { get; init; }
+    public bool IsPinned => ProductionMachineSchedulePinPolicies.IsUserWindow(PinPolicy);
     public decimal PlannedOutputQty { get; init; }
     public string? OutputUom { get; init; }
     public decimal Cycles { get; init; }
@@ -262,6 +268,11 @@ public sealed class MachineSchedulePlannerAppointment
     public string? WorkOrderNo { get; init; }
     public string? MachineCode { get; init; }
     public string? SegmentKind { get; init; }
+    public string PinPolicy { get; init; } = ProductionMachineSchedulePinPolicies.Auto;
+    public Guid? PinSlotKey { get; init; }
+    public DateTime? RequestedWindowStart { get; init; }
+    public DateTime? RequestedWindowEnd { get; init; }
+    public bool IsPinned => ProductionMachineSchedulePinPolicies.IsUserWindow(PinPolicy);
     public decimal? PlannedOutputQty { get; init; }
     public string? OutputUom { get; init; }
     public bool IsLocked { get; init; }
@@ -344,6 +355,8 @@ public sealed class MachineSchedulePlannerReadiness
     /// <summary>Independent switch for segment-aware advanced actions; simple moves stay available.</summary>
     public bool SegmentWriteSettingEnabled { get; init; }
     public bool AllocationSchemaReady { get; init; }
+    /// <summary>Independent schema gate for durable USER_WINDOW multi-slot pinned planning.</summary>
+    public bool PinSchemaReady { get; init; }
     public bool ActiveAllocationBackfillComplete { get; init; }
     public int UnverifiedActiveAllocations { get; init; }
     public int UnexplainedActiveMachineOverlaps { get; init; }
@@ -525,12 +538,14 @@ public sealed class MachineSchedulePlannerReadinessService : IMachineSchedulePla
         if (!evidenceCurrent)
             reasons.Add("CALENDAR_RELEASE_EVIDENCE_MISSING: Run the authorized readiness preflight after calendar and release checks pass.");
 
+        var pinSchemaReady = await IsPinSchemaReadyAsync(db, cancellationToken);
         return new MachineSchedulePlannerReadiness
         {
             IsWriteReady = enabled && schemaReady && missing == 0 && stale == 0 && overlaps == 0 && evidenceCurrent,
             WriteSettingEnabled = enabled,
             SegmentWriteSettingEnabled = segmentEnabled,
             AllocationSchemaReady = true,
+            PinSchemaReady = pinSchemaReady,
             ActiveAllocationBackfillComplete = missing == 0,
             UnverifiedActiveAllocations = missing,
             UnexplainedActiveMachineOverlaps = overlaps,
@@ -727,6 +742,47 @@ SELECT CASE WHEN OBJECT_ID(N'dbo.PrMachineScheduleAllocation', N'U') IS NOT NULL
     AND COL_LENGTH(N'dbo.PrMachineScheduleAllocationSegment', N'SegmentID') IS NOT NULL
     AND EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.PrMachineScheduleAllocationSegment')
                 AND name = N'UX_PrMachineScheduleAllocationSegment_Allocation')
+THEN 1 ELSE 0 END;";
+            var value = await command.ExecuteScalarAsync(ct);
+            return Convert.ToInt32(value) == 1;
+        }
+        finally
+        {
+            if (wasClosed)
+                await connection.CloseAsync();
+        }
+    }
+
+    internal static async Task<bool> IsPinSchemaReadyAsync(AppDbContext db, CancellationToken ct)
+    {
+        if (!string.Equals(db.Database.ProviderName, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
+            return false;
+
+        var connection = db.Database.GetDbConnection();
+        var wasClosed = connection.State != ConnectionState.Open;
+        if (wasClosed)
+            await connection.OpenAsync(ct);
+
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = @"
+SELECT CASE WHEN OBJECT_ID(N'dbo.PrMachineScheduleSegment', N'U') IS NOT NULL
+    AND COL_LENGTH(N'dbo.PrMachineScheduleSegment', N'SegmentSetID') IS NOT NULL
+    AND COL_LENGTH(N'dbo.PrMachineScheduleSegment', N'PinPolicy') IS NOT NULL
+    AND COL_LENGTH(N'dbo.PrMachineScheduleSegment', N'PinSlotKey') IS NOT NULL
+    AND COL_LENGTH(N'dbo.PrMachineScheduleSegment', N'RequestedWindowStartDateTime') IS NOT NULL
+    AND COL_LENGTH(N'dbo.PrMachineScheduleSegment', N'RequestedWindowEndDateTime') IS NOT NULL
+    AND EXISTS (SELECT 1 FROM sys.check_constraints
+                WHERE parent_object_id = OBJECT_ID(N'dbo.PrMachineScheduleSegment')
+                  AND name = N'CK_PrMachineScheduleSegment_PinPolicy')
+    AND EXISTS (SELECT 1 FROM sys.check_constraints
+                WHERE parent_object_id = OBJECT_ID(N'dbo.PrMachineScheduleSegment')
+                  AND name = N'CK_PrMachineScheduleSegment_PinConsistency')
+    AND EXISTS (SELECT 1 FROM sys.indexes
+                WHERE object_id = OBJECT_ID(N'dbo.PrMachineScheduleSegment')
+                  AND name = N'UX_PrMachineScheduleSegment_Set_PinSlotKey'
+                  AND is_unique = 1)
 THEN 1 ELSE 0 END;";
             var value = await command.ExecuteScalarAsync(ct);
             return Convert.ToInt32(value) == 1;
@@ -1175,6 +1231,7 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 .OrderBy(x => x.SegmentSequence)
                 .ToList();
             job.HasSegmentData = currentSegments.Count > 0;
+            job.HasPinnedSlots = MachineSchedulePinGuard.HasPinned(currentSegments);
             if (currentSet is not null)
             {
                 job.FuturePlannedQty = MachineScheduleSegmentPersistence.FuturePlannedQty(currentSegments);
@@ -1195,6 +1252,10 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                     SegmentSequence = segment.SegmentSequence,
                     SegmentKind = segment.SegmentKind,
                     SegmentStatus = segment.SegmentStatus,
+                    PinPolicy = segment.PinPolicy,
+                    PinSlotKey = segment.PinSlotKey,
+                    RequestedWindowStart = segment.RequestedWindowStartDateTime,
+                    RequestedWindowEnd = segment.RequestedWindowEndDateTime,
                     PlannedOutputQty = segment.PlannedOutputQty,
                     OutputUom = segment.OutputUom,
                     Cycles = segment.PlannedCycleCount,
@@ -1735,7 +1796,7 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
         var jobPart = string.Join(";", jobs.OrderBy(x => x.WorkOrderMachineId)
             .Select(x => $"{x.WorkOrderId}:{x.WorkOrderMachineId}:{x.ScheduleRevision}:{x.MachineScheduleRevision}:{x.PlannedStart:O}:{x.PlannedCompletion:O}"));
         var segPart = string.Join(";", segments.OrderBy(x => x.SegmentId)
-            .Select(x => $"{x.SegmentId}:{x.SegmentKind}:{x.Start:O}:{x.Completion:O}:{x.PlannedOutputQty}"));
+            .Select(x => $"{x.SegmentId}:{x.SegmentKind}:{x.PinPolicy}:{x.PinSlotKey}:{x.RequestedWindowStart:O}:{x.RequestedWindowEnd:O}:{x.Start:O}:{x.Completion:O}:{x.PlannedOutputQty}"));
         var appPart = string.Join(";", appointments.OrderBy(x => x.Id)
             .Select(x => $"{x.Id}:{x.ResourceId}:{x.Start:O}:{x.End:O}"));
         var bytes = System.Text.Encoding.UTF8.GetBytes($"{jobPart}|{segPart}|{appPart}");
@@ -1962,6 +2023,10 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
             WorkOrderNo = job.WorkOrderNo,
             MachineCode = job.MachineCode,
             SegmentKind = segmentKind,
+            PinPolicy = segment?.PinPolicy ?? ProductionMachineSchedulePinPolicies.Auto,
+            PinSlotKey = segment?.PinSlotKey,
+            RequestedWindowStart = segment?.RequestedWindowStartDateTime,
+            RequestedWindowEnd = segment?.RequestedWindowEndDateTime,
             PlannedOutputQty = segment?.PlannedOutputQty ?? job.PlannedQuantity,
             OutputUom = segment?.OutputUom ?? job.OutputUom,
             IsLocked = job.IsLocked,

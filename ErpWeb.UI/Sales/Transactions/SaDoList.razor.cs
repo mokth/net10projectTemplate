@@ -4,6 +4,7 @@ using DevExpress.Blazor;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Security;
+using ErpWeb.Extensions.Abstractions;
 using ErpWeb.UI.Components.Common.DataGrid;
 using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
@@ -12,8 +13,11 @@ using Timer = System.Timers.Timer;
 
 namespace ErpWeb.UI.Sales.Transactions;
 
-public partial class SaDoList : PageBase, IDisposable
+public partial class SaDoList : CommercialPageBase, IDisposable
 {
+    private Task<bool> CheckDoAccessAsync(CancellationToken cancellationToken = default) =>
+        _disposed ? Task.FromResult(false) : CheckMappedPageAsync(ExtensionPageRoute.SalesDeliveryOrderMenu, ExtensionPageRoute.ListScreenKind, cancellationToken);
+
     [Inject] private ISaDoService Dos { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
 
@@ -48,6 +52,13 @@ public partial class SaDoList : PageBase, IDisposable
 
     protected string ConfirmMessage { get; set; } = string.Empty;
     protected string ConfirmAction { get; set; } = "DELETE";
+    protected string ConfirmHeaderText => ConfirmAction switch
+    {
+        "POST" => "Post delivery order(s)",
+        "ROLLBACK" => "Roll back delivery order(s)",
+        "FORCE_CLOSE" => "Force-close delivery order(s)",
+        _ => "Delete delivery order(s)"
+    };
     protected string ConfirmButtonText => ConfirmAction switch
     {
         "POST" => "Post",
@@ -55,9 +66,18 @@ public partial class SaDoList : PageBase, IDisposable
         "FORCE_CLOSE" => "Force Close",
         _ => "Delete"
     };
+    protected string ConfirmActionButtonText => IsSubmitting
+        ? ConfirmAction switch
+        {
+            "POST" => "Posting…",
+            "ROLLBACK" => "Rolling back…",
+            "FORCE_CLOSE" => "Closing…",
+            _ => "Deleting…"
+        }
+        : ConfirmButtonText;
     protected ButtonRenderStyle ConfirmButtonStyle => ConfirmAction switch
     {
-        "POST" => ButtonRenderStyle.Primary,
+        "POST" => ButtonRenderStyle.Success,
         "ROLLBACK" => ButtonRenderStyle.Warning,
         "FORCE_CLOSE" => ButtonRenderStyle.Danger,
         _ => ButtonRenderStyle.Danger
@@ -86,10 +106,10 @@ public partial class SaDoList : PageBase, IDisposable
         new() { Caption = "Status", FieldName = nameof(SaDoListRow.Status), VisibleIndex = 3, Size = GridColumnSize.Status },
         new() { Caption = "Customer", FieldName = nameof(SaDoListRow.CustCode), VisibleIndex = 4, Size = GridColumnSize.Code },
         new() { Caption = "Name", FieldName = nameof(SaDoListRow.CustName), VisibleIndex = 5, Size = GridColumnSize.Name },
-        new() { Caption = "Lines", FieldName = nameof(SaDoListRow.LineCount), Width = "80px", VisibleIndex = 6, Size = GridColumnSize.Tiny },
-        new() { Caption = "Gross (excl. tax)", FieldName = nameof(SaDoListRow.GrossExTax), DataType = "decimal", DisplayFormat = "n2", Width = "120px", VisibleIndex = 7, Size = GridColumnSize.Amount },
-        new() { Caption = "Tax", FieldName = nameof(SaDoListRow.Tax), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 8, Size = GridColumnSize.Quantity },
-        new() { Caption = "Total (incl. tax)", FieldName = nameof(SaDoListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 9, Size = GridColumnSize.Amount },
+        new() { Caption = "Lines", FieldName = nameof(SaDoListRow.LineCount), VisibleIndex = 6, Size = GridColumnSize.Tiny },
+        new() { Caption = "Gross (excl. tax)", FieldName = nameof(SaDoListRow.GrossExTax), DataType = "decimal", DisplayFormat = "n2", Width = "155px", VisibleIndex = 7, Size = GridColumnSize.Amount },
+        new() { Caption = "Tax", FieldName = nameof(SaDoListRow.Tax), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 8, Size = GridColumnSize.Amount },
+        new() { Caption = "Total (incl. tax)", FieldName = nameof(SaDoListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", Width = "155px", VisibleIndex = 9, Size = GridColumnSize.Amount },
         ..AuditColumns.For(startVisibleIndex: 10)
     ];
 
@@ -98,13 +118,20 @@ public partial class SaDoList : PageBase, IDisposable
 
     protected override async Task OnPageInitializedAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         DataSource = new SaDoGridDataSource(SearchPageAsync);
         CanAdd = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Add);
+        if (!await CheckDoAccessAsync()) return;
         CanEdit = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Edit);
+        if (!await CheckDoAccessAsync()) return;
         CanDelete = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Delete);
+        if (!await CheckDoAccessAsync()) return;
         CanPost = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Post);
+        if (!await CheckDoAccessAsync()) return;
         CanRollback = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Rollback);
+        if (!await CheckDoAccessAsync()) return;
         CanForceClose = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Close);
+        if (!await CheckDoAccessAsync()) return;
         Buttons =
         [
             new() { Text = "NEW", IConClass = "fas fa-plus", Style = "primary", Enabled = CanAdd },
@@ -118,6 +145,7 @@ public partial class SaDoList : PageBase, IDisposable
             new() { Text = "VIEW", IConClass = "fa-regular fa-eye", Style = "primary", ToolTip = "View delivery order" },
             new() { Text = "EDIT", IConClass = "far fa-edit", Style = "primary", ToolTip = "Edit delivery order", Enabled = CanEdit }
         ];
+        SyncToolbarEnabled();
         SyncDataSourceFilters();
         await RefreshCompactPreviewAsync();
         IsBootstrapping = false;
@@ -129,15 +157,39 @@ public partial class SaDoList : PageBase, IDisposable
     {
         _selectedRows.Clear();
         _selectedRows.AddRange(list);
+        SyncToolbarEnabled();
+    }
+
+    private void SyncToolbarEnabled()
+    {
+        var hasSelection = _selectedRows.Count > 0;
+        var withinPostLimit = hasSelection && _selectedRows.Count <= SaDoLimits.MaxPostSelection;
+        var allNew = hasSelection && _selectedRows.All(x => string.Equals(x.Status, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase));
+        var allPosted = hasSelection && _selectedRows.All(x => string.Equals(x.Status, SaDoStatuses.Posted, StringComparison.OrdinalIgnoreCase));
+
+        foreach (var button in Buttons)
+        {
+            var text = (button.Text ?? string.Empty).ToUpperInvariant();
+            button.Enabled = text switch
+            {
+                "NEW" => CanAdd,
+                "POST" => CanPost && withinPostLimit && allNew,
+                "ROLLBACK" => CanRollback && withinPostLimit && allPosted,
+                "FORCE CLOSE" => CanForceClose && withinPostLimit && allPosted,
+                "DELETE" => CanDelete && allNew,
+                _ => button.Enabled
+            };
+        }
     }
 
     protected async Task OnButtonClick(SelectedButtonInfo<SaDoListRow> info)
     {
+        if (!await CheckDoAccessAsync()) return;
         var mode = (info.SelectedButton.Text ?? string.Empty).ToUpperInvariant();
         switch (mode)
         {
             case "NEW":
-                if (!CanAdd) { StatusMessage = "Access Denied!!"; return; }
+                if (!CanAdd) { ShowActionError("Access denied."); return; }
                 Navigation.NavigateTo("/sales/delivery-orders/new");
                 break;
             case "DELETE": await BeginDeleteAsync(); break;
@@ -148,41 +200,45 @@ public partial class SaDoList : PageBase, IDisposable
         }
     }
 
-    protected Task OnActionClick(SelectedButtonInfo<SaDoListRow> info)
+    protected async Task OnActionClick(SelectedButtonInfo<SaDoListRow> info)
     {
+        if (!await CheckDoAccessAsync()) return;
         if (info.SelectedRow is null)
         {
-            StatusMessage = "No record selected.";
-            return Task.CompletedTask;
+            ShowActionError("No record selected.");
+            return;
         }
 
         var mode = (info.SelectedButton.Text ?? string.Empty).ToUpperInvariant();
         if (mode == "VIEW")
         {
-            NavigateView(info.SelectedRow.DoNo);
+            await NavigateView(info.SelectedRow.DoNo);
         }
         else if (mode == "EDIT")
         {
             if (!CanEdit)
             {
-                StatusMessage = "Access Denied!!";
-                return Task.CompletedTask;
+                ShowActionError("Access denied.");
+                return;
             }
 
             if (!string.Equals(info.SelectedRow.Status, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase))
             {
-                ErrorMessage = "Only NEW delivery orders can be edited.";
-                return Task.CompletedTask;
+                ShowActionError("Only NEW delivery orders can be edited.");
+                return;
             }
 
-            Navigation.NavigateTo($"/sales/delivery-orders/edit/{info.SelectedRow.DoNo}");
+            Navigation.NavigateTo($"/sales/delivery-orders/edit/{Uri.EscapeDataString(info.SelectedRow.DoNo)}");
         }
 
-        return Task.CompletedTask;
+        return;
     }
 
-    protected void NavigateView(string doNo) =>
-        Navigation.NavigateTo($"/sales/delivery-orders/view/{doNo}");
+    protected async Task NavigateView(string doNo)
+    {
+        if (!await CheckDoAccessAsync()) return;
+        Navigation.NavigateTo($"/sales/delivery-orders/view/{Uri.EscapeDataString(doNo)}");
+    }
 
     /// <summary>
     /// Invalidates a pending debounced search and any in-flight response so the
@@ -202,6 +258,7 @@ public partial class SaDoList : PageBase, IDisposable
     /// </summary>
     protected async Task ApplySearchAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         CancelPendingSearch();
         SyncDataSourceFilters();
         await ReloadGridAsync();
@@ -209,6 +266,7 @@ public partial class SaDoList : PageBase, IDisposable
 
     protected async Task OnSearchTextChanged(string text)
     {
+        if (!await CheckDoAccessAsync()) return;
         SearchText = text ?? string.Empty;
         CancelPendingSearch();
         _searchDebounce = new Timer(400) { AutoReset = false };
@@ -219,6 +277,7 @@ public partial class SaDoList : PageBase, IDisposable
             await InvokeAsync(async () =>
             {
                 if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                if (!await CheckDoAccessAsync()) return;
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -237,6 +296,7 @@ public partial class SaDoList : PageBase, IDisposable
 
     protected async Task ApplyFiltersAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
         AppliedDateFrom = DraftDateFrom;
@@ -248,6 +308,7 @@ public partial class SaDoList : PageBase, IDisposable
 
     protected async Task ClearFiltersAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         CancelPendingSearch();
         DraftStatusKey = "all";
         DraftDateFrom = null;
@@ -266,6 +327,7 @@ public partial class SaDoList : PageBase, IDisposable
 
     protected async Task ConfirmActionAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         if (IsSubmitting || _selectedRows.Count == 0)
         {
             ConfirmVisible = false;
@@ -283,6 +345,7 @@ public partial class SaDoList : PageBase, IDisposable
                 .Select(x => new SaDoKeyedRequest { DoNo = x.DoNo, RowVersion = x.RowVersion })
                 .ToList();
 
+            if (!await CheckDoAccessAsync()) return;
             SaDoOperationResult result = ConfirmAction switch
             {
                 "POST" => await Dos.PostAsync(keyed),
@@ -290,6 +353,8 @@ public partial class SaDoList : PageBase, IDisposable
                 "FORCE_CLOSE" => await Dos.ForceCloseAsync(keyed),
                 _ => await Dos.DeleteAsync(keyed)
             };
+
+            if (!await CheckDoAccessAsync()) return;
 
             if (result.Posting.Count > 0)
             {
@@ -299,7 +364,6 @@ public partial class SaDoList : PageBase, IDisposable
                 {
                     StatusMessage = summary;
                     ConfirmVisible = false;
-                    _selectedRows.Clear();
                     await ReloadGridAsync();
                 }
                 else
@@ -319,7 +383,6 @@ public partial class SaDoList : PageBase, IDisposable
             {
                 StatusMessage = ConfirmAction == "DELETE" ? "Delivery order(s) deleted." : "Done.";
                 ConfirmVisible = false;
-                _selectedRows.Clear();
                 await ReloadGridAsync();
             }
             else
@@ -355,16 +418,30 @@ public partial class SaDoList : PageBase, IDisposable
         string.Equals(status, SaDoStatuses.Posted, StringComparison.OrdinalIgnoreCase) ? "is-on" :
         string.Equals(status, SaDoStatuses.Closed, StringComparison.OrdinalIgnoreCase) ? "is-off" : "is-hold";
 
+    private void ShowActionError(string message)
+    {
+        StatusMessage = null;
+        OperatorFailure = null;
+        ErrorMessage = message;
+    }
+
+    private void ClearSelection()
+    {
+        _selectedRows.Clear();
+        _grid?.ClearSelection();
+        SyncToolbarEnabled();
+    }
+
     private Task BeginDeleteAsync()
     {
-        if (!CanDelete) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
-        if (_selectedRows.Count == 0) { StatusMessage = "No Record Selected!"; return Task.CompletedTask; }
+        if (!CanDelete) { ShowActionError("Access denied."); return Task.CompletedTask; }
+        if (_selectedRows.Count == 0) { ShowActionError("No record selected."); return Task.CompletedTask; }
         var notNew = _selectedRows
             .Where(x => !string.Equals(x.Status, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase))
             .Select(x => x.DoNo).ToList();
         if (notNew.Count > 0)
         {
-            ErrorMessage = $"Only NEW delivery orders can be deleted. Non-NEW: {string.Join(", ", notNew)}";
+            ShowActionError($"Only NEW delivery orders can be deleted. Non-NEW: {string.Join(", ", notNew)}");
             return Task.CompletedTask;
         }
 
@@ -376,11 +453,11 @@ public partial class SaDoList : PageBase, IDisposable
 
     private Task BeginPostAsync()
     {
-        if (!CanPost) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
-        if (_selectedRows.Count == 0) { StatusMessage = "No Record Selected!"; return Task.CompletedTask; }
+        if (!CanPost) { ShowActionError("Access denied."); return Task.CompletedTask; }
+        if (_selectedRows.Count == 0) { ShowActionError("No record selected."); return Task.CompletedTask; }
         if (_selectedRows.Count > SaDoLimits.MaxPostSelection)
         {
-            ErrorMessage = $"Select at most {SaDoLimits.MaxPostSelection} delivery orders to post.";
+            ShowActionError($"Select at most {SaDoLimits.MaxPostSelection} delivery orders to post.");
             return Task.CompletedTask;
         }
 
@@ -389,7 +466,7 @@ public partial class SaDoList : PageBase, IDisposable
             .Select(x => x.DoNo).ToList();
         if (notNew.Count > 0)
         {
-            ErrorMessage = $"Only NEW delivery orders can be posted. Non-NEW: {string.Join(", ", notNew)}";
+            ShowActionError($"Only NEW delivery orders can be posted. Non-NEW: {string.Join(", ", notNew)}");
             return Task.CompletedTask;
         }
 
@@ -401,11 +478,11 @@ public partial class SaDoList : PageBase, IDisposable
 
     private Task BeginRollbackAsync()
     {
-        if (!CanRollback) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
-        if (_selectedRows.Count == 0) { StatusMessage = "No Record Selected!"; return Task.CompletedTask; }
+        if (!CanRollback) { ShowActionError("Access denied."); return Task.CompletedTask; }
+        if (_selectedRows.Count == 0) { ShowActionError("No record selected."); return Task.CompletedTask; }
         if (_selectedRows.Count > SaDoLimits.MaxPostSelection)
         {
-            ErrorMessage = $"Select at most {SaDoLimits.MaxPostSelection} delivery orders to roll back.";
+            ShowActionError($"Select at most {SaDoLimits.MaxPostSelection} delivery orders to roll back.");
             return Task.CompletedTask;
         }
 
@@ -414,7 +491,7 @@ public partial class SaDoList : PageBase, IDisposable
             .Select(x => x.DoNo).ToList();
         if (notPosted.Count > 0)
         {
-            ErrorMessage = $"Only POSTED delivery orders can be rolled back. Non-POSTED: {string.Join(", ", notPosted)}";
+            ShowActionError($"Only POSTED delivery orders can be rolled back. Non-POSTED: {string.Join(", ", notPosted)}");
             return Task.CompletedTask;
         }
 
@@ -426,11 +503,11 @@ public partial class SaDoList : PageBase, IDisposable
 
     private Task BeginForceCloseAsync()
     {
-        if (!CanForceClose) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
-        if (_selectedRows.Count == 0) { StatusMessage = "No Record Selected!"; return Task.CompletedTask; }
+        if (!CanForceClose) { ShowActionError("Access denied."); return Task.CompletedTask; }
+        if (_selectedRows.Count == 0) { ShowActionError("No record selected."); return Task.CompletedTask; }
         if (_selectedRows.Count > SaDoLimits.MaxPostSelection)
         {
-            ErrorMessage = $"Select at most {SaDoLimits.MaxPostSelection} delivery orders to force-close.";
+            ShowActionError($"Select at most {SaDoLimits.MaxPostSelection} delivery orders to force-close.");
             return Task.CompletedTask;
         }
 
@@ -439,7 +516,7 @@ public partial class SaDoList : PageBase, IDisposable
             .Select(x => x.DoNo).ToList();
         if (notPosted.Count > 0)
         {
-            ErrorMessage = $"Only POSTED delivery orders can be force-closed. Non-POSTED: {string.Join(", ", notPosted)}";
+            ShowActionError($"Only POSTED delivery orders can be force-closed. Non-POSTED: {string.Join(", ", notPosted)}");
             return Task.CompletedTask;
         }
 
@@ -451,8 +528,11 @@ public partial class SaDoList : PageBase, IDisposable
 
     private async Task ReloadGridAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
+        ClearSelection();
         SyncDataSourceFilters();
         await RefreshCompactPreviewAsync();
+        if (CommercialAccessDenied) return;
         _grid?.Reload();
         await InvokeAsync(StateHasChanged);
     }
@@ -471,11 +551,14 @@ public partial class SaDoList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
         query.Take = 50;
+        if (!await CheckDoAccessAsync()) return;
         var result = await Dos.SearchAsync(query);
+        if (!await CheckDoAccessAsync()) return;
         if (result.Succeeded && result.ListPage is not null)
         {
             CompactRows = result.ListPage.Rows.ToList();
@@ -495,7 +578,9 @@ public partial class SaDoList : PageBase, IDisposable
         SaDoListQuery query,
         CancellationToken cancellationToken)
     {
+        if (!await CheckDoAccessAsync(cancellationToken)) return ([], 0);
         var result = await Dos.SearchAsync(query, cancellationToken);
+        if (!await CheckDoAccessAsync(cancellationToken)) return ([], 0);
         if (!result.Succeeded || result.ListPage is null)
         {
             await InvokeAsync(() =>

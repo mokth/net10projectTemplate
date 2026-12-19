@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Extensions.Abstractions;
 
 namespace ErpWeb.Core.Purchase;
 
@@ -194,6 +195,7 @@ public sealed class PoOrderShipToLookupRow
 
 public sealed class PoOrderLookups
 {
+    public IReadOnlyList<PoExtensionFieldSpec> PoFieldDefinitions { get; init; } = [];
     public IReadOnlyList<PoOrderItemLookupRow> DirectItems { get; init; } = [];
     public IReadOnlyList<PoOrderItemLookupRow> IndirectItems { get; init; } = [];
     public IReadOnlyList<PoOrderVendorLookupRow> Vendors { get; init; } = [];
@@ -286,6 +288,8 @@ public sealed class PoOrderLineDto
 
 public sealed class PoOrderDocument
 {
+    public IReadOnlyList<PoExtensionFieldView> PoFields { get; init; } = [];
+    public short? PoFieldSourceRevision { get; init; }
     public string PoNo { get; init; } = string.Empty;
     public short PoRelNo { get; init; }
     public bool IsLatest { get; init; }
@@ -365,6 +369,8 @@ public sealed class PoOrderDocument
 
 public sealed class PoOrderSaveRequest
 {
+    public IReadOnlyList<PoExtensionFieldPatch>? PoFieldPatches { get; set; }
+    public short? PoFieldSourceRevision { get; set; }
     public DateTime? PoDate { get; set; }
     public string? Buyer { get; set; }
     public bool? OneTime { get; set; }

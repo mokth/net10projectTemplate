@@ -618,6 +618,178 @@ public class PrProductDefServiceTests : IAsyncLifetime
         Assert.Equal(3, noMaterials.Data.Operations.Count);
     }
 
+    [Fact]
+    public async Task Machine_and_automated_steps_can_activate_without_operator()
+    {
+        await SeedItem("FG_NOOP");
+        await SeedItem("RM_NOOP");
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.PrWorkCentres.Add(new PrWorkCentre { WrkCtrCd = "WC_NOOP", CompCode = "DEMO" });
+            db.PrProcesses.AddRange(
+                new PrProcess { ProcessCd = "CUT_N", WorkCentre = "WC_NOOP", CompCode = "DEMO" },
+                new PrProcess { ProcessCd = "AUTO_N", WorkCentre = "WC_NOOP", CompCode = "DEMO" });
+            db.PrMachines.AddRange(
+                new PrMachine { MachineCd = "MC_CUT", ProcessCd = "CUT_N", CompCode = "DEMO" },
+                new PrMachine { MachineCd = "MC_AUTO", ProcessCd = "AUTO_N", CompCode = "DEMO" });
+            await db.SaveChangesAsync();
+        }
+
+        var cutKey = Guid.NewGuid();
+        var autoKey = Guid.NewGuid();
+        var model = Bom("FG_NOOP", ("RM_NOOP", 2m));
+        model.Lines[0].OperationKey = cutKey;
+        model.Operations =
+        [
+            new PrProductDefOperationVm
+            {
+                OperationKey = cutKey,
+                WorkCentreCode = "WC_NOOP",
+                OutputItemCode = "FG_NOOP",
+                CentralSequence = 10,
+                ProcessSequence = 10,
+                OperationCode = "CUT_N",
+                ProcessType = PrProcessTypes.Machine,
+                IsFinalOperation = false,
+                Machines =
+                [
+                    new PrProductDefMachineVm
+                    {
+                        MachineCode = "MC_CUT",
+                        ResourceSequence = 10,
+                        IsPrimary = true,
+                        Priority = 1,
+                        OutputPerCycle = 1m,
+                        CycleSeconds = 60m,
+                        Labours = [] // Operator intentionally omitted
+                    }
+                ]
+            },
+            new PrProductDefOperationVm
+            {
+                OperationKey = autoKey,
+                WorkCentreCode = "WC_NOOP",
+                OutputItemCode = "FG_NOOP",
+                CentralSequence = 10,
+                ProcessSequence = 20,
+                OperationCode = "AUTO_N",
+                ProcessType = PrProcessTypes.Automated,
+                IsFinalOperation = true,
+                Machines =
+                [
+                    new PrProductDefMachineVm
+                    {
+                        MachineCode = "MC_AUTO",
+                        ResourceSequence = 10,
+                        IsPrimary = true,
+                        Priority = 1,
+                        OutputPerCycle = 2m,
+                        CycleSeconds = 30m,
+                        Labours = [] // Operator intentionally omitted
+                    }
+                ]
+            }
+        ];
+
+        var sut = CreateSut();
+        var active = await sut.SaveAsync(model, isNew: true, activate: true);
+        Assert.True(active.Succeeded, active.Message);
+        Assert.Equal(PrBomStatuses.Active, active.Data!.Status);
+        Assert.All(active.Data.Operations, op => Assert.Empty(op.Machines[0].Labours));
+    }
+
+    [Fact]
+    public async Task Multi_stage_internal_wip_links_in_single_save_with_client_route_step_key()
+    {
+        await SeedItem("FG_WIP1");
+        await SeedItem("SEMI_WIP1");
+        await SeedItem("RM_WIP1");
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.PrWorkCentres.AddRange(
+                new PrWorkCentre { WrkCtrCd = "WC_S1", CompCode = "DEMO" },
+                new PrWorkCentre { WrkCtrCd = "WC_S2", CompCode = "DEMO" });
+            db.PrProcesses.AddRange(
+                new PrProcess { ProcessCd = "PREP", WorkCentre = "WC_S1", CompCode = "DEMO" },
+                new PrProcess { ProcessCd = "ASSY", WorkCentre = "WC_S2", CompCode = "DEMO" });
+            await db.SaveChangesAsync();
+        }
+
+        var stage1Key = Guid.NewGuid();
+        var stage2Key = Guid.NewGuid();
+        var op1Key = Guid.NewGuid();
+        var op2Key = Guid.NewGuid();
+
+        var model = new PrProductDefEditVm
+        {
+            ProdCode = "FG_WIP1",
+            DefinitionCode = PrProductDefinitionCodes.Standard,
+            BaseQty = 10m,
+            Operations =
+            [
+                new PrProductDefOperationVm
+                {
+                    OperationKey = op1Key,
+                    RouteStepKey = stage1Key,
+                    WorkCentreCode = "WC_S1",
+                    OutputItemCode = "SEMI_WIP1",
+                    CentralSequence = 10,
+                    OutputBaseQty = 10m,
+                    OperationCode = "PREP",
+                    ProcessSequence = 10,
+                    ProcessType = PrProcessTypes.Manual,
+                    StandardDurationMinutes = 15m,
+                    IsFinalOperation = true
+                },
+                new PrProductDefOperationVm
+                {
+                    OperationKey = op2Key,
+                    RouteStepKey = stage2Key,
+                    WorkCentreCode = "WC_S2",
+                    OutputItemCode = "FG_WIP1",
+                    CentralSequence = 20,
+                    OutputBaseQty = 10m,
+                    OperationCode = "ASSY",
+                    ProcessSequence = 10,
+                    ProcessType = PrProcessTypes.Manual,
+                    StandardDurationMinutes = 20m,
+                    IsFinalOperation = true
+                }
+            ],
+            Lines =
+            [
+                new PrProductDefLineVm
+                {
+                    OperationKey = op1Key,
+                    ICode = "RM_WIP1",
+                    StdQty = 5m,
+                    Warehouse = "WH01",
+                    SeqNo = 1,
+                    SupplySource = PrMaterialSupplySources.Purchased
+                },
+                new PrProductDefLineVm
+                {
+                    OperationKey = op2Key,
+                    ICode = "SEMI_WIP1",
+                    StdQty = 10m,
+                    Warehouse = "WH01",
+                    SeqNo = 2,
+                    SupplySource = PrMaterialSupplySources.InternalRouteWip,
+                    ProducingRouteStepKey = stage1Key
+                }
+            ]
+        };
+
+        var sut = CreateSut();
+        var saved = await sut.SaveAsync(model, isNew: true, activate: true);
+        Assert.True(saved.Succeeded, saved.Message);
+        Assert.Equal(PrBomStatuses.Active, saved.Data!.Status);
+        var wipLine = Assert.Single(saved.Data.Lines, x => x.ICode == "SEMI_WIP1");
+        Assert.Equal(stage1Key, wipLine.ProducingRouteStepKey);
+        var stage1Op = Assert.Single(saved.Data.Operations, x => x.WorkCentreCode == "WC_S1");
+        Assert.Equal("SEMI_WIP1", stage1Op.OutputItemDescription);
+    }
+
     private async Task SeedItem(string code)
     {
         await using var db = await _factory.CreateDbContextAsync();

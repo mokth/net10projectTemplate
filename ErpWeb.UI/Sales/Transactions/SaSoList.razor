@@ -1,8 +1,14 @@
 @page "/sales/sales-orders"
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>Sales Order</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.SalesOrder">
     <div class="iv-page">
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -189,3 +195,4 @@
         </Content>
     </DxPopup>
 </MenuAuthorize>
+}

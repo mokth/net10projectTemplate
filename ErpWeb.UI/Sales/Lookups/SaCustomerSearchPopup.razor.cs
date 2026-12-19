@@ -1,3 +1,4 @@
+using ErpWeb.UI.Components.Pages;
 using DevExpress.Blazor;
 using ErpWeb.Core.Lookups;
 using ErpWeb.Core.Sales;
@@ -22,6 +23,7 @@ public partial class SaCustomerSearchPopup
     private CancellationTokenSource? _loadCts;
     private long _loadSequence;
 
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private ISaCustLookupService Lookups { get; set; } = default!;
 
     [Parameter] public bool Visible { get; set; }
@@ -76,11 +78,25 @@ public partial class SaCustomerSearchPopup
         return LoadAsync();
     }
 
+    private async Task OnSearchTextChangedAsync(string? value)
+    {
+        var wasEmpty = string.IsNullOrWhiteSpace(_searchText);
+        _searchText = value;
+        if (!wasEmpty && string.IsNullOrWhiteSpace(value))
+        {
+            await SearchAsync();
+        }
+    }
+
     private async Task OnSearchKeyDownAsync(KeyboardEventArgs e)
     {
         if (e.Key == "Enter")
         {
             await SearchAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            await CloseAsync();
         }
     }
 
@@ -96,6 +112,13 @@ public partial class SaCustomerSearchPopup
 
         try
         {
+            if (CommercialAccess is not null && !await CommercialAccess.CheckAsync(cts.Token))
+            {
+                if (!cts.IsCancellationRequested && sequence == _loadSequence)
+                { _items = []; _focused = null; _totalCount = 0; _error = "Page access changed. Reopen the document."; }
+                return;
+            }
+            if (cts.IsCancellationRequested || sequence != _loadSequence) return;
             var result = await Lookups.SearchCustomersPagedAsync(
                 new LargeLookupSearchRequest
                 {
@@ -105,6 +128,12 @@ public partial class SaCustomerSearchPopup
                 },
                 cts.Token);
 
+            if (CommercialAccess is not null && !await CommercialAccess.CheckInvoiceContinuationAsync(cts.Token))
+            {
+                if (!cts.IsCancellationRequested && sequence == _loadSequence)
+                { _items = []; _focused = null; _totalCount = 0; _error = "Page access changed. Reopen the document."; }
+                return;
+            }
             if (cts.IsCancellationRequested || sequence != _loadSequence)
             {
                 return;
@@ -120,7 +149,7 @@ public partial class SaCustomerSearchPopup
             {
                 _items = result.Rows;
                 _totalCount = result.TotalCount;
-                _focused = null;
+                _focused = _items.FirstOrDefault();
             }
 
             _loaded = true;

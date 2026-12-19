@@ -1,0 +1,296 @@
+@page "/planning/product-definitions-quick"
+@inherits PageBase
+@using ErpWeb.Core.Planning
+@using ErpWeb.UI.Inventory.Lookups
+
+<PageTitle>Production Setup (Quick)</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PlanningProductDef">
+    <div class="iv-page">
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="iv-toast iv-toast--ok" role="status">
+                <span>@StatusMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true">
+                <i class="fa-solid fa-bolt"></i>
+            </div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Planning</p>
+                <h1 class="iv-title">Production Setup (Quick)</h1>
+                <p class="iv-subtitle">Streamlined setup for single-stage or multi-stage routing, machines, optional operators, and materials.</p>
+                <div class="iv-chips">
+                    <span class="iv-chip">@TotalCountLabel</span>
+                    @if (HasActiveFilters)
+                    {
+                        <span class="iv-chip">Filtered</span>
+                    }
+                </div>
+            </div>
+            <div class="iv-hero__kpi">
+                <span>Product setups</span>
+                <strong>@TotalCount.ToString("N0")</strong>
+            </div>
+        </header>
+
+        <section class="iv-card">
+            <div class="iv-toolbar-row">
+                <div class="iv-toolbar-row__search erp-inline-search">
+                    <label class="erp-inline-search__caption" for="pr-product-def-quick-list-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="pr-product-def-quick-list-search"
+                                   Text="@SearchText"
+                                   TextChanged="OnSearchTextChanged"
+                                   TextExpression="@(() => SearchText)"
+                                   NullText="Search product code, description, or setup…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   CssClass="w-100"
+                                   BindValueMode="BindValueMode.OnInput" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@ApplySearchAsync"
+                              aria-label="Search production setups"
+                              title="Search production setups" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="Filter"
+                          IconCssClass="fa-solid fa-filter"
+                          Click="@OpenFilterPopup" />
+            </div>
+
+            @if (IsBootstrapping)
+            {
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            }
+            else
+            {
+                <div class="iv-list-desktop">
+                    <CommonDataGridEx T="PrProductDefListRow"
+                                      Columns="@Columns"
+                                      Buttons="@Buttons"
+                                      ActionButtons="@ActionButtons"
+                                      KeyName="@nameof(PrProductDefListRow.DefinitionKey)"
+                                      GridKey="pln-product-def-quick-list"
+                                      Title="Production setups"
+                                      CustomDataSource="@DataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
+                                      ShowSearchBox="false"
+                                      ShowFilterRow="false"
+                                      ShowGroupPanel="false"
+                                      allowSelect="true"
+                                      OnGridInstance="@OnGridInstance"
+                                      OnCustomizeCellDisplayTextHandle="@OnCustomizeCellDisplayText"
+                                      OnSelectionsEventHandle="@OnSelectionsEvent"
+                                      OnButtonEventHandle="@OnButtonClick"
+                                      OnActionEventHandle="@OnActionClick" />
+                </div>
+
+                <div class="iv-list-compact">
+                    @if (CompactRows.Count == 0)
+                    {
+                        <p class="text-muted mb-0">No production setups match your search. Clear filters or choose New setup to get started.</p>
+                    }
+                    else
+                    {
+                        @foreach (var row in CompactRows)
+                        {
+                            <div class="iv-compact-row pdq-compact-card">
+                                <div class="iv-compact-row__title">
+                                    <span class="code-style">@row.ProdCode</span>
+                                    <span class="code-style">[@row.DefinitionCode]</span>
+                                    <span>@(string.IsNullOrWhiteSpace(row.DefinitionName) ? row.ProdDesc : row.DefinitionName)</span>
+                                </div>
+                                <div class="iv-compact-row__meta">
+                                    <span>Version @row.LatestVersion · @ProductionSetupText.Status(row.LatestStatus)</span>
+                                    <span>@(row.ActiveVersion is int av ? $"Using version {av}" : "No version in use")</span>
+                                    <span>@(row.IsDefaultDefinition ? "Usual setup" : "Other method")</span>
+                                </div>
+                                <div class="pdq-compact-card__actions">
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                              Text="View"
+                                              Click="@(() => OpenView(row))" />
+                                    @if (CanEdit || CanAdd)
+                                    {
+                                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                                  Text="@(IsDraft(row) ? "Edit draft" : "New version")"
+                                                  Click="@(() => RequestEditAsync(row))" />
+                                    }
+                                    @if (CanAdd)
+                                    {
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                  Text="Copy"
+                                                  Click="@(() => OpenCopyPopup(row))" />
+                                    }
+                                </div>
+                            </div>
+                        }
+                    }
+                </div>
+            }
+        </section>
+
+        <DxPopup HeaderText="Find production setups"
+                 CloseOnOutsideClick="false"
+                 Width="520px"
+                 CssClass="common-popup"
+                 ShowFooter="true"
+                 @bind-Visible="@FilterPopupVisible">
+            <BodyContentTemplate Context="filterPopup">
+                <div class="iv-popup-body">
+                    <DxFormLayout SizeMode="SizeMode.Small">
+                        <DxFormLayoutItem Caption="Product code" ColSpanMd="12">
+                            <Template>
+                                <DxTextBox @bind-Text="@DraftProdCode" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Product description" ColSpanMd="12">
+                            <Template>
+                                <DxTextBox @bind-Text="@DraftProdDesc" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Material code" ColSpanMd="12">
+                            <Template>
+                                <DxTextBox @bind-Text="@DraftComponentCode" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Material name" ColSpanMd="12">
+                            <Template>
+                                <DxTextBox @bind-Text="@DraftComponentDesc" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Warehouse" ColSpanMd="12">
+                            <Template>
+                                <IvCodeComboBox Data="@Warehouses" @bind-Value="@DraftWarehouse" NullText="Any warehouse" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Stock item status" ColSpanMd="12">
+                            <Template>
+                                <DxComboBox Data="@ActiveFilterOptions"
+                                            TextFieldName="@nameof(ActiveFilterOption.Name)"
+                                            ValueFieldName="@nameof(ActiveFilterOption.Key)"
+                                            @bind-Value="@DraftActiveKey"
+                                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                            </Template>
+                        </DxFormLayoutItem>
+                    </DxFormLayout>
+                </div>
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="@ClearFiltersAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="@ApplyFiltersAsync" />
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+
+        <DxPopup HeaderText="Copy setup to another product"
+                 CloseOnOutsideClick="false"
+                 Width="520px"
+                 CssClass="common-popup"
+                 ShowFooter="true"
+                 @bind-Visible="@CopyPopupVisible">
+            <BodyContentTemplate>
+                <div class="iv-popup-body pdq-copy-body">
+                    @if (CopySourceRow is not null)
+                    {
+                        <p class="pdq-copy-source">
+                            Copying stages, work steps, machines, operators, and materials from
+                            <strong class="code-style">@CopySourceRow.ProdCode</strong>
+                            <span class="code-style">[@CopySourceRow.DefinitionCode]</span>.
+                        </p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(CopyPopupError))
+                    {
+                        <p class="iv-field__error mb-2">@CopyPopupError</p>
+                    }
+                    <div class="iv-field">
+                        <label class="iv-field__label">Target product *</label>
+                        <IvStockMasterPicker ICode="@CopyTargetProdCode"
+                                             ICodeChanged="OnCopyTargetProdCodeChanged"
+                                             Selected="OnCopyTargetProductSelected"
+                                             InputCssClass="required-field code-style" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Target product name</label>
+                        <DxTextBox Text="@(CopyTargetProdDesc ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" NullText="Shown after selecting a product" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="pdq-copy-def-code">Setup code *</label>
+                        <DxTextBox InputId="pdq-copy-def-code"
+                                   @bind-Text="@CopyTargetDefinitionCode"
+                                   NullText="STANDARD"
+                                   InputCssClass="required-field code-style" />
+                    </div>
+                </div>
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CloseCopyPopup" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Open copy" IconCssClass="fa-solid fa-copy" Click="@ProceedCopyAsync" Enabled="@(!IsSubmitting)" />
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+
+        <DxPopup HeaderText="Create new draft version?"
+                 CloseOnOutsideClick="false"
+                 Width="440px"
+                 CssClass="common-popup"
+                 ShowFooter="true"
+                 @bind-Visible="@ConfirmVersionVisible">
+            <BodyContentTemplate>
+                @if (PendingVersionRow is not null)
+                {
+                    <p class="iv-confirm__copy">
+                        <strong class="code-style">@PendingVersionRow.ProdCode</strong>
+                        <span class="code-style">[@PendingVersionRow.DefinitionCode]</span>
+                        version @PendingVersionRow.LatestVersion is currently <strong>@ProductionSetupText.Status(PendingVersionRow.LatestStatus)</strong> and read-only.
+                    </p>
+                    <p class="text-muted small mb-0">Create a new draft version to edit it? The existing active version stays in use until you activate the new draft.</p>
+                }
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CloseVersionConfirm" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="@(IsSubmitting ? "Creating…" : "Create draft & edit")" Click="@ConfirmCreateNewVersionAsync" Enabled="@(!IsSubmitting)" />
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+
+        <DxPopup HeaderText="Confirm delete"
+                 @bind-Visible="@ConfirmVisible"
+                 CloseOnOutsideClick="false"
+                 Width="420px"
+                 CssClass="common-popup"
+                 ShowFooter="true">
+            <BodyContentTemplate>
+                <p class="iv-confirm__copy">@ConfirmMessage</p>
+                <p class="text-muted small mb-0">This deletes the selected production setup and its versions. The stock item is kept.</p>
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => ConfirmVisible = false)" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Delete" Click="@ConfirmDeleteAsync" Enabled="@(!IsSubmitting)" />
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+    </div>
+</MenuAuthorize>

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 namespace ErpWeb.Core.Menus;
 
 /// <summary>
@@ -20,7 +21,7 @@ public sealed class MenuCache
     {
         lock (_gate)
         {
-            _tree = tree;
+            _tree = Freeze(tree);
         }
     }
 
@@ -31,4 +32,6 @@ public sealed class MenuCache
             _tree = null;
         }
     }
+    static ImmutableArray<MenuNavItem> Freeze(IEnumerable<MenuNavItem> nodes) =>
+        nodes.Select(x => x with { Children = Freeze(x.Children) }).ToImmutableArray();
 }

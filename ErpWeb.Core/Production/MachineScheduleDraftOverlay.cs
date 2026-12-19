@@ -401,6 +401,10 @@ internal sealed class MachineScheduleDraftOverlay : IMachineScheduleDraftOverlay
                     SegmentSequence = i + 1,
                     SegmentKind = p.Kind,
                     SegmentStatus = ProductionMachineScheduleSegmentStatuses.Planned,
+                    PinPolicy = p.PinPolicy,
+                    PinSlotKey = p.PinSlotKey,
+                    RequestedWindowStartDateTime = p.RequestedWindowStart,
+                    RequestedWindowEndDateTime = p.RequestedWindowEnd,
                     PlannedOutputQty = p.Qty,
                     OutputUom = p.Uom,
                     PlannedCycleCount = p.CycleCount,
@@ -588,6 +592,11 @@ internal sealed class MachineScheduleDraftOverlay : IMachineScheduleDraftOverlay
                 break;
             }
             var segs = _branchSegments.Where(x => x.WorkOrderMachineId == pair.Machine.Uid).ToList();
+            if (MachineSchedulePinGuard.HasPinned(segs))
+            {
+                plan.Blockers.Add("This operation has pinned schedule slot(s). Use Plan Slots to edit or release pinned windows.");
+                break;
+            }
             if (segs.Count > 1 || segs.Any(x => x.SegmentKind != ProductionMachineScheduleSegmentKinds.Original))
             {
                 plan.Blockers.Add("This operation uses an advanced split/execution schedule. Use Advanced Schedule actions.");

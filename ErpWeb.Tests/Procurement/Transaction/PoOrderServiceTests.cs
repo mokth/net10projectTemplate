@@ -48,7 +48,7 @@ internal sealed class FakePoOrderDocumentNumberingService : IDocumentNumberingSe
 
 [Trait(TestCategories.Name, TestCategories.Purchase)]
 [Trait(TestCategories.Name, TestCategories.PurchaseOrder)]
-public class PoOrderServiceTests : IAsyncLifetime
+public partial class PoOrderServiceTests : IAsyncLifetime
 {
     private static readonly DateTime FixedToday = new(2026, 9, 12);
 
@@ -70,9 +70,11 @@ public class PoOrderServiceTests : IAsyncLifetime
         Directory.CreateDirectory(_attachRoot);
     }
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => SeedExtensionCommercialMastersAsync(_factory);
+
+    internal static async Task SeedExtensionCommercialMastersAsync(IDbContextFactory<AppDbContext> factory)
     {
-        await using var db = await _factory.CreateDbContextAsync();
+        await using var db = await factory.CreateDbContextAsync();
 
         db.IvWarehouses.Add(new IvWarehouse
         {
@@ -738,10 +740,13 @@ public class PoOrderServiceTests : IAsyncLifetime
         Assert.Equal(PoOrderErrorKind.Concurrency, second.ErrorKind);
     }
 
-    private async Task<string> SeedPrAsync(decimal qty, string status, string? prNo = null)
+    private Task<string> SeedPrAsync(decimal qty, string status, string? prNo = null)
+        => SeedExtensionCommercialPrAsync(_factory, qty, status, prNo);
+
+    internal static async Task<string> SeedExtensionCommercialPrAsync(IDbContextFactory<AppDbContext> factory, decimal qty, string status, string? prNo = null)
     {
         var no = prNo ?? ("PR-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant());
-        await using var db = await _factory.CreateDbContextAsync();
+        await using var db = await factory.CreateDbContextAsync();
         db.PoPrs.Add(new PoPr
         {
             CompanyCode = "DEMO",
@@ -879,7 +884,10 @@ public class PoOrderServiceTests : IAsyncLifetime
 
     private PoOrderService CreateSut(
         Mock<IAccessRightService>? access = null,
-        FakePoOrderDocumentNumberingService? numbering = null)
+        IDocumentNumberingService? numbering = null,
+        ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher? extensions = null,
+        IDbContextFactory<AppDbContext>? factory = null, IDbContextFactory<AppDbContext>? dependencyFactory = null,
+        ErpWeb.Extensions.Abstractions.IPoExtensionFieldAuthority? poFieldAuthority = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(
             company: "DEMO",
@@ -887,7 +895,7 @@ public class PoOrderServiceTests : IAsyncLifetime
             location: "MAIN",
             userId: "user");
         var attach = new PoOrderAttachmentService(
-            _factory,
+            dependencyFactory ?? _factory,
             tenant,
             (access ?? Access()).Object,
             new FixedCurrentDateService(FixedToday),
@@ -896,8 +904,8 @@ public class PoOrderServiceTests : IAsyncLifetime
             NullLogger<PoOrderAttachmentService>.Instance,
             TestDisabledProcurementApprovalGuard.Instance);
 
-        return new PoOrderService(
-            _factory,
+        return new PoOrderService(extensions ?? ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
+            factory ?? _factory,
             tenant,
             (access ?? Access()).Object,
             numbering ?? new FakePoOrderDocumentNumberingService(),
@@ -906,7 +914,7 @@ public class PoOrderServiceTests : IAsyncLifetime
             Options.Create(new PoOrderOptions()),
             attach,
             NullLogger<PoOrderService>.Instance,
-            TestDisabledProcurementApprovalGuard.Instance);
+            TestDisabledProcurementApprovalGuard.Instance, poFieldAuthority: poFieldAuthority);
     }
 
     private static Mock<IAccessRightService> Access()

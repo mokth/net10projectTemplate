@@ -3,8 +3,9 @@
 <DxPopup HeaderText="Selling Price Information"
          Visible="@Visible"
          VisibleChanged="@OnVisibleChangedAsync"
-         ShowCloseButton="false"
+         ShowCloseButton="true"
          CloseOnOutsideClick="true"
+         ZIndex="10050"
          Width="min(780px, 96vw)"
          CssClass="sa-price-info-popup common-popup">
     <Content>
@@ -184,7 +185,7 @@
                         }
                     </span>
                     <div class="sa-price-info__buttons">
-                        <DxButton Text="RECHECK CURRENT RULES"
+                        <DxButton Text="Recheck current rules"
                                   RenderStyle="ButtonRenderStyle.Secondary"
                                   Click="@CheckCurrentPricingRulesAsync"
                                   Enabled="@(CanCheckCurrentRules && !_isChecking)" />

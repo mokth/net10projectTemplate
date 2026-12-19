@@ -1,4 +1,6 @@
+using ErpWeb.UI.Components.Pages;
 using ErpWeb.Core.Sales;
+using ErpWeb.Extensions.Abstractions;
 using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Sales.Transactions;
@@ -10,6 +12,7 @@ namespace ErpWeb.UI.Sales.Transactions;
 /// </summary>
 public partial class SaDocFlowPanel : ComponentBase
 {
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private ISaDocFlowQuery Flow { get; set; } = default!;
 
     [Parameter] public string? DocType { get; set; }
@@ -20,6 +23,7 @@ public partial class SaDocFlowPanel : ComponentBase
 
     protected override async Task OnParametersSetAsync()
     {
+        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync()) { _result = null; return; }
         var type = (DocType ?? string.Empty).Trim();
         var no = (DocNo ?? string.Empty).Trim();
         var key = $"{type}:{no}";
@@ -39,7 +43,10 @@ public partial class SaDocFlowPanel : ComponentBase
 
         try
         {
-            _result = await Flow.QueryAsync(type, no);
+            var result = await Flow.QueryAsync(type, no);
+            if (CommercialAccess is { Initial.MenuCode: ExtensionPageRoute.SalesDeliveryOrderMenu } access
+                && !await access.CheckAsync()) return;
+            if (_loadedKey == key) _result = result;
         }
         catch (Exception)
         {

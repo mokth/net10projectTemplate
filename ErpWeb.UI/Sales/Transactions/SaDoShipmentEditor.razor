@@ -1,42 +1,65 @@
 @namespace ErpWeb.UI.Sales.Transactions
 @using ErpWeb.Core.Sales
 
-<div class="sinv-ship-editor">
-    @if (!string.IsNullOrWhiteSpace(ErrorMessage))
-    {
-        <p class="sinv-popup-error">@ErrorMessage</p>
-    }
-    <p class="sinv-ship-editor__hint">
-        Line @_soLineNo · required @(_requestedStdQty.ToString("n4")). Snapshot only — APPLY re-locks stock.
-    </p>
-    <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@_rows"
-            TextWrapEnabled="false"
-            KeyFieldName="@nameof(EditorRow.Key)"
-            PageSize="20"
-            CssClass="sinv-grid">
-        <Columns>
-            <DxGridDataColumn FieldName="@nameof(EditorRow.FromBalLocId)" Caption="BalLoc" Width="80px" />
-            <DxGridDataColumn FieldName="@nameof(EditorRow.FrLotNo)" Caption="Lot" Width="120px" />
-            <DxGridDataColumn FieldName="@nameof(EditorRow.FrLocation)" Caption="Loc" Width="80px" />
-            <DxGridDataColumn FieldName="@nameof(EditorRow.Available)" Caption="Available" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-            <DxGridDataColumn FieldName="@nameof(EditorRow.IssueQty)" Caption="Issue" Width="120px">
-                <CellDisplayTemplate>
-                    @{
-                        var row = (EditorRow)context.DataItem;
-                    }
-                    <DxSpinEdit Value="@row.IssueQty"
-                                ValueChanged="@((decimal v) => OnIssueChanged(row, v))"
-                                MinValue="0m"
-                                Enabled="@Enabled"
-                                CssClass="w-100" ValueExpression="@(() => row.IssueQty)" />
-                </CellDisplayTemplate>
-            </DxGridDataColumn>
-            <DxGridDataColumn FieldName="@nameof(EditorRow.FailReason)" Caption="Status" Width="140px" />
-        </Columns>
-    </DxGrid>
-    <div class="sinv-ship-editor__actions">
-        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@OnCancel" Enabled="@(!IsSubmitting)" />
+@if (AccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
+<div class="sdoc-ship-editor">
+    <div class="sdoc-popup-body">
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <p class="sdoc-popup-error" role="alert">@ErrorMessage</p>
+        }
+        <p class="sdoc-ship-editor__hint">
+            Line @_soLineNo · allocated @AllocatedSum.ToString("n4") / required @(_requestedStdQty.ToString("n4")). Snapshot only — APPLY re-locks stock.
+        </p>
+        @if (IsLoading)
+        {
+            <p class="sdoc-field-hint" role="status">Loading shipment lots…</p>
+        }
+        else
+        {
+            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@_rows"
+                    TextWrapEnabled="false"
+                    HorizontalScrollBarMode="ScrollBarMode.Auto"
+                    KeyFieldName="@nameof(EditorRow.Key)"
+                    PageSize="20"
+                    CssClass="sdoc-line-grid">
+                <Columns>
+                    <DxGridDataColumn FieldName="@nameof(EditorRow.FromBalLocId)" Caption="BalLoc" Width="80px" MinWidth="75" />
+                    <DxGridDataColumn FieldName="@nameof(EditorRow.FrLotNo)" Caption="Lot" Width="130px" MinWidth="115" />
+                    <DxGridDataColumn FieldName="@nameof(EditorRow.FrLocation)" Caption="Loc" Width="90px" MinWidth="80" />
+                    <DxGridDataColumn FieldName="@nameof(EditorRow.Available)" Caption="Available" Width="110px" MinWidth="95" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                    <DxGridDataColumn FieldName="@nameof(EditorRow.IssueQty)" Caption="Issue" Width="125px" MinWidth="110">
+                        <CellDisplayTemplate>
+                            @{
+                                var row = (EditorRow)context.DataItem;
+                            }
+                            <DxSpinEdit Value="@row.IssueQty"
+                                        ValueChanged="@((decimal v) => OnIssueChanged(row, v))"
+                                        MinValue="0m"
+                                        DisplayFormat="n4"
+                                        Enabled="@Enabled"
+                                        CssClass="w-100" ValueExpression="@(() => row.IssueQty)" />
+                        </CellDisplayTemplate>
+                    </DxGridDataColumn>
+                    <DxGridDataColumn FieldName="@nameof(EditorRow.FailReason)" Caption="Status" MinWidth="140" />
+                </Columns>
+                <EmptyDataAreaTemplate>
+                    <div class="sdoc-empty">
+                        <p class="mb-0">No stock lots are allocated to this line yet. Use Review / Rebuild Stock Allocation on the Delivery Order to allocate from available stock.</p>
+                    </div>
+                </EmptyDataAreaTemplate>
+            </DxGrid>
+        }
+    </div>
+    <div class="sdoc-ship-editor__actions">
+        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@OnCancel" Enabled="@(!IsSubmitting)" />
         <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="@(IsSubmitting ? "Applying…" : "APPLY")"
-                  Click="@OnApplyAsync" Enabled="@(!IsSubmitting && Enabled)" />
+                  Click="@OnApplyAsync" Enabled="@(!IsLoading && !IsSubmitting && Enabled)" />
     </div>
 </div>
+}

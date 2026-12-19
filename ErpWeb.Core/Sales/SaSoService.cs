@@ -17,8 +17,9 @@ using Microsoft.Extensions.Logging;
 
 namespace ErpWeb.Core.Sales;
 
-public sealed class SaSoService : ISaSoService
+public sealed partial class SaSoService : ISaSoService
 {
+    private readonly ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher _extensions;
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
     private readonly IAccessRightService _accessRights;
@@ -35,7 +36,7 @@ public sealed class SaSoService : ISaSoService
     /// <summary>Test-only: after old current is superseded and saved, before insert of new revision.</summary>
     internal Action? TestHookAfterSupersedeBeforeInsert { get; set; }
 
-    public SaSoService(
+    public SaSoService(ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher extensions,
         IDbContextFactory<AppDbContext> dbFactory,
         IInventoryTenantContext tenant,
         IAccessRightService accessRights,
@@ -44,9 +45,12 @@ public sealed class SaSoService : ISaSoService
         ISaSoRepository salesOrders,
         ISaCustRepository customers,
         ISaDocApplication docApplication,
-        ILogger<SaSoService> logger)
+        ILogger<SaSoService> logger,
+        ErpWeb.Extensions.Abstractions.ISoExtensionFieldAuthority? soFieldAuthority = null)
     {
         _dbFactory = dbFactory;
+        _extensions = extensions ?? throw new ArgumentNullException(nameof(extensions));
+        _soFieldAuthority = soFieldAuthority;
         _tenant = tenant;
         _accessRights = accessRights;
         _documentNumbers = documentNumbers;
@@ -124,8 +128,9 @@ public sealed class SaSoService : ISaSoService
             .Select(x => new IvCodeLookupRow { Code = x.ProjCode, Desc = x.ProjName })
             .ToListAsync(cancellationToken);
 
+        var soFields = await ReadFieldAuthorityAsync(context, cancellationToken, strict: false);
         return SaSoOperationResult.OkLookups(
-            warehouses, taxGroups, payCodes, departments, projects);
+            warehouses, taxGroups, payCodes, departments, projects, soFields);
     }
 
     public async Task<SaSoOperationResult> GetCustomerDefaultsAsync(
@@ -490,7 +495,7 @@ public sealed class SaSoService : ISaSoService
             context.CompanyCode!,
             salesOrder.Details.Select(x => x.ICode),
             cancellationToken);
-        return SaSoOperationResult.OkDocument(MapDocument(salesOrder, revisions, deliveryRequests, productionInfo));
+        return await MapDocumentWithFieldsAsync(db, context, salesOrder, revisions, deliveryRequests, productionInfo, true, cancellationToken);
     }
 
     public async Task<SaSoOperationResult> GetAsync(
@@ -542,7 +547,7 @@ public sealed class SaSoService : ISaSoService
             context.CompanyCode!,
             salesOrder.Details.Select(x => x.ICode),
             cancellationToken);
-        return SaSoOperationResult.OkDocument(MapDocument(salesOrder, revisions, deliveryRequests, productionInfo));
+        return await MapDocumentWithFieldsAsync(db, context, salesOrder, revisions, deliveryRequests, productionInfo, false, cancellationToken);
     }
 
     public async Task<SaSoOperationResult> GetReviseDraftAsync(
@@ -609,6 +614,15 @@ public sealed class SaSoService : ISaSoService
             return SaSoOperationResult.Fail("Not authorized.", SaSoErrorKind.Authorization);
         }
 
+        var extensionPin = await ErpWeb.Core.Extensions.ExtensionSaveValidation.PinAsync(_extensions,
+            new(context.CompanyCode!, context.BranchCode!, context.UserId!, ErpWeb.Extensions.Abstractions.ExtensionSaveOperation.SalesOrderCreate), _logger, cancellationToken);
+        if (extensionPin.Message is not null)
+        {
+            return SaSoOperationResult.FailValidation(extensionPin.Message, extensionPin.Errors);
+        }
+        var fieldPin = await PinSoFieldAuthorityAsync(request, context, cancellationToken);
+        if (fieldPin.Error is not null) return fieldPin.Error;
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -629,6 +643,11 @@ public sealed class SaSoService : ISaSoService
             }
 
             var soDate = request.SoDate == default ? _dates.Today.Date : request.SoDate.Date;
+            var extensionHeader = CaptureExtensionHeader(request.ProjId, request.Ref1);
+            await ValidateExtensionAsync(extensionPin.Snapshot!, extensionHeader, prepared.Lines!, cancellationToken);
+            await CheckNewFieldSchemaAsync(db, context, cancellationToken);
+            var fieldChanges = ValidateFieldChanges(request, context, null, [], fieldPin.Specs);
+
             DocumentNumberResult issued;
             try
             {
@@ -696,11 +715,12 @@ public sealed class SaSoService : ISaSoService
             };
 
             SaDocApplicationService.TouchRowVersion(db, salesOrder);
-            ApplyHeaderSnapshots(salesOrder, request);
+            ApplyHeaderSnapshots(salesOrder, request, extensionHeader);
             AddDetails(salesOrder, prepared.Lines!);
             ApplyCalculatedTotals(salesOrder, prepared.Lines!, prepared.Customer.DecPoint == true);
 
             db.SaSos.Add(salesOrder);
+            ApplyFieldChanges(db, salesOrder, [], fieldChanges, context.UserId!, now);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
 
@@ -711,6 +731,11 @@ public sealed class SaSoService : ISaSoService
                 salesOrder.SoNo);
 
             return await GetAsync(salesOrder.SoNo, cancellationToken);
+        }
+        catch (ErpWeb.Core.Extensions.ExtensionSaveRejectedException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return SaSoOperationResult.FailValidation(ex.Message, ex.Errors);
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex))
         {
@@ -766,6 +791,15 @@ public sealed class SaSoService : ISaSoService
                 "This Sales Order was changed by another user. Reload before saving.",
                 SaSoErrorKind.Concurrency);
         }
+
+        var extensionPin = await ErpWeb.Core.Extensions.ExtensionSaveValidation.PinAsync(_extensions,
+            new(context.CompanyCode!, context.BranchCode!, context.UserId!, ErpWeb.Extensions.Abstractions.ExtensionSaveOperation.SalesOrderEdit), _logger, cancellationToken);
+        if (extensionPin.Message is not null)
+        {
+            return SaSoOperationResult.FailValidation(extensionPin.Message, extensionPin.Errors);
+        }
+        var fieldPin = await PinSoFieldAuthorityAsync(request, context, cancellationToken);
+        if (fieldPin.Error is not null) return fieldPin.Error;
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -930,6 +964,12 @@ public sealed class SaSoService : ISaSoService
                     SaSoErrorKind.BusinessRule);
             }
 
+            var extensionHeader = CaptureExtensionHeader(request.ProjId, request.Ref1);
+            await ValidateExtensionAsync(extensionPin.Snapshot!, extensionHeader, prepared.Lines!, cancellationToken);
+
+            var existingFields = await LoadFieldRowsAsync(db, salesOrder, true, cancellationToken);
+            var fieldChanges = ValidateFieldChanges(request, context, salesOrder.CustRel, existingFields, fieldPin.Specs);
+
             foreach (var deleted in salesOrder.Details.Where(x => !requestedExistingLines.Contains(x.Line)).ToList())
             {
                 db.SaSoDetails.Remove(deleted);
@@ -971,13 +1011,20 @@ public sealed class SaSoService : ISaSoService
             salesOrder.ModifiedDate = DateTime.UtcNow;
             salesOrder.ModifiedBy = Truncate(context.UserId!, 20);
             SaDocApplicationService.TouchRowVersion(db, salesOrder);
-            ApplyHeaderSnapshots(salesOrder, request);
+            ApplyHeaderSnapshots(salesOrder, request, extensionHeader);
             ApplyCalculatedTotals(salesOrder, prepared.Lines, prepared.Customer.DecPoint == true);
             SaDocApplicationService.DeriveSoHeaderStatus(salesOrder, context.UserId!, salesOrder.ModifiedDate.Value);
+
+            ApplyFieldChanges(db, salesOrder, existingFields, fieldChanges, context.UserId!, salesOrder.ModifiedDate.Value);
 
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return await GetAsync(no, cancellationToken);
+        }
+        catch (ErpWeb.Core.Extensions.ExtensionSaveRejectedException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return SaSoOperationResult.FailValidation(ex.Message, ex.Errors);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -1096,6 +1143,7 @@ public sealed class SaSoService : ISaSoService
                     return unusedGate;
                 }
 
+                await AuditDeletedFieldsAsync(db, salesOrder, context.UserId!, cancellationToken);
                 if (salesOrder.CustRel == 1)
                 {
                     db.SaSoDetails.RemoveRange(salesOrder.Details);
@@ -1199,6 +1247,15 @@ public sealed class SaSoService : ISaSoService
             return SaSoOperationResult.Fail("Not authorized.", SaSoErrorKind.Authorization);
         }
 
+        var extensionPin = await ErpWeb.Core.Extensions.ExtensionSaveValidation.PinAsync(_extensions,
+            new(context.CompanyCode!, context.BranchCode!, context.UserId!, ErpWeb.Extensions.Abstractions.ExtensionSaveOperation.SalesOrderRevise), _logger, cancellationToken);
+        if (extensionPin.Message is not null)
+        {
+            return SaSoOperationResult.FailValidation(extensionPin.Message, extensionPin.Errors);
+        }
+        var fieldPin = await PinSoFieldAuthorityAsync(request, context, cancellationToken);
+        if (fieldPin.Error is not null) return fieldPin.Error;
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -1285,6 +1342,12 @@ public sealed class SaSoService : ISaSoService
                 return prepared.ToFail();
             }
 
+            var extensionHeader = CaptureExtensionHeader(request.ProjId, request.Ref1);
+            await ValidateExtensionAsync(extensionPin.Snapshot!, extensionHeader, prepared.Lines!, cancellationToken);
+
+            var sourceFields = await LoadFieldRowsAsync(db, current, false, cancellationToken);
+            var fieldChanges = ValidateFieldChanges(request, context, current.CustRel, sourceFields, fieldPin.Specs);
+
             var now = DateTime.UtcNow;
             var uid = Truncate(context.UserId!, 20);
             var nextCustRel = (short)(current.LastCustRel + 1);
@@ -1322,15 +1385,21 @@ public sealed class SaSoService : ISaSoService
             };
 
             SaDocApplicationService.TouchRowVersion(db, revised);
-            ApplyHeaderSnapshots(revised, request);
+            ApplyHeaderSnapshots(revised, request, extensionHeader);
             AddDetails(revised, prepared.Lines!);
             ApplyCalculatedTotals(revised, prepared.Lines!, prepared.Customer.DecPoint == true);
 
             db.SaSos.Add(revised);
+            CopyRevisionFields(db, revised, sourceFields, fieldChanges, context.UserId!, now);
             await db.SaveChangesAsync(cancellationToken);
             await AssertOneCurrentAsync(db, context.CompanyCode!, context.BranchCode!, no, cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return await GetAsync(no, cancellationToken);
+        }
+        catch (ErpWeb.Core.Extensions.ExtensionSaveRejectedException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return SaSoOperationResult.FailValidation(ex.Message, ex.Errors);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -2110,10 +2179,13 @@ public sealed class SaSoService : ISaSoService
         SaQt quotation,
         string userId,
         string? locationCode,
+        ErpWeb.Extensions.Abstractions.ExtensionRuleSetSnapshot extensionRules,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(quotation);
+        ArgumentNullException.ThrowIfNull(extensionRules);
+        if (db.Database.CurrentTransaction is null) return SaSoSnapshotImportResult.Fail("A caller-owned transaction is required for quotation import.");
 
         var lines = quotation.Details.OrderBy(x => x.Line).ToList();
         if (lines.Count == 0)
@@ -2174,6 +2246,9 @@ public sealed class SaSoService : ISaSoService
         }
 
         var soDate = quotation.QtDate == default ? _dates.Today.Date : quotation.QtDate.Date;
+        var extensionHeader = CaptureExtensionHeader(quotation.ProjId, quotation.Ref1);
+        await ValidateQuotationExtensionAsync(extensionRules, quotation, userId, extensionHeader, cancellationToken);
+
         DocumentNumberResult issued;
         try
         {
@@ -2280,7 +2355,7 @@ public sealed class SaSoService : ISaSoService
             InvCountry = quotation.InvCountry,
             InvTel = quotation.InvTel,
             InvFax = quotation.InvFax
-        });
+        }, extensionHeader);
 
         foreach (var line in lines)
         {
@@ -2362,11 +2437,12 @@ public sealed class SaSoService : ISaSoService
         return SaSoSnapshotImportResult.Ok(salesOrder.SoNo, salesOrder.RowVersion ?? []);
     }
 
-    private static void ApplyHeaderSnapshots(SaSo salesOrder, SaSoSaveRequest request)
+    private static void ApplyHeaderSnapshots(SaSo salesOrder, SaSoSaveRequest request, CanonicalExtensionHeader? canonical = null)
     {
+        canonical ??= CaptureExtensionHeader(request.ProjId, request.Ref1);
         salesOrder.CustPo = TruncateOptional(request.CustPo, 50);
-        salesOrder.Ref1 = TruncateOptional(request.Ref1, 50);
-        salesOrder.ProjId = TruncateOptional(request.ProjId, 20);
+        salesOrder.Ref1 = canonical.Ref1;
+        salesOrder.ProjId = canonical.ProjId;
         salesOrder.PayCode = TruncateOptional(request.PayCode, 20);
         salesOrder.TaxGrCode = TruncateOptional(request.TaxGrCode, 20);
         salesOrder.SalesRep = TruncateOptional(request.SalesRep, 20);
@@ -2607,10 +2683,13 @@ public sealed class SaSoService : ISaSoService
         SaSo salesOrder,
         IReadOnlyList<SaSo>? revisions = null,
         IReadOnlyList<SaSoDeliveryRequestTrace>? deliveryRequests = null,
-        IReadOnlyDictionary<string, SaSoProductionDemandInfo>? productionInfo = null) =>
+        IReadOnlyDictionary<string, SaSoProductionDemandInfo>? productionInfo = null,
+        IReadOnlyList<ErpWeb.Extensions.Abstractions.SoExtensionFieldView>? soFields = null) =>
         new()
         {
             SoNo = salesOrder.SoNo,
+            SoFields = soFields ?? [],
+            SoFieldSourceRevision = salesOrder.CustRel,
             CustRel = salesOrder.CustRel,
             IsCurrent = salesOrder.IsCurrent,
             LastCustRel = salesOrder.LastCustRel,
@@ -2693,6 +2772,8 @@ public sealed class SaSoService : ISaSoService
         new()
         {
             SoNo = current.SoNo,
+            SoFields = current.SoFields,
+            SoFieldSourceRevision = current.CustRel,
             CustRel = nextCustRel,
             IsCurrent = true,
             LastCustRel = nextCustRel,

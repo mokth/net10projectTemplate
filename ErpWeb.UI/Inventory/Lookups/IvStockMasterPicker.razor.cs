@@ -1,3 +1,4 @@
+using ErpWeb.UI.Components.Pages;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Lookups;
 using ErpWeb.UI.Components.Common.Lookups;
@@ -13,6 +14,7 @@ public partial class IvStockMasterPicker
     private string? _secondaryText;
     private string? _lastResolvedCode;
 
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
 
     [Parameter] public string? ICode { get; set; }
@@ -22,6 +24,7 @@ public partial class IvStockMasterPicker
     [Parameter] public EventCallback Cleared { get; set; }
     [Parameter] public bool Enabled { get; set; } = true;
     [Parameter] public string? InputCssClass { get; set; }
+    [Parameter] public string? InputId { get; set; }
     [Parameter] public string? NullText { get; set; }
 
     public ValueTask FocusAsync() => _smartLookup?.FocusInputAsync() ?? ValueTask.CompletedTask;
@@ -41,7 +44,9 @@ public partial class IvStockMasterPicker
         string text,
         CancellationToken cancellationToken)
     {
+        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync(cancellationToken)) return LargeLookupResolveResult<IvStockMasterLookupRow>.Fail("Page access changed. Reopen the document.");
         var result = await Lookups.ResolveItemAsync(text, cancellationToken);
+        if (CommercialAccess is not null && !await CommercialAccess.CheckInvoiceContinuationAsync(cancellationToken)) return LargeLookupResolveResult<IvStockMasterLookupRow>.Fail("Page access changed. Reopen the document.");
         if (result.Succeeded && result.Item is not null)
         {
             return LargeLookupResolveResult<IvStockMasterLookupRow>.Ok(result.Item);
@@ -56,7 +61,6 @@ public partial class IvStockMasterPicker
     {
         ArgumentNullException.ThrowIfNull(row);
 
-        ICode = row.ICode;
         _secondaryText = row.IDesc;
         _lastResolvedCode = row.ICode;
 
@@ -73,7 +77,6 @@ public partial class IvStockMasterPicker
 
     private async Task OnClearedAsync()
     {
-        ICode = null;
         _secondaryText = null;
         _lastResolvedCode = null;
 

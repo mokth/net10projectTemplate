@@ -26,8 +26,9 @@ namespace ErpWeb.Core.Sales;
 /// here rather than only in the UI.
 /// </para>
 /// </summary>
-public sealed class SaQtService : ISaQtService
+public sealed partial class SaQtService : ISaQtService
 {
+    private readonly ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher _extensions;
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
     private readonly IAccessRightService _accessRights;
@@ -48,7 +49,7 @@ public sealed class SaQtService : ISaQtService
     /// <summary>Test-only: after the SO snapshot is persisted, before the quotation is closed.</summary>
     internal Action? TestHookAfterSoInsertBeforeClose { get; set; }
 
-    public SaQtService(
+    public SaQtService(ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher extensions,
         IDbContextFactory<AppDbContext> dbFactory,
         IInventoryTenantContext tenant,
         IAccessRightService accessRights,
@@ -61,6 +62,7 @@ public sealed class SaQtService : ISaQtService
         ILogger<SaQtService> logger)
     {
         _dbFactory = dbFactory;
+        _extensions = extensions ?? throw new ArgumentNullException(nameof(extensions));
         _tenant = tenant;
         _accessRights = accessRights;
         _documentNumbers = documentNumbers;
@@ -1435,6 +1437,10 @@ public sealed class SaQtService : ISaQtService
             return gate;
         }
 
+        var extensionPin = await ErpWeb.Core.Extensions.ExtensionSaveValidation.PinAsync(_extensions,
+            new(context.CompanyCode!, context.BranchCode!, context.UserId!, ErpWeb.Extensions.Abstractions.ExtensionSaveOperation.QuotationImport), _logger, cancellationToken);
+        if (extensionPin.Message is not null) return SaQtOperationResult.FailValidation(extensionPin.Message, extensionPin.Errors);
+
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -1506,6 +1512,7 @@ public sealed class SaQtService : ISaQtService
                 current,
                 context.UserId!,
                 context.LocationCode,
+                extensionPin.Snapshot!,
                 cancellationToken);
             if (!import.Succeeded || string.IsNullOrWhiteSpace(import.SoNo))
             {
@@ -1553,6 +1560,11 @@ public sealed class SaQtService : ISaQtService
                 import.SoNo);
 
             return SaQtOperationResult.OkConverted(current.QtNo, import.SoNo);
+        }
+        catch (ErpWeb.Core.Extensions.ExtensionSaveRejectedException ex)
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return SaQtOperationResult.FailValidation(ex.Message, ex.Errors);
         }
         catch (DbUpdateConcurrencyException)
         {

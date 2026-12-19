@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Extensions.Abstractions;
 
 namespace ErpWeb.Core.Sales;
 
@@ -34,6 +35,7 @@ public sealed class SaSoOperationResult
     public IReadOnlyList<IvCodeLookupRow> PayCodes { get; init; } = [];
     public IReadOnlyList<IvCodeLookupRow> Departments { get; init; } = [];
     public IReadOnlyList<IvCodeLookupRow> Projects { get; init; } = [];
+    public IReadOnlyList<SoExtensionFieldSpec> SoFieldDefinitions { get; init; } = [];
     public IReadOnlyDictionary<string, string> ValidationErrors { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -60,7 +62,8 @@ public sealed class SaSoOperationResult
         IReadOnlyList<SaSoTaxGroupLookupRow> taxGroups,
         IReadOnlyList<IvCodeLookupRow> payCodes,
         IReadOnlyList<IvCodeLookupRow>? departments = null,
-        IReadOnlyList<IvCodeLookupRow>? projects = null) =>
+        IReadOnlyList<IvCodeLookupRow>? projects = null,
+        IReadOnlyList<SoExtensionFieldSpec>? soFields = null) =>
         new()
         {
             Succeeded = true,
@@ -71,7 +74,8 @@ public sealed class SaSoOperationResult
             TaxGroups = taxGroups,
             PayCodes = payCodes,
             Departments = departments ?? [],
-            Projects = projects ?? []
+            Projects = projects ?? [],
+            SoFieldDefinitions = soFields ?? []
         };
 
     public static SaSoOperationResult OkDefaults(SaSoCustomerDefaults defaults) =>
@@ -251,6 +255,8 @@ public sealed class SaSoCustomerDefaults
 
 public sealed class SaSoDocument
 {
+    public IReadOnlyList<SoExtensionFieldView> SoFields { get; init; } = [];
+    public short? SoFieldSourceRevision { get; init; }
     public string SoNo { get; init; } = string.Empty;
     public short CustRel { get; init; } = 1;
     public bool IsCurrent { get; init; } = true;
@@ -406,6 +412,7 @@ public sealed class SaSoLineDto
 
 public sealed class SaSoSaveRequest
 {
+    public IReadOnlyList<SoExtensionFieldPatch>? SoFieldPatches { get; set; }
     public DateTime SoDate { get; set; }
     public string CustCode { get; set; } = string.Empty;
     public string? CustPo { get; set; }

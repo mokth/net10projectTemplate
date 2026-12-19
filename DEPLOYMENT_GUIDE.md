@@ -19,6 +19,9 @@ This guide helps you deploy ErpWeb to: https://werp3.wincomcloud.com/erpweb
 ### 3. Configuration Files
 - [ ] Update `appsettings.Production.json` with production values
 - [ ] Set environment variable `ASPNETCORE_ENVIRONMENT=Production`
+- [ ] Provision durable Data Protection key directory **outside** the IIS publish folder
+- [ ] Set `DataProtection__KeysPath` to that absolute path (IIS app pool or site environment variables)
+- [ ] Ensure app pool **Load User Profile = True** (Windows DPAPI at rest)
 
 ## Step-by-Step Deployment
 
@@ -64,6 +67,7 @@ dotnet publish -c Release -o ./publish
 1. **Copy the published files** to your server:
    - Upload the contents of `./publish` folder to your IIS site directory
    - Typical path: `C:\inetpub\wwwroot\erpweb\`
+   - **Do not** delete or overwrite the production Data Protection key directory (`DataProtection__KeysPath`). Deployment packages must not replace server keys.
 
 2. **Set Environment Variable** on the server:
    - Open IIS Manager
@@ -149,11 +153,14 @@ ConnectionStrings__DefaultConnection=<connection string from secret store>
 Email__Password=<SMTP password from secret store>
 Einvoice__EInv_SecretID=<e-invoice client ID from secret store>
 Einvoice__EInv_SecretKey=<e-invoice secret from secret store>
+DataProtection__KeysPath=C:\ProgramData\Wincom\ErpWeb\DataProtection-Keys
 ```
 
 Production needs a valid `ConnectionStrings__DefaultConnection` before startup. If SMTP is enabled
 with a user name, supply `Email__Password` before sending mail; otherwise password-reset messages may
 not be delivered. Supply the e-invoice values before using that integration.
+
+See [DATA_PROTECTION_KEY_RING_RUNBOOK.md](DATA_PROTECTION_KEY_RING_RUNBOOK.md) for provisioning, migration, and recovery.
 
 If `appsettings.local.json` exists, it is loaded after the default configuration providers and overrides
 matching environment variables. Use it only for local development, keep it out of deployment packages,

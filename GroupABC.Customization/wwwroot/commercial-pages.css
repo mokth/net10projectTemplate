@@ -1,0 +1,12 @@
+.abc-presentation .abc-context {
+    margin-block-end: .65rem;
+    padding: .5rem .85rem;
+    border-inline-start: .25rem solid var(--abc-accent, #1a5b8b);
+    background: var(--bs-tertiary-bg, #f4f6f8);
+    color: var(--bs-body-color, #263444);
+    font-size: .9rem;
+    font-weight: 600;
+}
+.abc-comp-a { --abc-accent: #1a5b8b; }
+.abc-comp-b { --abc-accent: #19705b; }
+.abc-comp-c { --abc-accent: #7253a2; }

@@ -36,6 +36,10 @@
     --control-border: #cfd6df;
     --field-label: #344054;
     --required-field-bg: #fff6e5;
+    --ok: #17663a;
+    --ok-bg: #eaf7ef;
+    --warn: #b54708;
+    --warn-bg: #fef4e6;
 }
 
 /* Fluent Dark (and any data-bs-theme=dark host) */
@@ -71,6 +75,10 @@
     --control-border: #3a4a63;
     --field-label: #c5ced9;
     --required-field-bg: #3a3220;
+    --ok: #6ee7b7;
+    --ok-bg: #132a20;
+    --warn: #fbbf24;
+    --warn-bg: #332510;
 
     color-scheme: dark;
 }

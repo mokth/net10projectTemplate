@@ -54,6 +54,7 @@ public static class EInvoicePortalLinkOpener
     private const string ModulePath = "/js/einvoice-portal.js";
 
     private const string NoUuidMessage = "This document has no MyInvois UUID yet.";
+    private const string AccessChangedMessage = "Page access changed. Reopen the document.";
 
     private const string NoLinkMessage =
         "No LHDN link for this document. Only a SUBMITTED, VALID or CANCELLED e-Invoice with a "
@@ -123,8 +124,10 @@ public static class EInvoicePortalLinkOpener
         ISaEInvoiceService eInvoices,
         IJSRuntime jsRuntime,
         string? uuid,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<Task<bool>>? checkPageAccess = null)
     {
+        if (checkPageAccess is not null && !await checkPageAccess()) return new(false, AccessChangedMessage);
         if (string.IsNullOrWhiteSpace(uuid))
         {
             return new(false, NoUuidMessage);
@@ -143,7 +146,9 @@ public static class EInvoicePortalLinkOpener
         if (link is null)
         {
             // Repair once, then re-resolve once (never a loop).
+            if (checkPageAccess is not null && !await checkPageAccess()) return new(false, AccessChangedMessage);
             var repaired = await TryRepairAsync(eInvoices, wanted, cancellationToken);
+            if (checkPageAccess is not null && !await checkPageAccess()) return new(false, AccessChangedMessage, null, WroteSomething(repaired));
             (link, error) = await ResolveLinkAsync(eInvoices, wanted, cancellationToken);
 
             if (error is not null)
@@ -156,12 +161,13 @@ public static class EInvoicePortalLinkOpener
                 return new(false, Compose(NoLinkMessage, repaired), null, WroteSomething(repaired));
             }
 
-            var (retriedOpened, retriedMessage) = await OpenTabAsync(jsRuntime, link);
+            var (retriedOpened, retriedMessage) = await OpenTabAsync(jsRuntime, link, checkPageAccess);
             return new(retriedOpened, Compose(retriedMessage, repaired), link.Url, WroteSomething(repaired));
         }
 
         // Normal path: the tab opens first and the repair happens behind it.
-        var (opened, message) = await OpenTabAsync(jsRuntime, link);
+        var (opened, message) = await OpenTabAsync(jsRuntime, link, checkPageAccess);
+        if (checkPageAccess is not null && !await checkPageAccess()) return new(opened, AccessChangedMessage);
         var repair = await TryRepairAsync(eInvoices, wanted, cancellationToken);
 
         return new(opened, Compose(message, repair), link.Url, WroteSomething(repair));
@@ -209,12 +215,15 @@ public static class EInvoicePortalLinkOpener
         SelectedColumnInfo? info,
         string? irbmStatus,
         bool hasDetailAccess,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<Task<bool>>? checkPageAccess = null)
     {
         if (!IsUuidColumn(info))
         {
             return EInvoiceUuidClickResult.Ignore();
         }
+
+        if (checkPageAccess is not null && !await checkPageAccess()) return EInvoiceUuidClickResult.Report(AccessChangedMessage);
 
         if (EInvoiceStatuses.Normalize(irbmStatus) == EInvoiceStatuses.Invalid)
         {
@@ -225,7 +234,7 @@ public static class EInvoicePortalLinkOpener
         }
 
         return EInvoiceUuidClickResult.FromPortal(
-            await OpenAndRepairAsync(eInvoices, jsRuntime, info!.Value, cancellationToken));
+            await OpenAndRepairAsync(eInvoices, jsRuntime, info!.Value, cancellationToken, checkPageAccess));
     }
 
     /// <summary>
@@ -268,13 +277,16 @@ public static class EInvoicePortalLinkOpener
 
     private static async Task<(bool Opened, string Message)> OpenTabAsync(
         IJSRuntime jsRuntime,
-        SaEInvoicePortalLink link)
+        SaEInvoicePortalLink link,
+        Func<Task<bool>>? checkPageAccess = null)
     {
         try
         {
             // The module is imported per click and released immediately: caching it in a static field
             // would share a circuit-bound JS handle between users.
+            if (checkPageAccess is not null && !await checkPageAccess()) return (false, AccessChangedMessage);
             await using var module = await jsRuntime.InvokeAsync<IJSObjectReference>("import", ModulePath);
+            if (checkPageAccess is not null && !await checkPageAccess()) return (false, AccessChangedMessage);
             var opened = await module.InvokeAsync<bool>("openInNewTab", link.Url);
 
             return opened

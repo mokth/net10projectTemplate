@@ -1,4 +1,5 @@
 using ErpWeb.Core.Purchase;
+using ErpWeb.Extensions.Abstractions;
 
 namespace ErpWeb.Core.Menus;
 
@@ -7,6 +8,8 @@ public sealed class NavigationService : INavigationService
     private readonly IMenuService _menuService;
     private readonly IAccessRightService _accessRights;
     private readonly IPurchaseSourcingFeatureGuard? _purchaseSourcingGuard;
+    private readonly IExtensionMenuEntitlement? _extensionEntitlement;
+    private readonly ICommercialPageRouter? _commercialRouter;
 
     /// <summary>
     /// Menu codes rendered outside the tree (e.g. in a pinned utility area)
@@ -18,11 +21,13 @@ public sealed class NavigationService : INavigationService
     public NavigationService(
         IMenuService menuService,
         IAccessRightService accessRights,
-        IPurchaseSourcingFeatureGuard? purchaseSourcingGuard = null)
+        IPurchaseSourcingFeatureGuard? purchaseSourcingGuard = null,
+        IExtensionMenuEntitlement? extensionEntitlement = null, ICommercialPageRouter? commercialRouter = null)
     {
         _menuService = menuService;
         _accessRights = accessRights;
         _purchaseSourcingGuard = purchaseSourcingGuard;
+        _extensionEntitlement = extensionEntitlement; _commercialRouter = commercialRouter;
     }
 
     public async Task<IReadOnlyList<MenuNavItem>> GetSidebarAsync(CancellationToken cancellationToken = default)
@@ -49,6 +54,13 @@ public sealed class NavigationService : INavigationService
 
     private async Task<MenuNavItem?> FilterNodeAsync(MenuNavItem node, CancellationToken cancellationToken)
     {
+        if (ExtensionPageRoute.IsExtensionMenu(node.Code))
+        {
+            // Standalone extension leaves do not inherit AlwaysVisible or admin bypass authority.
+            if (node.Children.Count != 0 || _extensionEntitlement is null) return null;
+            var route = await _extensionEntitlement.ResolveRouteAsync(node.Code, cancellationToken);
+            return route is null ? null : node with { Route = route, Children = Array.Empty<MenuNavItem>() };
+        }
         var isLeaf = node.Children.Count == 0;
         if (isLeaf)
         {
@@ -58,6 +70,15 @@ public sealed class NavigationService : INavigationService
                 {
                     return null;
                 }
+            }
+
+            if (_commercialRouter is not null && ExtensionPageRoute.IsCommercialMenu(node.Code))
+            {
+                var decision = await _commercialRouter.ResolveAsync(node.Code, ExtensionPageRoute.ListScreenKind, cancellationToken);
+                return decision.Status == CommercialRouteStatus.Denied ? null : node with
+                {
+                    Route = decision.CustomPath ?? node.Route, Children = Array.Empty<MenuNavItem>()
+                };
             }
 
             if (node.AlwaysVisible || await _accessRights.CanAccessAsync(node.Code, cancellationToken))

@@ -4,6 +4,7 @@
 @inject ThemeService ThemeService
 @inject IConfiguration Configuration
 @inject IHttpContextAccessor HttpContextAccessor
+@inject ErpWeb.Extensions.Host.ExtensionPageCatalogue ExtensionPages
 
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="@BootstrapMode">
@@ -27,6 +28,10 @@
     <link href="@Assets["css/pr-popup-grid.css"]" rel="stylesheet" />
     <link href="@Assets["ErpWeb.styles.css"]" rel="stylesheet" />
     <link href="@Assets["_content/ErpWeb.UI/ErpWeb.UI.styles.css"]" rel="stylesheet" />
+    @if (ExtensionPages.Pages.Any(x => x.Package.ExtensionId == "wincom.group-abc"))
+    {
+        <link href="_content/GroupABC.Customization/commercial-pages.css" rel="stylesheet" />
+    }
     <ImportMap />
     <HeadOutlet @rendermode="InteractiveServer" />
 </head>

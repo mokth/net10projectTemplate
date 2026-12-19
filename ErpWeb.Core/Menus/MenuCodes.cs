@@ -255,6 +255,7 @@ public static class MenuCodes
     public const string Planning = "PLANNING";
     public const string PlanningMaster = "PLN_MASTER";
     public const string PlanningProductDef = "PLN_PRODUCT_DEF";
+    public const string PlanningProductDefQuick = "PLN_PRODUCT_DEF_QUICK";
     public const string PlanningWorkCentre = "PLN_WORK_CENTRE";
     public const string PlanningWorkProcess = "PLN_WORK_PROCESS";
     public const string PlanningWorkMachine = "PLN_WORK_MACHINE";
@@ -352,6 +353,7 @@ public static class MenuCodes
     /// are the admin screen's operations.
     /// </summary>
     public const string AdminSettings = "ADMIN_SETTINGS";
+    public const string AdminExtensions = "ADMIN_EXTENSIONS";
     /// <summary>Obsolete alias — use <see cref="AdminSmNum"/>.</summary>
     public const string SalesSmNum = AdminSmNum;
     /// <summary>Obsolete alias — use <see cref="AdminSmNumDate"/>.</summary>

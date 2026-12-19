@@ -8,11 +8,13 @@
                 <span>@Hint</span>
             }
         </div>
-        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                  Text="@ActionText"
-                  IconCssClass="@IconCssClass"
-                  Click="@OnClick"
-                  Enabled="@Enabled" />
+        <div class="sdoc-next-action__action">
+            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                      Text="@ActionText"
+                      IconCssClass="@IconCssClass"
+                      Click="@OnClick"
+                      Enabled="@Enabled" />
+        </div>
     </section>
 }
 

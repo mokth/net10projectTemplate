@@ -1,134 +1,61 @@
-# Antiforgery Token Fix
+# Antiforgery / Data Protection key ring
 
-## Problem
-
-The application was throwing this error:
+## Symptom
 
 ```
 Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException: The antiforgery token could not be decrypted.
----> System.Security.Cryptography.CryptographicException: The key {43932c9c-3329-4719-9dae-3cf395a2b652} was not found in the key ring.
+---> System.Security.Cryptography.CryptographicException: The key {GUID} was not found in the key ring.
 ```
 
-## Root Cause
+The processing worker could not find that key ID in its **effective** key ring. That does not always mean the key file was deleted—publish folder swaps, wrong content root, ACL/identity issues, or incomplete migration can cause the same error.
 
-ASP.NET Core Data Protection keys were being stored in memory by default. When the application restarts (IIS app pool recycle, server restart, redeployment), these keys are lost, and previously issued antiforgery tokens cannot be decrypted.
+## Historical context
 
-## Solution
+Earlier deployments used in-memory keys (lost on recycle). That was addressed by filesystem persistence under `ContentRootPath\DataProtection-Keys`. **Current production architecture** moves keys to a **durable path outside publish directories**, configured via `DataProtection:KeysPath`.
 
-Configured Data Protection to persist keys to the file system.
+## Application configuration
 
-### Changes Made
+`ErpWeb/Program.cs` registers Data Protection through `AddErpWebDataProtection`:
 
-#### 1. Program.cs
+- **Production (Windows IIS):** requires absolute `DataProtection:KeysPath`, pre-provisioned directory, path outside content/wwwroot/temp; optional **DPAPI at rest** for newly generated keys.
+- **Development:** defaults to `{ContentRootPath}/DataProtection-Keys` when unset.
+- **Application name:** always `ErpWeb` (required for existing cookies/tokens during migration).
 
-**Added using directive:**
-```csharp
-using Microsoft.AspNetCore.DataProtection;
-```
+Antiforgery remains enabled (`UseAntiforgery()`). Do not disable CSRF validation as a workaround.
 
-**Added Data Protection configuration:**
-```csharp
-// Configure Data Protection to persist keys to file system
-// This prevents antiforgery token errors when the application restarts
-var keysFolder = Path.Combine(builder.Environment.ContentRootPath, "DataProtection-Keys");
-builder.Services.AddDataProtection()
-    .PersistKeysToFileSystem(new DirectoryInfo(keysFolder))
-    .SetApplicationName("ErpWeb");
-```
+## Operator responsibilities
 
-#### 2. DataProtection-Keys Directory
+1. Provision and ACL the durable key directory — see [DATA_PROTECTION_KEY_RING_RUNBOOK.md](DATA_PROTECTION_KEY_RING_RUNBOOK.md).
+2. Set `DataProtection__KeysPath` in IIS (not in source-controlled production secrets files).
+3. **Do not** package `DataProtection-Keys` in deployment ZIPs.
+4. **Do not** delete old key XML when rotating or migrating; expired keys must remain readable.
+5. Back up key files securely (encrypted, restricted access).
 
-**Created:** `ErpWeb/DataProtection-Keys/`
+## What not to do
 
-**Added:** `.gitignore` file to prevent keys from being committed to source control
+- Do not include key XML in git or deployment packages from dev machines.
+- Do not grant `Everyone` write access; prefer **Modify** for `IIS AppPool\<PoolName>` only.
+- Do not use Full Control on `C:\inetpub\wwwroot\...\DataProtection-Keys` as a substitute for a durable store.
 
-## How It Works
+## Multi-server
 
-1. **First Run**: Data Protection creates XML key files in `DataProtection-Keys/`
-2. **Subsequent Runs**: Keys are loaded from the file system
-3. **Application Restart**: Keys persist, so antiforgery tokens remain valid
-4. **Security**: Keys are stored locally and not committed to source control
+Per-machine DPAPI + local folders is **single-server only**. Web farms require a shared key repository and compatible encryption (certificate or managed key service). See Microsoft Learn web farm guidance.
 
-## Important Notes
+## Diagnostics
 
-### Directory Permissions
+Run read-only collection on the IIS host:
 
-The `DataProtection-Keys/` directory must be:
-- ✅ Writable by the application pool identity
-- ✅ Readable by the application pool identity
-- ✅ NOT accessible from the web (not in wwwroot)
-
-### Security Considerations
-
-1. **Keys are sensitive**: They protect authentication cookies and antiforgery tokens
-2. **Don't commit keys**: The `.gitignore` file prevents this
-3. **Backup keys**: Consider backing up the `DataProtection-Keys/` directory
-4. **Multi-server deployments**: For multiple servers, use a shared key storage (Redis, SQL Server, Azure Blob Storage)
-
-### Multi-Server Deployments
-
-If you deploy to multiple servers, you need to configure a shared key storage:
-
-```csharp
-// Option 1: SQL Server
-builder.Services.AddDataProtection()
-    .PersistKeysToSqlServer(connectionString, "DataProtectionKeys");
-
-// Option 2: Redis
-builder.Services.AddDataProtection()
-    .PersistKeysToStackExchangeRedis(redisConnection, "DataProtectionKeys");
-
-// Option 3: Azure Blob Storage
-builder.Services.AddDataProtection()
-    .PersistKeysToAzureBlobStorage(new Uri("..."));
-```
-
-## Testing
-
-After deploying this fix:
-
-1. **First Visit**: Application creates keys in `DataProtection-Keys/`
-2. **Login**: Should work without errors
-3. **Restart Application**: Keys persist, login should still work
-4. **Check Directory**: Verify `DataProtection-Keys/` contains XML files
-
-## Troubleshooting
-
-### Issue: Keys directory not created
-
-**Solution**: Ensure the application has write permissions to the directory
-
-### Issue: Permission denied errors
-
-**Solution**: Grant write permissions to the application pool identity:
 ```powershell
-icacls "C:\inetpub\wwwroot\erpweb\DataProtection-Keys" /grant "IIS AppPool\YourAppPoolName:(OI)(CI)F"
+.\scripts\dataprotection\phase0-diagnose-readonly.ps1 -SiteName "..." -AppPath "/erpweb" -OutputFile .\phase0-evidence.txt
 ```
 
-### Issue: Keys lost after deployment
+## Files
 
-**Solution**: 
-1. Include `DataProtection-Keys/` in your deployment package
-2. Or configure shared key storage for multi-server deployments
+| File | Role |
+|------|------|
+| `ErpWeb/Hosting/DataProtectionKeyRing.cs` | Path resolution, registration, validation |
+| `ErpWeb/Program.cs` | Host wiring |
+| `DATA_PROTECTION_KEY_RING_RUNBOOK.md` | Operator procedures |
+| `scripts/dataprotection/*.ps1` | Phase 0/1/3 automation |
 
-## Files Modified
-
-1. `ErpWeb/Program.cs` - Added Data Protection configuration
-2. `ErpWeb/DataProtection-Keys/.gitignore` - Prevent keys from being committed
-3. `ErpWeb/DataProtection-Keys/` - Directory for key storage (auto-created)
-
-## Verification
-
-Check that the fix is working:
-
-1. Deploy the application
-2. Visit https://werp3.wincomcloud.com/erpweb
-3. Login successfully
-4. Restart the application (IIS app pool recycle)
-5. Try to login again - should work without antiforgery errors
-6. Check `DataProtection-Keys/` directory for XML files
-
----
-
-**Status**: ✅ Fixed
-**Impact**: Prevents antiforgery token errors on application restart
+**Status:** Architecture updated for durable key ring; production cutover requires operator Phase 0–4 evidence.

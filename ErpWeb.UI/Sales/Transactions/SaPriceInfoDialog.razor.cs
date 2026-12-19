@@ -1,3 +1,4 @@
+using ErpWeb.UI.Components.Pages;
 using ErpWeb.Core.Sales;
 using Microsoft.AspNetCore.Components;
 
@@ -5,6 +6,7 @@ namespace ErpWeb.UI.Sales.Transactions;
 
 public partial class SaPriceInfoDialog : ComponentBase, IDisposable
 {
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private ISaSalesRefService SalesRefService { get; set; } = default!;
 
     [Parameter] public SaPriceInfoContext? Context { get; set; }
@@ -87,6 +89,7 @@ public partial class SaPriceInfoDialog : ComponentBase, IDisposable
 
     private async Task CheckCurrentPricingRulesAsync()
     {
+        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync()) { _explanation = null; _errorMessage = "Page access changed. Reopen the document."; return; }
         var context = Context;
         if (!CanCheckCurrentRules || context is null || _isChecking)
             return;

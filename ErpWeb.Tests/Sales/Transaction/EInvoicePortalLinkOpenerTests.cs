@@ -111,6 +111,39 @@ public class EInvoicePortalLinkOpenerTests
     private static SaEInvoiceSubmissionRepairResult NotAttempted() =>
         SaEInvoiceSubmissionRepairResult.NotApplicable("Not yours to repair.");
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Revoked_invoice_presentation_after_link_lookup_never_repairs_or_opens_tab(bool foundLink)
+    {
+        var allowed = true;
+        var repairs = new List<int>();
+        var links = new List<int>();
+        var service = Service(link: () => { allowed = false; return foundLink ? Link() : null; },
+            repairCalls: repairs, linkCalls: links);
+        var js = new Js();
+        var result = await EInvoicePortalLinkOpener.OpenAndRepairAsync(service.Object, js.Runtime, Uuid,
+            checkPageAccess: () => Task.FromResult(allowed));
+        Assert.False(result.Opened);
+        Assert.Contains("access changed", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(links); Assert.Empty(repairs); Assert.Equal(0, js.ImportCount); Assert.Equal(0, js.OpenCount);
+    }
+
+    [Fact]
+    public async Task Revoked_invoice_presentation_after_repair_never_retries_link_or_opens_tab()
+    {
+        var allowed = true;
+        var repairs = new List<int>();
+        var links = new List<int>();
+        var service = Service(link: () => null, repair: () => { allowed = false; return Repaired(EInvoiceHistoryWriteResult.Updated); },
+            repairCalls: repairs, linkCalls: links);
+        var js = new Js();
+        var result = await EInvoicePortalLinkOpener.OpenAndRepairAsync(service.Object, js.Runtime, Uuid,
+            checkPageAccess: () => Task.FromResult(allowed));
+        Assert.False(result.Opened); Assert.True(result.StateChanged);
+        Assert.Single(links); Assert.Single(repairs); Assert.Equal(0, js.OpenCount);
+    }
+
     // ─────────────────────────────────── basics ───────────────────────────────────
 
     [Fact]

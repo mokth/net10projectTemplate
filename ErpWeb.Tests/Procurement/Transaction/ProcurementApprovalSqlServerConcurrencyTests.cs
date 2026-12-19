@@ -527,7 +527,7 @@ public class ProcurementApprovalSqlServerConcurrencyTests
             Options.Create(new PoOrderOptions()),
             NullLogger<PoOrderAttachmentService>.Instance,
             approval);
-        return new PoOrderService(
+        return new PoOrderService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             factory,
             tenant,
             Access().Object,

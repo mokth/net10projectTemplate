@@ -238,7 +238,7 @@ public sealed partial class ProductionWorkOrderService
             }
 
             return IvMasterOperationResult<ProductionWorkOrderPreview>.Ok(
-                MapDeliveryRequestPreview(prepared));
+                await MapDeliveryRequestPreviewAsync(db, auth.Scope!, prepared, cancellationToken));
         }
         catch (WorkOrderCommandException ex)
         {
@@ -422,7 +422,8 @@ public sealed partial class ProductionWorkOrderService
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, scope, entity, cancellationToken));
         }
         catch (WorkOrderCommandException ex)
         {
@@ -511,7 +512,9 @@ public sealed partial class ProductionWorkOrderService
             SchedulingDirection = direction,
             SourceType = ProductionSourceTypes.DeliveryRequest,
             SourceReference = deliveryRequest.DeliveryRequestNo,
-            Remark = request.Remark ?? deliveryRequest.Remark
+            Remark = request.Remark ?? deliveryRequest.Remark,
+            MachineOverrides = request.MachineOverrides,
+            MaterialOverrides = request.MaterialOverrides
         };
         var snapshot = await BuildCurrentSnapshotAsync(
             scope,
@@ -541,9 +544,13 @@ public sealed partial class ProductionWorkOrderService
             null);
     }
 
-    private static ProductionWorkOrderPreview MapDeliveryRequestPreview(DeliveryRequestSnapshotBuild prepared)
+    private async Task<ProductionWorkOrderPreview> MapDeliveryRequestPreviewAsync(
+        AppDbContext db,
+        InventoryTenantScope scope,
+        DeliveryRequestSnapshotBuild prepared,
+        CancellationToken cancellationToken)
     {
-        var detail = MapDetail(prepared.Snapshot!.WorkOrder!);
+        var detail = await MapDetailWithLiveStockAsync(db, scope, prepared.Snapshot!.WorkOrder!, cancellationToken);
         return new ProductionWorkOrderPreview
         {
             DeliveryRequestId = prepared.DeliveryRequest!.Uid,

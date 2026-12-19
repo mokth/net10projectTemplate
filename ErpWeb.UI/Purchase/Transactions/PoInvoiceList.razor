@@ -1,8 +1,14 @@
 @page "/purchase/invoices"
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>Purchase Invoice</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.PurchaseInvoice">
     <div class="iv-page">
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -180,3 +186,4 @@
         </Content>
     </DxPopup>
 </MenuAuthorize>
+}

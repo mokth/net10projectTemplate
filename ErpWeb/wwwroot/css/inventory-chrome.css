@@ -347,6 +347,7 @@ button.iv-chip {
 
 .erp-inline-search__button {
     flex: 0 0 auto;
+    align-self: stretch;
     inline-size: 2.25rem;
     min-inline-size: 2.25rem;
     padding-inline: 0;
@@ -359,6 +360,7 @@ button.iv-chip {
    icon the same way as erp-inline-search__button or the magnifier shrinks to ~19 px. */
 .smart-lookup__search {
     flex: 0 0 auto;
+    align-self: stretch;
     inline-size: 2.25rem;
     min-inline-size: 2.25rem;
     padding-inline: 0;
@@ -423,7 +425,8 @@ button.iv-chip {
 
 .iv-popup-body {
     max-height: min(68vh, 640px);
-    overflow: auto;
+    overflow-y: auto;
+    overflow-x: hidden;
     padding-right: 4px;
 }
 
@@ -446,6 +449,121 @@ button.iv-chip {
     color: var(--iv-ink);
     font-size: 0.95rem;
     line-height: 1.45;
+}
+
+/* Global rules for DevExpress portaled DxPopup dialogs used by SaDocPage screens
+   (DxPopup portals outside .sdoc-page, so scoped .sdoc-page ::deep rules do not match). */
+.sdoc-popup-body {
+    max-height: min(70vh, 640px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 4px;
+}
+
+.sdoc-popup-footer {
+    display: grid;
+    gap: 10px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line, #d7dde5);
+}
+
+.sdoc-popup-footer__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+.sdoc-popup-error {
+    margin: 0 0 10px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--danger, #b42318) 32%, var(--line, #d7dde5));
+    background: color-mix(in srgb, var(--danger, #b42318) 10%, var(--surface, #fff));
+    color: var(--danger, #b42318);
+    font-size: 0.88rem;
+    line-height: 1.4;
+}
+
+.sdoc-popup-hint {
+    margin: 0 0 0.5rem;
+    color: var(--muted, #667085);
+    font-size: 0.85rem;
+}
+
+.sdoc-popup-form .dxbl-fl-item-caption {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--field-label, var(--muted, #667085));
+}
+
+.sdoc-popup-form .dxbl-text-edit,
+.sdoc-popup-form .dxbl-combobox,
+.sdoc-popup-form .dxbl-spin-edit {
+    width: 100%;
+    min-width: 0;
+}
+
+.sdoc-discount-mode {
+    display: flex;
+    gap: 8px;
+}
+
+.sdoc-amount-preview {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--muted, #667085) 8%, var(--surface, #fff));
+    color: var(--muted, #667085);
+    font-size: 0.82rem;
+    width: 100%;
+}
+
+.sdoc-amount-preview strong {
+    font-size: 1.05rem;
+    color: var(--text, #1c2430);
+    font-variant-numeric: tabular-nums;
+}
+
+.sdoc-confirm__copy {
+    margin: 0 0 16px;
+    color: var(--text, #1c2430);
+    font-size: 0.95rem;
+    line-height: 1.45;
+}
+
+.sdoc-ship-editor__hint {
+    margin: 0 0 8px;
+    font-size: 0.85rem;
+    color: var(--muted, #667085);
+}
+
+.sdoc-ship-editor__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line, #d7dde5);
+}
+
+.common-popup .sdoc-field-hint,
+.sdoc-popup .sdoc-field-hint {
+    margin: 4px 0 0;
+    color: var(--muted, #667085);
+    font-size: 0.8rem;
+}
+
+.common-popup .sdoc-field-error,
+.sdoc-popup .sdoc-field-error {
+    margin: 4px 0 0;
+    color: var(--danger, #b42318);
+    font-size: 0.8rem;
 }
 
 .iv-einv-reason {

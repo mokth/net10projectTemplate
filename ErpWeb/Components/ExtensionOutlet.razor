@@ -1,0 +1,62 @@
+@page "/extensions/{ExtensionId}/{PageId}"
+@attribute [Authorize(Policy = ErpWeb.Core.Authentication.ErpAuthPolicies.ErpAccess)]
+@using ErpWeb.Extensions.Host
+@inject IExtensionPageEntitlement Entitlement
+@inject Microsoft.Extensions.Logging.ILogger<ExtensionOutlet> Logger
+@implements IDisposable
+
+@if (_component is not null)
+{
+    <div class="mb-2"><button type="button" class="btn btn-outline-secondary btn-sm" @onclick="CheckAsync">Recheck access</button></div>
+    <DynamicComponent Type="_component" @key="_generation" />
+}
+else if (_checking)
+{
+    <p role="status">Checking extension access…</p>
+}
+else
+{
+    <p role="alert">This extension page is unavailable or you do not have access.</p>
+}
+
+@code {
+    [Parameter] public string ExtensionId { get; set; } = "";
+    [Parameter] public string PageId { get; set; } = "";
+    private Type? _component;
+    private CancellationTokenSource? _pending;
+    private long _generation;
+    private bool _checking;
+    private bool _disposed;
+
+    protected override Task OnParametersSetAsync() => CheckAsync();
+
+    private async Task CheckAsync()
+    {
+        if (_disposed) return;
+        var generation = ++_generation;
+        _component = null;
+        _checking = true;
+        _pending?.Cancel(); _pending?.Dispose();
+        var pending = _pending = new CancellationTokenSource();
+        var token = pending.Token;
+        var extensionId = ExtensionId; var pageId = PageId;
+        try
+        {
+            var component = await Entitlement.ResolveAsync(extensionId, pageId, token);
+            if (!_disposed && generation == _generation && !token.IsCancellationRequested) _component = component;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Extension outlet authorization failed.");
+            if (!_disposed && generation == _generation) _component = null;
+        }
+        finally { if (!_disposed && generation == _generation) _checking = false; }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true; ++_generation; _component = null;
+        _pending?.Cancel(); _pending?.Dispose(); _pending = null;
+    }
+}

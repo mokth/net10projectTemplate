@@ -1,9 +1,15 @@
 @page "/purchase/invoices/{Mode:regex(^(new|edit|view)$)}"
 @page "/purchase/invoices/{Mode:regex(^(new|edit|view)$)}/{DocNo}"
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>@PageHeading</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.PurchaseInvoice">
     <SaDocPage>
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -459,3 +465,4 @@
         </DxPopup>
     </SaDocPage>
 </MenuAuthorize>
+}

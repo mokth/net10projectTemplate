@@ -1434,6 +1434,25 @@
     padding-left: 1.25rem;
 }
 
+.pr-machine-schedule-bar--is-pinned {
+    outline: 1.5px solid color-mix(in srgb, var(--accent) 80%, var(--text));
+    outline-offset: -1.5px;
+    box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.pr-machine-schedule-pin-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: .1rem .45rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+    color: var(--accent);
+    font-size: .72rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+}
+
 @keyframes pr-machine-schedule-spin {
     to { transform: rotate(360deg); }
 }

@@ -1,0 +1,9 @@
+@using Microsoft.AspNetCore.Components
+@using ErpWeb.Extensions.Abstractions
+@attribute [ExtensionPage("pi-comp-a-entry", 1, MenuCode = "PO_INVOICE", ScreenKind = "ENTRY")]
+<section class="abc-presentation abc-comp-a" aria-label="Purchase Invoice A entry">
+    @ChildContent
+</section>
+@code {
+    [Parameter, EditorRequired] public RenderFragment? ChildContent { get; set; }
+}

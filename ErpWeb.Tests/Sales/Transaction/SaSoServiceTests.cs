@@ -58,7 +58,7 @@ internal sealed class FakeSalesDocumentNumberingService : IDocumentNumberingServ
 
 [Trait(TestCategories.Name, TestCategories.Sales)]
 [Trait(TestCategories.Name, TestCategories.SalesSo)]
-public class SaSoServiceTests : IAsyncLifetime
+public partial class SaSoServiceTests : IAsyncLifetime
 {
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
@@ -77,9 +77,11 @@ public class SaSoServiceTests : IAsyncLifetime
         db.Database.EnsureCreated();
     }
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => SeedExtensionCommercialMastersAsync(_factory);
+
+    internal static async Task SeedExtensionCommercialMastersAsync(IDbContextFactory<AppDbContext> factory)
     {
-        await using var db = await _factory.CreateDbContextAsync();
+        await using var db = await factory.CreateDbContextAsync();
 
         db.IvWarehouses.Add(new IvWarehouse
         {
@@ -2371,19 +2373,22 @@ public class SaSoServiceTests : IAsyncLifetime
     private SaSoService CreateSoSut(
         IDocumentNumberingService? numbering = null,
         IInventoryTenantContext? tenant = null,
-        Mock<IAccessRightService>? access = null)
+        Mock<IAccessRightService>? access = null,
+        ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher? extensions = null,
+        IDbContextFactory<AppDbContext>? factory = null, IDbContextFactory<AppDbContext>? dependencyFactory = null,
+        ErpWeb.Extensions.Abstractions.ISoExtensionFieldAuthority? soFieldAuthority = null)
     {
         tenant ??= InventoryTenantTestHelper.CreateTenantContext(location: "SITE");
-        return new SaSoService(
-            _factory,
+        return new SaSoService(extensions ?? ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
+            factory ?? _factory,
             tenant,
             (access ?? Access()).Object,
             numbering ?? new FakeSalesDocumentNumberingService(),
             new FixedCurrentDateService(FixedToday),
             new SaSoRepository(),
-            new SaCustRepository(_factory),
+            new SaCustRepository(dependencyFactory ?? _factory),
             new SaDocApplicationService(new SaSoRepository(), new SaDoRepository()),
-            NullLogger<SaSoService>.Instance);
+            NullLogger<SaSoService>.Instance, soFieldAuthority);
     }
 
     private SaDoService CreateDoSut(

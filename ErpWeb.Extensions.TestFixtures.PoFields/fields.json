@@ -1,0 +1,6 @@
+[
+  { "fieldId": "reference", "label": "Test PO reference", "kind": "Text", "behaviorVersion": 1, "maxLength": 30 },
+  { "fieldId": "confirmed", "label": "Test PO confirmed", "kind": "Boolean", "behaviorVersion": 1 },
+  { "fieldId": "date", "label": "Test PO date", "kind": "Date", "behaviorVersion": 1 },
+  { "fieldId": "metric", "label": "Test PO metric", "kind": "Decimal", "behaviorVersion": 1, "minimum": -10, "maximum": 100 }
+]

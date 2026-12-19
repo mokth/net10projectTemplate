@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -56,4 +56,18 @@
     <ProjectReference Include="..\ErpWeb.UI\ErpWeb.UI.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\ErpWeb.Extensions.Host\ErpWeb.Extensions.Host.csproj" />
+    <ProjectReference Include="..\ErpWeb.Extensions.SampleGroup\ErpWeb.Extensions.SampleGroup.csproj" />
+    <ProjectReference Include="..\ErpWeb.Extensions.TestFixtures.Fields\ErpWeb.Extensions.TestFixtures.Fields.csproj" />
+    <ProjectReference Include="..\ErpWeb.Extensions.TestFixtures.PoFields\ErpWeb.Extensions.TestFixtures.PoFields.csproj" />
+    <ProjectReference Include="..\GroupABC.Customization\GroupABC.Customization.csproj" />
+    <ProjectReference Include="..\ErpWeb.Extensions.TestFixtures.Unsafe\ErpWeb.Extensions.TestFixtures.Unsafe.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Target Name="CopyUnsafeExtensionMetadataFixture" AfterTargets="Build">
+    <MSBuild Projects="..\ErpWeb.Extensions.TestFixtures.Unsafe\ErpWeb.Extensions.TestFixtures.Unsafe.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework)">
+      <Output TaskParameter="TargetOutputs" ItemName="_UnsafeExtensionMetadataFixture" />
+    </MSBuild>
+    <Copy SourceFiles="@(_UnsafeExtensionMetadataFixture)" DestinationFolder="$(OutDir)test-fixtures" />
+  </Target>
 </Project>

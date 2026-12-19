@@ -18,7 +18,9 @@
             <label class="erp-inline-search__caption" for="iv-stock-master-search-popup-search">Search</label>
             <div class="erp-inline-search__editor">
                 <DxTextBox InputId="iv-stock-master-search-popup-search"
-                           @bind-Text="@_searchText"
+                           Text="@_searchText"
+                           TextChanged="@OnSearchTextChangedAsync"
+                           TextExpression="@(() => _searchText)"
                            NullText="Item code / description / barcode"
                            ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                            @onkeydown="OnSearchKeyDownAsync"
@@ -32,49 +34,57 @@
                       title="Search stock items" />
         </div>
 
-        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" @ref="_grid"
-                Data="@_items"
-                KeyFieldName="@nameof(IvStockMasterLookupRow.ICode)"
-                ShowFilterRow="false"
-                ShowGroupPanel="false"
-                PageSize="@_pageSize"
-                TextWrapEnabled="false"
-                FocusedRowEnabled="true"
-                RowDoubleClick="@OnRowDoubleClick"
-                SelectedDataItemChanged="@OnSelectedItemChanged">
-            <Columns>
-                <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.ICode)" Caption="ITEM CODE" Width="165px" MinWidth="145" />
-                <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.IDesc)" Caption="DESCRIPTION" Width="280px" MinWidth="210" />
-                <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.IType)" Caption="TYPE" Width="100px" />
-                <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.IClassCode)" Caption="CLASS" Width="120px" />
-                <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.StdUom)" Caption="UOM" Width="80px" />
-            </Columns>
-        </DxGrid>
+        <div class="iv-popup-body" @onkeydown="OnKeyDown">
+            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" @ref="_grid"
+                    Data="@_items"
+                    KeyFieldName="@nameof(IvStockMasterLookupRow.ICode)"
+                    ShowFilterRow="false"
+                    ShowGroupPanel="false"
+                    PageSize="@_pageSize"
+                    TextWrapEnabled="false"
+                    HorizontalScrollBarMode="ScrollBarMode.Auto"
+                    FocusedRowEnabled="true"
+                    AllowSelectRowByClick="true"
+                    SelectionMode="GridSelectionMode.Single"
+                    SelectedDataItem="@_focused"
+                    RowDoubleClick="@OnRowDoubleClick"
+                    SelectedDataItemChanged="@OnSelectedItemChanged">
+                <Columns>
+                    <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.ICode)" Caption="Item code" Width="165px" MinWidth="145" />
+                    <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.IDesc)" Caption="Description" MinWidth="210" />
+                    <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.IType)" Caption="Type" Width="100px" MinWidth="85" />
+                    <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.IClassCode)" Caption="Class" Width="115px" MinWidth="95" />
+                    <DxGridDataColumn FieldName="@nameof(IvStockMasterLookupRow.StdUom)" Caption="UOM" Width="85px" MinWidth="75" />
+                </Columns>
+            </DxGrid>
 
-        <div class="d-flex justify-content-between align-items-center mt-2">
-            <span class="text-muted small">@_totalCount item(s)</span>
-            <div class="d-flex gap-2">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                          Text="PREV"
-                          Enabled="@(_skip > 0 && !_loading)"
-                          Click="@PrevPageAsync" />
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                          Text="NEXT"
-                          Enabled="@(_skip + _pageSize < _totalCount && !_loading)"
-                          Click="@NextPageAsync" />
+            <div class="d-flex justify-content-between align-items-center mt-3">
+                <span class="text-muted small">@_totalCount item(s)</span>
+                <div class="d-flex gap-2">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Prev"
+                              Enabled="@(_skip > 0 && !_loading)"
+                              Click="@PrevPageAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Next"
+                              Enabled="@(_skip + _pageSize < _totalCount && !_loading)"
+                              Click="@NextPageAsync" />
+                </div>
             </div>
         </div>
 
-        <div class="d-flex gap-2 mt-3" @onkeydown="OnKeyDown">
-            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                      Text="SELECT"
-                      IconCssClass="fa-solid fa-check"
-                      Click="@SelectFocusedAsync"
-                      Enabled="@(_focused is not null)" />
-            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                      Text="CANCEL"
-                      IconCssClass="fa-solid fa-xmark"
-                      Click="@CloseAsync" />
+        <div class="iv-popup-footer">
+            <div class="iv-popup-footer__actions" @onkeydown="OnKeyDown">
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="Cancel"
+                          IconCssClass="fa-solid fa-xmark"
+                          Click="@CloseAsync" />
+                <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                          Text="Select"
+                          IconCssClass="fa-solid fa-check"
+                          Click="@SelectFocusedAsync"
+                          Enabled="@(_focused is not null)" />
+            </div>
         </div>
     </Content>
 </DxPopup>

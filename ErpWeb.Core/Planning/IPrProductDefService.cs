@@ -132,6 +132,7 @@ public sealed class PrProductDefOperationVm
     public string WorkCentreCode { get; set; } = string.Empty;
     public string? WorkCentreDescription { get; set; }
     public string OutputItemCode { get; set; } = string.Empty;
+    public string? OutputItemDescription { get; set; }
     public int CentralSequence { get; set; }
     public decimal OutputBaseQty { get; set; } = 1m;
     public string? OutputUom { get; set; }

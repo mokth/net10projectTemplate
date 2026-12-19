@@ -29,7 +29,6 @@
             <div class="iv-hero__copy">
                 <p class="iv-eyebrow">Production · Work orders</p>
                 <h1 class="iv-title">@PageHeading</h1>
-                <p class="iv-subtitle">Tell the production team what to make, how much, and when it is needed.</p>
                 <div class="iv-chips">
                     <span class="iv-chip">@ModeChip</span>
                     @if (!string.IsNullOrWhiteSpace(CurrentWorkOrderNo))
@@ -45,6 +44,10 @@
                         <span class="iv-chip code-style">@DefinitionHeroChip</span>
                     }
                     <span class="iv-chip">@WorkOrderEntryText.Status(CurrentStatus)</span>
+                    @if (MaterialShortageCount > 0)
+                    {
+                        <span class="iv-chip pwo-chip--warn">@MaterialShortageCount material shortage(s)</span>
+                    }
                 </div>
             </div>
             <div class="iv-hero__kpi">
@@ -56,7 +59,7 @@
         <section class="iv-card pwo-commandbar">
             <div class="pwo-commandbar__left">
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                          Text="Back to work orders"
+                          Text="Back"
                           IconCssClass="fa-solid fa-arrow-left"
                           Click="@BackToList" />
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
@@ -76,7 +79,7 @@
                 @if (NeedsDefinitionUpgrade && CanRefreshDefinition)
                 {
                     <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                              Text="Update from production setup"
+                              Text="Update from setup"
                               IconCssClass="fa-solid fa-rotate"
                               Click="@OpenRefreshAsync"
                               Enabled="@(!IsSubmitting)" />
@@ -88,18 +91,17 @@
                                       IconCssClass="fa-solid fa-ellipsis"
                                       Enabled="@(!IsSubmitting)">
                         <Items>
-
                             <DxDropDownButtonItem Text="Recalculate dates"
                                                   IconCssClass="fa-solid fa-calendar-days"
                                                   Click="@RecalculateScheduleAsync"
                                                   Visible="@IsCurrentSnapshot"
-                                                  Enabled="@(!IsSubmitting && !HasUnsavedInputChanges)" />
-                            <DxDropDownButtonItem Text="Change production setup"
+                                                  Enabled="@(!IsSubmitting)" />
+                            <DxDropDownButtonItem Text="Change BOM / setup"
                                                   IconCssClass="fa-solid fa-right-left"
                                                   Click="@OpenChangeDefinitionAsync"
                                                   Visible="@CanChangeDefinition"
                                                   Enabled="@CanChangeDefinition" />
-                            <DxDropDownButtonItem Text="Update from production setup"
+                            <DxDropDownButtonItem Text="Update from latest setup"
                                                   IconCssClass="fa-solid fa-rotate"
                                                   Click="@OpenRefreshAsync"
                                                   Visible="@CanRefreshDefinition"
@@ -130,165 +132,229 @@
         }
         else
         {
-            <section class="pwo-next-step" role="status">
-                <strong>What to do next</strong><p>@NextStepText</p>
+            <section class="pwo-summary-strip" aria-label="Work Order summary">
+                <div class="pwo-summary-strip__guide" role="status">
+                    <strong>@SnapshotState</strong>
+                    <span>@NextStepText</span>
+                </div>
+                <div class="pwo-summary-strip__kpis">
+                    @Kpi("Planned", Request.PlannedQty.ToString("n4"), CurrentOutputUom)
+                    @Kpi("Good made", GoodQty.ToString("n4"), CurrentOutputUom)
+                    @Kpi("Remaining", RemainingQty.ToString("n4"), CurrentOutputUom)
+                </div>
             </section>
+
             <section class="iv-card pwo-order-form">
                 <header class="pwo-section-head">
                     <button type="button" class="pwo-section-toggle" @onclick="@(() => InputsExpanded = !InputsExpanded)" aria-expanded="@InputsExpanded" aria-controls="pwo-input-body">
                         <i class="fa-solid @(InputsExpanded ? "fa-chevron-down" : "fa-chevron-right")" aria-hidden="true"></i>
-                        <span><strong>Work order details</strong><small>Choose what to make, how much, and when.</small></span>
-                    </button>
-                    <span class="pwo-snapshot-state">@SnapshotState</span>
-                </header>
-                @if (InputsExpanded)
-                {
-                    <div id="pwo-input-body">
-                        <div class="pwo-source-section">
-                            @if (IsNewMode && IsNewDeliveryRequestMode)
+                        <span>
+                            <strong>Work order details</strong>
+                            @if (!InputsExpanded)
                             {
-                                <div class="pwo-source-heading"><div><strong>From delivery request @SelectedDeliveryRequest!.DeliveryRequestNo</strong><p>The product and production setup are filled from this request.</p></div>
-                                    <div class="pwo-demand-source-card__actions">
-                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Choose another request" Click="@OpenDeliveryRequestPicker" Enabled="@(!IsSubmitting)" />
-                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Remove request & start again" Click="@ClearSelectedDeliveryRequest" Enabled="@(!IsSubmitting)" />
-                                    </div>
-                                </div>
-                                <div class="pwo-overview-grid">
-                                    @Detail("Requested quantity", $"{SelectedDeliveryRequest.RequestedQty:n4} {SelectedDeliveryRequest.ProductionUom}")
-                                    @Detail("Still to plan", $"{DeliveryRequestAvailableQty:n4} {SelectedDeliveryRequest.ProductionUom}")
-                                    @Detail("Required date", SelectedDeliveryRequest.RequiredDate.ToString("dd MMM yyyy"))
-                                    @Detail("Customer", DeliveryRequestCustomerSummary)
-                                </div>
-                                <details class="pwo-options"><summary>More request details</summary><div class="pwo-overview-grid">
-                                    @Detail("Already on work orders", SelectedDeliveryRequest.WoAllocatedQty.ToString("n4"))
-                                    @Detail("Sales orders", DeliveryRequestSoSummary)
-                                    @Detail("Priority", SelectedDeliveryRequest.Priority)
-                                    @Detail("Warehouse", SelectedDeliveryRequest.WarehouseCode)
-                                    @Detail("Project", SelectedDeliveryRequest.ProjectCode)
-                                </div></details>
-                            }
-                            else if (IsNewMode)
-                            {
-                                <div class="pwo-source-heading"><div><strong>Have a delivery request?</strong><p>Choose it to fill the order details, or enter a product below.</p></div>
-                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Choose delivery request" IconCssClass="fa-solid fa-link" Click="@OpenDeliveryRequestPicker" Enabled="@(!IsSubmitting && CanAdd)" />
-                                </div>
+                                <small>@Request.ProductCode @(string.IsNullOrWhiteSpace(CurrentProductDescription) ? "" : $"— {CurrentProductDescription}") · @DefinitionDisplayLabel · @Request.PlannedStartDate.ToString("dd MMM yyyy") → @Request.PlannedCompletionDate.ToString("dd MMM yyyy")</small>
                             }
                             else
                             {
-                                <strong>Order source: @WorkOrderEntryText.Source(Request.SourceType)</strong>
-                                @if (!string.IsNullOrWhiteSpace(Request.SourceReference)) { <span> · @Request.SourceReference</span> }
+                                <small>Choose product, quantity, BOM setup and date. Plan updates automatically.</small>
                             }
-                        </div>
+                        </span>
+                    </button>
+                    <div class="pwo-section-head__right">
+                        @if (CanEditInputs && ShowPreviewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="@(IsSubmitting || IsAutoPreviewing ? "Calculating…" : "Recalculate plan")"
+                                      IconCssClass="fa-solid fa-arrows-rotate"
+                                      Click="@ProcessPreviewAsync"
+                                      Enabled="@(!IsSubmitting && !IsAutoPreviewing)" />
+                        }
+                    </div>
+                </header>
 
-                        <div class="pwo-form-step"><span>1</span><div><h3>What do you need to make?</h3><p>The production setup supplies the work steps and material list.</p></div></div>
+                @if (InputsExpanded)
+                {
+                    <div id="pwo-input-body">
+                        @if (IsNewMode)
+                        {
+                            <div class="pwo-source-section">
+                                @if (IsNewDeliveryRequestMode)
+                                {
+                                    <div class="pwo-source-heading">
+                                        <div>
+                                            <strong>From delivery request @SelectedDeliveryRequest!.DeliveryRequestNo</strong>
+                                            <p>Still to plan: @DeliveryRequestAvailableQty.ToString("n4") @SelectedDeliveryRequest.ProductionUom · Required @SelectedDeliveryRequest.RequiredDate.ToString("dd MMM yyyy") · Customer: @DeliveryRequestCustomerSummary</p>
+                                        </div>
+                                        <div class="pwo-demand-source-card__actions">
+                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Change request" Click="@OpenDeliveryRequestPicker" Enabled="@(!IsSubmitting)" />
+                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="@ClearSelectedDeliveryRequest" Enabled="@(!IsSubmitting)" />
+                                        </div>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="pwo-source-heading">
+                                        <div>
+                                            <strong>Manual work order</strong>
+                                            <p>Enter product details below, or link a delivery request to pre-fill.</p>
+                                        </div>
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="From delivery request" IconCssClass="fa-solid fa-link" Click="@OpenDeliveryRequestPicker" Enabled="@(!IsSubmitting && CanAdd)" />
+                                    </div>
+                                }
+                            </div>
+                        }
+
                         <div class="pwo-form-grid">
-                            <div class="iv-field pwo-span-2">
+                            <div class="iv-field">
                                 <label class="iv-field__label">@(CanEditProduct ? "Product *" : "Product")</label>
-                                <IvStockMasterPicker ICode="@Request.ProductCode" ICodeChanged="OnProductCodeChanged" Selected="OnProductSelectedAsync" Enabled="@CanEditProduct" InputCssClass="@(CanEditProduct ? "required-field code-style" : "code-style")" NullText="Type a product code or use search" />
+                                <IvStockMasterPicker ICode="@Request.ProductCode"
+                                                     ICodeChanged="OnProductCodeChanged"
+                                                     Selected="OnProductSelectedAsync"
+                                                     Enabled="@CanEditProduct"
+                                                     InputCssClass="@(CanEditProduct ? "required-field code-style" : "code-style")"
+                                                     NullText="Type product code or search" />
                                 @FieldError("ProductCode")
                             </div>
-                            <div class="iv-field pwo-span-2">
+                            <div class="iv-field">
                                 <label class="iv-field__label" for="pwo-product-name">Product name</label>
                                 <DxTextBox InputId="pwo-product-name" Text="@CurrentProductDescription" ReadOnly="true" NullText="Shown after choosing a product" ValidationEnabled="false" />
                             </div>
                             <div class="iv-field">
                                 <label class="iv-field__label" for="pwo-quantity">@(CanEditInputs ? "Quantity to make *" : "Quantity to make")</label>
-                                <DxSpinEdit InputId="pwo-quantity" @bind-Value="@Request.PlannedQty" MinValue="0.0001m" DisplayFormat="n4" ShowSpinButtons="false" ReadOnly="@(!CanEditInputs)" InputCssClass="@(CanEditInputs ? "required-field" : null)" />
+                                <DxSpinEdit InputId="pwo-quantity"
+                                            Value="@Request.PlannedQty"
+                                            ValueChanged="@((decimal v) => OnPlannedQtyChanged(v))"
+                                            ValueExpression="@(() => Request.PlannedQty)"
+                                            MinValue="0.0001m"
+                                            DisplayFormat="n4"
+                                            ShowSpinButtons="false"
+                                            ReadOnly="@(!CanEditInputs)"
+                                            InputCssClass="@(CanEditInputs ? "required-field" : null)" />
                                 @FieldError("PlannedQty")
                             </div>
                             <div class="iv-field">
                                 <label class="iv-field__label" for="pwo-unit">Unit</label>
                                 <DxTextBox InputId="pwo-unit" Text="@CurrentOutputUom" ReadOnly="true" ValidationEnabled="false" />
                             </div>
+
                             <div class="iv-field pwo-span-2">
-                                <label class="iv-field__label" for="pwo-setup">@(CanEditDefinition ? "Production setup *" : "Production setup")</label>
+                                <label class="iv-field__label" for="pwo-setup">@(CanEditDefinition ? "Production setup (BOM) *" : "Production setup (BOM)")</label>
                                 @if (CanEditDefinition)
                                 {
-                                    <DxComboBox InputId="pwo-setup" Data="@DefinitionOptions" TextFieldName="@nameof(DefinitionOption.Label)" ValueFieldName="@nameof(DefinitionOption.Code)" Value="@Request.DefinitionCode" ValueChanged="@((string? v) => OnDefinitionCodeChanged(v))" Enabled="@CanEditDefinition" NullText="Choose a setup in use" SearchMode="ListSearchMode.AutoSearch" SearchFilterCondition="ListSearchFilterCondition.Contains" InputCssClass="required-field" ValueExpression="@(() => Request.DefinitionCode)" />
+                                    <DxComboBox InputId="pwo-setup"
+                                                Data="@DefinitionOptions"
+                                                TextFieldName="@nameof(DefinitionOption.Label)"
+                                                ValueFieldName="@nameof(DefinitionOption.Code)"
+                                                Value="@Request.DefinitionCode"
+                                                ValueChanged="@((string? v) => OnDefinitionCodeChanged(v))"
+                                                ValueExpression="@(() => Request.DefinitionCode)"
+                                                Enabled="@CanEditDefinition"
+                                                NullText="Choose a BOM / setup in use"
+                                                SearchMode="ListSearchMode.AutoSearch"
+                                                SearchFilterCondition="ListSearchFilterCondition.Contains"
+                                                InputCssClass="required-field" />
                                 }
                                 else
                                 {
-                                    <DxTextBox InputId="pwo-setup" Text="@DefinitionDisplayLabel" ReadOnly="true" ValidationEnabled="false" />
+                                    <div class="pwo-inline-control">
+                                        <DxTextBox InputId="pwo-setup" Text="@DefinitionDisplayLabel" ReadOnly="true" ValidationEnabled="false" CssClass="w-100" />
+                                        @if (CanChangeDefinition && DefinitionOptions.Count > 1)
+                                        {
+                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                      Text="Change BOM"
+                                                      IconCssClass="fa-solid fa-right-left"
+                                                      Click="@OpenChangeDefinitionAsync"
+                                                      Enabled="@(!IsSubmitting)" />
+                                        }
+                                        @if (CanRefreshDefinition)
+                                        {
+                                            <DxButton RenderStyle="@(NeedsDefinitionUpgrade ? ButtonRenderStyle.Primary : ButtonRenderStyle.Secondary)"
+                                                      Text="Update"
+                                                      IconCssClass="fa-solid fa-rotate"
+                                                      Click="@OpenRefreshAsync"
+                                                      Enabled="@(!IsSubmitting)"
+                                                      title="Pull latest BOM/setup revision" />
+                                        }
+                                    </div>
                                 }
                                 @if (CanEditDefinition && !string.IsNullOrWhiteSpace(Request.ProductCode) && DefinitionOptions.Count == 0)
                                 {
-                                    <small class="pwo-field-help">No setup is in use for this product yet. Prepare one in Production Setup before creating its work order.</small>
-                                }
-                                @if (CurrentBomVersion is int resolvedVersion)
-                                {
-                                    <small class="pwo-field-help">Using setup version @resolvedVersion.</small>
-                                }
-                                else if (NeedsDefinitionUpgrade)
-                                {
-                                    <small class="pwo-field-help">Choose Update from production setup before editing this older order.</small>
-                                }
-                                else if (!IsNewMode && IsDraft && IsCurrentSnapshot && CanChangeDefinition)
-                                {
-                                    <small class="pwo-field-help">To use a different setup, save your changes and choose More options → Change production setup.</small>
+                                    <small class="pwo-field-help">No active setup exists for this product yet. Prepare one in Production Setup first.</small>
                                 }
                                 @FieldError("DefinitionCode")
                             </div>
-                        </div>
 
-                        <div class="pwo-form-step"><span>2</span><div><h3>When do you need it?</h3><p>Enter the date you know. The system works out the other date from the production setup and working calendar.</p></div></div>
-                        <div class="pwo-form-grid">
-                            <div class="iv-field pwo-span-2">
-                                <label class="iv-field__label" for="pwo-date-choice">How would you like to plan the dates?</label>
-                                <DxComboBox InputId="pwo-date-choice" Data="@DirectionOptions" TextFieldName="@nameof(Option.Name)" ValueFieldName="@nameof(Option.Key)" @bind-Value="@Request.SchedulingDirection" Enabled="@CanEditInputs" />
+                            <div class="iv-field">
+                                <label class="iv-field__label" for="pwo-date-choice">Schedule by</label>
+                                <DxComboBox InputId="pwo-date-choice"
+                                            Data="@DirectionOptions"
+                                            TextFieldName="@nameof(Option.Name)"
+                                            ValueFieldName="@nameof(Option.Key)"
+                                            Value="@Request.SchedulingDirection"
+                                            ValueChanged="@((string v) => OnSchedulingDirectionChanged(v))"
+                                            ValueExpression="@(() => Request.SchedulingDirection)"
+                                            Enabled="@CanEditInputs" />
                                 @FieldError("SchedulingDirection")
                             </div>
+
                             <div class="iv-field">
-                                <label class="iv-field__label" for="pwo-start">@(IsBackwardSchedule ? "Start date (calculated)" : CanEditInputs ? "Start date *" : "Start date")</label>
-                                <DxDateEdit InputId="pwo-start" @bind-Date="@Request.PlannedStartDate" ReadOnly="@(!CanEditInputs || IsBackwardSchedule)" InputCssClass="@(CanEditInputs && !IsBackwardSchedule ? "required-field" : null)" />
-                                @FieldError("PlannedStartDate")
-                                <small class="pwo-field-help">@(IsBackwardSchedule ? "Updated when you check, save or send the order." : "Production will be planned from this date.")</small>
-                            </div>
-                            <div class="iv-field">
-                                <label class="iv-field__label" for="pwo-finish">@(!IsBackwardSchedule ? "Finish date (calculated)" : CanEditInputs ? "Finish date *" : "Finish date")</label>
-                                <DxDateEdit InputId="pwo-finish" @bind-Date="@Request.PlannedCompletionDate" ReadOnly="@(!CanEditInputs || !IsBackwardSchedule)" InputCssClass="@(CanEditInputs && IsBackwardSchedule ? "required-field" : null)" />
-                                @FieldError("PlannedCompletionDate")
-                                <small class="pwo-field-help">@(IsBackwardSchedule ? "The system plans backwards from this date." : "Updated when you check, save or send the order.")</small>
+                                @if (IsBackwardSchedule)
+                                {
+                                    <label class="iv-field__label" for="pwo-finish">@(CanEditInputs ? "Finish date *" : "Finish date")</label>
+                                    <DxDateEdit InputId="pwo-finish"
+                                                Date="@Request.PlannedCompletionDate"
+                                                DateChanged="@((DateTime v) => OnPlannedCompletionDateChanged(v))"
+                                                DateExpression="@(() => Request.PlannedCompletionDate)"
+                                                ReadOnly="@(!CanEditInputs)"
+                                                InputCssClass="@(CanEditInputs ? "required-field" : null)" />
+                                    <small class="pwo-field-help">Calculated start: @Request.PlannedStartDate.ToString("dd MMM yyyy HH:mm")</small>
+                                    @FieldError("PlannedCompletionDate")
+                                }
+                                else
+                                {
+                                    <label class="iv-field__label" for="pwo-start">@(CanEditInputs ? "Start date *" : "Start date")</label>
+                                    <DxDateEdit InputId="pwo-start"
+                                                Date="@Request.PlannedStartDate"
+                                                DateChanged="@((DateTime v) => OnPlannedStartDateChanged(v))"
+                                                DateExpression="@(() => Request.PlannedStartDate)"
+                                                ReadOnly="@(!CanEditInputs)"
+                                                InputCssClass="@(CanEditInputs ? "required-field" : null)" />
+                                    <small class="pwo-field-help">Calculated finish: @Request.PlannedCompletionDate.ToString("dd MMM yyyy HH:mm")</small>
+                                    @FieldError("PlannedStartDate")
+                                }
                             </div>
                         </div>
-                        <details class="pwo-options" open="@(ValidationErrors.ContainsKey("SourceReference") || ValidationErrors.ContainsKey("Remark"))">
-                            <summary>Your reference &amp; production notes (optional)</summary>
+
+                        <details class="pwo-options" open="@(ValidationErrors.ContainsKey("SourceReference") || ValidationErrors.ContainsKey("Remark") || !string.IsNullOrWhiteSpace(Request.SourceReference) || !string.IsNullOrWhiteSpace(Request.Remark))">
+                            <summary>Reference &amp; production notes (optional)</summary>
                             <div class="pwo-form-grid">
                                 <div class="iv-field pwo-span-2">
                                     <label class="iv-field__label" for="pwo-reference">Your reference</label>
-                                    <DxTextBox InputId="pwo-reference" @bind-Text="@Request.SourceReference" ReadOnly="@(!CanEditInputs || IsDeliveryRequestSource)" NullText="For example, a customer order or job reference" />
+                                    <DxTextBox InputId="pwo-reference" @bind-Text="@Request.SourceReference" ReadOnly="@(!CanEditInputs || IsDeliveryRequestSource)" NullText="Customer order or job reference" />
                                     @FieldError("SourceReference")
                                 </div>
                                 <div class="iv-field pwo-span-2">
                                     <label class="iv-field__label" for="pwo-notes">Notes for production</label>
-                                    <DxMemo InputId="pwo-notes" @bind-Text="@Request.Remark" Rows="2" ReadOnly="@(!CanEditInputs)" NullText="Add any instructions for the production team" />
+                                    <DxMemo InputId="pwo-notes" @bind-Text="@Request.Remark" Rows="2" ReadOnly="@(!CanEditInputs)" NullText="Instructions for the production team" />
                                     @FieldError("Remark")
                                 </div>
                             </div>
                         </details>
-                        @if (CanEditInputs)
-                        {
-                            <div class="pwo-review-action"><div><strong>3. Check the plan</strong><p>Review the materials and dates before sending. You can save a draft to finish later.</p></div>
-                                @if (ShowPreviewAction)
-                                {
-                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="@(IsSubmitting ? "Checking…" : "Check materials & dates")" IconCssClass="fa-solid fa-list-check" Click="@ProcessPreviewAsync" Enabled="@(!IsSubmitting)" />
-                                }
-                                else
-                                {
-                                    <span class="pwo-field-help">Save draft to update the plan for this delivery request.</span>
-                                }
-                            </div>
-                        }
                     </div>
                 }
             </section>
+
             @if (ValidationErrors.Count > 0)
             {
-                <section class="iv-card pwo-warning-card" role="alert"><h2 class="iv-card__title">Please check these details</h2><ul>
-                    @foreach (var error in ValidationErrors)
-                    {
-                        <li><strong>@WorkOrderEntryText.FieldLabel(error.Key):</strong> @WorkOrderEntryText.Message(error.Value)</li>
-                    }
-                </ul></section>
+                <section class="iv-card pwo-warning-card" role="alert">
+                    <h2 class="iv-card__title">Please check these details</h2>
+                    <ul class="mb-0">
+                        @foreach (var error in ValidationErrors)
+                        {
+                            <li><strong>@WorkOrderEntryText.FieldLabel(error.Key):</strong> @WorkOrderEntryText.Message(error.Value)</li>
+                        }
+                    </ul>
+                </section>
             }
 
             @if (SnapshotWarnings.Count > 0)
@@ -304,407 +370,490 @@
                 </section>
             }
 
-            <section class="pwo-kpis" aria-label="Work Order overview">
-                @Kpi("Quantity to make", Request.PlannedQty.ToString("n4"), CurrentOutputUom)
-                @Kpi("Good quantity made", GoodQty.ToString("n4"), CurrentOutputUom)
-                @Kpi("Still to make", RemainingQty.ToString("n4"), CurrentOutputUom)
-            </section>
-
             @if (DetailModel is not null || PreviewModel is not null)
             {
-            <section class="iv-card pwo-tabs">
-                <header class="pwo-plan-heading"><div><h2 class="iv-card__title">Review the production plan</h2><p>Materials, work steps and dates for this order. A preview is not a saved order.</p></div>
-                    @if (FocusedRouteUid is not null || FocusedOperationUid is not null)
-                    {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Show all work steps & materials" Click="@ClearHierarchyFocus" />
-                    }
-                </header>
-                <DxTabs @bind-ActiveTabIndex="@ActiveTabIndex" RenderMode="TabsRenderMode.OnDemand">
-                    <DxTabPage Text="Summary">
-                        <div class="pwo-overview-sections">
-                            <section class="pwo-overview-section">
-                                <h3>Order summary</h3>
-                                <div class="pwo-overview-grid">
-                                    @Detail("Work Order", CurrentWorkOrderNo)
-                                    @Detail("Product", Request.ProductCode)
-                                    @Detail("Unit", CurrentOutputUom)
-                                    @Detail("Status", WorkOrderEntryText.Status(CurrentStatus))
-                                    @Detail("Source", SourceLabel)
-                                    @Detail("Notes", string.IsNullOrWhiteSpace(Request.Remark) ? "—" : Request.Remark)
-                                </div>
-                            </section>
-                            @if (DetailModel?.DeliveryRequestId is long deliveryRequestId)
+                <section class="iv-card pwo-tabs">
+                    <header class="pwo-plan-heading">
+                        <div>
+                            <h2 class="iv-card__title">Production plan</h2>
+                            @if (CanQuickEditReleased)
                             {
-                                <section class="pwo-overview-section pwo-demand-trace">
-                                    <h3>Linked delivery request and sales orders</h3>
-                                    <div class="pwo-overview-grid">
-                                        <div class="pwo-detail"><span>Delivery Request</span><button type="button" class="btn btn-link btn-sm p-0" @onclick="OpenDeliveryRequest">@(DetailModel.DeliveryRequestNo ?? deliveryRequestId.ToString())</button></div>
-                                        @Detail("Quantity on this order", DetailModel.DemandAllocatedQty is decimal allocatedQty ? $"{allocatedQty:n4} {CurrentOutputUom}" : null)
-                                        @Detail("Order source", "Delivery request")
-                                        @Detail("Linked orders", "Shown below for reference")
-                                    </div>
-                                    @if (DetailModel.DemandSources.Count > 0)
-                                    {
-                                        <div class="table-responsive mt-3">
-                                            <table class="table table-sm align-middle mb-0">
-                                                <thead>
-                                                    <tr><th>Sales order</th><th>Line</th><th>Product</th><th>Quantity needed</th><th>Planned on this order</th><th>Unit</th><th>Customer</th></tr>
-                                                </thead>
-                                                <tbody>
-                                                    @foreach (var source in DetailModel.DemandSources)
-                                                    {
-                                                        <tr class="@(source.IsActive ? string.Empty : "text-muted")">
-                                                            <td><button type="button" class="btn btn-link btn-sm p-0" @onclick="() => OpenDemandSource(source)">@source.SoNo</button></td>
-                                                            <td>Rev @source.CustRel / Line @source.SoLine</td>
-                                                            <td class="code-style">@source.ProductCode</td>
-                                                            <td>@source.ProductionDemandQty.ToString("n4")</td>
-                                                            <td>@source.AllocatedProductionQty.ToString("n4")</td>
-                                                            <td>@source.ProductionUom</td>
-                                                            <td>@(source.CustomerCode ?? "—")</td>
-                                                        </tr>
-                                                    }
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    }
-                                </section>
+                                <p>Released order: you can directly <strong>Switch</strong> a machine or <strong>Replace</strong> an unissued material without reopening.</p>
                             }
-                            <section class="pwo-overview-section">
-                                <h3>Production setup used for this order</h3>
-                                <div class="pwo-overview-grid">
-                                    @Detail("Setup code", CurrentDefinitionCode)
-                                    @Detail("Setup name", CurrentDefinitionName)
-                                    @Detail("Setup version", CurrentBomVersion?.ToString())
-                                    @Detail("Setup quantity", BomBaseLabel)
-                                </div>
-                                <details class="pwo-options"><summary>Saved version details (for support)</summary><div class="pwo-overview-grid">
-                                    @Detail("Saved plan version", DetailModel?.SnapshotRevision.ToString())
-                                    @Detail("Plan format", SnapshotFormatLabel)
-                                    @Detail("Plan reference", ShortSnapshotHash)
-                                </div></details>
-                            </section>
-                            <section class="pwo-overview-section">
-                                <h3>Schedule</h3>
-                                <div class="pwo-overview-grid">
-                                    @Detail("Direction", DirectionLabel)
-                                    @Detail("Planning date", DetailModel?.ScheduleAnchorDateTime?.ToString("dd MMM yyyy HH:mm:ss"))
-                                    @Detail("Calculated start", Request.PlannedStartDate.ToString("dd MMM yyyy HH:mm"))
-                                    @Detail("Calculated finish", Request.PlannedCompletionDate.ToString("dd MMM yyyy HH:mm"))
-                                </div>
-                            </section>
-                            <section class="pwo-overview-section">
-                                <h3>Order history</h3>
-                                <div class="pwo-overview-grid">
-                                    @Detail("Created", CreatedLabel)
-                                    @Detail("Updated", UpdatedLabel)
-                                    @Detail("Sent to production", ReleasedLabel)
-                                </div>
-                            </section>
-                        </div>
-                    </DxTabPage>
-                    <DxTabPage Text="Production stages">
-                        @if (RouteRows.Count == 0)
-                        {
-                            <p class="pwo-empty">Choose Check materials &amp; dates, or save a draft, to see the production stages.</p>
-                        }
-                        else
-                        {
-                            <p class="pwo-empty">Stages with the same order number can run together. Select a production area to see its work steps.</p>
-                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@RouteRows" PageSize="20" TextWrapEnabled="false" CssClass="w-100" CustomizeCellDisplayText="DisplayFriendlyText"
-                                    FocusedRowEnabled="true" FocusedRowChanged="OnRouteFocused">
-                                <Columns>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.StageSequence)" Caption="Stage" Width="70px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.WorkCentreCode)" Caption="Production area" Width="230px" MinWidth="180">
-                                        <CellDisplayTemplate>
-                                            @{
-                                                var stage = (ProductionWorkOrderRouteStepVm)context.DataItem;
-                                            }
-                                            @ErpWeb.UI.Planning.Masters.ProductionSetupText.CodeAndName(stage.WorkCentreCode, stage.Operations.FirstOrDefault()?.WorkCentreDescription)
-                                        </CellDisplayTemplate>
-                                    </DxGridDataColumn>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.OutputItemCode)" Caption="Output" Width="165px" MinWidth="145" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.PlannedQty)" Caption="Planned" DisplayFormat="n4" Width="120px" MinWidth="100" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.OutputUom)" Caption="Unit" Width="80px" MinWidth="65" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.PlannedStartDateTime)" Caption="Start" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" MinWidth="145" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.PlannedCompletionDateTime)" Caption="Completion" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" MinWidth="145" />
-                                    <DxGridDataColumn Caption="Duration" Width="120px" MinWidth="100">
-                                        <CellDisplayTemplate>
-                                            @DurationLabel(((ProductionWorkOrderRouteStepVm)context.DataItem).PlannedStartDateTime, ((ProductionWorkOrderRouteStepVm)context.DataItem).PlannedCompletionDateTime)
-                                        </CellDisplayTemplate>
-                                    </DxGridDataColumn>
-                                </Columns>
-                            </DxGrid>
-                        }
-                    </DxTabPage>
-                    <DxTabPage Text="Work steps">
-                        <div class="pwo-table-options"><DxCheckBox @bind-Checked="@ShowWorkStepDetails">Show more details</DxCheckBox></div>
-                        @if (VisibleOperationRows.Count == 0)
-                        {
-                            <div class="pwo-empty-state">
-                                <i class="fa-solid fa-route" aria-hidden="true"></i>
-                                <strong>No work steps to show yet</strong>
-                                <span>Check materials &amp; dates, or save a draft, to load this product’s work steps.</span>
-                            </div>
-                        }
-                        else
-                        {
-                            <p class="pwo-empty">Select a work step to see its materials. Use Show all work steps &amp; materials above to clear the selection.</p>
-                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@VisibleOperationRows" PageSize="20" TextWrapEnabled="false" CssClass="w-100" CustomizeCellDisplayText="DisplayFriendlyText"
-                                    FocusedRowEnabled="true" FocusedRowChanged="OnOperationFocused">
-                                <Columns>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.ProcessSequence)" Caption="Work step" Width="80px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.OperationCode)" Caption="Code" Width="150px" MinWidth="130" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.OperationDescription)" Caption="Name / description" Width="280px" MinWidth="210" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.ProcessType)" Caption="Type" Width="120px" MinWidth="105" Visible="@ShowWorkStepDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.IsFinalOperation)" Caption="Last in stage" Width="70px" Visible="@ShowWorkStepDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedInputQty)" Caption="Input" DisplayFormat="n4" Width="90px" Visible="@ShowWorkStepDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedInputUom)" Caption="Input unit" Width="80px" Visible="@ShowWorkStepDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedOutputQty)" Caption="Output" DisplayFormat="n4" Width="90px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedOutputUom)" Caption="Output unit" Width="80px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.StandardDurationMinutes)" Caption="Duration min" DisplayFormat="n4" Width="110px" Visible="@ShowWorkStepDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedStartDate)" Caption="Start" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedCompletionDate)" Caption="Completion" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.SetupLossQty)" Caption="Setup loss" DisplayFormat="n4" Width="100px" Visible="@ShowWorkStepDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.OperationLossQty)" Caption="Work loss" DisplayFormat="n4" Width="90px" Visible="@ShowWorkStepDetails" />
-                                </Columns>
-                            </DxGrid>
-                        }
-                    </DxTabPage>
-                    <DxTabPage Text="Materials">
-                        <div class="pwo-table-options"><DxCheckBox @bind-Checked="@ShowMaterialDetails">Show more details</DxCheckBox></div>
-                        @if (DetailModel is not null)
-                        {
-                            <p class="pwo-field-help">Quantities are shown for each material in its own unit. Issued means given to production; consumed means used in production.</p>
-                        }
-                        @if (VisibleMaterialRows.Count == 0)
-                        {
-                            <p class="pwo-empty">No materials are shown for this selection. Check the plan or use Show all work steps &amp; materials above.</p>
-                        }
-                        else
-                        {
-                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@VisibleMaterialRows" PageSize="20" TextWrapEnabled="false" CssClass="w-100" CustomizeCellDisplayText="DisplayFriendlyText">
-                                <Columns>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.MaterialSequence)" Caption="#" Width="55px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ComponentCode)" Caption="Material code" Width="165px" MinWidth="145" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ComponentDescription)" Caption="Name / description" Width="280px" MinWidth="210" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.AlternateGroupCode)" Caption="Substitute group" Width="100px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ConsumingOperationCode)" Caption="Work step" Width="110px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ComponentQtyPerParent)" Caption="Setup quantity" DisplayFormat="n4" Width="95px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.StandardUom)" Caption="Setup unit" Width="85px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.RequiredQty)" Caption="Quantity needed" DisplayFormat="n4" Width="105px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.IssuedQty)" Caption="Issued" DisplayFormat="n4" Width="95px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ReturnedQty)" Caption="Returned" DisplayFormat="n4" Width="95px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn Caption="Issued less returns" Width="130px" Visible="@ShowMaterialDetails">
-                                        <CellDisplayTemplate>@((((ProductionWorkOrderMaterialVm)context.DataItem).IssuedQty - ((ProductionWorkOrderMaterialVm)context.DataItem).ReturnedQty).ToString("n4"))</CellDisplayTemplate>
-                                    </DxGridDataColumn>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ConsumedQty)" Caption="Used in production" DisplayFormat="n4" Width="130px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.OpenRequirementQty)" Caption="Still needed" DisplayFormat="n4" Width="110px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.RequiredUom)" Caption="Unit" Width="70px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.RequiredBaseQty)" Caption="Stock quantity" DisplayFormat="n4" Width="100px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.BaseUom)" Caption="Stock unit" Width="85px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ScrapPercent)" Caption="Waste allowance %" DisplayFormat="n4" Width="95px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.Tolerance)" Caption="Tolerance %" DisplayFormat="n4" Width="110px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.IssueMethod)" Caption="Issue method" Width="100px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.SupplySource)" Caption="Material source" Width="140px" Visible="@ShowMaterialDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.WarehouseCode)" Caption="Warehouse" Width="120px" MinWidth="105" />
-                                    <DxGridDataColumn Caption="" Width="90px" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" Visible="@VisibleMaterialRows.Any(CanChangeMaterial)">
-                                        <CellDisplayTemplate>
-                                            @{
-                                                var material = (ProductionWorkOrderMaterialVm)context.DataItem;
-                                            }
-                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                                      Text="Change"
-                                                      Enabled="@CanChangeMaterial(material)"
-                                                      Click="@(() => OpenMaterialChangeAsync(material))" />
-                                        </CellDisplayTemplate>
-                                    </DxGridDataColumn>
-                                </Columns>
-                            </DxGrid>
-                        }
-                    </DxTabPage>
-                    <DxTabPage Text="Machines">
-                        <div class="pwo-table-options"><DxCheckBox @bind-Checked="@ShowMachineDetails">Show more details</DxCheckBox></div>
-                        @if (VisibleMachineRows.Count == 0)
-                        {
-                            <p class="pwo-empty">No machines are listed for these work steps. Manual work and quality checks may not use a machine.</p>
-                        }
-                        else
-                        {
-                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@VisibleMachineRows" PageSize="20" TextWrapEnabled="false" CssClass="w-100" CustomizeCellDisplayText="DisplayFriendlyText">
-                                <Columns>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.OperationCode)" Caption="Work step" Width="110px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.Priority)" Caption="Priority" Width="80px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.MachineCode)" Caption="Machine" Width="120px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.MachineDescription)" Caption="Machine name" Width="240px" MinWidth="180" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.IsDefault)" Caption="Usual machine" Width="80px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.IsSelected)" Caption="Used on this order" Width="130px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.ParallelMachineCount)" Caption="Running together" Width="80px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.CycleQuantityMode)" Caption="Cycle mode" Width="120px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.CycleSeconds)" Caption="Cycle sec" DisplayFormat="n4" Width="90px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.OutputPerCycle)" Caption="Per cycle" DisplayFormat="n4" Width="90px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.OutputPerCycleUom)" Caption="Cycle unit" Width="90px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.RequiredMachineOutputQty)" Caption="Quantity needed" DisplayFormat="n4" Width="90px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.RequiredMachineOutputUom)" Caption="Output unit" Width="80px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedCycleCount)" Caption="Cycles" DisplayFormat="n4" Width="80px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedCycleSlots)" Caption="Slots" DisplayFormat="n4" Width="80px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedRunMinutes)" Caption="Run min" DisplayFormat="n4" Width="80px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.SetupSeconds)" Caption="Setup sec" DisplayFormat="n4" Width="90px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.ConversionSeconds)" Caption="Extra time (sec)" DisplayFormat="n4" Width="90px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.QueueSeconds)" Caption="Waiting time (sec)" DisplayFormat="n4" Width="90px" Visible="@ShowMachineDetails" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedStartDateTime)" Caption="Start" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedCompletionDateTime)" Caption="Completion" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" />
-                                    <DxGridDataColumn Caption="" Width="100px" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" Visible="@VisibleMachineRows.Any(CanSelectMachine)">
-                                        <CellDisplayTemplate>
-                                            @{
-                                                var machine = (ProductionWorkOrderMachineVm)context.DataItem;
-                                            }
-                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                                      Text="Select"
-                                                      Enabled="@CanSelectMachine(machine)"
-                                                      Click="@(() => SelectMachineAsync(machine))" />
-                                        </CellDisplayTemplate>
-                                    </DxGridDataColumn>
-                                </Columns>
-                            </DxGrid>
-                        }
-                    </DxTabPage>
-                    <DxTabPage Text="Operators">
-                        @if (VisibleLabourRows.Count == 0)
-                        {
-                            <p class="pwo-empty">No operators are listed for these work steps. Save a draft to see the operator details from its production setup.</p>
-                        }
-                        else
-                        {
-                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@VisibleLabourRows" PageSize="20" TextWrapEnabled="false" CssClass="w-100" CustomizeCellDisplayText="DisplayFriendlyText">
-                                <Columns>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.OperationCode)" Caption="Work step" Width="110px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.MachineCode)" Caption="Machine" Width="140px" MinWidth="120" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.LabourCode)" Caption="Operator" Width="140px" MinWidth="120" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.LabourDescription)" Caption="Name / description" Width="280px" MinWidth="210" />
-                                    <DxGridDataColumn Caption="Units" Width="90px">
-                                        <CellDisplayTemplate>
-                                            @OptionalQty(((ProductionWorkOrderLabourVm)context.DataItem).PlannedUnits)
-                                        </CellDisplayTemplate>
-                                    </DxGridDataColumn>
-                                    <DxGridDataColumn Caption="Minutes" Width="90px">
-                                        <CellDisplayTemplate>
-                                            @OptionalQty(((ProductionWorkOrderLabourVm)context.DataItem).PlannedMinutes)
-                                        </CellDisplayTemplate>
-                                    </DxGridDataColumn>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.RateBasis)" Caption="Cost basis" Width="140px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.Rate)" Caption="Cost rate" DisplayFormat="n4" Width="90px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.ContributesToPlan)" Caption="Included in plan" Width="110px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.PlannedAmount)" Caption="Amount" DisplayFormat="n4" Width="100px" />
-                                </Columns>
-                            </DxGrid>
-                        }
-                    </DxTabPage>
-                    <DxTabPage Text="Costs">
-                        <div class="pwo-costing-head">
-                            <div>
-                                <strong>How to read the costing</strong>
-                                <span>Labour is the people cost. Machine is the equipment-use cost.</span>
-                            </div>
-                            <DxButton RenderStyle="ButtonRenderStyle.Info"
-                                      RenderStyleMode="ButtonRenderStyleMode.Text"
-                                      Text="Explain costs"
-                                      IconCssClass="fa-solid fa-circle-info"
-                                      Click="@(() => CostingInfoVisible = true)" />
-                        </div>
-                        @if (DetailModel is null)
-                        {
-                            <p class="pwo-empty">Save a draft to see the production costs saved with this order.</p>
-                        }
-                        else
-                        {
-                            <div class="pwo-snapshot-banner @(UsesAbsorbedConversionCost ? "is-current" : "is-legacy")">
-                                @if (UsesAbsorbedConversionCost)
-                                {
-                                    <strong>Labour, machine and other production costs included</strong>
-                                    <span>These are the rates saved with this order, in company base currency for each good unit made.</span>
-                                }
-                                else if (IsLegacyV3Executable)
-                                {
-                                    <strong>Older order: materials and unfinished-product costs only</strong>
-                                    <span>This order keeps its original cost rules. Other production costs are not added automatically.</span>
-                                }
-                                else if (IsLegacyV3Snapshot)
-                                {
-                                    <strong>Update the setup before sending to production again</strong>
-                                    <span>This older order needs an update from its production setup before it can be sent again.</span>
-                                }
-                                else
-                                {
-                                    <strong>Production setup update needed</strong>
-                                    <span>Update this older order from its production setup before continuing.</span>
-                                }
-                            </div>
-                            @if (CostingRows.Count == 0)
+                            else if (IsInProgress)
                             {
-                                <p class="pwo-empty">There are no saved work-step costs for this order.</p>
+                                <p>Order is in progress. To run remaining output on Machine B, select Machine B directly in <strong>Daily Production</strong>.</p>
                             }
                             else
                             {
-                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@CostingRows" PageSize="25" TextWrapEnabled="false" CssClass="w-100" CustomizeCellDisplayText="DisplayFriendlyText">
+                                <p>Review work steps, switch machines, or replace short-stock materials directly in the tables below.</p>
+                            }
+                        </div>
+                        @if (OperationRows.Count > 1)
+                        {
+                            <div class="pwo-step-filter">
+                                <label class="iv-field__label" for="pwo-step-filter">Work step</label>
+                                <DxComboBox InputId="pwo-step-filter"
+                                            Data="@StepFilterOptions"
+                                            TextFieldName="@nameof(Option.Name)"
+                                            ValueFieldName="@nameof(Option.Key)"
+                                            @bind-Value="@SelectedStepFilter"
+                                            CssClass="pwo-step-filter__combo" />
+                            </div>
+                        }
+                    </header>
+
+                    <DxTabs @bind-ActiveTabIndex="@ActiveTabIndex" RenderMode="TabsRenderMode.OnDemand">
+                        <DxTabPage Text="@($"Work steps & machines ({OperationRows.Count})")">
+                            <div class="pwo-table-options">
+                                <DxCheckBox @bind-Checked="@ShowWorkStepDetails">Show more details</DxCheckBox>
+                            </div>
+                            @if (VisibleOperationRows.Count == 0)
+                            {
+                                <div class="pwo-empty-state">
+                                    <i class="fa-solid fa-route" aria-hidden="true"></i>
+                                    <strong>No work steps to show yet</strong>
+                                    <span>Choose a product and setup above to load the work steps and machines.</span>
+                                </div>
+                            }
+                            else
+                            {
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                        Data="@VisibleOperationRows"
+                                        PageSize="20"
+                                        TextWrapEnabled="false"
+                                        CssClass="w-100"
+                                        CustomizeCellDisplayText="DisplayFriendlyText">
                                     <Columns>
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.OperationCode)" Caption="Work step" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.ProcessType)" Caption="Type" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.PlannedOutputQty)" Caption="Planned good qty" DisplayFormat="n4" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.OutputUom)" Caption="Output unit" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.LabourPerOutputUnit)" Caption="Labour / unit" DisplayFormat="n6" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.MachinePerOutputUnit)" Caption="Machine / unit" DisplayFormat="n6" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.SelectedMachinePlannedCost)" Caption="Machine planned" DisplayFormat="n6" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.UtilitiesOverheadPerOutputUnit)" Caption="Utilities &amp; overhead" DisplayFormat="n6" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.OtherPerOutputUnit)" Caption="Other" DisplayFormat="n6" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.TotalPerOutputUnit)" Caption="Total / good unit" DisplayFormat="n6" />
-                                        <DxGridDataColumn FieldName="@nameof(CostingRow.PlannedConversionCost)" Caption="Planned production cost" DisplayFormat="n6" />
+                                        <DxGridDataColumn Caption="Action"
+                                                          Width="120px"
+                                                          MinWidth="110"
+                                                          VisibleIndex="0"
+                                                          FixedPosition="GridColumnFixedPosition.Left"
+                                                          Visible="@VisibleOperationRows.Any(CanSwitchMachineOnOperation)">
+                                            <CellDisplayTemplate>
+                                                @{
+                                                    var op = (ProductionWorkOrderOperationVm)context.DataItem;
+                                                }
+                                                @if (CanSwitchMachineOnOperation(op))
+                                                {
+                                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                              Text="Switch"
+                                                              IconCssClass="fa-solid fa-right-left"
+                                                              Click="@(() => OpenMachineSwitchAsync(op))"
+                                                              Enabled="@(!IsSubmitting)" />
+                                                }
+                                            </CellDisplayTemplate>
+                                        </DxGridDataColumn>
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.ProcessSequence)" Caption="Step" Width="65px" MinWidth="55" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.OperationCode)" Caption="Process" Width="135px" MinWidth="115" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.OperationDescription)" Caption="Description" Width="210px" MinWidth="160" />
+                                        <DxGridDataColumn Caption="Assigned machine" Width="240px" MinWidth="190">
+                                            <CellDisplayTemplate>
+                                                @{
+                                                    var op = (ProductionWorkOrderOperationVm)context.DataItem;
+                                                    var selectedMachine = GetSelectedMachine(op);
+                                                }
+                                                <span class="pwo-machine-cell">
+                                                    <span>@SelectedMachineLabel(op)</span>
+                                                    @if (selectedMachine is not null && !selectedMachine.IsDefault)
+                                                    {
+                                                        <span class="pwo-badge pwo-badge--info">Switched</span>
+                                                    }
+                                                </span>
+                                            </CellDisplayTemplate>
+                                        </DxGridDataColumn>
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedOutputQty)" Caption="Output" DisplayFormat="n4" Width="100px" MinWidth="90" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedOutputUom)" Caption="Unit" Width="75px" MinWidth="65" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedStartDate)" Caption="Start" DisplayFormat="dd MMM yyyy HH:mm" Width="155px" MinWidth="140" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedCompletionDate)" Caption="Completion" DisplayFormat="dd MMM yyyy HH:mm" Width="155px" MinWidth="140" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.ProcessType)" Caption="Type" Width="115px" MinWidth="100" Visible="@ShowWorkStepDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.WorkCentreCode)" Caption="Work centre" Width="125px" MinWidth="110" Visible="@ShowWorkStepDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedInputQty)" Caption="Input" DisplayFormat="n4" Width="95px" MinWidth="85" Visible="@ShowWorkStepDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.PlannedInputUom)" Caption="Input unit" Width="85px" MinWidth="75" Visible="@ShowWorkStepDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.StandardDurationMinutes)" Caption="Duration min" DisplayFormat="n2" Width="110px" MinWidth="95" Visible="@ShowWorkStepDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.SetupLossQty)" Caption="Setup loss" DisplayFormat="n4" Width="95px" MinWidth="85" Visible="@ShowWorkStepDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderOperationVm.OperationLossQty)" Caption="Work loss" DisplayFormat="n4" Width="95px" MinWidth="85" Visible="@ShowWorkStepDetails" />
                                     </Columns>
                                 </DxGrid>
                             }
-                        }
-                    </DxTabPage>
-                    <DxTabPage Text="What happens next">
-                        <div class="pwo-help pwo-after-send">
-                            <h3>After sending this order to production</h3>
-                            <ol><li>Prepare and record the materials issued to this order.</li><li>Record actual production as work is carried out.</li><li>Record finished goods received when the product is ready.</li></ol>
-                            <p>Sending a work order does not issue materials or record finished stock. Use the separate production forms for actual stock movements. Available actions depend on your permissions and the order status.</p>
-                            <p>To change an order already sent, use Return to draft before any production activity starts. Once activity exists, the system's production correction rules apply.</p>
-                        </div>
-                    </DxTabPage>
-                    <DxTabPage Text="History">
-                        @if (AuditRows.Count == 0)
-                        {
-                            <p class="pwo-empty">Order history appears after you save a draft or send the order to production.</p>
-                        }
-                        else
-                        {
-                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@AuditRows" PageSize="20" TextWrapEnabled="false" CssClass="w-100" CustomizeCellDisplayText="DisplayFriendlyText">
-                                <Columns>
-                                    <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.OccurredDate)" Caption="Date" DisplayFormat="dd MMM yyyy HH:mm:ss" Width="170px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.EventType)" Caption="Event" Width="155px" MinWidth="140" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.FromStatus)" Caption="From" Width="110px" MinWidth="100" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.ToStatus)" Caption="To" Width="110px" MinWidth="100" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.SnapshotRevision)" Caption="Plan version" Width="90px" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.ActorUserId)" Caption="User" Width="140px" MinWidth="120" />
-                                    <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.Reason)" Caption="Reason" Width="280px" MinWidth="210" />
-                                </Columns>
-                            </DxGrid>
-                        }
-                    </DxTabPage>
-                </DxTabs>
-            </section>
+                        </DxTabPage>
+
+                        <DxTabPage Text="@(MaterialShortageCount > 0 ? $"Materials / BOM ({MaterialRows.Count} · {MaterialShortageCount} short)" : $"Materials / BOM ({MaterialRows.Count})")">
+                            <div class="pwo-table-bar">
+                                <span class="pwo-field-help m-0"><strong>Current available</strong> shows live usable warehouse stock today (not a historical posting fact). Use <strong>Replace</strong> to swap short-stock items.</span>
+                                <DxCheckBox @bind-Checked="@ShowMaterialDetails">Show more details</DxCheckBox>
+                            </div>
+                            @if (VisibleMaterialRows.Count == 0)
+                            {
+                                <p class="pwo-empty">No materials listed for this work step.</p>
+                            }
+                            else
+                            {
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                        Data="@VisibleMaterialRows"
+                                        PageSize="20"
+                                        TextWrapEnabled="false"
+                                        CssClass="w-100"
+                                        CustomizeCellDisplayText="DisplayFriendlyText">
+                                    <Columns>
+                                        <DxGridDataColumn Caption="Action"
+                                                          Width="115px"
+                                                          MinWidth="105"
+                                                          VisibleIndex="0"
+                                                          FixedPosition="GridColumnFixedPosition.Left"
+                                                          Visible="@VisibleMaterialRows.Any(CanReplaceMaterial)">
+                                            <CellDisplayTemplate>
+                                                @{
+                                                    var material = (ProductionWorkOrderMaterialVm)context.DataItem;
+                                                }
+                                                @if (CanReplaceMaterial(material))
+                                                {
+                                                    <DxButton RenderStyle="@(IsMaterialShort(material) ? ButtonRenderStyle.Warning : ButtonRenderStyle.Secondary)"
+                                                              Text="Replace"
+                                                              IconCssClass="fa-solid fa-arrows-rotate"
+                                                              Click="@(() => OpenMaterialChangeAsync(material))"
+                                                              Enabled="@(!IsSubmitting)" />
+                                                }
+                                            </CellDisplayTemplate>
+                                        </DxGridDataColumn>
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.MaterialSequence)" Caption="#" Width="55px" MinWidth="48" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ComponentCode)" Caption="Material code" Width="155px" MinWidth="135" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ComponentDescription)" Caption="Name / description" Width="250px" MinWidth="190" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ConsumingOperationCode)" Caption="Work step" Width="115px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.RequiredQty)" Caption="Needed" DisplayFormat="n4" Width="105px" MinWidth="95" />
+                                        <DxGridDataColumn Caption="Current available" Width="155px" MinWidth="135">
+                                            <CellDisplayTemplate>
+                                                @{
+                                                    var material = (ProductionWorkOrderMaterialVm)context.DataItem;
+                                                    var shortStock = IsMaterialShort(material);
+                                                }
+                                                @if (material.CurrentAvailableQty is decimal avail)
+                                                {
+                                                    <span class="@(shortStock ? "pwo-stock-short" : "pwo-stock-ok")">
+                                                        @avail.ToString("n4")
+                                                        @if (shortStock)
+                                                        {
+                                                            <span class="pwo-badge pwo-badge--warn">Short</span>
+                                                        }
+                                                    </span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="text-muted">—</span>
+                                                }
+                                            </CellDisplayTemplate>
+                                        </DxGridDataColumn>
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.IssuedQty)" Caption="Issued" DisplayFormat="n4" Width="95px" MinWidth="85" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.OpenRequirementQty)" Caption="Still needed" DisplayFormat="n4" Width="105px" MinWidth="95" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.RequiredUom)" Caption="Unit" Width="70px" MinWidth="60" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.WarehouseCode)" Caption="Warehouse" Width="115px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.AlternateGroupCode)" Caption="Sub. group" Width="100px" MinWidth="90" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ComponentQtyPerParent)" Caption="Qty / parent" DisplayFormat="n4" Width="105px" MinWidth="90" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.StandardUom)" Caption="Setup unit" Width="85px" MinWidth="75" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ReturnedQty)" Caption="Returned" DisplayFormat="n4" Width="95px" MinWidth="85" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ConsumedQty)" Caption="Used" DisplayFormat="n4" Width="95px" MinWidth="85" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.RequiredBaseQty)" Caption="Stock qty" DisplayFormat="n4" Width="100px" MinWidth="90" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.BaseUom)" Caption="Stock unit" Width="85px" MinWidth="75" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.ScrapPercent)" Caption="Scrap %" DisplayFormat="n2" Width="85px" MinWidth="75" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.Tolerance)" Caption="Tolerance %" DisplayFormat="n2" Width="100px" MinWidth="85" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.IssueMethod)" Caption="Issue method" Width="110px" MinWidth="95" Visible="@ShowMaterialDetails" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMaterialVm.SupplySource)" Caption="Supply source" Width="140px" MinWidth="120" Visible="@ShowMaterialDetails" />
+                                    </Columns>
+                                </DxGrid>
+                            }
+                        </DxTabPage>
+
+                        <DxTabPage Text="Summary &amp; costs">
+                            <div class="pwo-overview-sections">
+                                <section class="pwo-overview-section">
+                                    <h3>Order summary</h3>
+                                    <div class="pwo-overview-grid">
+                                        @Detail("Work Order", CurrentWorkOrderNo)
+                                        @Detail("Product", string.IsNullOrWhiteSpace(CurrentProductDescription) ? Request.ProductCode : $"{Request.ProductCode} — {CurrentProductDescription}")
+                                        @Detail("Status", WorkOrderEntryText.Status(CurrentStatus))
+                                        @Detail("Source", SourceLabel)
+                                        @Detail("Setup (BOM)", DefinitionDisplayLabel)
+                                        @Detail("Setup base qty", BomBaseLabel)
+                                        @Detail("Schedule", $"{Request.PlannedStartDate:dd MMM yyyy HH:mm} → {Request.PlannedCompletionDate:dd MMM yyyy HH:mm}")
+                                        @Detail("Notes", string.IsNullOrWhiteSpace(Request.Remark) ? "—" : Request.Remark)
+                                    </div>
+                                </section>
+
+                                @if (DetailModel?.DeliveryRequestId is long deliveryRequestId)
+                                {
+                                    <section class="pwo-overview-section pwo-demand-trace">
+                                        <h3>Linked delivery request &amp; sales orders</h3>
+                                        <div class="pwo-overview-grid">
+                                            <div class="pwo-detail"><span>Delivery Request</span><button type="button" class="btn btn-link btn-sm p-0" @onclick="OpenDeliveryRequest">@(DetailModel.DeliveryRequestNo ?? deliveryRequestId.ToString())</button></div>
+                                            @Detail("Quantity on this order", DetailModel.DemandAllocatedQty is decimal allocatedQty ? $"{allocatedQty:n4} {CurrentOutputUom}" : null)
+                                        </div>
+                                        @if (DetailModel.DemandSources.Count > 0)
+                                        {
+                                            <div class="table-responsive mt-2">
+                                                <table class="table table-sm align-middle mb-0">
+                                                    <thead>
+                                                        <tr><th>Sales order</th><th>Line</th><th>Product</th><th>Needed</th><th>Planned here</th><th>Unit</th><th>Customer</th></tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        @foreach (var source in DetailModel.DemandSources)
+                                                        {
+                                                            <tr class="@(source.IsActive ? string.Empty : "text-muted")">
+                                                                <td><button type="button" class="btn btn-link btn-sm p-0" @onclick="() => OpenDemandSource(source)">@source.SoNo</button></td>
+                                                                <td>Rev @source.CustRel / Line @source.SoLine</td>
+                                                                <td class="code-style">@source.ProductCode</td>
+                                                                <td>@source.ProductionDemandQty.ToString("n4")</td>
+                                                                <td>@source.AllocatedProductionQty.ToString("n4")</td>
+                                                                <td>@source.ProductionUom</td>
+                                                                <td>@(source.CustomerCode ?? "—")</td>
+                                                            </tr>
+                                                        }
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        }
+                                    </section>
+                                }
+
+                                <section class="pwo-overview-section">
+                                    <div class="pwo-costing-head">
+                                        <div>
+                                            <strong>Planned production costs</strong>
+                                            <span>Labour and machine usage rates per good unit made (base currency).</span>
+                                        </div>
+                                        <DxButton RenderStyle="ButtonRenderStyle.Info"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                  Text="Explain costs"
+                                                  IconCssClass="fa-solid fa-circle-info"
+                                                  Click="@(() => CostingInfoVisible = true)" />
+                                    </div>
+                                    @if (CostingRows.Count == 0)
+                                    {
+                                        <p class="pwo-empty">No planned work-step costs to show yet.</p>
+                                    }
+                                    else
+                                    {
+                                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                                Data="@CostingRows"
+                                                PageSize="25"
+                                                TextWrapEnabled="false"
+                                                CssClass="w-100"
+                                                CustomizeCellDisplayText="DisplayFriendlyText">
+                                            <Columns>
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.OperationCode)" Caption="Work step" Width="135px" MinWidth="115" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.ProcessType)" Caption="Type" Width="115px" MinWidth="100" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.PlannedOutputQty)" Caption="Planned qty" DisplayFormat="n4" Width="115px" MinWidth="100" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.OutputUom)" Caption="Unit" Width="75px" MinWidth="65" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.LabourPerOutputUnit)" Caption="Labour / unit" DisplayFormat="n4" Width="115px" MinWidth="100" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.MachinePerOutputUnit)" Caption="Machine / unit" DisplayFormat="n4" Width="125px" MinWidth="105" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.SelectedMachinePlannedCost)" Caption="Machine planned" DisplayFormat="n4" Width="135px" MinWidth="115" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.UtilitiesOverheadPerOutputUnit)" Caption="Utilities &amp; OH" DisplayFormat="n4" Width="125px" MinWidth="105" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.OtherPerOutputUnit)" Caption="Other / unit" DisplayFormat="n4" Width="110px" MinWidth="95" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.TotalPerOutputUnit)" Caption="Total / unit" DisplayFormat="n4" Width="115px" MinWidth="100" />
+                                                <DxGridDataColumn FieldName="@nameof(CostingRow.PlannedConversionCost)" Caption="Planned cost" DisplayFormat="n4" Width="130px" MinWidth="110" />
+                                            </Columns>
+                                        </DxGrid>
+                                    }
+                                </section>
+
+                                <section class="pwo-overview-section">
+                                    <h3>Order metadata</h3>
+                                    <div class="pwo-overview-grid">
+                                        @Detail("Created", CreatedLabel)
+                                        @Detail("Updated", UpdatedLabel)
+                                        @Detail("Sent to production", ReleasedLabel)
+                                        @Detail("Plan version", DetailModel?.SnapshotRevision.ToString())
+                                    </div>
+                                    <details class="pwo-options">
+                                        <summary>Saved version details (for support)</summary>
+                                        <div class="pwo-overview-grid">
+                                            @Detail("Direction", DirectionLabel)
+                                            @Detail("Plan format", SnapshotFormatLabel)
+                                            @Detail("Plan reference", ShortSnapshotHash)
+                                        </div>
+                                    </details>
+                                </section>
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="Stages &amp; resources">
+                            <div class="pwo-overview-sections">
+                                <section class="pwo-overview-section">
+                                    <h3>Production stages (@RouteRows.Count)</h3>
+                                    @if (RouteRows.Count == 0)
+                                    {
+                                        <p class="pwo-empty">No production stages loaded.</p>
+                                    }
+                                    else
+                                    {
+                                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                                Data="@RouteRows"
+                                                PageSize="20"
+                                                TextWrapEnabled="false"
+                                                CssClass="w-100"
+                                                CustomizeCellDisplayText="DisplayFriendlyText">
+                                            <Columns>
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.StageSequence)" Caption="Stage" Width="70px" MinWidth="60" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.WorkCentreCode)" Caption="Production area" Width="230px" MinWidth="180">
+                                                    <CellDisplayTemplate>
+                                                        @{
+                                                            var stage = (ProductionWorkOrderRouteStepVm)context.DataItem;
+                                                        }
+                                                        @ErpWeb.UI.Planning.Masters.ProductionSetupText.CodeAndName(stage.WorkCentreCode, stage.Operations.FirstOrDefault()?.WorkCentreDescription)
+                                                    </CellDisplayTemplate>
+                                                </DxGridDataColumn>
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.OutputItemCode)" Caption="Output" Width="165px" MinWidth="145" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.PlannedQty)" Caption="Planned" DisplayFormat="n4" Width="120px" MinWidth="100" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.OutputUom)" Caption="Unit" Width="80px" MinWidth="65" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.PlannedStartDateTime)" Caption="Start" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" MinWidth="145" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderRouteStepVm.PlannedCompletionDateTime)" Caption="Completion" DisplayFormat="dd MMM yyyy HH:mm" Width="160px" MinWidth="145" />
+                                                <DxGridDataColumn Caption="Duration" Width="110px" MinWidth="95">
+                                                    <CellDisplayTemplate>
+                                                        @DurationLabel(((ProductionWorkOrderRouteStepVm)context.DataItem).PlannedStartDateTime, ((ProductionWorkOrderRouteStepVm)context.DataItem).PlannedCompletionDateTime)
+                                                    </CellDisplayTemplate>
+                                                </DxGridDataColumn>
+                                            </Columns>
+                                        </DxGrid>
+                                    }
+                                </section>
+
+                                <section class="pwo-overview-section">
+                                    <div class="pwo-table-bar">
+                                        <h3>Machine options (@VisibleMachineRows.Count)</h3>
+                                        <DxCheckBox @bind-Checked="@ShowMachineDetails">Show timing details</DxCheckBox>
+                                    </div>
+                                    @if (VisibleMachineRows.Count == 0)
+                                    {
+                                        <p class="pwo-empty">No machines listed for these work steps.</p>
+                                    }
+                                    else
+                                    {
+                                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                                Data="@VisibleMachineRows"
+                                                PageSize="20"
+                                                TextWrapEnabled="false"
+                                                CssClass="w-100"
+                                                CustomizeCellDisplayText="DisplayFriendlyText">
+                                            <Columns>
+                                                <DxGridDataColumn Caption="Action"
+                                                                  Width="100px"
+                                                                  MinWidth="90"
+                                                                  VisibleIndex="0"
+                                                                  FixedPosition="GridColumnFixedPosition.Left"
+                                                                  Visible="@VisibleMachineRows.Any(CanSelectMachineRow)">
+                                                    <CellDisplayTemplate>
+                                                        @{
+                                                            var machine = (ProductionWorkOrderMachineVm)context.DataItem;
+                                                        }
+                                                        @if (CanSelectMachineRow(machine))
+                                                        {
+                                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                                      Text="Use"
+                                                                      Click="@(() => QuickSelectMachineRowAsync(machine))"
+                                                                      Enabled="@(!IsSubmitting)" />
+                                                        }
+                                                    </CellDisplayTemplate>
+                                                </DxGridDataColumn>
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.OperationCode)" Caption="Work step" Width="115px" MinWidth="100" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.MachineCode)" Caption="Machine" Width="125px" MinWidth="110" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.MachineDescription)" Caption="Machine name" Width="220px" MinWidth="170" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.IsSelected)" Caption="Selected" Width="90px" MinWidth="80" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedStartDateTime)" Caption="Start" DisplayFormat="dd MMM yyyy HH:mm" Width="155px" MinWidth="140" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedCompletionDateTime)" Caption="Completion" DisplayFormat="dd MMM yyyy HH:mm" Width="155px" MinWidth="140" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.CycleSeconds)" Caption="Cycle sec" DisplayFormat="n2" Width="95px" MinWidth="85" Visible="@ShowMachineDetails" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.OutputPerCycle)" Caption="Per cycle" DisplayFormat="n4" Width="95px" MinWidth="85" Visible="@ShowMachineDetails" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.PlannedRunMinutes)" Caption="Run min" DisplayFormat="n2" Width="90px" MinWidth="80" Visible="@ShowMachineDetails" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.SetupSeconds)" Caption="Setup sec" DisplayFormat="n2" Width="95px" MinWidth="85" Visible="@ShowMachineDetails" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderMachineVm.MachineRatePerHour)" Caption="Rate / hr" DisplayFormat="n2" Width="95px" MinWidth="85" Visible="@ShowMachineDetails" />
+                                            </Columns>
+                                        </DxGrid>
+                                    }
+                                </section>
+
+                                <section class="pwo-overview-section">
+                                    <h3>Operators (@VisibleLabourRows.Count)</h3>
+                                    @if (VisibleLabourRows.Count == 0)
+                                    {
+                                        <p class="pwo-empty">No operators listed for these work steps.</p>
+                                    }
+                                    else
+                                    {
+                                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                                Data="@VisibleLabourRows"
+                                                PageSize="20"
+                                                TextWrapEnabled="false"
+                                                CssClass="w-100"
+                                                CustomizeCellDisplayText="DisplayFriendlyText">
+                                            <Columns>
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.OperationCode)" Caption="Work step" Width="115px" MinWidth="100" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.MachineCode)" Caption="Machine" Width="130px" MinWidth="110" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.LabourCode)" Caption="Operator" Width="130px" MinWidth="110" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.LabourDescription)" Caption="Name / description" Width="240px" MinWidth="180" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.RateBasis)" Caption="Cost basis" Width="135px" MinWidth="115" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.Rate)" Caption="Rate" DisplayFormat="n4" Width="95px" MinWidth="85" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.ContributesToPlan)" Caption="In plan" Width="85px" MinWidth="75" />
+                                                <DxGridDataColumn FieldName="@nameof(ProductionWorkOrderLabourVm.PlannedAmount)" Caption="Amount" DisplayFormat="n4" Width="105px" MinWidth="90" />
+                                            </Columns>
+                                        </DxGrid>
+                                    }
+                                </section>
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="@($"History ({AuditRows.Count})")">
+                            @if (AuditRows.Count == 0)
+                            {
+                                <p class="pwo-empty">Order history appears after you save a draft or send the order to production.</p>
+                            }
+                            else
+                            {
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                        Data="@AuditRows"
+                                        PageSize="20"
+                                        TextWrapEnabled="false"
+                                        CssClass="w-100"
+                                        CustomizeCellDisplayText="DisplayFriendlyText">
+                                    <Columns>
+                                        <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.OccurredDate)" Caption="Date" DisplayFormat="dd MMM yyyy HH:mm:ss" Width="170px" MinWidth="150" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.EventType)" Caption="Event" Width="155px" MinWidth="135" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.FromStatus)" Caption="From" Width="115px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.ToStatus)" Caption="To" Width="115px" MinWidth="100" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.SnapshotRevision)" Caption="Plan rev." Width="90px" MinWidth="80" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.ActorUserId)" Caption="User" Width="135px" MinWidth="115" />
+                                        <DxGridDataColumn FieldName="@nameof(ProductionAuditEventVm.Reason)" Caption="Reason" Width="300px" MinWidth="210" />
+                                    </Columns>
+                                </DxGrid>
+                            }
+                        </DxTabPage>
+                    </DxTabs>
+                </section>
             }
             else
             {
-                <section class="iv-card pwo-empty-review"><h2 class="iv-card__title">Your material list will appear here</h2><p>Choose the product, quantity and date above, then select Check materials &amp; dates. The system calculates the work and materials from your production setup.</p></section>
+                <section class="iv-card pwo-empty-review">
+                    <h2 class="iv-card__title">Work steps &amp; materials will appear here</h2>
+                    <p>Choose a product above — the system loads its BOM materials, work steps, machines, and live stock availability automatically.</p>
+                </section>
             }
+
             @if (CanCancelAction || CanDeleteAction)
             {
-                <details class="iv-card pwo-options pwo-draft-actions"><summary>Cancel or delete this draft</summary><p>Cancel keeps the order in your history. Delete permanently removes an eligible draft.</p><div class="pwo-demand-source-card__actions">
-                    @if (CanCancelAction) { <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel this draft" Click="@OpenCancelPopup" Enabled="@(!IsSubmitting)" /> }
-                    @if (CanDeleteAction) { <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Delete this draft" Click="@OpenDeletePopup" Enabled="@(!IsSubmitting)" /> }
-                </div></details>
+                <details class="iv-card pwo-options pwo-draft-actions">
+                    <summary>Cancel or delete this draft</summary>
+                    <p>Cancel keeps the order in your history. Delete permanently removes an eligible draft.</p>
+                    <div class="pwo-demand-source-card__actions">
+                        @if (CanCancelAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel this draft" Click="@OpenCancelPopup" Enabled="@(!IsSubmitting)" />
+                        }
+                        @if (CanDeleteAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Delete this draft" Click="@OpenDeletePopup" Enabled="@(!IsSubmitting)" />
+                        }
+                    </div>
+                </details>
             }
+
             <footer class="iv-footer pwo-footer">
                 <div class="iv-footer__actions" style="margin-inline-start: auto;">
                     @if (CanEditInputs)
@@ -735,37 +884,255 @@
                     }
                     @if (CanReleaseAction)
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Send to production" IconCssClass="fa-solid fa-paper-plane" Click="@(() => ReleaseConfirmVisible = true)" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Success"
+                                  Text="Send to production"
+                                  IconCssClass="fa-solid fa-paper-plane"
+                                  Click="@OpenReleasePopup"
+                                  Enabled="@(!IsSubmitting)" />
                     }
                 </div>
             </footer>
         }
 
-        <DxPopup HeaderText="How to create a work order"
+        @* ── Switch Machine Popup ───────────────────────────────────────────────────────────── *@
+        <DxPopup HeaderText="Switch machine"
+                 @bind-Visible="@MachineSwitchVisible"
+                 CloseOnOutsideClick="false"
+                 Width="min(580px, 95vw)"
+                 CssClass="common-popup">
+            <Content>
+                @PopupAlert()
+                @if (MachineSwitchOperation is not null)
+                {
+                    <p class="iv-confirm__copy">
+                        Choose a machine for work step <strong class="code-style">@MachineSwitchOperation.OperationCode</strong>
+                        @(string.IsNullOrWhiteSpace(MachineSwitchOperation.OperationDescription) ? "" : $"— {MachineSwitchOperation.OperationDescription}").
+                        @if (IsReleased)
+                        {
+                            <span> Machine schedule allocations will be moved automatically.</span>
+                        }
+                    </p>
+                }
+                @if (MachineCandidates.Count == 0)
+                {
+                    <p class="text-muted">No active machines are configured for this process.</p>
+                }
+                else
+                {
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="pwo-switch-machine">Machine *</label>
+                        <DxComboBox InputId="pwo-switch-machine"
+                                    Data="@MachineCandidates"
+                                    ValueFieldName="@nameof(ProductionWorkOrderMachineCandidateVm.MachineCode)"
+                                    Value="@SelectedSwitchMachineCode"
+                                    ValueChanged="@((string? v) => OnSwitchMachineCandidateChanged(v))"
+                                    ValueExpression="@(() => SelectedSwitchMachineCode)"
+                                    SearchMode="ListSearchMode.AutoSearch"
+                                    SearchFilterCondition="ListSearchFilterCondition.Contains"
+                                    NullText="Select Machine B"
+                                    InputCssClass="required-field">
+                            <ItemTemplate Context="candidate">
+                                <span>@FormatMachineCandidate(candidate)</span>
+                            </ItemTemplate>
+                        </DxComboBox>
+                    </div>
+
+                    @if (IsSelectedSwitchMachineAdHoc)
+                    {
+                        <div class="pwo-popup-inline-note">
+                            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            <span>This machine is not in the product's default setup; cycle settings are pre-filled from the current machine and can be adjusted below.</span>
+                        </div>
+                        <div class="pwo-popup-grid-2">
+                            <div class="iv-field">
+                                <label class="iv-field__label" for="pwo-switch-cycle">Cycle time (sec) *</label>
+                                <DxSpinEdit InputId="pwo-switch-cycle"
+                                            @bind-Value="@SwitchCycleSeconds"
+                                            MinValue="0.0001m"
+                                            DisplayFormat="n2"
+                                            ShowSpinButtons="false"
+                                            InputCssClass="required-field" />
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label" for="pwo-switch-opc">Output per cycle *</label>
+                                <DxSpinEdit InputId="pwo-switch-opc"
+                                            @bind-Value="@SwitchOutputPerCycle"
+                                            MinValue="0.0001m"
+                                            DisplayFormat="n4"
+                                            ShowSpinButtons="false"
+                                            InputCssClass="required-field" />
+                            </div>
+                        </div>
+                    }
+
+                    @if (!IsNewMode)
+                    {
+                        <div class="iv-field mt-2">
+                            <label class="iv-field__label" for="pwo-switch-reason">Reason (optional)</label>
+                            <DxTextBox InputId="pwo-switch-reason"
+                                       @bind-Text="@SwitchMachineReason"
+                                       NullText="e.g. Machine A breakdown — switched to Machine B" />
+                        </div>
+                    }
+                }
+                <div class="iv-popup-footer">
+                    <div class="iv-popup-footer__actions">
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Close"
+                                  Click="@(() => { MachineSwitchVisible = false; PopupErrorMessage = null; })"
+                                  Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                  Text="@(IsSubmitting ? "Switching…" : "Switch machine")"
+                                  Click="@ConfirmMachineSwitchAsync"
+                                  Enabled="@(!IsSubmitting && !string.IsNullOrWhiteSpace(SelectedSwitchMachineCode) && SelectedSwitchMachineCandidate is { IsSelected: false })" />
+                    </div>
+                </div>
+            </Content>
+        </DxPopup>
+
+        @* ── Replace Material Popup (BOM Alternates + Any Active Stock Item) ────────────────── *@
+        <DxPopup HeaderText="Replace material"
+                 @bind-Visible="@MaterialChangeVisible"
+                 CloseOnOutsideClick="false"
+                 Width="min(600px, 95vw)"
+                 CssClass="common-popup">
+            <Content>
+                @PopupAlert()
+                @if (MaterialChangeSource is not null)
+                {
+                    <div class="pwo-popup-summary">
+                        <div>
+                            <span>Current material</span>
+                            <strong>@MaterialChangeSource.ComponentCode @(string.IsNullOrWhiteSpace(MaterialChangeSource.ComponentDescription) ? "" : $"— {MaterialChangeSource.ComponentDescription}")</strong>
+                        </div>
+                        <div>
+                            <span>Needed / Current available</span>
+                            <strong>
+                                @MaterialChangeSource.RequiredQty.ToString("n4") @MaterialChangeSource.RequiredUom
+                                @if (MaterialChangeSource.CurrentAvailableQty is decimal curAvail)
+                                {
+                                    <span> / Avail: @curAvail.ToString("n4")</span>
+                                }
+                            </strong>
+                        </div>
+                    </div>
+                }
+
+                @if (MaterialAlternates.Count > 0)
+                {
+                    <div class="pwo-replace-tabs" role="tablist">
+                        <button type="button"
+                                class="pwo-replace-tab @(ReplaceMode == "alternate" ? "is-active" : "")"
+                                @onclick="@(() => { ReplaceMode = "alternate"; PopupErrorMessage = null; })">
+                            BOM substitutes (@MaterialAlternates.Count)
+                        </button>
+                        <button type="button"
+                                class="pwo-replace-tab @(ReplaceMode == "stock" ? "is-active" : "")"
+                                @onclick="@(() => { ReplaceMode = "stock"; PopupErrorMessage = null; })">
+                            Other stock item
+                        </button>
+                    </div>
+                }
+
+                @if (ReplaceMode == "alternate" && MaterialAlternates.Count > 0)
+                {
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="pwo-alt-material">Approved substitute material *</label>
+                        <DxComboBox InputId="pwo-alt-material"
+                                    Data="@MaterialAlternates"
+                                    ValueFieldName="@nameof(ProductionWorkOrderMaterialAlternateVm.SourceBomLineId)"
+                                    @bind-Value="@SelectedAlternateBomLineId"
+                                    NullText="Choose an approved substitute"
+                                    InputCssClass="required-field">
+                            <ItemTemplate Context="alt">
+                                <span>@FormatAlternateOption(alt)</span>
+                            </ItemTemplate>
+                        </DxComboBox>
+                    </div>
+                }
+                else
+                {
+                    <div class="iv-field">
+                        <label class="iv-field__label">Replacement stock item *</label>
+                        <IvStockMasterPicker ICode="@ReplacementStockCode"
+                                             ICodeChanged="OnReplacementStockCodeChanged"
+                                             Selected="OnReplacementStockSelectedAsync"
+                                             Enabled="@(!IsSubmitting)"
+                                             InputCssClass="required-field code-style"
+                                             NullText="Type stock code or click search" />
+                    </div>
+                    <div class="pwo-popup-grid-3 mt-2">
+                        <div class="iv-field">
+                            <label class="iv-field__label" for="pwo-rep-qty">Qty per parent *</label>
+                            <DxSpinEdit InputId="pwo-rep-qty"
+                                        @bind-Value="@ReplacementQtyPerParent"
+                                        MinValue="0.0001m"
+                                        DisplayFormat="n4"
+                                        ShowSpinButtons="false"
+                                        InputCssClass="required-field" />
+                        </div>
+                        <div class="iv-field">
+                            <label class="iv-field__label" for="pwo-rep-uom">Unit</label>
+                            <DxTextBox InputId="pwo-rep-uom" @bind-Text="@ReplacementStockUom" NullText="Item UOM" />
+                        </div>
+                        <div class="iv-field">
+                            <label class="iv-field__label" for="pwo-rep-wh">Warehouse</label>
+                            <DxTextBox InputId="pwo-rep-wh" @bind-Text="@ReplacementWarehouseCode" NullText="Warehouse" />
+                        </div>
+                    </div>
+                }
+
+                @if (!IsNewMode)
+                {
+                    <div class="iv-field mt-2">
+                        <label class="iv-field__label" for="pwo-rep-reason">Reason (optional)</label>
+                        <DxTextBox InputId="pwo-rep-reason"
+                                   @bind-Text="@ReplaceMaterialReason"
+                                   NullText="e.g. Original BOM item short of stock" />
+                    </div>
+                }
+
+                <div class="iv-popup-footer">
+                    <div class="iv-popup-footer__actions">
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Close"
+                                  Click="@(() => { MaterialChangeVisible = false; PopupErrorMessage = null; })"
+                                  Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                  Text="@(IsSubmitting ? "Applying…" : "Replace material")"
+                                  Click="@ConfirmMaterialChangeAsync"
+                                  Enabled="@CanConfirmMaterialChange" />
+                    </div>
+                </div>
+            </Content>
+        </DxPopup>
+
+        @* ── How To Use Popup ──────────────────────────────────────────────────────────────── *@
+        <DxPopup HeaderText="How to use Work Orders"
                  @bind-Visible="@HelpVisible"
                  CloseOnOutsideClick="true"
                  Width="min(640px, 95vw)"
                  CssClass="common-popup">
             <Content>
                 <div class="pwo-help">
-                    <p>A work order tells your production team what to make, how much to make, and the planned dates.</p>
-                    <section class="pwo-help-example"><h3>Example: make 100 packed gift boxes</h3><ol>
-                        <li>Choose the product <strong>Packed Gift Box</strong>. If you have a delivery request, choose that first.</li>
-                        <li>Enter <strong>100</strong> as the quantity. Check the unit, such as PCS, and choose the production setup.</li>
-                        <li>Choose <strong>I know the start date</strong> and enter when you want to start. The system calculates the finish date. If you have a deadline, choose <strong>I know the finish date</strong> instead.</li>
-                        <li>Choose <strong>Check materials &amp; dates</strong>. Review the material quantities and work steps.</li>
-                        <li>Choose <strong>Save draft</strong> to finish later, or <strong>Send to production</strong> when ready.</li>
-                    </ol></section>
-                    <section><h3>What do the buttons do?</h3><dl class="pwo-help__actions">
-                        <dt>Check materials &amp; dates</dt><dd>Shows a preview without saving. If you change the quantity or dates, check again. Saving and sending also calculate and check the plan.</dd>
-                        <dt>Save draft</dt><dd>Keeps the order for later. The production team has not been sent the order yet.</dd>
-                        <dt>Send to production</dt><dd>Saves and checks your details, then sends the order for production. Details become read-only. This does not issue stock.</dd>
-                        <dt>Issue materials</dt><dd>Opens a separate material issue form after the work order is sent to production.</dd>
-                        <dt>Return to draft</dt><dd>Lets an authorised user edit a sent order before production activity begins. A reason is required.</dd>
-                    </dl></section>
-                    <section><h3>Changing the way the product is made</h3><p>Each order keeps its own copy of the production setup. Later changes to Production Setup do not change existing orders automatically.</p><p>On an editable saved draft, use More options → Update from production setup to take the latest version, or Change production setup to choose another method. Save your changes first. Both actions can replace material and machine choices, so check the result before confirming.</p></section>
-                    <section><h3>Cancelling or deleting a draft</h3><p>Cancel an order to keep it in your history, with a reason. Delete permanently removes an eligible draft that was never sent or used. For a sent order, return it to draft first where allowed; production activity can prevent this.</p></section>
-                    <p>Only the actions allowed for your account and this order's status are shown. If the system asks for an update or reports a problem, resolve it before continuing.</p>
+                    <p>A work order tells production what to make, how much, which machine to run, and which materials to issue.</p>
+                    <section class="pwo-help-example">
+                        <h3>Quick workflow</h3>
+                        <ol>
+                            <li>Choose the <strong>Product</strong>, <strong>Quantity</strong>, <strong>BOM setup</strong> and <strong>Date</strong>. Work steps, machines, materials and live stock load automatically.</li>
+                            <li>If Machine A has an issue, click <strong>Switch</strong> right on the work step to pick Machine B (setup alternate or another active machine for that process).</li>
+                            <li>If a BOM material is flagged <strong>Short</strong>, click <strong>Replace</strong> on that row to pick an approved BOM substitute or another active stock item.</li>
+                            <li>Click <strong>Save draft</strong> to finish later, or <strong>Send to production</strong> when ready.</li>
+                        </ol>
+                    </section>
+                    <section>
+                        <h3>After sending to production</h3>
+                        <ul>
+                            <li><strong>Before production starts:</strong> you can still directly <strong>Switch</strong> a machine or <strong>Replace</strong> an unissued material on a sent order without reopening.</li>
+                            <li><strong>Once running (In Progress):</strong> record actual runs on Machine B directly in <strong>Daily Production</strong>.</li>
+                            <li><strong>Stock movements:</strong> sending a work order does not issue stock. Use <strong>Issue materials</strong>, <strong>Daily Production</strong>, and <strong>Finished Good Receipt</strong> separately.</li>
+                        </ul>
+                    </section>
                 </div>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
@@ -775,6 +1142,7 @@
             </Content>
         </DxPopup>
 
+        @* ── Costing Info Popup ────────────────────────────────────────────────────────────── *@
         <DxPopup HeaderText="Labour and machine costs explained"
                  @bind-Visible="@CostingInfoVisible"
                  CloseOnOutsideClick="true"
@@ -785,65 +1153,39 @@
                     <p class="pwo-help__intro">
                         A machine and its operator are two different costs. They may be linked because the operator uses that machine, but they are counted separately.
                     </p>
-
                     <section>
                         <h3>Labour / unit</h3>
-                        <p>
-                            This is the operator or worker cost for one good finished unit. If an operator is assigned to the selected machine, the operator still remains Labour cost and appears in the Labour grid.
-                        </p>
+                        <p>The operator or worker cost for one good finished unit.</p>
                     </section>
-
                     <section>
                         <h3>Machine / unit</h3>
-                        <p>
-                            This is the cost of using the selected machine to make one good finished unit. It is separate from the operator's wage.
-                        </p>
+                        <p>The equipment-use cost of the selected machine to make one good finished unit. Switching Machine A → Machine B updates this automatically using Machine B's hourly rate.</p>
                     </section>
-
                     <section class="pwo-costing-example">
                         <h3>Simple example: 100 pieces</h3>
                         <div class="pwo-costing-example__rows">
-                            <div class="pwo-costing-example__row">
-                                <span>Operator labour</span>
-                                <strong>RM0.30 × 100 = RM30</strong>
-                            </div>
-                            <div class="pwo-costing-example__row">
-                                <span>Machine usage</span>
-                                <strong>RM1.00 × 100 = RM100</strong>
-                            </div>
-                            <div class="pwo-costing-example__row is-total">
-                                <span>Total conversion cost</span>
-                                <strong>RM30 + RM100 = RM130</strong>
-                            </div>
+                            <div class="pwo-costing-example__row"><span>Operator labour</span><strong>RM0.30 × 100 = RM30</strong></div>
+                            <div class="pwo-costing-example__row"><span>Machine usage</span><strong>RM1.00 × 100 = RM100</strong></div>
+                            <div class="pwo-costing-example__row is-total"><span>Total conversion cost</span><strong>RM30 + RM100 = RM130</strong></div>
                         </div>
-                    </section>
-
-                    <section>
-                        <h3>Remember</h3>
-                        <ul>
-                            <li>Operator or worker cost goes to <strong>Labour</strong>.</li>
-                            <li>Equipment-use cost goes to <strong>Machine</strong>.</li>
-                            <li>Linking an operator to a machine does not turn the operator cost into Machine cost.</li>
-                            <li>These are planned conversion costs. Material and WIP cost are handled during Daily Production posting.</li>
-                        </ul>
                     </section>
                 </div>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="Close"
-                                  Click="@(() => CostingInfoVisible = false)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Close" Click="@(() => CostingInfoVisible = false)" />
                     </div>
                 </div>
             </Content>
         </DxPopup>
 
+        @* ── Send to Production Confirmation ───────────────────────────────────────────────── *@
         <DxPopup HeaderText="Send this work order to production?"
                  @bind-Visible="@ReleaseConfirmVisible"
                  CloseOnOutsideClick="false"
-                 Width="min(460px, 95vw)"
+                 Width="min(480px, 95vw)"
                  CssClass="common-popup">
             <Content>
+                @PopupAlert()
                 <p class="iv-confirm__copy">@ReleaseConfirmHeading</p>
                 <div class="pwo-overview-grid pwo-confirm-summary">
                     @Detail("Product", string.IsNullOrWhiteSpace(CurrentProductDescription) ? Request.ProductCode : $"{CurrentProductDescription} ({Request.ProductCode})")
@@ -854,19 +1196,21 @@
                 <p class="text-muted small mb-0">@ReleaseConfirmDetail</p>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="@ReleaseConfirmDismissText" Click="@(() => ReleaseConfirmVisible = false)" />
-                        <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Send to production" Click="@ReleaseAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="@ReleaseConfirmDismissText" Click="@(() => { ReleaseConfirmVisible = false; PopupErrorMessage = null; })" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Success" Text="@(IsSubmitting ? "Sending…" : "Send to production")" Click="@ReleaseAsync" Enabled="@(!IsSubmitting)" />
                     </div>
                 </div>
             </Content>
         </DxPopup>
 
+        @* ── Cancel Draft Confirmation ─────────────────────────────────────────────────────── *@
         <DxPopup HeaderText="Cancel Draft Work Order"
                  @bind-Visible="@CancelConfirmVisible"
                  CloseOnOutsideClick="false"
                  Width="min(480px, 95vw)"
                  CssClass="common-popup">
             <Content>
+                @PopupAlert()
                 <p class="iv-confirm__copy">Cancel @CurrentWorkOrderNo?</p>
                 <div class="iv-field">
                     <label class="iv-field__label">Reason *</label>
@@ -875,71 +1219,63 @@
                 </div>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep Draft" Click="@(() => CancelConfirmVisible = false)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep Draft" Click="@(() => { CancelConfirmVisible = false; PopupErrorMessage = null; })" Enabled="@(!IsSubmitting)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Cancel Draft" Click="@CancelDraftAsync" Enabled="@(!IsSubmitting)" />
                     </div>
                 </div>
             </Content>
         </DxPopup>
 
+        @* ── Delete Draft Confirmation ─────────────────────────────────────────────────────── *@
         <DxPopup HeaderText="Delete Draft Work Order"
                  @bind-Visible="@DeleteConfirmVisible"
                  CloseOnOutsideClick="false"
-                 Width="min(560px, 95vw)"
+                 Width="min(540px, 95vw)"
                  CssClass="common-popup">
             <Content>
+                @PopupAlert()
                 <p class="iv-confirm__copy">
                     Permanently delete @CurrentWorkOrderNo and its saved production plan? This cannot be undone.
-                    Choose Cancel draft instead if the order should remain in your business history.
                 </p>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Keep draft"
-                                  Click="@(() => DeleteConfirmVisible = false)"
-                                  Enabled="@(!IsSubmitting)" />
-                        <DxButton RenderStyle="ButtonRenderStyle.Danger"
-                                  Text="Delete draft permanently"
-                                  Click="@DeleteDraftAsync"
-                                  Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep draft" Click="@(() => { DeleteConfirmVisible = false; PopupErrorMessage = null; })" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Delete draft permanently" Click="@DeleteDraftAsync" Enabled="@(!IsSubmitting)" />
                     </div>
                 </div>
             </Content>
         </DxPopup>
 
+        @* ── Reopen Confirmation ───────────────────────────────────────────────────────────── *@
         <DxPopup HeaderText="Return this order to draft?"
                  @bind-Visible="@ReopenConfirmVisible"
                  CloseOnOutsideClick="false"
-                 Width="min(560px, 95vw)"
+                 Width="min(540px, 95vw)"
                  CssClass="common-popup">
             <Content>
+                @PopupAlert()
                 <p class="iv-confirm__copy">
-                    This order has been sent to production. Returning it to draft lets you edit the quantity, dates,
-                    production setup, machines or materials. This is allowed only before any production activity has started. A reason is required.
+                    Returning to draft lets you change quantity, dates, or production setup before production starts.
+                    (Tip: to only switch a machine or replace an unissued material, you can use <strong>Switch</strong> / <strong>Replace</strong> directly without returning to draft.)
                 </p>
                 <div class="iv-field">
                     <label class="iv-field__label">Reason *</label>
                     <DxMemo @bind-Text="@ReopenReason"
                             Rows="3"
-                            NullText="e.g. Customer changed required quantity / production date rescheduled"
+                            NullText="e.g. Customer changed required quantity / rescheduled"
                             InputCssClass="required-field" />
                     @FieldError("Reason")
                 </div>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Keep sent to production"
-                                  Click="@(() => ReopenConfirmVisible = false)"
-                                  Enabled="@(!IsSubmitting)" />
-                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="Return to draft &amp; edit"
-                                  Click="@ReopenForEditAsync"
-                                  Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep sent" Click="@(() => { ReopenConfirmVisible = false; PopupErrorMessage = null; })" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Return to draft &amp; edit" Click="@ReopenForEditAsync" Enabled="@(!IsSubmitting)" />
                     </div>
                 </div>
             </Content>
         </DxPopup>
 
+        @* ── Concurrency Conflict Popup ────────────────────────────────────────────────────── *@
         <DxPopup HeaderText="Someone else updated this order"
                  @bind-Visible="@ConcurrencyVisible"
                  CloseOnOutsideClick="false"
@@ -955,40 +1291,42 @@
             </Content>
         </DxPopup>
 
-        <DxPopup HeaderText="Update from production setup"
+        @* ── Update From Setup Popup ───────────────────────────────────────────────────────── *@
+        <DxPopup HeaderText="Update from latest production setup"
                  @bind-Visible="@RefreshVisible"
                  CloseOnOutsideClick="false"
-                 Width="min(520px, 95vw)"
+                 Width="min(560px, 95vw)"
                  CssClass="common-popup">
             <Content>
-                <p class="iv-confirm__copy">This replaces this draft's machine and material choices with the latest production setup. The planning date you entered is kept and the dates are recalculated. Check the changes before confirming.</p>
+                @PopupAlert()
+                <p class="iv-confirm__copy">This pulls the latest active revision of this setup and recalculates dates. Any custom machine/material choices on this draft will be reset to setup defaults.</p>
                 @if (RefreshPreviewModel is not null)
                 {
-                    <p class="text-muted small">Added @RefreshPreviewModel.Added.Count, removed @RefreshPreviewModel.Removed.Count, changed @RefreshPreviewModel.Changed.Count.</p>
+                    @DiffSummary(RefreshPreviewModel.Added, RefreshPreviewModel.Removed, RefreshPreviewModel.Changed)
                 }
-                <div class="iv-field">
-                    <label class="iv-field__label" for="pwo-refresh-reason">Reason *</label>
-                    <input id="pwo-refresh-reason" class="form-control required-field" @bind="RefreshReason" placeholder="Reason" />
+                <div class="iv-field mt-2">
+                    <label class="iv-field__label" for="pwo-refresh-reason">Reason (optional)</label>
+                    <DxMemo InputId="pwo-refresh-reason" @bind-Text="@RefreshReason" Rows="2" NullText="Optional note for order history" />
                 </div>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => RefreshVisible = false)" />
-                        <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Update this draft" Click="@ConfirmRefreshAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => { RefreshVisible = false; PopupErrorMessage = null; })" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Update draft" Click="@ConfirmRefreshAsync" Enabled="@(!IsSubmitting)" />
                     </div>
                 </div>
             </Content>
         </DxPopup>
 
-        <DxPopup HeaderText="Choose another production setup"
+        @* ── Change Production Setup (BOM) Popup ───────────────────────────────────────────── *@
+        <DxPopup HeaderText="Change BOM / production setup"
                  @bind-Visible="@ChangeDefinitionVisible"
                  CloseOnOutsideClick="false"
-                 Width="min(560px, 95vw)"
+                 Width="min(580px, 95vw)"
                  CssClass="common-popup">
             <Content>
+                @PopupAlert()
                 <p class="iv-confirm__copy">
-                    Switch Draft @CurrentWorkOrderNo from
-                    <span class="code-style">@DetailModel?.SourceDefinitionCode</span>
-                    to another production setup in use. This replaces machine and material choices with those from the selected setup.
+                    Switch Draft @CurrentWorkOrderNo from <span class="code-style">@DetailModel?.SourceDefinitionCode</span> to another active setup.
                 </p>
                 <div class="iv-field">
                     <label class="iv-field__label">New production setup *</label>
@@ -996,104 +1334,53 @@
                                 TextFieldName="@nameof(DefinitionOption.Label)"
                                 ValueFieldName="@nameof(DefinitionOption.Code)"
                                 Value="@SelectedChangeDefinitionCode"
-                                ValueChanged="@((string? v) => OnChangeDefinitionTargetChanged(v))"
+                                ValueChanged="@((string? v) => OnChangeDefinitionTargetChangedAsync(v))"
+                                ValueExpression="@(() => SelectedChangeDefinitionCode)"
                                 NullText="Choose a production setup"
-                                Enabled="@(!IsSubmitting)"
-                                InputCssClass="required-field"
-                                ValueExpression="@(() => SelectedChangeDefinitionCode)" />
+                                Enabled="@(!IsSubmitting && !IsLoadingChangePreview)"
+                                InputCssClass="required-field" />
                 </div>
-                @if (ChangeDefinitionPreviewModel is not null)
+                @if (IsLoadingChangePreview)
                 {
-                    <p class="text-muted small mb-2">
-                        New setup: @ChangeDefinitionPreviewModel.TargetDefinitionCode
-                        @(string.IsNullOrWhiteSpace(ChangeDefinitionPreviewModel.TargetDefinitionName)
-                            ? ""
-                            : $" — {ChangeDefinitionPreviewModel.TargetDefinitionName}")
-                        · version @ChangeDefinitionPreviewModel.TargetSourceBomVersion.
-                        Added @ChangeDefinitionPreviewModel.Added.Count, removed @ChangeDefinitionPreviewModel.Removed.Count, changed @ChangeDefinitionPreviewModel.Changed.Count.
-                    </p>
+                    <p class="text-muted small mt-2 mb-0">Checking differences…</p>
                 }
-                <div class="iv-field">
-                    <label class="iv-field__label">Reason *</label>
-                    <DxMemo @bind-Text="@ChangeDefinitionReason" Rows="2" NullText="Required when confirming" InputCssClass="required-field" />
+                else if (ChangeDefinitionPreviewModel is not null)
+                {
+                    <p class="text-muted small mt-2 mb-1">
+                        Target: <strong>@ChangeDefinitionPreviewModel.TargetDefinitionCode</strong>
+                        @(string.IsNullOrWhiteSpace(ChangeDefinitionPreviewModel.TargetDefinitionName) ? "" : $" — {ChangeDefinitionPreviewModel.TargetDefinitionName}")
+                        · v@ChangeDefinitionPreviewModel.TargetSourceBomVersion
+                    </p>
+                    @DiffSummary(ChangeDefinitionPreviewModel.Added, ChangeDefinitionPreviewModel.Removed, ChangeDefinitionPreviewModel.Changed)
+                }
+                <div class="iv-field mt-2">
+                    <label class="iv-field__label">Reason (optional)</label>
+                    <DxMemo @bind-Text="@ChangeDefinitionReason" Rows="2" NullText="Optional note for order history" />
                 </div>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => ChangeDefinitionVisible = false)" />
-                        @if (ChangeDefinitionPreviewModel is null)
-                        {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                      Text="Preview change"
-                                      Click="@PreviewChangeDefinitionAsync"
-                                      Enabled="@(!IsSubmitting && !string.IsNullOrWhiteSpace(SelectedChangeDefinitionCode))" />
-                        }
-                        else
-                        {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                      Text="Confirm change"
-                                      Click="@ConfirmChangeDefinitionAsync"
-                                      Enabled="@(!IsSubmitting)" />
-                        }
-                    </div>
-                </div>
-            </Content>
-        </DxPopup>
-
-        <DxPopup HeaderText="Change material"
-                 @bind-Visible="@MaterialChangeVisible"
-                 CloseOnOutsideClick="false"
-                 Width="min(560px, 95vw)"
-                 CssClass="common-popup">
-            <Content>
-                @if (MaterialChangeSource is not null)
-                {
-                    <p class="iv-confirm__copy">
-                        Change @MaterialChangeSource.ComponentCode
-                        @(string.IsNullOrWhiteSpace(MaterialChangeSource.AlternateGroupCode)
-                            ? ""
-                            : $" (group {MaterialChangeSource.AlternateGroupCode})")
-                        to a substitute from the production setup saved with this order.
-                    </p>
-                }
-                @if (MaterialAlternates.Count == 0)
-                {
-                    <p class="text-muted">No substitute materials are set up for this group in the production setup saved with this order.</p>
-                }
-                else
-                {
-                    <div class="iv-field">
-                        <label class="iv-field__label">Substitute material *</label>
-                        <DxComboBox Data="@MaterialAlternates"
-                                    TextFieldName="@nameof(ProductionWorkOrderMaterialAlternateVm.ComponentCode)"
-                                    ValueFieldName="@nameof(ProductionWorkOrderMaterialAlternateVm.SourceBomLineId)"
-                                    @bind-Value="@SelectedAlternateBomLineId"
-                                    NullText="Choose a substitute material"
-                                    InputCssClass="required-field" />
-                    </div>
-                }
-                <div class="iv-popup-footer">
-                    <div class="iv-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => MaterialChangeVisible = false)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => { ChangeDefinitionVisible = false; PopupErrorMessage = null; })" Enabled="@(!IsSubmitting)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="Apply"
-                                  Click="@ConfirmMaterialChangeAsync"
-                                  Enabled="@(!IsSubmitting && SelectedAlternateBomLineId is > 0)" />
+                                  Text="@(IsSubmitting ? "Applying…" : "Apply setup")"
+                                  Click="@ConfirmChangeDefinitionAsync"
+                                  Enabled="@(!IsSubmitting && !IsLoadingChangePreview && ChangeDefinitionPreviewModel is not null)" />
                     </div>
                 </div>
             </Content>
         </DxPopup>
 
+        @* ── Discard Changes Confirmation ──────────────────────────────────────────────────── *@
         <DxPopup HeaderText="Discard changes?"
                  @bind-Visible="@ConfirmDiscardVisible"
                  CloseOnOutsideClick="false"
                  Width="min(440px, 95vw)"
                  CssClass="common-popup">
             <Content>
-                <p class="iv-confirm__copy">You have changes that have not been saved. Leave this page and discard those changes?</p>
+                <p class="iv-confirm__copy">You have unsaved changes. Leave this page and discard them?</p>
                 <div class="iv-popup-footer">
                     <div class="iv-popup-footer__actions">
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@(() => ConfirmDiscardVisible = false)" />
-                        <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard changes &amp; leave" Click="@ConfirmDiscard" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard &amp; leave" Click="@ConfirmDiscard" />
                     </div>
                 </div>
             </Content>
@@ -1105,9 +1392,7 @@
 </MenuAuthorize>
 
 @code {
-    // Keep these helpers in the .razor file (not RenderTreeBuilder in .razor.cs).
-    // Scoped CSS isolation only stamps attributes on markup compiled from this file;
-    // code-behind OpenElement output never gets them, so caption/value layout collapses.
+    // Keep tiny presentation helpers in .razor so CSS isolation attributes are emitted.
     private RenderFragment Kpi(string label, string value, string? note) => __builder =>
     {
         <article class="pwo-kpi">
@@ -1130,15 +1415,46 @@
         </div>
     };
 
-    private RenderFragment Gate(string label, string message) => __builder =>
+    private RenderFragment PopupAlert() => __builder =>
     {
-        <article class="pwo-gate">
-            <i class="fa-solid fa-lock" aria-hidden="true"></i>
-            <div>
-                <strong>@label</strong>
-                <span>@message</span>
+        @if (!string.IsNullOrWhiteSpace(PopupErrorMessage))
+        {
+            <div class="pwo-popup-error" role="alert">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>@PopupErrorMessage</span>
             </div>
-        </article>
+        }
+    };
+
+    private RenderFragment DiffSummary(IReadOnlyList<string> added, IReadOnlyList<string> removed, IReadOnlyList<string> changed) => __builder =>
+    {
+        <div class="pwo-diff-box">
+            <div class="pwo-diff-counts">
+                <span class="pwo-badge pwo-badge--ok">+@added.Count added</span>
+                <span class="pwo-badge pwo-badge--warn">-@removed.Count removed</span>
+                <span class="pwo-badge pwo-badge--info">~@changed.Count changed</span>
+            </div>
+            @if (added.Count == 0 && removed.Count == 0 && changed.Count == 0)
+            {
+                <p class="text-muted small mb-0 mt-1">No structural differences detected.</p>
+            }
+            else
+            {
+                <ul class="pwo-diff-list">
+                    @foreach (var item in added.Take(8))
+                    {
+                        <li><strong>Added:</strong> @item</li>
+                    }
+                    @foreach (var item in removed.Take(8))
+                    {
+                        <li><strong>Removed:</strong> @item</li>
+                    }
+                    @foreach (var item in changed.Take(8))
+                    {
+                        <li><strong>Changed:</strong> @item</li>
+                    }
+                </ul>
+            }
+        </div>
     };
 }
-

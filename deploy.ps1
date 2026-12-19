@@ -65,6 +65,14 @@ if (-not $SkipPublish) {
     Pop-Location
 }
 
+# Never package local/dev Data Protection keys in the deployment ZIP.
+$publishedKeysPath = Join-Path $OutputPath "DataProtection-Keys"
+if (Test-Path $publishedKeysPath) {
+    Write-Host "`n  Removing DataProtection-Keys from publish output (keys must live outside deploy folders on the server)..." -ForegroundColor Yellow
+    Remove-Item $publishedKeysPath -Recurse -Force
+    Write-Host "  ✓ DataProtection-Keys excluded from package" -ForegroundColor Green
+}
+
 # Step 4: Create deployment package
 Write-Host "`n[4/4] Creating deployment package..." -ForegroundColor Yellow
 
@@ -81,7 +89,9 @@ Write-Host "`nNext Steps:" -ForegroundColor Yellow
 Write-Host "1. Upload '$deployPackage' to your server" -ForegroundColor White
 Write-Host "2. Extract to IIS application directory" -ForegroundColor White
 Write-Host "3. Set environment variable: ASPNETCORE_ENVIRONMENT=Production" -ForegroundColor White
-Write-Host "4. Configure IIS Application Pool: .NET CLR Version = 'No Managed Code'" -ForegroundColor White
-Write-Host "5. Test: https://werp3.wincomcloud.com/erpweb" -ForegroundColor White
+Write-Host "4. Set DataProtection__KeysPath to the operator-provisioned durable key directory (outside the IIS publish folder)" -ForegroundColor White
+Write-Host "5. Configure IIS Application Pool: .NET CLR Version = 'No Managed Code'; Load User Profile = True" -ForegroundColor White
+Write-Host "6. When extracting on the server, do NOT delete or overwrite the production Data Protection key directory" -ForegroundColor White
+Write-Host "7. Test: https://werp3.wincomcloud.com/erpweb" -ForegroundColor White
 
 Write-Host "`nFor detailed instructions, see: DEPLOYMENT_GUIDE.md" -ForegroundColor Cyan

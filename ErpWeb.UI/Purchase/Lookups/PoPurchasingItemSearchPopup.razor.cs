@@ -1,3 +1,4 @@
+using ErpWeb.UI.Components.Pages;
 using DevExpress.Blazor;
 using ErpWeb.Core.Lookups;
 using ErpWeb.Core.Purchase;
@@ -22,6 +23,7 @@ public partial class PoPurchasingItemSearchPopup
     private CancellationTokenSource? _loadCts;
     private long _loadSequence;
 
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private IPoPurchasingItemLookupService Lookups { get; set; } = default!;
 
     [Parameter] public bool Visible { get; set; }
@@ -99,6 +101,13 @@ public partial class PoPurchasingItemSearchPopup
 
         try
         {
+            if (CommercialAccess is not null && !await CommercialAccess.CheckAsync(cts.Token))
+            {
+                if (!cts.IsCancellationRequested && sequence == _loadSequence)
+                { _items = []; _focused = null; _totalCount = 0; _error = "Page access changed. Reopen the document."; }
+                return;
+            }
+            if (cts.IsCancellationRequested || sequence != _loadSequence) return;
             var result = await Lookups.SearchPagedAsync(
                 new LargeLookupSearchRequest
                 {

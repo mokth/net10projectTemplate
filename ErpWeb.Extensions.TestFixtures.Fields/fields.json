@@ -1,0 +1,6 @@
+[
+  { "fieldId": "reference", "label": "Test reference", "kind": "Text", "behaviorVersion": 1, "maxLength": 30 },
+  { "fieldId": "confirmed", "label": "Test confirmed", "kind": "Boolean", "behaviorVersion": 1 },
+  { "fieldId": "date", "label": "Test date", "kind": "Date", "behaviorVersion": 1 },
+  { "fieldId": "metric", "label": "Test metric", "kind": "Decimal", "behaviorVersion": 1, "minimum": -10, "maximum": 100 }
+]

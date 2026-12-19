@@ -432,7 +432,12 @@ public sealed class MachineScheduleRescheduleService : IMachineScheduleReschedul
                     .Any(group => group.Count() > 1)
                 || currentSegments.Any(x =>
                     !string.Equals(x.SegmentKind, ProductionMachineScheduleSegmentKinds.Original, StringComparison.Ordinal));
-            if (hasAdvancedSegment)
+            if (MachineSchedulePinGuard.HasPinned(currentSegments))
+            {
+                blockers.Add("This operation has pinned schedule slot(s). "
+                    + "Use Plan Slots to edit or release pinned windows.");
+            }
+            else if (hasAdvancedSegment)
             {
                 blockers.Add("This operation uses an advanced split/execution schedule. "
                     + "Use Advanced Schedule / Replan Remaining.");

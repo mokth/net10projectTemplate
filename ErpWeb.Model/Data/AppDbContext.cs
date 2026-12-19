@@ -125,6 +125,18 @@ public class AppDbContext : DbContext
 
     public DbSet<UserLogin> UserLogins => Set<UserLogin>();
     public DbSet<PasswordResetRequest> PasswordResetRequests => Set<PasswordResetRequest>();
+    // Additive extension foundation metadata; never auto-migrated or consulted by standard saves.
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdExtensionPackage> AdExtensionPackages => Set<ErpWeb.Model.Entities.Extensions.AdExtensionPackage>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdExtensionActivation> AdExtensionActivations => Set<ErpWeb.Model.Entities.Extensions.AdExtensionActivation>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdExtensionOperationAudit> AdExtensionOperationAudits => Set<ErpWeb.Model.Entities.Extensions.AdExtensionOperationAudit>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdExtensionCacheState> AdExtensionCacheStates => Set<ErpWeb.Model.Entities.Extensions.AdExtensionCacheState>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdExtensionSetting> AdExtensionSettings => Set<ErpWeb.Model.Entities.Extensions.AdExtensionSetting>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdSoExtensionFieldValue> AdSoExtensionFieldValues => Set<ErpWeb.Model.Entities.Extensions.AdSoExtensionFieldValue>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdPoExtensionFieldValue> AdPoExtensionFieldValues => Set<ErpWeb.Model.Entities.Extensions.AdPoExtensionFieldValue>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdCompanyRuleBinding> AdCompanyRuleBindings => Set<ErpWeb.Model.Entities.Extensions.AdCompanyRuleBinding>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdExtensionMenuOwnership> AdExtensionMenuOwnerships => Set<ErpWeb.Model.Entities.Extensions.AdExtensionMenuOwnership>();
+    public DbSet<ErpWeb.Model.Entities.Extensions.AdCompanyPageBinding> AdCompanyPageBindings => Set<ErpWeb.Model.Entities.Extensions.AdCompanyPageBinding>();
+
     public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
     public DbSet<SecurityAuditEvent> SecurityAuditEvents => Set<SecurityAuditEvent>();
     public DbSet<Menu> Menus => Set<Menu>();
