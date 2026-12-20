@@ -283,6 +283,12 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
     protected void NavigateView(string invNo) =>
         Navigation.NavigateTo($"/sales/invoices/view/{invNo}");
 
+    private void ClearSelection()
+    {
+        _selectedRows.Clear();
+        _grid?.ClearSelection();
+    }
+
     /// <summary>
     /// Invalidates a pending debounced search and any in-flight response so the
     /// newest filter set owns the grid state.
@@ -302,6 +308,7 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
     protected async Task ApplySearchAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -318,6 +325,7 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
             await InvokeAsync(async () =>
             {
                 if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                ClearSelection();
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -337,6 +345,7 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
     protected async Task ApplyFiltersAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
@@ -348,6 +357,7 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
     protected async Task ClearFiltersAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -407,7 +417,7 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
                 {
                     StatusMessage = summary;
                     ConfirmVisible = false;
-                    _selectedRows.Clear();
+                    ClearSelection();
                     await ReloadGridAsync();
                 }
                 else
@@ -420,6 +430,7 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
                                 x.InvNo, x.ErrorMessage, x.OperatorError)),
                         result.Posting.Count);
                     ConfirmVisible = false;
+                    ClearSelection();
                     await ReloadGridAsync();
                 }
             }
@@ -427,7 +438,7 @@ public partial class SaInvoiceList : CommercialPageBase, IDisposable
             {
                 StatusMessage = ConfirmAction == "DELETE" ? "Invoice(s) deleted." : "Done.";
                 ConfirmVisible = false;
-                _selectedRows.Clear();
+                ClearSelection();
                 await ReloadGridAsync();
             }
             else

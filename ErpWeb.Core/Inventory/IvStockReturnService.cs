@@ -264,6 +264,11 @@ public sealed class IvStockReturnService : IIvStockReturnService
             return IvStockReturnOperationResult.Fail("Save request is required.");
         }
 
+        if (ValidateRefNo(request.RefNo) is string refNoError)
+        {
+            return IvStockReturnOperationResult.Fail(refNoError);
+        }
+
         var context = ValidateWriteContext();
         if (context.Error is not null)
         {
@@ -352,6 +357,11 @@ public sealed class IvStockReturnService : IIvStockReturnService
         if (request is null)
         {
             return IvStockReturnOperationResult.Fail("Save request is required.");
+        }
+
+        if (ValidateRefNo(request.RefNo) is string refNoError)
+        {
+            return IvStockReturnOperationResult.Fail(refNoError);
         }
 
         if (batchNo <= 0)
@@ -1061,6 +1071,16 @@ public sealed class IvStockReturnService : IIvStockReturnService
         return TruncateOptional($"{rsn}: {rem}", 250);
     }
 
+    private const int MaxRefNoLength = 20;
+
+    private static string? ValidateRefNo(string? refNo)
+    {
+        var value = (refNo ?? string.Empty).Trim();
+        return value.Length > MaxRefNoLength
+            ? $"Ref No must be at most {MaxRefNoLength} characters."
+            : null;
+    }
+
     private static string? NormalizeRefNo(string? refNo, int batchNo)
     {
         var value = (refNo ?? string.Empty).Trim();
@@ -1070,7 +1090,7 @@ public sealed class IvStockReturnService : IIvStockReturnService
             value = batchNo.ToString();
         }
 
-        return TruncateOptional(value, 50);
+        return TruncateOptional(value, MaxRefNoLength);
     }
 
     private UserContext ValidateUserContext()

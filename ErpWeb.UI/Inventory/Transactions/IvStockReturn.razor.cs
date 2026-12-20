@@ -443,6 +443,12 @@ public partial class IvStockReturn : PageBase
             return;
         }
 
+        if (!string.IsNullOrWhiteSpace(Header.RefNo) && Header.RefNo.Trim().Length > 20)
+        {
+            ErrorMessage = "Ref No must be at most 20 characters.";
+            return;
+        }
+
         IsSubmitting = true;
         ErrorMessage = null;
         StatusMessage = null;
@@ -485,6 +491,10 @@ public partial class IvStockReturn : PageBase
             }
 
             ErrorMessage = result.ErrorMessage ?? "Unable to save Stock Return.";
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Unable to save Stock Return. Please verify your entries and try again.";
         }
         finally
         {

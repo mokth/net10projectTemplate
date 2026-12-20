@@ -201,6 +201,12 @@ public partial class IvStockReturnList : PageBase, IDisposable
     protected void NavigateView(int batchNo) =>
         Navigation.NavigateTo($"/inventory/stock-return/view/{batchNo}");
 
+    private void ClearSelection()
+    {
+        _selectedRows.Clear();
+        _grid?.ClearSelection();
+    }
+
     /// <summary>
     /// Invalidates a pending debounced search and any in-flight response so the
     /// newest filter set owns the grid state.
@@ -220,6 +226,7 @@ public partial class IvStockReturnList : PageBase, IDisposable
     protected async Task ApplySearchAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -240,6 +247,7 @@ public partial class IvStockReturnList : PageBase, IDisposable
             await InvokeAsync(async () =>
             {
                 if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                ClearSelection();
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -259,6 +267,7 @@ public partial class IvStockReturnList : PageBase, IDisposable
     protected async Task ApplyFiltersAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase)
             ? null
             : DraftStatusKey;
@@ -272,6 +281,7 @@ public partial class IvStockReturnList : PageBase, IDisposable
     protected async Task ClearFiltersAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -318,7 +328,7 @@ public partial class IvStockReturnList : PageBase, IDisposable
                     _ => "Stock return(s) deleted."
                 };
                 ConfirmVisible = false;
-                _selectedRows.Clear();
+                ClearSelection();
                 await ReloadGridAsync();
             }
             else
@@ -328,6 +338,7 @@ public partial class IvStockReturnList : PageBase, IDisposable
                 ConfirmVisible = false;
                 if (result.SucceededCount > 0)
                 {
+                    ClearSelection();
                     await ReloadGridAsync();
                 }
             }

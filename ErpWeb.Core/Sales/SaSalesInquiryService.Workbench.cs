@@ -31,7 +31,7 @@ public sealed partial class SaSalesInquiryService
         var branch = gate.BranchCode!;
 
         var invs = db.SaInvoices.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch);
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null);
 
         invs = ApplyDate(invs, x => x.InvDate, prepared);
         invs = ApplyText(invs, x => x.CustCode, prepared.CustCode);
@@ -260,6 +260,7 @@ public sealed partial class SaSalesInquiryService
             from l in h.Details
             where h.CompanyCode == company
                   && h.BranchCode == branch
+                  && h.DeletedAtUtc == null
                   && h.Status == SaInvoiceStatuses.Posted
             select new { h, l };
 

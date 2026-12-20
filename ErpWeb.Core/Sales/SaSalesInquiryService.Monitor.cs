@@ -393,6 +393,7 @@ public sealed partial class SaSalesInquiryService
         IQueryable<DoLineSlice> slice = db.SaDos.AsNoTracking()
             .Where(h => h.CompanyCode == company
                 && h.BranchCode == branch
+                && h.DeletedAtUtc == null
                 && h.Status == SaDoStatuses.Posted)
             .SelectMany(h => h.Details, (h, l) => new DoLineSlice { Header = h, Line = l });
 

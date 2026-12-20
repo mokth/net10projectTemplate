@@ -57,6 +57,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     protected string? SourceLookupError;
     protected string SourceLookupSearchText = string.Empty;
     protected string? SourceBootstrapMessage;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanPostPermission;
     protected string InvNoDisplay = "AUTO";
@@ -191,7 +192,13 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode && !EInvoiceLocked;
+    protected bool CanEditDocument =>
+        (IsNewMode || IsEditMode)
+        && !IsViewMode
+        && !EInvoiceLocked
+        && string.Equals(StatusDisplay, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && (IsNewMode ? CanAddPermission : CanEditPermission);
+    protected bool IsReadOnlyPresentation => IsViewMode || !CanEditDocument;
 
     /// <summary>
     /// Phase 4: may this user move a line price away from the price the engine resolved? Without it the
@@ -331,7 +338,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     {
         get
         {
-            if (IsViewMode || CanSave)
+            if (IsReadOnlyPresentation || CanSave)
             {
                 return $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
             }
@@ -454,6 +461,8 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         ResetDoPicker();
 
         if (!await CheckInvoiceAccessAsync()) return;
+        CanAddPermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Add);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Edit);
         if (!await CheckInvoiceAccessAsync()) return;
         CanPostPermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Post);
@@ -529,6 +538,14 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !string.Equals(result.Document.Status, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
+        {
+            ErrorMessage = $"Invoice {result.Document.InvNo} is {result.Document.Status} and cannot be edited. Showing read-only view.";
+        }
+        else if (IsEditMode && !CanEditPermission)
+        {
+            ErrorMessage = "You do not have permission to edit invoices. Showing read-only view.";
+        }
         PostWarnings = result.PostWarnings.ToList();
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
@@ -974,7 +991,6 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     {
         InvNo = doc.InvNo;
         InvNoDisplay = doc.InvNo;
-        DoNoDisplay = string.IsNullOrWhiteSpace(doc.DoNo) ? doc.InvNo : doc.DoNo;
         InvDate = doc.InvDate;
         StatusDisplay = doc.Status;
         CustCode = doc.CustCode;
@@ -1022,7 +1038,18 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         _hasShipment = doc.SpBatchNo is not null || doc.Shipment.Count > 0;
         _rowVersion = doc.RowVersion ?? [];
         Lines = doc.Lines.Select(SaInvoiceLineVm.FromDto).ToList();
+        SyncDoNoDisplay();
         // Pack/UOM/stock-control/classification come from the persisted line — do not reload the full item master.
+    }
+
+    private void SyncDoNoDisplay()
+    {
+        var linkedDos = Lines
+            .Select(x => (x.DoNo ?? string.Empty).Trim())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        DoNoDisplay = linkedDos.Count > 0 ? string.Join(", ", linkedDos) : string.Empty;
     }
 
     private async Task ApplyCustomerDefaultsAsync(string? custCode, bool addressApply, int seq)
@@ -2292,6 +2319,14 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !string.Equals(result.Document.Status, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
+        {
+            ErrorMessage = $"Invoice {result.Document.InvNo} is {result.Document.Status} and cannot be edited. Showing read-only view.";
+        }
+        else if (IsEditMode && !CanEditPermission)
+        {
+            ErrorMessage = "You do not have permission to edit invoices. Showing read-only view.";
+        }
         PostWarnings = result.PostWarnings.ToList();
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
@@ -2390,6 +2425,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
 
     private void RecalcDocument()
     {
+        SyncDoNoDisplay();
         if (Lines.Count == 0)
         {
             GrossAmnt = Taxes = TotAmnt = 0m;

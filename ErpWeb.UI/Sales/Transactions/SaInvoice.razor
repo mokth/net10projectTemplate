@@ -594,7 +594,7 @@ else
             <footer class="sdoc-footer">
                 <p class="sdoc-footer__hint">@FooterHint</p>
                 <div class="sdoc-footer__actions">
-                    @if (IsViewMode)
+                    @if (IsReadOnlyPresentation)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
                         @if (CanEditFromView)

@@ -358,6 +358,39 @@ public class IvStockReturnServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Save_and_update_reject_ref_no_longer_than_20_characters()
+    {
+        var sut = CreateSut();
+        var tooLong = new string('R', 21);
+
+        var saveResult = await sut.SaveNewAsync(new IvStockReturnSaveRequest
+        {
+            TrxDate = FixedToday,
+            RefNo = tooLong,
+            Lines = [ValidNonLotLineRequest()]
+        });
+        Assert.False(saveResult.Succeeded);
+        Assert.Contains("at most 20 characters", saveResult.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        var valid = await sut.SaveNewAsync(new IvStockReturnSaveRequest
+        {
+            TrxDate = FixedToday,
+            RefNo = new string('R', 20),
+            Lines = [ValidNonLotLineRequest()]
+        });
+        Assert.True(valid.Succeeded, valid.ErrorMessage);
+
+        var updateResult = await sut.UpdateAsync(valid.BatchNo, new IvStockReturnSaveRequest
+        {
+            TrxDate = FixedToday,
+            RefNo = tooLong,
+            Lines = [ValidNonLotLineRequest()]
+        });
+        Assert.False(updateResult.Succeeded);
+        Assert.Contains("at most 20 characters", updateResult.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Save_uses_class_from_master_ignores_request_override()
     {
         var sut = CreateSut();
