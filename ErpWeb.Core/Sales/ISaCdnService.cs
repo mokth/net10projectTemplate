@@ -392,6 +392,7 @@ public sealed class SaCdnDocument
     public string DocNo { get; init; } = string.Empty;
     public DateTime DocDate { get; set; }
     public string Status { get; init; } = string.Empty;
+    public bool IsArchived { get; init; }
     public string Type { get; init; } = string.Empty;
     public string? InvNo { get; init; }
     public string? DoNo { get; init; }

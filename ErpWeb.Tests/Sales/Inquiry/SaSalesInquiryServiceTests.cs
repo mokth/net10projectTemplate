@@ -522,6 +522,26 @@ public class SaSalesInquiryServiceTests : IAsyncLifetime
         Assert.Equal("CN1", filtered.Data.Rows[0].DocNo);
     }
 
+    [Fact]
+    public async Task CdnInquiry_ExcludesArchivedDocuments()
+    {
+        await SeedAsync(db =>
+        {
+            db.SaCdns.Add(Cdn("CN_ACTIVE", "2026-09-05", 50m, SaCdnTypes.CreditNote));
+            var archivedCn = Cdn("CN_ARCHIVED", "2026-09-06", 60m, SaCdnTypes.CreditNote);
+            archivedCn.DeletedAtUtc = DateTime.UtcNow;
+            db.SaCdns.Add(archivedCn);
+            var archivedDn = Cdn("DN_ARCHIVED", "2026-09-07", 70m, SaCdnTypes.DebitNote);
+            archivedDn.DeletedAtUtc = DateTime.UtcNow;
+            db.SaCdns.Add(archivedDn);
+        });
+
+        var result = await CreateSut().GetCdnInquiryAsync(MenuCodes.SalesCdnInquiry, Range("2026-09-01", "2026-09-30"));
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(1, result.Data!.TotalCount);
+        Assert.Equal("CN_ACTIVE", result.Data.Rows[0].DocNo);
+    }
+
     // ============================ e-Invoice ============================
 
     [Fact]
@@ -628,6 +648,64 @@ public class SaSalesInquiryServiceTests : IAsyncLifetime
         Assert.Equal("status differs", differs.Finding);
         var none = result.Data.Rows.Single(x => x.DocNo == "INV_NONE");
         Assert.Equal("not submitted", none.Finding);
+    }
+
+    // ============================ Delivery Order Status ============================
+
+    [Fact]
+    public async Task DoStatus_ExcludesDeletedDos_AndResolvesInvoiceFromApplicationLedger()
+    {
+        await SeedAsync(db =>
+        {
+            var billedDo = Do("DO1", "2026-09-05", 120m);
+            billedDo.BillingStatus = "FULL";
+            billedDo.Details.Add(new SaDoDetail
+            {
+                CompanyCode = Company,
+                BranchCode = Branch,
+                DoNo = "DO1",
+                Line = 1,
+                ICode = "ITM1",
+                IDesc = "Item one",
+                Qty = 6m,
+                SoNo = "SO1",
+                InvNo = null
+            });
+
+            var deletedDo = Do("DO_DEL", "2026-09-06", 80m);
+            deletedDo.Status = SaDoStatuses.New;
+            deletedDo.DeletedAtUtc = DateTime.UtcNow;
+            deletedDo.Details.Add(new SaDoDetail
+            {
+                CompanyCode = Company,
+                BranchCode = Branch,
+                DoNo = "DO_DEL",
+                Line = 1,
+                ICode = "ITM1",
+                IDesc = "Item one",
+                Qty = 4m,
+                SoNo = "SO1"
+            });
+
+            var inv = Inv("INV1", "2026-09-05", 120m);
+            var deletedInv = Inv("INV_DEL", "2026-09-05", 120m, status: SaInvoiceStatuses.New);
+            deletedInv.DeletedAtUtc = DateTime.UtcNow;
+
+            db.SaDos.AddRange(billedDo, deletedDo);
+            db.SaInvoices.AddRange(inv, deletedInv);
+            db.SaDocApplications.AddRange(
+                App(SaDocTypes.Do, "DO1", SaDocTypes.Inv, "INV1", 6m),
+                App(SaDocTypes.Do, "DO1", SaDocTypes.Inv, "INV_DEL", 6m));
+        });
+
+        var result = await CreateSut().GetDoStatusAsync(
+            MenuCodes.SalesDoStatus, Range("2026-09-01", "2026-09-30"));
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(1, result.Data!.TotalCount);
+        var row = Assert.Single(result.Data.Rows);
+        Assert.Equal("DO1", row.DoNo);
+        Assert.Equal("INV1", row.InvNo);
     }
 
     // ============================ Shared plumbing ============================
