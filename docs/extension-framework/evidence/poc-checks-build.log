@@ -1,0 +1,12 @@
+COMMAND dotnet build C:\wincom\net10projects\docs\extension-framework\poc\Probe.Checks\Probe.Checks.csproj -c Release -m:1 /nr:false -p:UseSharedCompilation=false -p:NuGetAudit=false -p:MSBuildEnableWorkloadResolver=false --configfile C:\wincom\net10projects\docs\extension-framework\poc\NuGet.Config -v minimal
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Probe.Contracts -> C:\wincom\net10projects\docs\extension-framework\poc\Probe.Contracts\bin\Release\net10.0\Probe.Contracts.dll
+  Probe.Host -> C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\bin\Release\net10.0\Probe.Host.dll
+  Probe.Checks -> C:\wincom\net10projects\docs\extension-framework\poc\Probe.Checks\bin\Release\net10.0\Probe.Checks.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:09.25

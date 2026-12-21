@@ -1,0 +1,4 @@
+[09:52:03 INF] Creating key {04a9ea34-8d94-4ce1-a435-511f383a0d2d} with creation date 2026-12-18 01:52:03Z, activation date 2026-12-18 01:52:03Z, and expiration date 2027-03-18 01:52:03Z.
+[09:52:03 WRN] No XML encryptor configured. Key {04a9ea34-8d94-4ce1-a435-511f383a0d2d} may be persisted to storage in unencrypted form.
+[09:52:03 INF] Writing data to file 'C:\wincom\net10projects\docs\extension-framework\poc\artifacts\foundation-startup-a5555cdd91cb4db38e239d8c38d20f5c\sample-trusted\keys\key-04a9ea34-8d94-4ce1-a435-511f383a0d2d.xml'.
+[09:52:05 INF] Now listening on: http://127.0.0.1:54499

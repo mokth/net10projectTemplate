@@ -1,0 +1,18 @@
+C:\wincom\net10projects\ErpWeb.Model\ErpWeb.Model.csproj : warning NU1902: Package 'System.Security.Cryptography.Pkcs' 9.0.11 has a known moderate severity vulnerability, https://github.com/advisories/GHSA-2fmv-rv2c-59x7
+C:\wincom\net10projects\ErpWeb.Model\ErpWeb.Model.csproj : warning NU1903: Package 'System.Security.Cryptography.Pkcs' 9.0.11 has a known high severity vulnerability, https://github.com/advisories/GHSA-846f-f764-76mx
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+C:\wincom\net10projects\ErpWeb.EInvoiceLib\ErpWeb.EInvoiceLib.csproj : warning NU1902: Package 'System.Security.Cryptography.Pkcs' 9.0.4 has a known moderate severity vulnerability, https://github.com/advisories/GHSA-2fmv-rv2c-59x7
+C:\wincom\net10projects\ErpWeb.EInvoiceLib\ErpWeb.EInvoiceLib.csproj : warning NU1903: Package 'System.Security.Cryptography.Pkcs' 9.0.4 has a known high severity vulnerability, https://github.com/advisories/GHSA-846f-f764-76mx
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+C:\wincom\net10projects\ErpWeb.Report\ErpWeb.Report.csproj : warning NU1903: Package 'Microsoft.Extensions.Validation' 10.0.9 has a known high severity vulnerability, https://github.com/advisories/GHSA-rqwp-67g9-2w53
+C:\wincom\net10projects\ErpWeb.Report\ErpWeb.Report.csproj : warning NU1902: Package 'System.Security.Cryptography.Pkcs' 9.0.11 has a known moderate severity vulnerability, https://github.com/advisories/GHSA-2fmv-rv2c-59x7
+C:\wincom\net10projects\ErpWeb.Report\ErpWeb.Report.csproj : warning NU1903: Package 'System.Security.Cryptography.Pkcs' 9.0.11 has a known high severity vulnerability, https://github.com/advisories/GHSA-846f-f764-76mx
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  GroupABC.Customization -> C:\wincom\net10projects\GroupABC.Customization\bin\Release\net10.0\GroupABC.Customization.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+  ErpWeb -> C:\wincom\net10projects\artifacts\extension-gate4b-20261218-132048\group\

@@ -118,7 +118,10 @@
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnSelectedColumnHandle="@onSelectColHandle"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCode"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Sales, MenuCode == MenuCodes.SalesDebitNote ? ReportDocTypes.DebitNote : ReportDocTypes.CreditNote, MenuCode, row.DocNo, row.DocNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">

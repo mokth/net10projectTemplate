@@ -1,0 +1,65 @@
+# Gate 5A result — SO typed optional descriptive header fields
+
+**18 December 2026 — owner authorized coding only. Implementation candidate written. The unrelated Planning Razor blocker has been resolved in the shared workspace; full Release solution build, paired local publish and final local regression passed on the pinned source snapshot. Three unrelated concurrent Planning UI file edits occurred afterward; the newest combined tree is not fully reverified. No release/activation approval.**
+
+Scope: [GATE5_DESIGN.md](GATE5_DESIGN.md). Operational constraints: [GATE5A_RUNBOOK.md](GATE5A_RUNBOOK.md). Branch `main`, commit `16db112ae47efe305ce2c35a16d787751e35ccad`; extensive pre-existing working-tree changes retained. No branch switch, merge, reset, commit, push, customer database access, activation or IIS/browser work.
+
+## Delivered
+
+- Strict manifest schema 2 (schema 1 compatibility), assembly-hash-bound fixed embedded SO field catalogue/digest, bounded typed definitions and explicit default-false feature setting. Field-only exact approved package identity and fresh company/branch/version scope; no modifications to existing rule/page entitlement semantics. Test-only package has four synthetic types (text, nullable Boolean, date-only, decimal). No real customer field definitions, package bindings or activation created. The test package is referenced only by test/solution graph, never ERP host.
+- Additive `AdSoExtensionFieldValue` table and EF configuration, exact SO owner composite PK/FK with delete cascade, SQL types/checks and metadata-only audit through existing append-only audit table. DDL/preflight `scripts/create-extension-so-fields.sql`, guarded empty-only `scripts/rollback-extension-so-fields-empty.sql`. No core business table altered. Existing foundation empty teardown detects new storage. SQL scripts **NOT EXECUTED**.
+- SO new/edit/revise/delete/read/history owner seam; omitted patch preserves values, explicit clear is distinct from false/zero; validate exact source revision and owner rowversion, trusted scope/catalogue/version, existing core permissions/status/business rules. Copy active and retired stored fields to actual next revision, overlay permitted changes on new revision only; delete exact revision and restore prior snapshot. Same owner DbContext/transaction for owner, fields, audit and numbering; no independent field save or context write. Final policy read is pinned before opening owner transaction, matching Gate 3; value validation and writes remain after canonical/lock gates inside owner transaction.
+- Existing standard SO entry renders one optional Additional references group; same Save/Cancel/revise/dirty/validation flow, typed DevExpress controls, permissions/read-only history and expected source revision separate from displayed next revision. A/B/C wrappers compose the same page. No list/report/quote import changes, no second approval engine/outbox. PO, PR, invoices, DO, stock, production and intercompany not extended.
+
+## Evidence and chronology
+
+| Check | Observed outcome | Scope / limitations |
+|---|---|---|
+| Pinned baseline Release solution | PASS 0 errors, 1 NU1903 warning | `evidence/gate5a-baseline-build.log`; pre-existing Microsoft.Extensions.Validation 10.0.9 vulnerability warning, not changed in this gate. Subsequent restore disabled audit for reproducible local restore, not a security remediation. |
+| Same baseline local regression | PASS 1,062 passed, 0 failed, 117 skipped (1,179 total) | `gate5a-baseline-tests.log`, TRX; opt-in SQL skipped. |
+| First implementation solution build | PASS 0 errors, 391 warnings | Before final focused tests; a later compile surfaced nullable assertion error (corrected). Parallel build attempt failed with zero reported diagnostics; switched back to `-m:1`. |
+| Candidate Release build and focused tests | PASS 0 errors, 382 warnings; 29 passed, 0 failed, 1 SQL skip | `gate5a-build-final3.log`, `gate5a-focused-tests.log`/TRX; before final pin timing refinement, no runtime browser/IIS. Fixture then explicitly added to solution for Release configuration. |
+| Release fixture configuration and wider candidate regression | PASS 0 errors, 146 warnings; 1,075 passed, 0 failed, 118 skipped (1,193 total) | `gate5a-build-release-fixture.log`, `gate5a-after-tests.log`/TRX. Same baseline filter; +13 passed, +1 compiled/held SQL proof. Before final authority pin moved outside owner tx. Not claimed as full regression of final working tree. |
+| Candidate Standard/GroupABC local publish | PASS 5 shared assembly hashes, fixture excluded, schema-2 fixture manifest digest verified, standard graph restored | `gate5a-publish.log`, `gate5a-publish-root.txt`, artifact layout proof. Before last policy pin change. Actual customer field release absent. No fresh final host publish yet. |
+| Final source Core and Extension Host | PASS Release build 0 errors, 0 warnings | `gate5a-final-core-host-build.log`, current compiled Core/Host hashes verified against test bin in `gate5a-final-targeted-assembly-proof.txt`. |
+| Final-current entire host build | **BLOCKED** 6 RZ9999 errors | `gate5a-final-owner-build.log`: new unrelated `ErpWeb.UI/Planning/Masters/PrProductDefQuickList.razor` nested popup/FormLayout template context conflict, lines 161,166,171,176,181,186. Not Gate 5A changes. Do not alter concurrent work without owner approval. |
+| Final targeted test project compile | PASS 0 errors, 146 warnings | `gate5a-final-targeted-test-build.log`; `BuildProjectReferences=false` to avoid blocked fresh UI project; current compiled Core/Host verified by hash. UI/host executable references are last successfully built (Gate 5A UI unchanged after that build). This does NOT constitute a current-tree full host build. |
+| Final targeted SO/quotation/extension regression | PASS 252 passed, 0 failed, 21 skipped (273 total) | `gate5a-final-targeted-tests.log`/TRX. Latest Core/Host binary hashes matched; includes real SQLite policy store + owner service test, final scope/version pin. Prior compiled UI references retained due unrelated build blocker. |
+
+No SQL test variables supplied. No executed SQL Server test/login, customer DB query/migration, browser, IIS, deployment or external MyInvois request. No result of an earlier build is represented as current final full verification.
+
+## Changed-source safety comparison
+
+`gate5a-baseline-hashes.txt` captures the actual dirty source baseline, not just committed HEAD. `gate5a-changed-existing-files.txt` and `gate5a-new-source-files.txt` are comparisons. Changes are bounded to extension metadata/policy/release, SO DTO/service/UI, additive extension Model/DbSet, SQL scripts, tests/fixture and solution test reference. Inventory, stock ledger, costing, production posting, procurement and quotation/DO/invoice domain service sources match baseline. No changes to existing quantities, totals, allocation checks, numbering logic, cost/FIFO, WIP, posting, rollback, future dates or closed-period rules. No edits to unrelated planning work.
+
+Concurrent workspace changes detected after pinned baseline: `ErpWeb.Core/Planning/IPrProductDefService.cs`, `PrProductDefCentreProjection.cs`, `PrProductDefService.cs`, and new `ErpWeb.UI/Planning/Masters/PrProductDefQuickHelper.cs`, `PrProductDefQuickList.razor/.cs/.css`. These are not Gate 5A edits. They were preserved. The new Razor page blocks full current host build; notified owner and requested separate permission before fixing its context-name conflict. Other changes may continue; rerun source inventory and verify latest tree before accepting. No blanket claim the entire working tree is unchanged.
+
+## P1–P5 applicability / evidence
+
+| Path | Observed coding evidence (SQLite/pure tests unless stated) | Not yet verified |
+|---|---|---|
+| SO new | P1 owner+field+audit rollback via injected audit failure; P3 exact key; P4 no independent mutation, invalid typed patch rejected before fake numbering; P5 trusted package/digest, fresh scope/version/permission. P2 no new stock mutation. | Actual SQL number rollback, DDL, SQL transaction/FK/check and concurrency, real activation. |
+| SO update | Existing locked owner and required source revision for patch (P1/P3); stale rowversion/field policy/tenant denied; omission, false/zero/clear verified, legacy no-patch preserves data; no new P2/P4/P5 posting mechanism. | Actual SQL lock interleavings, field-enabled partial downstream parity. |
+| SO revise | Existing supersede+insert root; injected post-supersede failure, historical data intact, active/retired revision copy and next revision verified; no second stock/cost mechanism. | Actual SQL interleavings and failure at both durable writes. |
+| SO delete | Exact company/branch/revision cascade; other same-number owners preserved; batch failure leaves values/audit unchanged; restoring previous snapshot/high-water verified. | Actual SQL FK cascade, concurrent delete/revise and rollback script proof. |
+| Quote import; other Sales/Procurement flows | No new hooks/direct changes; same broad candidate regression pass. Existing P1–P5 work stays authoritative. SO test assertions no stock posting/WIP rows; sample order totals unchanged. | Full final-tree regression and SQL paired downstream DO/INV/DR/WO, FIFO/CostLayer/valuation/WIP, period/future date and rollback/repost parity; not inferred from those local tests. |
+
+## Remaining and decision
+
+- **Code candidate only.** Final targeted proof passed. Owner subsequently approved the narrow unrelated Razor fix; current page had already been corrected independently, so no duplicate edit was necessary. Pinned Release build, final Standard/Group publish and final paired regression passed (1,076 passed, 0 failed, 118 SQL skips). The latest combined tree has three concurrent Planning UI edits after this build; Gate 5A source and the exact test binaries remain unchanged. Do not claim 10/10 or mark production-ready.
+- Required additive schema prerequisite for *all* DBs running new Gate 5A binaries (including Standard) accepted as design choice; absent/incompatible table deliberately fails SO read/save rather than discarding data. Existing post-commit document refresh semantics unchanged; verify reload/error handling against committed results and stale readers in held SQL/browser acceptance before enabling. No silent mixed old/new writers after field data exists.
+- SQL, authenticated browser, IIS virtual app, customer definitions/activation and independent acceptance remain **ON HOLD**. Gate 5B (PO), 5C (approval/outbox), Gate 6, and intercompany NOT STARTED. Do not proceed without owner scope approval.
+
+## Final verification continuation — owner approved Razor fix
+
+The current `PrProductDefQuickList.razor:157` already had `<BodyContentTemplate Context="filterPopup">` when re-opened after the owner's approval. This resolves the six prior RZ9999 conflicts. No additional Planning source edit was made by this agent. Current source also contains other-session Product Definition quick-entry/menu/test work; all preserved and included in the fresh build. HEAD remains `16db112ae47efe305ce2c35a16d787751e35ccad`.
+
+| Final check | Outcome | Evidence |
+|---|---|---|
+| Full current-tree Release solution build | PASS: 0 errors, 384 warnings | `evidence/gate5a-final-resume-build.log` (exit 0), pinned 3,125 source files |
+| Fresh Standard + GroupABC local publish | PASS on both layouts; five shared identical binaries, exact match to test-bin hashes; fixture excluded; default Standard host restored (no GroupABC dependency) | `evidence/gate5a-final-resume-publish.log`, `gate5a-final-resume-publish-root.txt`, layout and tested-published binary proof in the stated artifact root |
+| Final same-filter local regression | PASS: 1,076 passed, 0 failed, 118 SQL skips (1,194 total); +14 passes, +1 held SQL skip vs baseline | `evidence/gate5a-final-resume-tests.log`, `evidence/test-results/gate5a-final-resume.trx` |
+| Planning service/helper smoke | PASS: 19 passed, 0 failed, 0 skipped | `evidence/gate5a-final-resume-planning-smoke.log`, `evidence/test-results/gate5a-final-resume-planning-smoke.trx`; separate filter, not additive Gate 5A proof |
+| Final source drift check | 3 of 3,125 inputs changed after build, all unrelated concurrent Planning UI files; no Gate 5A or protected domain changes. All five exact test-bin DLL SHA256 hashes still match. | `evidence/gate5a-final-resume-input-hashes.txt`, `evidence/gate5a-final-resume-drift-final.txt`, `evidence/gate5a-final-resume-test-binary-hashes.json` |
+
+Pinned-snapshot conclusion: Gate 5A coding and local verification delivered. The concurrent changes at 15:50:23 local time were confined to PrProductDefQuickList.razor.cs, PrProductDefQuickEntry.razor.css and PrProductDefQuickEntry.razor; this agent preserved them. The earlier Razor Context fix remains present. Rebuild/reverify the latest combined source tree before any acceptance/deployment, not by overwriting active work. The SQL/browser/IIS, activation and next-gate holds remain in force.

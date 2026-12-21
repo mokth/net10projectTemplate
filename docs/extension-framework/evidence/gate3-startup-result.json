@@ -1,0 +1,42 @@
+{
+  "checks": [
+    {
+      "name": "standard-without-metadata",
+      "passed": true,
+      "listening": true,
+      "exit_before_cleanup": null,
+      "log": "gate3-startup-standard-without-metadata.log"
+    },
+    {
+      "name": "sample-trusted",
+      "passed": true,
+      "listening": true,
+      "exit_before_cleanup": null,
+      "log": "gate3-startup-sample-trusted.log"
+    },
+    {
+      "name": "sample-missing-manifest",
+      "passed": true,
+      "listening": false,
+      "exit_before_cleanup": 1,
+      "log": "gate3-startup-sample-missing-manifest.log"
+    },
+    {
+      "name": "sample-wrong-hash",
+      "passed": true,
+      "listening": false,
+      "exit_before_cleanup": 1,
+      "log": "gate3-startup-sample-wrong-hash.log"
+    },
+    {
+      "name": "standard-unavailable-package",
+      "passed": true,
+      "listening": false,
+      "exit_before_cleanup": 1,
+      "log": "gate3-startup-standard-unavailable-package.log"
+    }
+  ],
+  "all_passed": true,
+  "scope": "Process startup only, menu DB sync disabled, unreachable fake SQL endpoint, no HTTP/browser/IIS/service-path SQL checks.",
+  "group_assembly_sha256": "ebf8a1edc04adace30da0a425c5415225468ba9e6cd182adff7f81f22045bc2d"
+}

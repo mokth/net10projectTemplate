@@ -1,0 +1,12 @@
+@page "/standard-entry"
+@inject Microsoft.AspNetCore.Components.NavigationManager Navigation
+@inject PackageRegistry Registry
+<p>Standard alias prototype</p>
+@code {
+    protected override void OnParametersSet()
+    {
+        if (Registry.Assemblies.Length == 0) return;
+        Navigation.NavigateTo("extension/company-a", replace: true);
+        return;
+    }
+}

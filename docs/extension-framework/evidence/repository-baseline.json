@@ -1,0 +1,12 @@
+{
+  "local_branch": "main",
+  "local_head": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "remote_main": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "remote_productionv2": "2dc524d49dbf5ce7b782bfd1f81c220ac35ee2c9",
+  "remote_verification": "GitHub connector fetch_commit for main/productionv2 in this session; direct git ls-remote DNS failed",
+  "local_productionv2": "acf6b4c3733a176732b17a2282cc223255b43815",
+  "selected_baseline": "Current local main; do not switch to stale local productionv2 branch",
+  "existing_working_changes": "Pre-existing skill edits, staged deployment/data-protection docs and scripts, untracked plans/docs/backups were left intact.",
+  "applicable_local_AGENTS_md": "No AGENTS.md files found by initial recursive inventory; user-provided instructions apply.",
+  "date": "2026-12-14 (Asia/Kuala_Lumpur)"
+}

@@ -1,0 +1,68 @@
+{
+  "runId": "ed0607e4eb564f3e95081bfc13030474",
+  "status": "SQL PROOFS PASS - NOT GATE 0 APPROVAL",
+  "sourceHead": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "coreAssemblySha256": "FBDFCA867EE084627D23D483B6488E8C92B53EB679432BFB4D9AA6BA89A21837",
+  "sqlClientVersion": "6.0.0.0",
+  "scratchDatabase": "Gate0_Extension_00878acf4c2f4b109f545cb51a93a636",
+  "databaseId": 24,
+  "cleanup": "PASS - scratch database and owned test files removed",
+  "applicationDatabase": "ERPWeb NOT OPENED OR MODIFIED",
+  "checks": [
+    {
+      "name": "Real SO/PO numbering: allocation and synthetic document roll back atomically",
+      "status": "PASS"
+    },
+    {
+      "name": "Real numbering: concurrent commits allocate distinct numbers",
+      "status": "PASS"
+    },
+    {
+      "name": "Real date-table numbering: rejected transaction restores counter",
+      "status": "PASS"
+    },
+    {
+      "name": "SQL policy: atomic binding/audit/version rollback",
+      "status": "PASS"
+    },
+    {
+      "name": "SQL policy: company/global concurrent revocation retries mixed generations",
+      "status": "PASS"
+    },
+    {
+      "name": "SQL policy: explicit branch denial and company isolation",
+      "status": "PASS"
+    },
+    {
+      "name": "SQL policy: stale rowversion rejects a second administrative mutation",
+      "status": "PASS"
+    },
+    {
+      "name": "SQL policy: bounded churn fails closed",
+      "status": "PASS"
+    },
+    {
+      "name": "Real PO attachment discard after synthetic owner rollback removes temporary state",
+      "status": "PASS"
+    },
+    {
+      "name": "Real PO attachment: SQL delete failure preserves rows and physical files",
+      "status": "PASS"
+    },
+    {
+      "name": "Real PO attachment: filesystem failure is logged after DB deletion",
+      "status": "PASS"
+    },
+    {
+      "name": "Real PO attachment: failed postcommit move remains recoverable",
+      "status": "PASS"
+    }
+  ],
+  "coverageLimits": [
+    "Synthetic policy tables, not production extension metadata.",
+    "Numbering service is real; synthetic document failure does not execute full SO/PO/quotation/sourced-PO save services.",
+    "Attachment service is real; permanent ownership stamp/owner rollback is synthetic, not PoOrderService SaveNewCoreAsync.",
+    "No new production rule hook exists. Full save/import/approval/PR/CJ regression remains separately required.",
+    "IIS, interactive browser/stale circuit, multi-node rollout, independent review and Gates 1\u002B NOT covered."
+  ]
+}

@@ -1,0 +1,25 @@
+COMMAND dotnet C:\wincom\net10projects\docs\extension-framework\poc\Probe.Checks\bin\Release\net10.0\Probe.Checks.dll C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\publish-group\GroupABC.Customization.dll
+PASS Company A permitted
+PASS Entitlement denies {"ErpAccess":false,"Company":"COMPA","Branch":"MAIN","TrustedPackage":true,"ActiveBinding":true,"MenuPermission":true,"BranchDenied":false}
+PASS Entitlement denies {"ErpAccess":true,"Company":"COMPB","Branch":"MAIN","TrustedPackage":true,"ActiveBinding":true,"MenuPermission":true,"BranchDenied":false}
+PASS Entitlement denies {"ErpAccess":true,"Company":"COMPA","Branch":null,"TrustedPackage":true,"ActiveBinding":true,"MenuPermission":true,"BranchDenied":false}
+PASS Entitlement denies {"ErpAccess":true,"Company":"COMPA","Branch":"TOOLONG","TrustedPackage":true,"ActiveBinding":true,"MenuPermission":true,"BranchDenied":false}
+PASS Entitlement denies {"ErpAccess":true,"Company":"COMPA","Branch":"MAIN","TrustedPackage":false,"ActiveBinding":true,"MenuPermission":true,"BranchDenied":false}
+PASS Entitlement denies {"ErpAccess":true,"Company":"COMPA","Branch":"MAIN","TrustedPackage":true,"ActiveBinding":false,"MenuPermission":true,"BranchDenied":false}
+PASS Entitlement denies {"ErpAccess":true,"Company":"COMPA","Branch":"MAIN","TrustedPackage":true,"ActiveBinding":true,"MenuPermission":false,"BranchDenied":false}
+PASS Entitlement denies {"ErpAccess":true,"Company":"COMPA","Branch":"MAIN","TrustedPackage":true,"ActiveBinding":true,"MenuPermission":true,"BranchDenied":true}
+PASS Allowed component initializes once
+PASS Direct foreign company route: menu permission cannot override tenant denial
+PASS Revoked company: zero child reads
+PASS Branch override denial: zero child reads
+PASS Stable immutable policy pinned
+PASS Concurrent company revoke retries mixed generation
+PASS Concurrent global revoke retries mixed generation
+PASS Bounded policy retries fail closed under continuous edits
+PASS Authority outage fails closed
+PASS Pinned immutable in-flight snapshot survives later revoke
+PASS Wrong assembly hash rejected
+PASS Wrong installed version rejected
+PASS Missing required allowlist rejected
+PASS Duplicate literal route rejected
+{"passed":25,"failed":0,"sqlServer":"NOT RUN","browserInteractive":"NOT RUN","iis":"NOT RUN"}

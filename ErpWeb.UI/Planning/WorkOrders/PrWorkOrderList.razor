@@ -94,9 +94,13 @@
                                       ShowFilterRow="false"
                                       ShowGroupPanel="false"
                                       allowSelect="false"
+                                      GridSelectionMode="GridSelectionMode.Single"
                                       OnGridInstance="@OnGridInstance"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.PlanningWorkOrder"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Production, ReportDocTypes.WorkOrder, MenuCodes.PlanningWorkOrder, row.WorkOrderNo, row.WorkOrderNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">

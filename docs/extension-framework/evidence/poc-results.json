@@ -1,0 +1,162 @@
+{
+  "artifact_directory": "C:\\wincom\\net10projects\\docs\\extension-framework\\poc\\artifacts\\run-20261215-085043",
+  "results": [
+    {
+      "name": "poc-publish-standard",
+      "exit": 0,
+      "expected": 0,
+      "status": "PASS",
+      "log": "poc-publish-standard.log"
+    },
+    {
+      "name": "poc-publish-group",
+      "exit": 0,
+      "expected": 0,
+      "status": "PASS",
+      "log": "poc-publish-group.log"
+    },
+    {
+      "name": "Standard publish excludes customer DLL and assets",
+      "status": "PASS"
+    },
+    {
+      "name": "Group publish includes approved DLL",
+      "status": "PASS"
+    },
+    {
+      "name": "Standard dependency graph excludes customer",
+      "status": "PASS"
+    },
+    {
+      "name": "Shared contract binary identical across releases",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-checks-build",
+      "exit": 0,
+      "expected": 0,
+      "status": "PASS",
+      "log": "poc-checks-build.log"
+    },
+    {
+      "name": "poc-checks",
+      "exit": 0,
+      "expected": 0,
+      "status": "PASS",
+      "log": "poc-checks.log"
+    },
+    {
+      "name": "poc-missing-manifest-startup",
+      "exit": 3762504530,
+      "expected": 1,
+      "status": "PASS",
+      "log": "poc-missing-manifest-startup.log"
+    },
+    {
+      "name": "poc-unknown-group-build",
+      "exit": 1,
+      "expected": 1,
+      "status": "PASS",
+      "log": "poc-unknown-group-build.log"
+    },
+    {
+      "name": "poc-http-standard-root root SSR",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-standard-root base path",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-standard-root no group endpoint",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-standard-root no group asset",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-standard-subpath root SSR",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-standard-subpath base path",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-standard-subpath no group endpoint",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-standard-subpath no group asset",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root root SSR",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root base path",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root direct custom SSR ignores forged company query",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root SSR redirect reaches bound page",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root foreign route denied before child SSR",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root asset _content/GroupABC.Customization/notice.css",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root asset Probe.Host.styles.css",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-root asset _content/GroupABC.Customization/GroupABC.Customization.bundle.scp.css",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath root SSR",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath base path",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath direct custom SSR ignores forged company query",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath SSR redirect reaches bound page",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath foreign route denied before child SSR",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath asset _content/GroupABC.Customization/notice.css",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath asset Probe.Host.styles.css",
+      "status": "PASS"
+    },
+    {
+      "name": "poc-http-group-subpath asset _content/GroupABC.Customization/GroupABC.Customization.bundle.scp.css",
+      "status": "PASS"
+    }
+  ],
+  "sqlServer": "NOT RUN",
+  "iis": "NOT RUN",
+  "interactiveBrowser": "NOT RUN"
+}

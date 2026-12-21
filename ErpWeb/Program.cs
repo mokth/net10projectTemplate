@@ -7,6 +7,7 @@ using ErpWeb.Core.Authentication;
 using ErpWeb.Core.Menus;
 using ErpWeb.Inventory;
 using ErpWeb.Purchase;
+using ErpWeb.Reporting;
 using ErpWeb.Quality;
 using ErpWeb.Sales;
 using ErpWeb.Model;
@@ -64,6 +65,7 @@ try
 
     builder.Services.AddErpWebModel(connectionString);
     builder.Services.AddErpWebCore(builder.Configuration);
+    builder.AddErpReporting();
     // Explicit publish-time package graph. Only validated, host-referenced assemblies enter routing.
 #if ERP_SAMPLE_GROUP
     var compiledExtensionAssemblies = new[] { typeof(ErpWeb.Extensions.SampleGroup.SampleGroupAssemblyMarker).Assembly };
@@ -230,6 +232,7 @@ try
     app.MapIvStockSummaryExportEndpoints();
     app.MapIvStockCountVarianceExportEndpoints();
     app.MapIvStockValueExportEndpoints();
+    app.MapErpReportingEndpoints();
     app.MapIvStockMasterImageEndpoints();
     app.MapSaCustExportEndpoints();
     app.MapPoSupplierExportEndpoints();

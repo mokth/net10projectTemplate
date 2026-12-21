@@ -1,0 +1,15 @@
+{
+  "source_head": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "historical_snapshot_files": 2698,
+  "intentional_foundation_changes": [
+    "ErpWeb.Core/ErpWeb.Core.csproj",
+    "ErpWeb.Model/Data/AppDbContext.cs",
+    "ErpWeb.Tests/ErpWeb.Tests.csproj",
+    "ErpWeb/ErpWeb.csproj",
+    "ErpWeb/Program.cs"
+  ],
+  "unexpected_changes": [],
+  "existing_context_behavior_unchanged": true,
+  "protected_business_source_unchanged": true,
+  "scope": "Gate 0 tracked source hashes; new foundation files reviewed and tested separately."
+}

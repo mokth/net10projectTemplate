@@ -1,0 +1,124 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="ae5641f6-d7ee-485c-9d8a-6c50393a275c" name="Mokth@MOKTH 2026-12-15 09:28:52" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-15T09:28:52.3084928+08:00" queuing="2026-12-15T09:28:52.3084933+08:00" start="2026-12-15T09:28:20.6335705+08:00" finish="2026-12-15T09:28:55.4727447+08:00" />
+  <TestSettings name="default" id="507eb070-7296-484b-8fc2-39f0c1ccd4fb">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-15_09_28_52" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="a601cc1f-7427-4e90-b102-ebd72dfd065d" testId="d92a4dde-a685-7f00-8128-94c39966f9b5" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Unsupported_manifest_schema_contract_and_unknown_fields_are_rejected" computerName="MOKTH" duration="00:00:00.0138753" startTime="2026-12-15T09:28:55.3800528+08:00" endTime="2026-12-15T09:28:55.3933497+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a601cc1f-7427-4e90-b102-ebd72dfd065d" />
+    <UnitTestResult executionId="2c934c82-df05-4c1d-ba78-af4be614bb86" testId="e18d0f2c-d187-b389-4eca-f9293a1e5a70" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Foundation_dispatcher_is_explicitly_empty_and_rejects_unknown_rules_or_scope" computerName="MOKTH" duration="00:00:00.0070684" startTime="2026-12-15T09:28:52.2921047+08:00" endTime="2026-12-15T09:28:52.2921714+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2c934c82-df05-4c1d-ba78-af4be614bb86" />
+    <UnitTestResult executionId="27b06e77-b848-45f9-976a-5ee2c5a56ca9" testId="fc6f8827-8133-6752-6d87-e0c7191f67ac" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Approved_noop_package_matches_external_hash_version_and_contract" computerName="MOKTH" duration="00:00:00.0252460" startTime="2026-12-15T09:28:52.2923388+08:00" endTime="2026-12-15T09:28:52.3167489+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="27b06e77-b848-45f9-976a-5ee2c5a56ca9" />
+    <UnitTestResult executionId="bfc86a0d-cab5-4af7-9a4e-c61a65d770f3" testId="68b1d401-c5ad-7831-f420-47780b8be9f2" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;contract&quot;)" computerName="MOKTH" duration="00:00:00.0013974" startTime="2026-12-15T09:28:52.2795546+08:00" endTime="2026-12-15T09:28:52.2809071+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bfc86a0d-cab5-4af7-9a4e-c61a65d770f3" />
+    <UnitTestResult executionId="fa68d820-aff8-4a74-a951-70f6b7fcfc18" testId="645c8e7b-d715-c75c-4a7b-83a8ee9f1c3b" testName="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests.Abstractions_has_no_erp_references_and_project_graph_preserves_the_core_boundary" computerName="MOKTH" duration="00:00:00.5514010" startTime="2026-12-15T09:28:51.2058842+08:00" endTime="2026-12-15T09:28:51.7417552+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="fa68d820-aff8-4a74-a951-70f6b7fcfc18" />
+    <UnitTestResult executionId="e8f1dab8-7fd0-4047-9c4d-edb6350bc07d" testId="16e343c3-0529-1907-19e2-bf24ce40f460" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;id&quot;)" computerName="MOKTH" duration="00:00:00.0019328" startTime="2026-12-15T09:28:52.2734084+08:00" endTime="2026-12-15T09:28:52.2751114+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e8f1dab8-7fd0-4047-9c4d-edb6350bc07d" />
+    <UnitTestResult executionId="da1b3dde-9539-42aa-9399-e4e6974d0fa7" testId="95bda90a-3303-616c-94b2-7110cc1cbffe" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Empty_installation_needs_no_manifest_or_metadata_database" computerName="MOKTH" duration="00:00:00.0160691" startTime="2026-12-15T09:28:52.3177164+08:00" endTime="2026-12-15T09:28:52.3338046+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="da1b3dde-9539-42aa-9399-e4e6974d0fa7" />
+    <UnitTestResult executionId="7c7fab26-f7ff-480b-b2ef-d4dbc4d2e4ed" testId="52fdb019-90b0-040f-2d04-892497485d27" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Missing_manifest_and_duplicate_allowlist_are_not_empty_fallbacks" computerName="MOKTH" duration="00:00:00.0007303" startTime="2026-12-15T09:28:52.3169774+08:00" endTime="2026-12-15T09:28:52.3175879+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7c7fab26-f7ff-480b-b2ef-d4dbc4d2e4ed" />
+    <UnitTestResult executionId="7b70d516-0250-4f2c-9f8c-cc08ada24fa4" testId="e3197189-65a0-748d-2ded-5f0eb7fa798a" testName="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests.Intentionally_unsafe_fixture_is_rejected_without_loading_its_code" computerName="MOKTH" duration="00:00:00.4969619" startTime="2026-12-15T09:28:51.7523000+08:00" endTime="2026-12-15T09:28:52.2386353+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7b70d516-0250-4f2c-9f8c-cc08ada24fa4" />
+    <UnitTestResult executionId="451c098b-f278-48bd-838c-c73a8714c11b" testId="759f4a7f-ca3a-eb64-83c1-1b3cd956c4fc" testName="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests.Sample_package_has_no_direct_forbidden_type_or_route_references" computerName="MOKTH" duration="00:00:00.0005282" startTime="2026-12-15T09:28:52.2392565+08:00" endTime="2026-12-15T09:28:52.2393060+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="451c098b-f278-48bd-838c-c73a8714c11b" />
+    <UnitTestResult executionId="b99df685-bdda-47a5-82d5-2f6ae7bb707e" testId="b6c1dcf0-afa2-a7d3-cd75-4fdf8727d85e" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.An_unlisted_extra_package_cannot_be_registered" computerName="MOKTH" duration="00:00:00.0014438" startTime="2026-12-15T09:28:55.3935179+08:00" endTime="2026-12-15T09:28:55.3948719+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b99df685-bdda-47a5-82d5-2f6ae7bb707e" />
+    <UnitTestResult executionId="6f9ca880-3f3f-40a9-8400-695ca50a9818" testId="a3c7cbae-1221-ea9e-138e-5f37e3f94f89" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Snapshots_copy_mutable_input_without_sharing_entities_or_lists" computerName="MOKTH" duration="00:00:00.0032104" startTime="2026-12-15T09:28:52.2810463+08:00" endTime="2026-12-15T09:28:52.2841835+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6f9ca880-3f3f-40a9-8400-695ca50a9818" />
+    <UnitTestResult executionId="3bae9e41-6c86-429e-9078-f183b30e41b5" testId="8c9c5f0e-9205-20d7-bd1b-aacb182b8dd5" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;assembly&quot;)" computerName="MOKTH" duration="00:00:00.0018785" startTime="2026-12-15T09:28:52.2776260+08:00" endTime="2026-12-15T09:28:52.2794521+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3bae9e41-6c86-429e-9078-f183b30e41b5" />
+    <UnitTestResult executionId="8d3cf3c7-4d40-4732-bb06-ae1846682cfb" testId="fead0420-a413-919a-7f07-5d0b186edd58" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Metadata_is_additive_with_version_fk_rowversion_and_audit_trigger" computerName="MOKTH" duration="00:00:03.0454086" startTime="2026-12-15T09:28:52.3339931+08:00" endTime="2026-12-15T09:28:55.3793880+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8d3cf3c7-4d40-4732-bb06-ae1846682cfb" />
+    <UnitTestResult executionId="c09ff71a-d082-4cef-b619-93e0d4699d54" testId="e7d1f764-8b58-d05c-1713-e4a2ceb0fc17" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;version&quot;)" computerName="MOKTH" duration="00:00:01.0856364" startTime="2026-12-15T09:28:51.2074458+08:00" endTime="2026-12-15T09:28:52.2730934+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c09ff71a-d082-4cef-b619-93e0d4699d54" />
+    <UnitTestResult executionId="9a354717-e53a-4ee8-9c28-cbe545ed2c85" testId="d7e6717d-c058-3213-3aa9-b80f21c6a7b2" testName="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;hash&quot;)" computerName="MOKTH" duration="00:00:00.0023481" startTime="2026-12-15T09:28:52.2752362+08:00" endTime="2026-12-15T09:28:52.2775277+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9a354717-e53a-4ee8-9c28-cbe545ed2c85" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;id&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="16e343c3-0529-1907-19e2-bf24ce40f460">
+      <Execution id="e8f1dab8-7fd0-4047-9c4d-edb6350bc07d" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Mismatched_release_metadata_fails_closed" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests.Intentionally_unsafe_fixture_is_rejected_without_loading_its_code" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="e3197189-65a0-748d-2ded-5f0eb7fa798a">
+      <Execution id="7b70d516-0250-4f2c-9f8c-cc08ada24fa4" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests" name="Intentionally_unsafe_fixture_is_rejected_without_loading_its_code" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests.Sample_package_has_no_direct_forbidden_type_or_route_references" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="759f4a7f-ca3a-eb64-83c1-1b3cd956c4fc">
+      <Execution id="451c098b-f278-48bd-838c-c73a8714c11b" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests" name="Sample_package_has_no_direct_forbidden_type_or_route_references" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.An_unlisted_extra_package_cannot_be_registered" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="b6c1dcf0-afa2-a7d3-cd75-4fdf8727d85e">
+      <Execution id="b99df685-bdda-47a5-82d5-2f6ae7bb707e" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="An_unlisted_extra_package_cannot_be_registered" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;hash&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="d7e6717d-c058-3213-3aa9-b80f21c6a7b2">
+      <Execution id="9a354717-e53a-4ee8-9c28-cbe545ed2c85" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Mismatched_release_metadata_fails_closed" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;version&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="e7d1f764-8b58-d05c-1713-e4a2ceb0fc17">
+      <Execution id="c09ff71a-d082-4cef-b619-93e0d4699d54" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Mismatched_release_metadata_fails_closed" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Empty_installation_needs_no_manifest_or_metadata_database" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="95bda90a-3303-616c-94b2-7110cc1cbffe">
+      <Execution id="da1b3dde-9539-42aa-9399-e4e6974d0fa7" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Empty_installation_needs_no_manifest_or_metadata_database" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;assembly&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="8c9c5f0e-9205-20d7-bd1b-aacb182b8dd5">
+      <Execution id="3bae9e41-6c86-429e-9078-f183b30e41b5" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Mismatched_release_metadata_fails_closed" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Metadata_is_additive_with_version_fk_rowversion_and_audit_trigger" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="fead0420-a413-919a-7f07-5d0b186edd58">
+      <Execution id="8d3cf3c7-4d40-4732-bb06-ae1846682cfb" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Metadata_is_additive_with_version_fk_rowversion_and_audit_trigger" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests.Abstractions_has_no_erp_references_and_project_graph_preserves_the_core_boundary" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="645c8e7b-d715-c75c-4a7b-83a8ee9f1c3b">
+      <Execution id="fa68d820-aff8-4a74-a951-70f6b7fcfc18" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionArchitectureBoundaryTests" name="Abstractions_has_no_erp_references_and_project_graph_preserves_the_core_boundary" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Foundation_dispatcher_is_explicitly_empty_and_rejects_unknown_rules_or_scope" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="e18d0f2c-d187-b389-4eca-f9293a1e5a70">
+      <Execution id="2c934c82-df05-4c1d-ba78-af4be614bb86" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Foundation_dispatcher_is_explicitly_empty_and_rejects_unknown_rules_or_scope" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Snapshots_copy_mutable_input_without_sharing_entities_or_lists" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="a3c7cbae-1221-ea9e-138e-5f37e3f94f89">
+      <Execution id="6f9ca880-3f3f-40a9-8400-695ca50a9818" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Snapshots_copy_mutable_input_without_sharing_entities_or_lists" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Unsupported_manifest_schema_contract_and_unknown_fields_are_rejected" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="d92a4dde-a685-7f00-8128-94c39966f9b5">
+      <Execution id="a601cc1f-7427-4e90-b102-ebd72dfd065d" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Unsupported_manifest_schema_contract_and_unknown_fields_are_rejected" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Approved_noop_package_matches_external_hash_version_and_contract" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="fc6f8827-8133-6752-6d87-e0c7191f67ac">
+      <Execution id="27b06e77-b848-45f9-976a-5ee2c5a56ca9" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Approved_noop_package_matches_external_hash_version_and_contract" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Missing_manifest_and_duplicate_allowlist_are_not_empty_fallbacks" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="52fdb019-90b0-040f-2d04-892497485d27">
+      <Execution id="7c7fab26-f7ff-480b-b2ef-d4dbc4d2e4ed" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Missing_manifest_and_duplicate_allowlist_are_not_empty_fallbacks" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionFoundationTests.Mismatched_release_metadata_fails_closed(field: &quot;contract&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="68b1d401-c5ad-7831-f420-47780b8be9f2">
+      <Execution id="bfc86a0d-cab5-4af7-9a4e-c61a65d770f3" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionFoundationTests" name="Mismatched_release_metadata_fails_closed" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="d92a4dde-a685-7f00-8128-94c39966f9b5" executionId="a601cc1f-7427-4e90-b102-ebd72dfd065d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e18d0f2c-d187-b389-4eca-f9293a1e5a70" executionId="2c934c82-df05-4c1d-ba78-af4be614bb86" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fc6f8827-8133-6752-6d87-e0c7191f67ac" executionId="27b06e77-b848-45f9-976a-5ee2c5a56ca9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="68b1d401-c5ad-7831-f420-47780b8be9f2" executionId="bfc86a0d-cab5-4af7-9a4e-c61a65d770f3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="645c8e7b-d715-c75c-4a7b-83a8ee9f1c3b" executionId="fa68d820-aff8-4a74-a951-70f6b7fcfc18" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="16e343c3-0529-1907-19e2-bf24ce40f460" executionId="e8f1dab8-7fd0-4047-9c4d-edb6350bc07d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="95bda90a-3303-616c-94b2-7110cc1cbffe" executionId="da1b3dde-9539-42aa-9399-e4e6974d0fa7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="52fdb019-90b0-040f-2d04-892497485d27" executionId="7c7fab26-f7ff-480b-b2ef-d4dbc4d2e4ed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e3197189-65a0-748d-2ded-5f0eb7fa798a" executionId="7b70d516-0250-4f2c-9f8c-cc08ada24fa4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="759f4a7f-ca3a-eb64-83c1-1b3cd956c4fc" executionId="451c098b-f278-48bd-838c-c73a8714c11b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b6c1dcf0-afa2-a7d3-cd75-4fdf8727d85e" executionId="b99df685-bdda-47a5-82d5-2f6ae7bb707e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a3c7cbae-1221-ea9e-138e-5f37e3f94f89" executionId="6f9ca880-3f3f-40a9-8400-695ca50a9818" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8c9c5f0e-9205-20d7-bd1b-aacb182b8dd5" executionId="3bae9e41-6c86-429e-9078-f183b30e41b5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fead0420-a413-919a-7f07-5d0b186edd58" executionId="8d3cf3c7-4d40-4732-bb06-ae1846682cfb" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e7d1f764-8b58-d05c-1713-e4a2ceb0fc17" executionId="c09ff71a-d082-4cef-b619-93e0d4699d54" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d7e6717d-c058-3213-3aa9-b80f21c6a7b2" executionId="9a354717-e53a-4ee8-9c28-cbe545ed2c85" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="16" executed="16" passed="16" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:28.72]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:29.52]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:29.56]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:33.80]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

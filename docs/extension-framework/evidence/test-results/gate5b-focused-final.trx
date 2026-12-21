@@ -1,0 +1,89 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="1ca56511-e0a1-42f7-944b-8ae116c8f6ed" name="Mokth@MOKTH 2026-12-18 21:40:04" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-18T21:40:04.2195284+08:00" queuing="2026-12-18T21:40:04.2195290+08:00" start="2026-12-18T21:39:28.5654087+08:00" finish="2026-12-18T21:40:21.8654050+08:00" />
+  <TestSettings name="default" id="d9466765-779a-4609-9c12-ab842f2ee145">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-18_21_40_04" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="a2372854-e9db-4a98-9e41-522dcf607da1" testId="a14cc470-ee1a-80fd-432d-6ecbd5a25224" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_actual_policy_owner_new_edit_revise_retire_cancel_and_copy" computerName="MOKTH" duration="00:00:01.7965591" startTime="2026-12-18T21:40:17.7200859+08:00" endTime="2026-12-18T21:40:19.5287503+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a2372854-e9db-4a98-9e41-522dcf607da1" />
+    <UnitTestResult executionId="c8731958-7dba-4fa2-af90-545ea7558ac6" testId="e9533508-2988-b025-3e41-1f91b51eadae" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_sourcing_rejects_patches_and_copy_starts_empty" computerName="MOKTH" duration="00:00:00.7939988" startTime="2026-12-18T21:40:20.9242962+08:00" endTime="2026-12-18T21:40:21.7361533+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c8731958-7dba-4fa2-af90-545ea7558ac6" />
+    <UnitTestResult executionId="436c3553-5a68-4197-a454-44d5b3f29f3b" testId="965810a5-2cb1-997b-4d13-c75ce168504a" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_PR_partial_consumption_audit_failure_and_exact_delete" computerName="MOKTH" duration="00:00:12.2637377" startTime="2026-12-18T21:40:02.6779422+08:00" endTime="2026-12-18T21:40:16.4567245+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="436c3553-5a68-4197-a454-44d5b3f29f3b" />
+    <UnitTestResult executionId="d20a27dd-a0f4-4577-82f7-5c2f31d07178" testId="1f2a7c9d-a4db-ec39-bf38-69b1ff54ff28" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_exact_owner_cascade_preserves_same_number_other_scope" computerName="MOKTH" duration="00:00:01.2469599" startTime="2026-12-18T21:40:16.4596757+08:00" endTime="2026-12-18T21:40:17.7198339+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d20a27dd-a0f4-4577-82f7-5c2f31d07178" />
+    <UnitTestResult executionId="44b16808-7e0b-4a1a-a74b-6b6290e594b1" testId="cb5987c4-b700-dca8-1d55-8edaf2a883d4" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_SQL_scratch_DDL_number_audit_PR_and_competing_edits" computerName="MOKTH" duration="00:00:00.0010000" startTime="2026-12-18T21:40:21.7364572+08:00" endTime="2026-12-18T21:40:21.7371574+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="44b16808-7e0b-4a1a-a74b-6b6290e594b1">
+      <Output>
+        <ErrorInfo>
+          <Message>Opt-in local SQL scratch proof; ERP_EXTENSION_SQL_PROOF_CONNECTION is not supplied. No SQL pass is claimed.</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="e3d3a7c1-3733-4bed-bc31-8a6083ef1bf8" testId="79633c62-4da4-2d0f-54cd-769aca82be3d" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_approval_locked_patch_and_invalid_scope_are_rejected" computerName="MOKTH" duration="00:00:01.3788019" startTime="2026-12-18T21:40:19.5299836+08:00" endTime="2026-12-18T21:40:20.9239438+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e3d3a7c1-3733-4bed-bc31-8a6083ef1bf8" />
+    <UnitTestResult executionId="91b6eb3e-f267-4ea4-af98-fd1b22c306bd" testId="ed1334e1-8944-c20b-42a2-fafa31ea46e6" testName="ErpWeb.Tests.Extensions.ExtensionGate5BFieldCatalogueTests.Authority_requires_exact_approved_assembly_scope_and_enabled_feature_setting" computerName="MOKTH" duration="00:00:00.3414568" startTime="2026-12-18T21:40:02.6815697+08:00" endTime="2026-12-18T21:40:02.9866354+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="91b6eb3e-f267-4ea4-af98-fd1b22c306bd" />
+    <UnitTestResult executionId="c10d1d0d-bcd1-457a-9969-c4186f147b25" testId="362d8d32-f13d-0b15-0645-62688d475672" testName="ErpWeb.Tests.Extensions.ExtensionGate5BFieldCatalogueTests.Hash_bound_fixture_is_loaded_only_with_schema_three_and_default_disabled_setting" computerName="MOKTH" duration="00:00:00.0676816" startTime="2026-12-18T21:40:03.0052668+08:00" endTime="2026-12-18T21:40:03.0549697+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c10d1d0d-bcd1-457a-9969-c4186f147b25" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_sourcing_rejects_patches_and_copy_starts_empty" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="e9533508-2988-b025-3e41-1f91b51eadae">
+      <Execution id="c8731958-7dba-4fa2-af90-545ea7558ac6" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests" name="Gate5B_sourcing_rejects_patches_and_copy_starts_empty" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_actual_policy_owner_new_edit_revise_retire_cancel_and_copy" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="a14cc470-ee1a-80fd-432d-6ecbd5a25224">
+      <Execution id="a2372854-e9db-4a98-9e41-522dcf607da1" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests" name="Gate5B_actual_policy_owner_new_edit_revise_retire_cancel_and_copy" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_exact_owner_cascade_preserves_same_number_other_scope" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="1f2a7c9d-a4db-ec39-bf38-69b1ff54ff28">
+      <Execution id="d20a27dd-a0f4-4577-82f7-5c2f31d07178" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests" name="Gate5B_exact_owner_cascade_preserves_same_number_other_scope" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_SQL_scratch_DDL_number_audit_PR_and_competing_edits" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="cb5987c4-b700-dca8-1d55-8edaf2a883d4">
+      <Execution id="44b16808-7e0b-4a1a-a74b-6b6290e594b1" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests" name="Gate5B_SQL_scratch_DDL_number_audit_PR_and_competing_edits" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate5BFieldCatalogueTests.Authority_requires_exact_approved_assembly_scope_and_enabled_feature_setting" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="ed1334e1-8944-c20b-42a2-fafa31ea46e6">
+      <Execution id="91b6eb3e-f267-4ea4-af98-fd1b22c306bd" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate5BFieldCatalogueTests" name="Authority_requires_exact_approved_assembly_scope_and_enabled_feature_setting" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_PR_partial_consumption_audit_failure_and_exact_delete" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="965810a5-2cb1-997b-4d13-c75ce168504a">
+      <Execution id="436c3553-5a68-4197-a454-44d5b3f29f3b" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests" name="Gate5B_PR_partial_consumption_audit_failure_and_exact_delete" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate5BFieldCatalogueTests.Hash_bound_fixture_is_loaded_only_with_schema_three_and_default_disabled_setting" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="362d8d32-f13d-0b15-0645-62688d475672">
+      <Execution id="c10d1d0d-bcd1-457a-9969-c4186f147b25" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate5BFieldCatalogueTests" name="Hash_bound_fixture_is_loaded_only_with_schema_three_and_default_disabled_setting" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_approval_locked_patch_and_invalid_scope_are_rejected" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="79633c62-4da4-2d0f-54cd-769aca82be3d">
+      <Execution id="e3d3a7c1-3733-4bed-bc31-8a6083ef1bf8" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests" name="Gate5B_approval_locked_patch_and_invalid_scope_are_rejected" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="a14cc470-ee1a-80fd-432d-6ecbd5a25224" executionId="a2372854-e9db-4a98-9e41-522dcf607da1" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e9533508-2988-b025-3e41-1f91b51eadae" executionId="c8731958-7dba-4fa2-af90-545ea7558ac6" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="965810a5-2cb1-997b-4d13-c75ce168504a" executionId="436c3553-5a68-4197-a454-44d5b3f29f3b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1f2a7c9d-a4db-ec39-bf38-69b1ff54ff28" executionId="d20a27dd-a0f4-4577-82f7-5c2f31d07178" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="cb5987c4-b700-dca8-1d55-8edaf2a883d4" executionId="44b16808-7e0b-4a1a-a74b-6b6290e594b1" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="79633c62-4da4-2d0f-54cd-769aca82be3d" executionId="e3d3a7c1-3733-4bed-bc31-8a6083ef1bf8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ed1334e1-8944-c20b-42a2-fafa31ea46e6" executionId="91b6eb3e-f267-4ea4-af98-fd1b22c306bd" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="362d8d32-f13d-0b15-0645-62688d475672" executionId="c10d1d0d-bcd1-457a-9969-c4186f147b25" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="8" executed="7" passed="7" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:31.57]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:33.13]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:33.21]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:52.35]       Opt-in local SQL scratch proof; ERP_EXTENSION_SQL_PROOF_CONNECTION is not supplied. No SQL pass is claimed.&#xD;
+[xUnit.net 00:00:52.35]   Finished:    ErpWeb.Tests&#xD;
+Test 'ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_SQL_scratch_DDL_number_audit_PR_and_competing_edits' was skipped in the test run.&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="MOKTH" outcome="Warning" timestamp="2026-12-18T21:40:21.7391865+08:00">
+        <Text>[xUnit.net 00:00:52.35]     ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_SQL_scratch_DDL_number_audit_PR_and_competing_edits [SKIP]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

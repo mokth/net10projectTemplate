@@ -1,0 +1,14 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Probe.Contracts -> C:\wincom\net10projects\docs\extension-framework\poc\Probe.Contracts\bin\Release\net10.0\Probe.Contracts.dll
+C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\GuardedOutlet.cs(29,42): warning CS8620: Argument of type 'IReadOnlyDictionary<string, object?>' cannot be used for parameter 'attributes' of type 'IEnumerable<KeyValuePair<string, object>>' in 'void RenderTreeBuilder.AddMultipleAttributes(int sequence, IEnumerable<KeyValuePair<string, object>>? attributes)' due to differences in the nullability of reference types. [C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj]
+  Probe.Host -> C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\bin\Release\net10.0\Probe.Host.dll
+  Probe.Checks -> C:\wincom\net10projects\docs\extension-framework\poc\Probe.Checks\bin\Release\net10.0\Probe.Checks.dll
+
+Build succeeded.
+
+C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\GuardedOutlet.cs(29,42): warning CS8620: Argument of type 'IReadOnlyDictionary<string, object?>' cannot be used for parameter 'attributes' of type 'IEnumerable<KeyValuePair<string, object>>' in 'void RenderTreeBuilder.AddMultipleAttributes(int sequence, IEnumerable<KeyValuePair<string, object>>? attributes)' due to differences in the nullability of reference types. [C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj]
+    1 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:11.16

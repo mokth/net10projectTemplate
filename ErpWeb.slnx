@@ -7,4 +7,11 @@
   <Project Path="ErpWeb.Tests/ErpWeb.Tests.csproj" />
   <Project Path="ErpWeb.UI/ErpWeb.UI.csproj" />
   <Project Path="ErpWeb/ErpWeb.csproj" />
+  <Project Path="ErpWeb.Extensions.Abstractions/ErpWeb.Extensions.Abstractions.csproj" />
+  <Project Path="ErpWeb.Extensions.Host/ErpWeb.Extensions.Host.csproj" />
+  <Project Path="ErpWeb.Extensions.SampleGroup/ErpWeb.Extensions.SampleGroup.csproj" />
+  <Project Path="GroupABC.Customization/GroupABC.Customization.csproj" />
+  <Project Path="ErpWeb.Extensions.TestFixtures.Unsafe/ErpWeb.Extensions.TestFixtures.Unsafe.csproj" />
+  <Project Path="ErpWeb.Extensions.TestFixtures.Fields/ErpWeb.Extensions.TestFixtures.Fields.csproj" />
+  <Project Path="ErpWeb.Extensions.TestFixtures.PoFields/ErpWeb.Extensions.TestFixtures.PoFields.csproj" />
 </Solution>

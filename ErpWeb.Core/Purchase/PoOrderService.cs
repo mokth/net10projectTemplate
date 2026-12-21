@@ -1751,7 +1751,7 @@ public sealed partial class PoOrderService : IPoOrderService
 			else
 			{
 				var approvalReadOnly = false;
-				if (_options.SelfViewEdit && !string.Equals(header.CreatedBy, Truncate(context.UserId, 20), StringComparison.OrdinalIgnoreCase))
+				if (PoOrderReadPolicy.RequiresApprovalReader(_options.SelfViewEdit, header.CreatedBy, context.UserId))
 				{
 					approvalReadOnly = _approval is not null
 						&& await _approval.CanReadDocumentAsync(

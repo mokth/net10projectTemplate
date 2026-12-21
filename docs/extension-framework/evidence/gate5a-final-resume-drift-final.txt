@@ -1,0 +1,5 @@
+Pinned files: 3125
+Source inventory drift entries: 3
+CHANGED ErpWeb.UI/Planning/Masters/PrProductDefQuickList.razor.cs
+CHANGED ErpWeb.UI/Planning/Masters/PrProductDefQuickEntry.razor.css
+CHANGED ErpWeb.UI/Planning/Masters/PrProductDefQuickEntry.razor

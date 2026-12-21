@@ -1,0 +1,9 @@
+COMMAND dotnet publish C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj -c Release -m:1 /nr:false -p:UseSharedCompilation=false -p:NuGetAudit=false -p:MSBuildEnableWorkloadResolver=false --configfile C:\wincom\net10projects\docs\extension-framework\poc\NuGet.Config -v minimal -p:CustomerGroupPackage=GroupABC --artifacts-path C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\group -o C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\publish-group
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\docs\extension-framework\poc\Probe.Contracts\Probe.Contracts.csproj (in 120 ms).
+  Restored C:\wincom\net10projects\docs\extension-framework\poc\GroupABC.Customization\GroupABC.Customization.csproj (in 130 ms).
+  Restored C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj (in 151 ms).
+  Probe.Contracts -> C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\group\bin\Probe.Contracts\release\Probe.Contracts.dll
+  GroupABC.Customization -> C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\group\bin\GroupABC.Customization\release\GroupABC.Customization.dll
+  Probe.Host -> C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\group\bin\Probe.Host\release\Probe.Host.dll
+  Probe.Host -> C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\publish-group\

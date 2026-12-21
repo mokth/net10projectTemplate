@@ -97,7 +97,10 @@
                                       OnGridInstance="@OnGridInstance"
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.PurchaseSourcing"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Procurement, ReportDocTypes.Sourcing, MenuCodes.PurchaseSourcing, row.SourcingNo, row.SourcingNo, RecordId: row.SourcingId))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">

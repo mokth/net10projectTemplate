@@ -1,0 +1,157 @@
+<?xml version='1.0' encoding='utf-8'?>
+<XtraReportsLayoutSerializer Ref="0" SerializerVersion="26.1.4.0" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v26.1, Version=26.1.4.0, Culture=neutral, PublicKeyToken=b88d1754d700e49a" DisplayName="PO_ORDER A4 design candidate" Margins="50, 50, 50, 50" PageWidthF="827" PageHeightF="1169" Version="26.1" ProfileVersion="2">
+  <Bands>
+    <Item1 Ref="1" ControlType="ReportHeaderBand" HeightF="240">
+      <Controls>
+        <Item1 Ref="2" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,0" FontSize="12" Bold="true">
+          <ExpressionBindings>
+            <Item1 Ref="3" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyName]" />
+          </ExpressionBindings>
+        </Item1>
+        <Item2 Ref="4" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,22" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="5" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyLegalName]" />
+          </ExpressionBindings>
+        </Item2>
+        <Item3 Ref="6" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,44" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="7" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyAddress1]" />
+          </ExpressionBindings>
+        </Item3>
+        <Item4 Ref="8" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,66" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="9" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyAddress2]" />
+          </ExpressionBindings>
+        </Item4>
+        <Item5 Ref="10" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,96" Text="SUPPLIER" FontSize="10" Bold="true" />
+        <Item6 Ref="11" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,96" Text="DELIVER TO" FontSize="10" Bold="true" />
+        <Item7 Ref="12" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,118" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="13" EventName="BeforePrint" PropertyName="Text" Expression="[Header_PartyName]" />
+          </ExpressionBindings>
+        </Item7>
+        <Item8 Ref="14" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,118" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="15" EventName="BeforePrint" PropertyName="Text" Expression="[Header_ShipName]" />
+          </ExpressionBindings>
+        </Item8>
+        <Item9 Ref="16" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,140" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="17" EventName="BeforePrint" PropertyName="Text" Expression="[Header_BillingAddress1]" />
+          </ExpressionBindings>
+        </Item9>
+        <Item10 Ref="18" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,140" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="19" EventName="BeforePrint" PropertyName="Text" Expression="[Header_ShipAddress1]" />
+          </ExpressionBindings>
+        </Item10>
+        <Item11 Ref="20" ControlType="XRLabel" SizeF="350,20" LocationFloat="0,162" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="21" EventName="BeforePrint" PropertyName="Text" Expression="[Header_BillingAddress2]" />
+          </ExpressionBindings>
+        </Item11>
+        <Item12 Ref="22" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,162" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="23" EventName="BeforePrint" PropertyName="Text" Expression="[Header_ShipAddress2]" />
+          </ExpressionBindings>
+        </Item12>
+        <Item13 Ref="24" ControlType="XRLabel" SizeF="120,20" LocationFloat="0,194" Text="Document date" FontSize="10" Bold="true" />
+        <Item14 Ref="25" ControlType="XRLabel" SizeF="190,20" LocationFloat="122,194" TextFormatString="{0:yyyy-MM-dd}" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="26" EventName="BeforePrint" PropertyName="Text" Expression="[Header_DocumentDate]" />
+          </ExpressionBindings>
+        </Item14>
+        <Item15 Ref="27" ControlType="XRLabel" SizeF="100,20" LocationFloat="377,194" Text="Reference" FontSize="10" Bold="true" />
+        <Item16 Ref="28" ControlType="XRLabel" SizeF="248,20" LocationFloat="479,194" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="29" EventName="BeforePrint" PropertyName="Text" Expression="[Header_ExternalReference]" />
+          </ExpressionBindings>
+        </Item16>
+        <Item17 Ref="30" ControlType="XRLabel" SizeF="120,20" LocationFloat="0,216" Text="Payment terms" FontSize="10" Bold="true" />
+        <Item18 Ref="31" ControlType="XRLabel" SizeF="190,20" LocationFloat="122,216" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="32" EventName="BeforePrint" PropertyName="Text" Expression="[Header_PaymentTerm]" />
+          </ExpressionBindings>
+        </Item18>
+        <Item19 Ref="33" ControlType="XRLabel" SizeF="100,20" LocationFloat="377,216" Text="Currency" FontSize="10" Bold="true" />
+        <Item20 Ref="34" ControlType="XRLabel" SizeF="248,20" LocationFloat="479,216" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="35" EventName="BeforePrint" PropertyName="Text" Expression="[Header_Currency]" />
+          </ExpressionBindings>
+        </Item20>
+        <Item21 Ref="62" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,0" Text="Registration / Contact" />
+        <Item22 Ref="63" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,22">
+          <ExpressionBindings>
+            <Item1 Ref="64" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyRegistrationNo]" />
+          </ExpressionBindings>
+        </Item22>
+        <Item23 Ref="65" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,44">
+          <ExpressionBindings>
+            <Item1 Ref="66" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyPhone]" />
+          </ExpressionBindings>
+        </Item23>
+        <Item24 Ref="67" ControlType="XRLabel" SizeF="350,20" LocationFloat="377,66">
+          <ExpressionBindings>
+            <Item1 Ref="68" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyEmail]" />
+          </ExpressionBindings>
+        </Item24>
+      </Controls>
+    </Item1>
+    <Item2 Ref="36" ControlType="PageHeaderBand" HeightF="26">
+      <Controls>
+        <Item1 Ref="37" ControlType="XRLabel" SizeF="42,24" LocationFloat="0,0" Text="No." FontSize="10" Bold="true" />
+        <Item2 Ref="38" ControlType="XRLabel" SizeF="210,24" LocationFloat="42,0" Text="Item" FontSize="10" Bold="true" />
+        <Item3 Ref="39" ControlType="XRLabel" SizeF="65,24" LocationFloat="252,0" Text="UOM" FontSize="10" Bold="true" />
+        <Item4 Ref="40" ControlType="XRLabel" SizeF="100,24" LocationFloat="317,0" Text="Quantity" FontSize="10" Bold="true" />
+        <Item5 Ref="41" ControlType="XRLabel" SizeF="150,24" LocationFloat="417,0" Text="Unit price" FontSize="10" Bold="true" />
+        <Item6 Ref="42" ControlType="XRLabel" SizeF="160,24" LocationFloat="567,0" Text="Net amount" FontSize="10" Bold="true" />
+      </Controls>
+    </Item2>
+    <Item3 Ref="43" ControlType="DetailBand" HeightF="68">
+      <Controls>
+        <Item1 Ref="44" ControlType="XRLabel" SizeF="42,24" LocationFloat="0,0" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="45" EventName="BeforePrint" PropertyName="Text" Expression="[LineNumber]" />
+          </ExpressionBindings>
+        </Item1>
+        <Item2 Ref="46" ControlType="XRLabel" SizeF="210,24" LocationFloat="42,0" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="47" EventName="BeforePrint" PropertyName="Text" Expression="[ItemCode]" />
+          </ExpressionBindings>
+        </Item2>
+        <Item3 Ref="48" ControlType="XRLabel" SizeF="65,24" LocationFloat="252,0" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="49" EventName="BeforePrint" PropertyName="Text" Expression="[DocumentUom]" />
+          </ExpressionBindings>
+        </Item3>
+        <Item4 Ref="50" ControlType="XRLabel" SizeF="100,24" LocationFloat="317,0" TextFormatString="{0:0.####}" FontSize="10" Alignment="Right">
+          <ExpressionBindings>
+            <Item1 Ref="51" EventName="BeforePrint" PropertyName="Text" Expression="[Quantity]" />
+          </ExpressionBindings>
+        </Item4>
+        <Item5 Ref="52" ControlType="XRLabel" SizeF="150,24" LocationFloat="417,0" TextFormatString="{0:0.0000}" FontSize="10" Alignment="Right">
+          <ExpressionBindings>
+            <Item1 Ref="53" EventName="BeforePrint" PropertyName="Text" Expression="[UnitPrice]" />
+          </ExpressionBindings>
+        </Item5>
+        <Item6 Ref="54" ControlType="XRLabel" SizeF="160,24" LocationFloat="567,0" TextFormatString="{0:0.00}" FontSize="10" Alignment="Right">
+          <ExpressionBindings>
+            <Item1 Ref="55" EventName="BeforePrint" PropertyName="Text" Expression="[NetAmount]" />
+          </ExpressionBindings>
+        </Item6>
+        <Item7 Ref="56" ControlType="XRLabel" SizeF="685,40" LocationFloat="42,26" FontSize="10">
+          <ExpressionBindings>
+            <Item1 Ref="57" EventName="BeforePrint" PropertyName="Text" Expression="[Description]" />
+          </ExpressionBindings>
+        </Item7>
+      </Controls>
+    </Item3>
+    <Item4 Ref="58" ControlType="ReportFooterBand" HeightF="100">
+      <Controls>
+        <Item1 Ref="59" ControlType="XRLabel" SizeF="350,24" LocationFloat="0,8" Text="Prepared by: ____________________" FontSize="10" Bold="true" />
+        <Item2 Ref="60" ControlType="XRLabel" SizeF="350,24" LocationFloat="377,8" Text="Acknowledged by: ____________________" FontSize="10" Bold="true" />
+        <Item3 Ref="61" ControlType="XRLabel" SizeF="727,38" LocationFloat="0,42" Text="Unsigned acknowledgement only. Copy classification is shown above." FontSize="10" Bold="true" />
+      </Controls>
+    </Item4>
+  </Bands>
+</XtraReportsLayoutSerializer>

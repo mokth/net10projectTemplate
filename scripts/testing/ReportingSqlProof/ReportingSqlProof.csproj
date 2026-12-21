@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="SchemaCandidate.sql" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Aligned with the existing ErpWeb.Model restore. Not an ERP project reference. -->
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="[6.1.7]" />
+    <!-- The model resolves this 10.0.14 version; avoid offline 9.x transitive downgrade. -->
+    <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="[10.0.14]" />
+  </ItemGroup>
+</Project>

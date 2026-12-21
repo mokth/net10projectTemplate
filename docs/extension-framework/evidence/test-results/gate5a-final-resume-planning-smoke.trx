@@ -1,0 +1,142 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="dbc583c3-6ba4-40b7-995d-06d87324b6bb" name="Mokth@MOKTH 2026-12-18 15:52:52" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-18T15:52:52.1247635+08:00" queuing="2026-12-18T15:52:52.1247644+08:00" start="2026-12-18T15:52:47.2872389+08:00" finish="2026-12-18T15:53:10.6808858+08:00" />
+  <TestSettings name="default" id="d53ec4e6-9ac0-4086-8220-182dc7b3adc9">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-18_15_52_52" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="d173cb29-23ba-4993-81ae-abaa6de613c7" testId="26892111-42cc-08b4-0142-7215d44208e1" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_Get_round_trips_Prefix_and_Remark" computerName="MOKTH" duration="00:00:00.4873117" startTime="2026-12-18T15:53:05.2352156+08:00" endTime="2026-12-18T15:53:05.7326710+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d173cb29-23ba-4993-81ae-abaa6de613c7" />
+    <UnitTestResult executionId="856b22e0-ef35-45a2-afb3-5dea5d61f831" testId="7d8aefd6-4bd8-622b-602a-cbc2342d4f4e" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Access_denied_without_permission" computerName="MOKTH" duration="00:00:00.3115785" startTime="2026-12-18T15:53:09.1135288+08:00" endTime="2026-12-18T15:53:09.4347793+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="856b22e0-ef35-45a2-afb3-5dea5d61f831" />
+    <UnitTestResult executionId="a1fb5974-67fa-488b-be1f-531861db07b0" testId="d08e440a-a887-a342-4775-458baa899d7e" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.RequiredQty_multiplies_with_base_and_scrap" computerName="MOKTH" duration="00:00:00.3298454" startTime="2026-12-18T15:53:08.2215326+08:00" endTime="2026-12-18T15:53:08.5602074+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a1fb5974-67fa-488b-be1f-531861db07b0" />
+    <UnitTestResult executionId="3f3c7c89-bfff-4668-8b9d-4c3451f3000f" testId="5fb14e30-f13d-c2ed-d724-2807811a9930" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Overlapping_active_versions_rejected" computerName="MOKTH" duration="00:00:01.8523492" startTime="2026-12-18T15:53:00.0168701+08:00" endTime="2026-12-18T15:53:01.8772865+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3f3c7c89-bfff-4668-8b9d-4c3451f3000f" />
+    <UnitTestResult executionId="2c54e044-44a1-4f21-9b39-3c539d1a49f1" testId="a6263c49-bd0d-1913-d68a-8a76e1aea5cd" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Active_version_is_immutable_and_requires_new_draft" computerName="MOKTH" duration="00:00:00.5046735" startTime="2026-12-18T15:53:06.2811314+08:00" endTime="2026-12-18T15:53:06.7967497+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2c54e044-44a1-4f21-9b39-3c539d1a49f1" />
+    <UnitTestResult executionId="528ed9b1-6527-4e8e-9c44-623d7754080c" testId="45bec224-795e-967b-4e5c-9af32622dec7" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Machine_and_automated_steps_can_activate_without_operator" computerName="MOKTH" duration="00:00:01.6848188" startTime="2026-12-18T15:53:03.5374239+08:00" endTime="2026-12-18T15:53:05.2340182+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="528ed9b1-6527-4e8e-9c44-623d7754080c" />
+    <UnitTestResult executionId="00dae9c2-6dd7-4b3c-9636-9d64a6973245" testId="8bffbce2-60d8-0fa5-bbbd-d38c83a8ea8f" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_rejects_child_change_even_without_provider_rowversion" computerName="MOKTH" duration="00:00:00.5246958" startTime="2026-12-18T15:53:07.6862341+08:00" endTime="2026-12-18T15:53:08.2212641+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="00dae9c2-6dd7-4b3c-9636-9d64a6973245" />
+    <UnitTestResult executionId="71bf8334-fce5-47e2-b0e1-03ed716d081c" testId="6a49301c-b02c-8840-b2e2-4b77473c3d37" testName="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests.CloneForTargetProduct_remaps_keys_retargets_terminal_output_and_preserves_wip_output" computerName="MOKTH" duration="00:00:00.0396810" startTime="2026-12-18T15:52:50.6140654+08:00" endTime="2026-12-18T15:52:50.6142215+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="71bf8334-fce5-47e2-b0e1-03ed716d081c" />
+    <UnitTestResult executionId="1bd8f5ff-fcf9-4152-b657-68f908d00bca" testId="de43cd09-5d59-9e12-0c52-f0b68f365ec0" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.WipBomDefault_preserved_on_component_update" computerName="MOKTH" duration="00:00:00.3684103" startTime="2026-12-18T15:53:10.1808950+08:00" endTime="2026-12-18T15:53:10.5553076+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1bd8f5ff-fcf9-4152-b657-68f908d00bca" />
+    <UnitTestResult executionId="cc82ff46-bd72-4e2d-b29d-27a57e3bca88" testId="09c340b2-3287-cbdf-3fff-409d32b9b4e3" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Process_materials_survive_edits_clone_and_explode_once_with_finishing_steps" computerName="MOKTH" duration="00:00:00.8781734" startTime="2026-12-18T15:53:06.7972086+08:00" endTime="2026-12-18T15:53:07.6859090+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cc82ff46-bd72-4e2d-b29d-27a57e3bca88" />
+    <UnitTestResult executionId="3d7d377b-3daf-42f0-95c6-19bce3f1c32a" testId="916102ef-473e-7014-cc0a-2468685b520e" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Company_isolation_hides_other_company_bom" computerName="MOKTH" duration="00:00:01.6460128" startTime="2026-12-18T15:53:01.8785037+08:00" endTime="2026-12-18T15:53:03.5360977+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3d7d377b-3daf-42f0-95c6-19bce3f1c32a" />
+    <UnitTestResult executionId="03b30aac-e2a2-4ce2-8788-b9f40a94cbc4" testId="54698078-02c0-f1f0-d229-2375046448ee" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Circular_bom_rejected_on_save" computerName="MOKTH" duration="00:00:08.6352660" startTime="2026-12-18T15:52:50.5881541+08:00" endTime="2026-12-18T15:53:00.0136028+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="03b30aac-e2a2-4ce2-8788-b9f40a94cbc4" />
+    <UnitTestResult executionId="8b4a6f54-72f9-44e6-9cf6-0cceeefa156a" testId="81c6b69f-483d-2e7b-27ea-9638eea26594" testName="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests.EvaluateReadiness_treats_operator_as_optional_and_flags_missing_cycle_time" computerName="MOKTH" duration="00:00:00.0152123" startTime="2026-12-18T15:52:50.6156922+08:00" endTime="2026-12-18T15:52:50.6186514+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8b4a6f54-72f9-44e6-9cf6-0cceeefa156a" />
+    <UnitTestResult executionId="7bbfd7fe-2ccd-415e-9d1b-86d4b20016b9" testId="b7b2c5e8-a69a-9935-7bf1-568d46853fa9" testName="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests.NormalizeStageFinalFlag_keeps_exactly_one_final_operation_per_stage" computerName="MOKTH" duration="00:00:00.0120778" startTime="2026-12-18T15:52:50.5910974+08:00" endTime="2026-12-18T15:52:50.5935629+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7bbfd7fe-2ccd-415e-9d1b-86d4b20016b9" />
+    <UnitTestResult executionId="19afc347-f0fc-4607-833b-bc9ccb0f7626" testId="6a281e84-8f29-8f90-9a26-400c747a5648" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Versioned_route_machine_and_labour_round_trip_and_clone_with_bom" computerName="MOKTH" duration="00:00:00.3781432" startTime="2026-12-18T15:53:09.4350647+08:00" endTime="2026-12-18T15:53:09.8199429+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="19afc347-f0fc-4607-833b-bc9ccb0f7626" />
+    <UnitTestResult executionId="e28bf9fb-cbdd-489a-8dc8-8c2ca9f8022d" testId="997695e2-8a81-bbe0-3c56-93c7863f89ff" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Multi_stage_internal_wip_links_in_single_save_with_client_route_step_key" computerName="MOKTH" duration="00:00:00.3529719" startTime="2026-12-18T15:53:09.8202111+08:00" endTime="2026-12-18T15:53:10.1804820+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e28bf9fb-cbdd-489a-8dc8-8c2ca9f8022d" />
+    <UnitTestResult executionId="e661b094-d606-48bb-a59f-2e0e13fb263b" testId="c7e12729-d384-6823-20a3-e42d0d4946dc" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Crud_create_read_update_delete_and_snapshot" computerName="MOKTH" duration="00:00:00.5367271" startTime="2026-12-18T15:53:05.7329458+08:00" endTime="2026-12-18T15:53:06.2807231+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e661b094-d606-48bb-a59f-2e0e13fb263b" />
+    <UnitTestResult executionId="730b837f-ead6-414c-9a41-47d503ca1d45" testId="86377230-34a7-76d0-1793-6a9c3d6a65e0" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_rejects_missing_product" computerName="MOKTH" duration="00:00:00.2604654" startTime="2026-12-18T15:53:08.5605447+08:00" endTime="2026-12-18T15:53:08.8303236+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="730b837f-ead6-414c-9a41-47d503ca1d45" />
+    <UnitTestResult executionId="6dbcac63-c8fb-4198-be93-ccac6b6c6edc" testId="e8619fb8-e5a7-1d3c-d7f8-52e8c5e99764" testName="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_rejects_zero_stdqty_self_ref_duplicate_and_empty" computerName="MOKTH" duration="00:00:00.2734636" startTime="2026-12-18T15:53:08.8306516+08:00" endTime="2026-12-18T15:53:09.1132596+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6dbcac63-c8fb-4198-be93-ccac6b6c6edc" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_rejects_zero_stdqty_self_ref_duplicate_and_empty" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="e8619fb8-e5a7-1d3c-d7f8-52e8c5e99764">
+      <Execution id="6dbcac63-c8fb-4198-be93-ccac6b6c6edc" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Save_rejects_zero_stdqty_self_ref_duplicate_and_empty" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests.NormalizeStageFinalFlag_keeps_exactly_one_final_operation_per_stage" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="b7b2c5e8-a69a-9935-7bf1-568d46853fa9">
+      <Execution id="7bbfd7fe-2ccd-415e-9d1b-86d4b20016b9" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests" name="NormalizeStageFinalFlag_keeps_exactly_one_final_operation_per_stage" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Process_materials_survive_edits_clone_and_explode_once_with_finishing_steps" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="09c340b2-3287-cbdf-3fff-409d32b9b4e3">
+      <Execution id="cc82ff46-bd72-4e2d-b29d-27a57e3bca88" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Process_materials_survive_edits_clone_and_explode_once_with_finishing_steps" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_Get_round_trips_Prefix_and_Remark" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="26892111-42cc-08b4-0142-7215d44208e1">
+      <Execution id="d173cb29-23ba-4993-81ae-abaa6de613c7" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Save_Get_round_trips_Prefix_and_Remark" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Versioned_route_machine_and_labour_round_trip_and_clone_with_bom" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="6a281e84-8f29-8f90-9a26-400c747a5648">
+      <Execution id="19afc347-f0fc-4607-833b-bc9ccb0f7626" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Versioned_route_machine_and_labour_round_trip_and_clone_with_bom" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_rejects_missing_product" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="86377230-34a7-76d0-1793-6a9c3d6a65e0">
+      <Execution id="730b837f-ead6-414c-9a41-47d503ca1d45" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Save_rejects_missing_product" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.RequiredQty_multiplies_with_base_and_scrap" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="d08e440a-a887-a342-4775-458baa899d7e">
+      <Execution id="a1fb5974-67fa-488b-be1f-531861db07b0" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="RequiredQty_multiplies_with_base_and_scrap" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.WipBomDefault_preserved_on_component_update" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="de43cd09-5d59-9e12-0c52-f0b68f365ec0">
+      <Execution id="1bd8f5ff-fcf9-4152-b657-68f908d00bca" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="WipBomDefault_preserved_on_component_update" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Multi_stage_internal_wip_links_in_single_save_with_client_route_step_key" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="997695e2-8a81-bbe0-3c56-93c7863f89ff">
+      <Execution id="e28bf9fb-cbdd-489a-8dc8-8c2ca9f8022d" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Multi_stage_internal_wip_links_in_single_save_with_client_route_step_key" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Active_version_is_immutable_and_requires_new_draft" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="a6263c49-bd0d-1913-d68a-8a76e1aea5cd">
+      <Execution id="2c54e044-44a1-4f21-9b39-3c539d1a49f1" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Active_version_is_immutable_and_requires_new_draft" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Circular_bom_rejected_on_save" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="54698078-02c0-f1f0-d229-2375046448ee">
+      <Execution id="03b30aac-e2a2-4ce2-8788-b9f40a94cbc4" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Circular_bom_rejected_on_save" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Crud_create_read_update_delete_and_snapshot" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="c7e12729-d384-6823-20a3-e42d0d4946dc">
+      <Execution id="e661b094-d606-48bb-a59f-2e0e13fb263b" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Crud_create_read_update_delete_and_snapshot" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests.CloneForTargetProduct_remaps_keys_retargets_terminal_output_and_preserves_wip_output" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="6a49301c-b02c-8840-b2e2-4b77473c3d37">
+      <Execution id="71bf8334-fce5-47e2-b0e1-03ed716d081c" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests" name="CloneForTargetProduct_remaps_keys_retargets_terminal_output_and_preserves_wip_output" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Machine_and_automated_steps_can_activate_without_operator" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="45bec224-795e-967b-4e5c-9af32622dec7">
+      <Execution id="528ed9b1-6527-4e8e-9c44-623d7754080c" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Machine_and_automated_steps_can_activate_without_operator" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Access_denied_without_permission" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="7d8aefd6-4bd8-622b-602a-cbc2342d4f4e">
+      <Execution id="856b22e0-ef35-45a2-afb3-5dea5d61f831" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Access_denied_without_permission" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Save_rejects_child_change_even_without_provider_rowversion" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="8bffbce2-60d8-0fa5-bbbd-d38c83a8ea8f">
+      <Execution id="00dae9c2-6dd7-4b3c-9636-9d64a6973245" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Save_rejects_child_change_even_without_provider_rowversion" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests.EvaluateReadiness_treats_operator_as_optional_and_flags_missing_cycle_time" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="81c6b69f-483d-2e7b-27ea-9638eea26594">
+      <Execution id="8b4a6f54-72f9-44e6-9cf6-0cceeefa156a" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefQuickHelperTests" name="EvaluateReadiness_treats_operator_as_optional_and_flags_missing_cycle_time" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Overlapping_active_versions_rejected" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="5fb14e30-f13d-c2ed-d724-2807811a9930">
+      <Execution id="3f3c7c89-bfff-4668-8b9d-4c3451f3000f" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Overlapping_active_versions_rejected" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests.Company_isolation_hides_other_company_bom" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="916102ef-473e-7014-cc0a-2468685b520e">
+      <Execution id="3d7d377b-3daf-42f0-95c6-19bce3f1c32a" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Planning.Master.PrProductDefServiceTests" name="Company_isolation_hides_other_company_bom" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="26892111-42cc-08b4-0142-7215d44208e1" executionId="d173cb29-23ba-4993-81ae-abaa6de613c7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7d8aefd6-4bd8-622b-602a-cbc2342d4f4e" executionId="856b22e0-ef35-45a2-afb3-5dea5d61f831" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d08e440a-a887-a342-4775-458baa899d7e" executionId="a1fb5974-67fa-488b-be1f-531861db07b0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="5fb14e30-f13d-c2ed-d724-2807811a9930" executionId="3f3c7c89-bfff-4668-8b9d-4c3451f3000f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a6263c49-bd0d-1913-d68a-8a76e1aea5cd" executionId="2c54e044-44a1-4f21-9b39-3c539d1a49f1" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="45bec224-795e-967b-4e5c-9af32622dec7" executionId="528ed9b1-6527-4e8e-9c44-623d7754080c" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8bffbce2-60d8-0fa5-bbbd-d38c83a8ea8f" executionId="00dae9c2-6dd7-4b3c-9636-9d64a6973245" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="6a49301c-b02c-8840-b2e2-4b77473c3d37" executionId="71bf8334-fce5-47e2-b0e1-03ed716d081c" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="de43cd09-5d59-9e12-0c52-f0b68f365ec0" executionId="1bd8f5ff-fcf9-4152-b657-68f908d00bca" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="09c340b2-3287-cbdf-3fff-409d32b9b4e3" executionId="cc82ff46-bd72-4e2d-b29d-27a57e3bca88" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="916102ef-473e-7014-cc0a-2468685b520e" executionId="3d7d377b-3daf-42f0-95c6-19bce3f1c32a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="54698078-02c0-f1f0-d229-2375046448ee" executionId="03b30aac-e2a2-4ce2-8788-b9f40a94cbc4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="81c6b69f-483d-2e7b-27ea-9638eea26594" executionId="8b4a6f54-72f9-44e6-9cf6-0cceeefa156a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b7b2c5e8-a69a-9935-7bf1-568d46853fa9" executionId="7bbfd7fe-2ccd-415e-9d1b-86d4b20016b9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="6a281e84-8f29-8f90-9a26-400c747a5648" executionId="19afc347-f0fc-4607-833b-bc9ccb0f7626" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="997695e2-8a81-bbe0-3c56-93c7863f89ff" executionId="e28bf9fb-cbdd-489a-8dc8-8c2ca9f8022d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c7e12729-d384-6823-20a3-e42d0d4946dc" executionId="e661b094-d606-48bb-a59f-2e0e13fb263b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="86377230-34a7-76d0-1793-6a9c3d6a65e0" executionId="730b837f-ead6-414c-9a41-47d503ca1d45" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e8619fb8-e5a7-1d3c-d7f8-52e8c5e99764" executionId="6dbcac63-c8fb-4198-be93-ccac6b6c6edc" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="19" executed="19" passed="19" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:00.72]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:02.32]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:02.38]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:22.46]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

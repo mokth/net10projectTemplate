@@ -1,0 +1,53 @@
+{
+  "baseline_files": 2350,
+  "changed_tracked_files": [
+    "ErpWeb.Core/Purchase/PoOrderService.cs",
+    "ErpWeb.Core/Sales/SaQtService.cs",
+    "ErpWeb.Core/Sales/SaSoService.cs",
+    "ErpWeb.Model/Data/AppDbContext.cs",
+    "ErpWeb.Tests/Inventory/Transaction/IvGoodsReceiptServiceTests.cs",
+    "ErpWeb.Tests/Other/ServiceRegistrationTests.cs",
+    "ErpWeb.Tests/Procurement/Sourcing/PoSourcingTests.cs",
+    "ErpWeb.Tests/Procurement/Transaction/GoodsReceiptPoRevisionSqlServerConcurrencyTests.cs",
+    "ErpWeb.Tests/Procurement/Transaction/PoInvoiceServiceTests.cs",
+    "ErpWeb.Tests/Procurement/Transaction/PoOrderServiceTests.cs",
+    "ErpWeb.Tests/Procurement/Transaction/PoOrderSqlServerConcurrencyTests.cs",
+    "ErpWeb.Tests/Procurement/Transaction/ProcurementApprovalServiceTests.cs",
+    "ErpWeb.Tests/Procurement/Transaction/ProcurementApprovalSqlServerConcurrencyTests.cs",
+    "ErpWeb.Tests/Sales/Transaction/SaDocApplicationTests.cs",
+    "ErpWeb.Tests/Sales/Transaction/SaQtServiceTests.cs",
+    "ErpWeb.Tests/Sales/Transaction/SaQtSqlServerConcurrencyTests.cs",
+    "ErpWeb.Tests/Sales/Transaction/SaSoLineReserveSqlServerConcurrencyTests.cs",
+    "ErpWeb.Tests/Sales/Transaction/SaSoRevisionSqlServerConcurrencyTests.cs",
+    "ErpWeb.Tests/Sales/Transaction/SaSoServiceTests.cs",
+    "ErpWeb/Program.cs"
+  ],
+  "unexpected_production_changes": [],
+  "commercial_methods_changed": {
+    "ErpWeb.Core/Sales/SaSoService.cs": [
+      "ApplyHeaderSnapshots",
+      "ImportQuotationSnapshotAsync",
+      "ReviseAsync",
+      "SaSoService",
+      "SaveNewAsync",
+      "UpdateAsync"
+    ],
+    "ErpWeb.Core/Sales/SaQtService.cs": [
+      "ConvertToSoAsync",
+      "SaQtService"
+    ],
+    "ErpWeb.Core/Purchase/PoOrderService.cs": [
+      "ApplyHeaderRequest",
+      "PoOrderService",
+      "SaveExistingAsync",
+      "SaveNewCoreAsync"
+    ]
+  },
+  "unexpected_commercial_methods": {
+    "ErpWeb.Core/Sales/SaSoService.cs": [],
+    "ErpWeb.Core/Sales/SaQtService.cs": [],
+    "ErpWeb.Core/Purchase/PoOrderService.cs": []
+  },
+  "protected_source_unchanged": true,
+  "scope": "Gate 3 task-start tracked source; new extension files reviewed/tested separately. Protected costing/stock/production/numbering and PR/CJ/attachment method bodies must remain unchanged."
+}

@@ -1,0 +1,34 @@
+{
+    "standardContainsCustomerPackage":  false,
+    "groupContainsSamplePackageAndAssets":  true,
+    "unsafeFixturePublished":  false,
+    "sharedAssemblies":  [
+                             {
+                                 "assembly":  "ErpWeb.Core.dll",
+                                 "sha256":  "36CEAB0CA8EEB8FC7E8C1E740E9911D104D88B399283FF316E05A04E65A32D97",
+                                 "identical":  true
+                             },
+                             {
+                                 "assembly":  "ErpWeb.Model.dll",
+                                 "sha256":  "9076FB57F30B8F83BABAEA2C297EAF3AFE2857DDAD96EF53EA57FF8B8AC720E7",
+                                 "identical":  true
+                             },
+                             {
+                                 "assembly":  "ErpWeb.UI.dll",
+                                 "sha256":  "B7EA19A6E6EE6216F660870DEF297DDFBFE1C6EDB474C8FBDA3399C3EACA2D03",
+                                 "identical":  true
+                             },
+                             {
+                                 "assembly":  "ErpWeb.Extensions.Abstractions.dll",
+                                 "sha256":  "ED349B4BAB952C028012118B5C6389978F34834D7AFC4EC13BD490FF7A8EDF27",
+                                 "identical":  true
+                             },
+                             {
+                                 "assembly":  "ErpWeb.Extensions.Host.dll",
+                                 "sha256":  "83C6A7616ABF9940200AA093CF7EDFF9F5FF67C492E1D6D01F581934118203BB",
+                                 "identical":  true
+                             }
+                         ],
+    "sampleAssemblySha256":  "B78F0D7CDBE2801136856C5163A2C44C467FEFAD2D40B08781A612D8C2EABA79",
+    "scope":  "Published filesystem/dependency/static-asset checks only; no browser, database or IIS execution."
+}

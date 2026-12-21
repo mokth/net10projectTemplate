@@ -1,0 +1,33 @@
+{
+  "standardContainsCustomerPackage": false,
+  "groupContainsOnlyGroupABC": true,
+  "groupStaticAsset": true,
+  "sharedAssemblies": [
+    {
+      "assembly": "ErpWeb.Core.dll",
+      "sha256": "04314A6BDBBC5911C2DC760D75354AF534D93C1E25B29E0AA111D4FC10029AF8",
+      "identical": true
+    },
+    {
+      "assembly": "ErpWeb.Model.dll",
+      "sha256": "BB8EC170347829B78B223BF3CAF078D43E155855BD7FDC676AF83C9B6B7FA915",
+      "identical": true
+    },
+    {
+      "assembly": "ErpWeb.UI.dll",
+      "sha256": "A38E049DC525A2979A3BF74B46E8974B42806070FC8167CE669D297B9578B76A",
+      "identical": true
+    },
+    {
+      "assembly": "ErpWeb.Extensions.Abstractions.dll",
+      "sha256": "2076BE8B5634030DABBFA21F727AF52752B7C7B312EFCE5286CC90271CEBB81A",
+      "identical": true
+    },
+    {
+      "assembly": "ErpWeb.Extensions.Host.dll",
+      "sha256": "FAB5165B53D392827E7F882C35A46906FF15BA1C6196D317585F48C75D770BF9",
+      "identical": true
+    }
+  ],
+  "scope": "Published file and manifest checks only."
+}

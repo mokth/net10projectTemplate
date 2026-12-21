@@ -132,7 +132,10 @@
                                       OnGridInstance="@OnGridInstance"
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.QualityWorkbench"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Qa, ReportDocTypes.QualityCase, MenuCodes.QualityWorkbench, row.CaseNo, row.CaseNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">

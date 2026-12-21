@@ -1,0 +1,9 @@
+COMMAND dotnet build ErpWeb.slnx -c Release --no-restore -m:1 /nr:false -v diag
+Observed process exit code: 0
+Full diagnostic log retained locally as baseline-build.diagnostic.log.
+  C:\wincom\net10projects\ErpWeb.Tests\Production\Transaction\ProductionMaterialIssueSequenceOverlapTests.cs(11845,31): warning EF1003: Method 'ExecuteSqlRawAsync' inserts concatenated strings directly into the SQL, without any protection against SQL injection. Consider using 'ExecuteSqlAsync' instead, which protects against SQL injection, or make sure that the value is sanitized and suppress the warning. [C:\wincom\net10projects\ErpWeb.Tests\ErpWeb.Tests.csproj]
+
+    3443 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:03:36.49

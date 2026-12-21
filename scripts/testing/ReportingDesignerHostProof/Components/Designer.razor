@@ -1,0 +1,7 @@
+@page "/designer"
+@attribute [Authorize]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+
+<h1>Synthetic DevExpress designer proof</h1>
+<p>Trusted fixture only. Changes cannot be saved; no real data, connection or imports.</p>
+<DxReportDesigner ReportName="SA_INVOICE" Width="100%" Height="800px" />

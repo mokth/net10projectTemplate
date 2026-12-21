@@ -1,0 +1,7 @@
+COMMAND dotnet publish C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj -c Release -m:1 /nr:false -p:UseSharedCompilation=false -p:NuGetAudit=false -p:MSBuildEnableWorkloadResolver=false --configfile C:\wincom\net10projects\docs\extension-framework\poc\NuGet.Config -v minimal -p:CustomerGroupPackage= --artifacts-path C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\standard -o C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\publish-standard
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\docs\extension-framework\poc\Probe.Contracts\Probe.Contracts.csproj (in 95 ms).
+  Restored C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj (in 141 ms).
+  Probe.Contracts -> C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\standard\bin\Probe.Contracts\release\Probe.Contracts.dll
+  Probe.Host -> C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\standard\bin\Probe.Host\release\Probe.Host.dll
+  Probe.Host -> C:\wincom\net10projects\docs\extension-framework\poc\artifacts\run-20261215-085043\publish-standard\

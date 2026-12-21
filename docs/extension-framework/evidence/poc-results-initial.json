@@ -1,0 +1,43 @@
+{
+  "artifact_directory": "C:\\wincom\\net10projects\\docs\\extension-framework\\poc\\artifacts\\run-20261214-213006",
+  "results": [
+    {
+      "name": "poc-publish-standard",
+      "exit": 0,
+      "expected": 0,
+      "status": "PASS",
+      "log": "poc-publish-standard.log"
+    },
+    {
+      "name": "poc-publish-group",
+      "exit": 0,
+      "expected": 0,
+      "status": "PASS",
+      "log": "poc-publish-group.log"
+    },
+    {
+      "name": "Standard publish excludes customer DLL and assets",
+      "status": "PASS"
+    },
+    {
+      "name": "Group publish includes approved DLL",
+      "status": "PASS"
+    },
+    {
+      "name": "Standard dependency graph excludes customer",
+      "status": "PASS"
+    },
+    {
+      "name": "Shared contract binary identical across releases",
+      "status": "FAIL"
+    },
+    {
+      "name": "runner",
+      "status": "FAIL",
+      "reason": "Shared contract binary identical across releases"
+    }
+  ],
+  "sqlServer": "NOT RUN",
+  "iis": "NOT RUN",
+  "interactiveBrowser": "NOT RUN"
+}

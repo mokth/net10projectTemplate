@@ -98,7 +98,10 @@
                                       OnGridInstance="@OnGridInstance"
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.PlanningMaterialIssue"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Production, ReportDocTypes.MaterialIssue, MenuCodes.PlanningMaterialIssue, row.BatchNo.ToString(), $"Batch #{row.BatchNo}"))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
                 <div class="iv-list-compact">
                     @if (CompactRows.Count == 0)

@@ -1,0 +1,30 @@
+Test run for C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:55.66]     ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_approval_locked_patch_and_invalid_scope_are_rejected [FAIL]
+[xUnit.net 00:00:55.67]     ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_SQL_scratch_DDL_number_audit_PR_and_competing_edits [SKIP]
+  Failed ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_approval_locked_patch_and_invalid_scope_are_rejected [1 s]
+  Error Message:
+   Assert.All() Failure: 4 out of 4 items in the collection did not pass.
+[0]: Item:  PoExtensionFieldView { ExtensionId = wincom.test-po-fields, FieldId = reference, Label = Test PO reference, Kind = Text, Value = SoExtensionFieldValue { Text = ORIGINAL, Boolean = , Date = , Decimal =  }, Editable = PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = reference, Label = Test PO reference, Kind = Text, BehaviorVersion = 1, MaxLength = 30, Minimum = , Maximum =  }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ } }
+     Error: Assert.Null() Failure: Value is not null
+            Expected: null
+            Actual:   PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = reference, Label = Test PO reference, Kind = Text, BehaviorVersion = 1, MaxLength = 30, Minimum = , Maximum =  }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ }
+[1]: Item:  PoExtensionFieldView { ExtensionId = wincom.test-po-fields, FieldId = confirmed, Label = Test PO confirmed, Kind = Boolean, Value = , Editable = PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = confirmed, Label = Test PO confirmed, Kind = Boolean, BehaviorVersion = 1, MaxLength = 200, Minimum = , Maximum =  }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ } }
+     Error: Assert.Null() Failure: Value is not null
+            Expected: null
+            Actual:   PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = confirmed, Label = Test PO confirmed, Kind = Boolean, BehaviorVersion = 1, MaxLength = 200, Minimum = , Maximum =  }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ }
+[2]: Item:  PoExtensionFieldView { ExtensionId = wincom.test-po-fields, FieldId = date, Label = Test PO date, Kind = Date, Value = , Editable = PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = date, Label = Test PO date, Kind = Date, BehaviorVersion = 1, MaxLength = 200, Minimum = , Maximum =  }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ } }
+     Error: Assert.Null() Failure: Value is not null
+            Expected: null
+            Actual:   PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = date, Label = Test PO date, Kind = Date, BehaviorVersion = 1, MaxLength = 200, Minimum = , Maximum =  }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ }
+[3]: Item:  PoExtensionFieldView { ExtensionId = wincom.test-po-fields, FieldId = metric, Label = Test PO metric, Kind = Decimal, Value = , Editable = PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = metric, Label = Test PO metric, Kind = Decimal, BehaviorVersion = 1, MaxLength = 200, Minimum = -10, Maximum = 100 }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ } }
+     Error: Assert.Null() Failure: Value is not null
+            Expected: null
+            Actual:   PoExtensionFieldSpec { ExtensionId = wincom.test-po-fields, PackageVersion = 1.0.0, CatalogueSha256 = 0EA5EFA0E843A8C8A939A070B869062C14D9A099DA447FF7EDAD08E987D1D25A, GlobalVersion = 1, CompanyVersion = 1, Definition = SoExtensionFieldDefinition { FieldId = metric, Label = Test PO metric, Kind = Decimal, BehaviorVersion = 1, MaxLength = 200, Minimum = -10, Maximum = 100 }, ExpectedCompanyCode = DEMO, ExpectedBranchCode = HQ }
+  Stack Trace:
+     at ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_approval_locked_patch_and_invalid_scope_are_rejected() in C:\wincom\net10projects\ErpWeb.Tests\Procurement\Transaction\PoOrderGate5BFieldTests.cs:line 187
+--- End of stack trace from previous location ---
+  Skipped ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.Gate5B_SQL_scratch_DDL_number_audit_PR_and_competing_edits [1 ms]
+Results File: C:\wincom\net10projects\docs\extension-framework\evidence\test-results\gate5b-focused.trx
+
+Failed!  - Failed:     1, Passed:     4, Skipped:     1, Total:     6, Duration: 18 s - ErpWeb.Tests.dll (net10.0)

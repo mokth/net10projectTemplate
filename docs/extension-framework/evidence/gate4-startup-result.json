@@ -1,0 +1,49 @@
+{
+  "checks": [
+    {
+      "name": "standard-without-metadata",
+      "passed": true,
+      "listening": true,
+      "exit_before_cleanup": null,
+      "log": "gate4-startup-standard-without-metadata.log"
+    },
+    {
+      "name": "sample-trusted",
+      "passed": true,
+      "listening": true,
+      "exit_before_cleanup": null,
+      "log": "gate4-startup-sample-trusted.log"
+    },
+    {
+      "name": "sample-missing-manifest",
+      "passed": true,
+      "listening": false,
+      "exit_before_cleanup": 1,
+      "log": "gate4-startup-sample-missing-manifest.log"
+    },
+    {
+      "name": "sample-wrong-hash",
+      "passed": true,
+      "listening": false,
+      "exit_before_cleanup": 1,
+      "log": "gate4-startup-sample-wrong-hash.log"
+    },
+    {
+      "name": "standard-unavailable-package",
+      "passed": true,
+      "listening": false,
+      "exit_before_cleanup": 1,
+      "log": "gate4-startup-standard-unavailable-package.log"
+    },
+    {
+      "name": "sample-page-version-mismatch",
+      "passed": true,
+      "listening": false,
+      "exit_before_cleanup": 1,
+      "log": "gate4-startup-sample-page-version-mismatch.log"
+    }
+  ],
+  "all_passed": true,
+  "scope": "Process startup only, menu DB sync disabled, unreachable fake SQL endpoint, no HTTP/browser/IIS/service-path SQL checks.",
+  "group_assembly_sha256": "0e09c7262bb6012922717aedacd951a1a6248042d16fa701fa65dbabffa43793"
+}

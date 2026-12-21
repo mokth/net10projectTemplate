@@ -1,0 +1,19 @@
+@inject NavigationManager Navigation
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="@Navigation.BaseUri" />
+    <title>Synthetic Reporting Spike</title>
+    @DxResourceManager.RegisterScripts()
+    @DxResourceManager.RegisterTheme(Themes.Fluent)
+    <link rel="stylesheet" href="spike-view-guard.css" />
+    <HeadOutlet />
+</head>
+<body>
+    <Routes />
+    <script src="spike-view-guard.js"></script>
+    <script src="_framework/blazor.web.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Probe.Contracts/Probe.Contracts.csproj" /></ItemGroup>
+  <ItemGroup Condition="'$(CustomerGroupPackage)' == 'GroupABC'"><ProjectReference Include="../GroupABC.Customization/GroupABC.Customization.csproj" /></ItemGroup>
+  <PropertyGroup Condition="'$(CustomerGroupPackage)' == 'GroupABC'"><DefineConstants>$(DefineConstants);GROUPABC</DefineConstants></PropertyGroup>
+  <Target Name="RejectUnknownGroup" BeforeTargets="PrepareForBuild" Condition="'$(CustomerGroupPackage)' != '' and '$(CustomerGroupPackage)' != 'GroupABC'"><Error Text="Unapproved customer group." /></Target>
+</Project>

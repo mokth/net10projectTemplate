@@ -1,0 +1,8 @@
+[
+    {
+        "fieldId":  "reference",
+        "label":  "Reference",
+        "kind":  "Text",
+        "behaviorVersion":  2
+    }
+]

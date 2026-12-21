@@ -1,0 +1,6 @@
+@using Microsoft.AspNetCore.Components.Routing
+@inject PackageRegistry Registry
+<Router AppAssembly="typeof(Program).Assembly" AdditionalAssemblies="Registry.Assemblies">
+  <Found Context="route"><GuardedOutlet Route="route" /></Found>
+  <NotFound><p>Not found</p></NotFound>
+</Router>

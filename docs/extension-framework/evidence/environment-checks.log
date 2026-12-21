@@ -1,0 +1,13 @@
+dotnet --info: SDK 10.0.402; installed ASP.NET Core 10.0.16; SDK info workload listing raised Service Control Manager access denial. Builds succeed with single-node MSBuild.
+git ls-remote origin refs/heads/main refs/heads/productionv2: could not resolve github.com. Remote SHAs verified through GitHub connector instead.
+SqlLocalDB info: registry configuration access failed.
+sqlcmd -S .\SQLEXPRESS -E -d master -l 3 -Q "SET NOCOUNT ON; SELECT @@VERSION;": server/instance not found, login timeout. No application DB/configuration opened.
+Baseline initial default parallel build: failed with 0 diagnostics. Single-node diagnostic build: exit 0, 3443 warnings, zero errors. Compiler-server pipe access errors observed; isolated fixture uses UseSharedCompilation=false.
+IIS deployment, browser interactive actions, scratch SQL integration: NOT RUN.
+
+User supplied mokth\SQLEXPRESS / ERPWeb. Local hostname mokth; SQL registry instance MSSQL16.SQLEXPRESS, TCP enabled, static port 1433. Named discovery and explicit named pipe failed; shared memory access denied; TCP 127.0.0.1:1433 timed out. No successful SQL session or customer DB change. Individual preflight logs retained.
+
+Exact owner connection string tested with current Microsoft.Data.SqlClient 6.1.7; client could not open named instance (see sql-exact-string-client.log). Certificate trust and MARS did not restore reachability.
+
+SQL authentication retry: named discovery error 26; TCP 127.0.0.1:1433 and current host address:1433 returned timeout 258 before authentication. Process-only credentials cleared; no SQL session established.
+Latest owner-requested SQL-auth connection: mokth\SQLExpress / ERPWeb, original connection options including Connect Timeout=0 preserved, current Microsoft.Data.SqlClient. OpenAsync cancelled at external 20-second bound. No SQL session or data/schema write. Credentials supplied via process environment only and cleared. See sql-user-requested-connection.log.

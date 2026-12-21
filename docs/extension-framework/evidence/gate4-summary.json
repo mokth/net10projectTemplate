@@ -1,0 +1,36 @@
+{
+  "date": "2026-12-18",
+  "scope": "Gate 4 coding-only, no SQL/browser/IIS acceptance or customer activation",
+  "branch": "main",
+  "head": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "solutionBuildErrors": 0,
+  "solutionBuildWarnings": 383,
+  "focusedTests": [
+    {
+      "outcome": "NotExecuted",
+      "count": 6
+    },
+    {
+      "outcome": "Passed",
+      "count": 262
+    }
+  ],
+  "gate4Tests": [
+    {
+      "outcome": "NotExecuted",
+      "count": 1
+    },
+    {
+      "outcome": "Passed",
+      "count": 9
+    }
+  ],
+  "startupChecksPassed": 6,
+  "httpStaticChecksPassed": 2,
+  "publishLayoutPassed": true,
+  "releaseCompatibilityPassed": true,
+  "defaultBuildRestored": true,
+  "defaultBuildIncludesSampleGroup": false,
+  "acceptance": "HOLD",
+  "gate4A": "NOT STARTED"
+}

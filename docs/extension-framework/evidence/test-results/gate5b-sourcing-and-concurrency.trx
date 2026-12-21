@@ -1,0 +1,117 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="4a7e865f-424f-49c2-a0b0-b196083d0130" name="Mokth@MOKTH 2026-12-18 21:41:47" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-18T21:41:47.4569213+08:00" queuing="2026-12-18T21:41:47.4569220+08:00" start="2026-12-18T21:41:42.2071275+08:00" finish="2026-12-18T21:42:04.5888753+08:00" />
+  <TestSettings name="default" id="5b289c76-2e4a-49ce-9876-0dea6aca5a14">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-18_21_41_47" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="71c20eea-2fc7-4dfd-ab2f-cc7803259865" testId="940fed2a-1015-74c8-9aaf-293c883a99f6" testName="ErpWeb.Tests.Procurement.Transaction.GoodsReceiptPoRevisionSqlServerConcurrencyTests.SqlServer_gr_post_after_po_revise_does_not_write_RecvQty_or_stock" computerName="MOKTH" duration="00:00:00.0010000" startTime="2026-12-18T21:41:45.9107449+08:00" endTime="2026-12-18T21:41:45.9133035+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="71c20eea-2fc7-4dfd-ab2f-cc7803259865">
+      <Output>
+        <ErrorInfo>
+          <Message>Set PR_PO_APPROVAL_TEST_SQL_CONNECTION to an isolated catalog named erpweb_poapr_test_*. Never use DefaultConnection or the shared ERPWeb DEMO database. Set PR_PO_APPROVAL_SQL_REQUIRED=1 on the Gate 3 job so a missing connection fails instead of skipping.</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="e5f8bb29-e7f1-4a6e-91ee-b18f37babd6b" testId="79312337-b4a2-6d9d-3c72-d79235ddc641" testName="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.AwardAndConvertToPr_PreservesAwardedUnitPrice_AndEnforcesIdempotency" computerName="MOKTH" duration="00:00:04.4235626" startTime="2026-12-18T21:41:55.1165542+08:00" endTime="2026-12-18T21:41:59.5507737+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e5f8bb29-e7f1-4a6e-91ee-b18f37babd6b" />
+    <UnitTestResult executionId="845d79f5-f6e9-4b6c-8806-6f94e5ad6925" testId="cf814107-7582-9dba-5470-288e79e04bfa" testName="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.AppSettingCatalogue_DefinesProcurementSourcingEnabled_DefaultFalse" computerName="MOKTH" duration="00:00:08.1699660" startTime="2026-12-18T21:41:45.9079744+08:00" endTime="2026-12-18T21:41:55.1115546+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="845d79f5-f6e9-4b6c-8806-6f94e5ad6925" />
+    <UnitTestResult executionId="a9adfa16-30d9-4602-9110-1993181c98c2" testId="3ea0df02-1dae-735b-d34e-79cdeeba6ffd" testName="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.FeatureOff_FailsClosed_WithoutBreakingPrOrPoCreation" computerName="MOKTH" duration="00:00:02.0825410" startTime="2026-12-18T21:41:59.5519767+08:00" endTime="2026-12-18T21:42:01.6528053+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a9adfa16-30d9-4602-9110-1993181c98c2" />
+    <UnitTestResult executionId="f7406ad9-c5ef-40b0-bec0-9fb80e804157" testId="01abed51-6ad7-880a-e556-ba9fb9c11fdb" testName="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.ConvertToPo_SplitsMultiSupplierAwards_EnforcesTargetLifecycleSync_AndSupportsFeatureOffQuarantine" computerName="MOKTH" duration="00:00:01.4296922" startTime="2026-12-18T21:42:01.6644399+08:00" endTime="2026-12-18T21:42:03.1038951+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f7406ad9-c5ef-40b0-bec0-9fb80e804157" />
+    <UnitTestResult executionId="feb34b3b-3405-4d9d-b983-e2b672499b50" testId="94fa939d-17bd-2137-067c-2251742599a7" testName="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.ViewCostPermission_RedactsPricingAndBlocksSensitiveAttachments" computerName="MOKTH" duration="00:00:00.7188243" startTime="2026-12-18T21:42:03.1043782+08:00" endTime="2026-12-18T21:42:03.8494871+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="feb34b3b-3405-4d9d-b983-e2b672499b50" />
+    <UnitTestResult executionId="a5289873-8ee2-4083-91c1-78e045194c59" testId="be536554-7b13-0fa8-bed1-d6492444b9bf" testName="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.ComparisonCalculator_NormalizesMultiCurrency_Freight_Tax_AndFlagsLowestCost" computerName="MOKTH" duration="00:00:00.5625383" startTime="2026-12-18T21:42:03.8532633+08:00" endTime="2026-12-18T21:42:04.4347919+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a5289873-8ee2-4083-91c1-78e045194c59" />
+    <UnitTestResult executionId="7abaf59b-1ec7-425b-9c70-e1f7ee00db1b" testId="8eac05b2-2494-a413-497f-3ba55219b3c2" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds" computerName="MOKTH" duration="00:00:00.0010000" startTime="2026-12-18T21:41:45.9108357+08:00" endTime="2026-12-18T21:41:45.9228581+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7abaf59b-1ec7-425b-9c70-e1f7ee00db1b">
+      <Output>
+        <ErrorInfo>
+          <Message>Requires the approved disposable SQL Server scratch runner on .\SQLEXPRESS.</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="be0d2f42-229b-4a4f-8289-085da7b9b5c2" testId="20a8e352-ddad-a29d-9df0-9c7f8bedd6b8" testName="ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_SaveNew_distinct_PoNo" computerName="MOKTH" duration="00:00:00.0010000" startTime="2026-12-18T21:41:45.9397565+08:00" endTime="2026-12-18T21:41:45.9397815+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="be0d2f42-229b-4a4f-8289-085da7b9b5c2">
+      <Output>
+        <ErrorInfo>
+          <Message>Requires the approved disposable SQL Server scratch runner on .\SQLEXPRESS.</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_SaveNew_distinct_PoNo" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="20a8e352-ddad-a29d-9df0-9c7f8bedd6b8">
+      <Execution id="be0d2f42-229b-4a4f-8289-085da7b9b5c2" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests" name="SqlServer_concurrent_SaveNew_distinct_PoNo" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="8eac05b2-2494-a413-497f-3ba55219b3c2">
+      <Execution id="7abaf59b-1ec7-425b-9c70-e1f7ee00db1b" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests" name="SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Transaction.GoodsReceiptPoRevisionSqlServerConcurrencyTests.SqlServer_gr_post_after_po_revise_does_not_write_RecvQty_or_stock" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="940fed2a-1015-74c8-9aaf-293c883a99f6">
+      <Execution id="71c20eea-2fc7-4dfd-ab2f-cc7803259865" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Transaction.GoodsReceiptPoRevisionSqlServerConcurrencyTests" name="SqlServer_gr_post_after_po_revise_does_not_write_RecvQty_or_stock" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.ViewCostPermission_RedactsPricingAndBlocksSensitiveAttachments" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="94fa939d-17bd-2137-067c-2251742599a7">
+      <Execution id="feb34b3b-3405-4d9d-b983-e2b672499b50" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests" name="ViewCostPermission_RedactsPricingAndBlocksSensitiveAttachments" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.AwardAndConvertToPr_PreservesAwardedUnitPrice_AndEnforcesIdempotency" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="79312337-b4a2-6d9d-3c72-d79235ddc641">
+      <Execution id="e5f8bb29-e7f1-4a6e-91ee-b18f37babd6b" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests" name="AwardAndConvertToPr_PreservesAwardedUnitPrice_AndEnforcesIdempotency" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.ComparisonCalculator_NormalizesMultiCurrency_Freight_Tax_AndFlagsLowestCost" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="be536554-7b13-0fa8-bed1-d6492444b9bf">
+      <Execution id="a5289873-8ee2-4083-91c1-78e045194c59" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests" name="ComparisonCalculator_NormalizesMultiCurrency_Freight_Tax_AndFlagsLowestCost" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.AppSettingCatalogue_DefinesProcurementSourcingEnabled_DefaultFalse" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="cf814107-7582-9dba-5470-288e79e04bfa">
+      <Execution id="845d79f5-f6e9-4b6c-8806-6f94e5ad6925" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests" name="AppSettingCatalogue_DefinesProcurementSourcingEnabled_DefaultFalse" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.ConvertToPo_SplitsMultiSupplierAwards_EnforcesTargetLifecycleSync_AndSupportsFeatureOffQuarantine" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="01abed51-6ad7-880a-e556-ba9fb9c11fdb">
+      <Execution id="f7406ad9-c5ef-40b0-bec0-9fb80e804157" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests" name="ConvertToPo_SplitsMultiSupplierAwards_EnforcesTargetLifecycleSync_AndSupportsFeatureOffQuarantine" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests.FeatureOff_FailsClosed_WithoutBreakingPrOrPoCreation" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="3ea0df02-1dae-735b-d34e-79cdeeba6ffd">
+      <Execution id="a9adfa16-30d9-4602-9110-1993181c98c2" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Procurement.Sourcing.PoSourcingTests" name="FeatureOff_FailsClosed_WithoutBreakingPrOrPoCreation" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="940fed2a-1015-74c8-9aaf-293c883a99f6" executionId="71c20eea-2fc7-4dfd-ab2f-cc7803259865" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="79312337-b4a2-6d9d-3c72-d79235ddc641" executionId="e5f8bb29-e7f1-4a6e-91ee-b18f37babd6b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="cf814107-7582-9dba-5470-288e79e04bfa" executionId="845d79f5-f6e9-4b6c-8806-6f94e5ad6925" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3ea0df02-1dae-735b-d34e-79cdeeba6ffd" executionId="a9adfa16-30d9-4602-9110-1993181c98c2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="01abed51-6ad7-880a-e556-ba9fb9c11fdb" executionId="f7406ad9-c5ef-40b0-bec0-9fb80e804157" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="94fa939d-17bd-2137-067c-2251742599a7" executionId="feb34b3b-3405-4d9d-b983-e2b672499b50" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="be536554-7b13-0fa8-bed1-d6492444b9bf" executionId="a5289873-8ee2-4083-91c1-78e045194c59" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8eac05b2-2494-a413-497f-3ba55219b3c2" executionId="7abaf59b-1ec7-425b-9c70-e1f7ee00db1b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="20a8e352-ddad-a29d-9df0-9c7f8bedd6b8" executionId="be0d2f42-229b-4a4f-8289-085da7b9b5c2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="9" executed="6" passed="6" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.01] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:00.74]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:02.40]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:02.48]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:02.59]       Set PR_PO_APPROVAL_TEST_SQL_CONNECTION to an isolated catalog named erpweb_poapr_test_*. Never use DefaultConnection or the shared ERPWeb DEMO database. Set PR_PO_APPROVAL_SQL_REQUIRED=1 on the Gate 3 job so a missing connection fails instead of skipping.&#xD;
+[xUnit.net 00:00:02.60]       Requires the approved disposable SQL Server scratch runner on .\SQLEXPRESS.&#xD;
+[xUnit.net 00:00:02.61]       Requires the approved disposable SQL Server scratch runner on .\SQLEXPRESS.&#xD;
+Test 'ErpWeb.Tests.Procurement.Transaction.GoodsReceiptPoRevisionSqlServerConcurrencyTests.SqlServer_gr_post_after_po_revise_does_not_write_RecvQty_or_stock' was skipped in the test run.&#xD;
+Test 'ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds' was skipped in the test run.&#xD;
+Test 'ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_SaveNew_distinct_PoNo' was skipped in the test run.&#xD;
+[xUnit.net 00:00:21.12]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="MOKTH" outcome="Warning" timestamp="2026-12-18T21:41:45.9694995+08:00">
+        <Text>[xUnit.net 00:00:02.59]     ErpWeb.Tests.Procurement.Transaction.GoodsReceiptPoRevisionSqlServerConcurrencyTests.SqlServer_gr_post_after_po_revise_does_not_write_RecvQty_or_stock [SKIP]</Text>
+      </RunInfo>
+      <RunInfo computerName="MOKTH" outcome="Warning" timestamp="2026-12-18T21:41:45.9702144+08:00">
+        <Text>[xUnit.net 00:00:02.60]     ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds [SKIP]</Text>
+      </RunInfo>
+      <RunInfo computerName="MOKTH" outcome="Warning" timestamp="2026-12-18T21:41:45.9702773+08:00">
+        <Text>[xUnit.net 00:00:02.61]     ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_SaveNew_distinct_PoNo [SKIP]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

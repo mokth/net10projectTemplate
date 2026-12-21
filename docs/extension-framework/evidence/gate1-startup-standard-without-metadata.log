@@ -1,0 +1,7 @@
+[09:35:16 INF] Creating key {a9376b01-a3a1-42da-9a59-92746a7039c3} with creation date 2026-12-15 01:35:16Z, activation date 2026-12-15 01:35:16Z, and expiration date 2027-03-15 01:35:16Z.
+[09:35:16 WRN] No XML encryptor configured. Key {a9376b01-a3a1-42da-9a59-92746a7039c3} may be persisted to storage in unencrypted form.
+[09:35:16 INF] Writing data to file 'C:\wincom\net10projects\docs\extension-framework\poc\artifacts\foundation-startup-03790e51b561494da21699e0493e236b\standard-without-metadata\keys\key-a9376b01-a3a1-42da-9a59-92746a7039c3.xml'.
+[09:35:17 INF] Now listening on: http://127.0.0.1:64840
+[09:35:17 INF] Application started. Press Ctrl+C to shut down.
+[09:35:17 INF] Hosting environment: Development
+[09:35:17 INF] Content root path: C:\wincom\net10projects\docs\extension-framework\poc\artifacts\foundation-standard

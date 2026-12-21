@@ -1,0 +1,41 @@
+                INVENTORY TRANSACTION
+                        |
+                        v
+                 IvTrxBatch
+                        |
+                        v
+                IvTrxBatchDetail
+                        |
+                     POST
+                        |
+              +---------+----------+
+              |                    |
+              v                    v
+          IvBalLoc             IvTrxHistory
+       Current quantity      Movement history
+              |                    |
+              +---------+----------+
+                        |
+                        v
+                  StockPosting
+                Posting identity
+                        |
+                        v
+               StockValuationFact
+                 Financial value
+                        |
+                        v
+               FIFO / WAC / Standard
+                  Costing framework
+
+
+| Table | Purpose |
+|---|---|
+| `IvTrxBatch` | Inventory transaction header |
+| `IvTrxBatchDetail` | Items and quantities entered by users |
+| **`IvTrxHistory`** | Historical inventory movements |
+| **`IvBalLoc`** | Current stock quantities by item, warehouse, location, lot and status |
+| `StockPosting` | Posting identity, sequence, document and completion information |
+| `StockValuationFact` | Monetary inventory movement records |
+| `StockCostState` | Current financial quantity and inventory value by item |
+| `StockFifoLayer` | FIFO receipt layers and their remaining quantities and values |

@@ -1,0 +1,42 @@
+{
+  "baseline": {
+    "status": "NOT COMPLETED / INTERRUPTED",
+    "passed": 0,
+    "failed": 0,
+    "skipped": 0
+  },
+  "focused": {
+    "status": "PASS",
+    "passed": 195,
+    "failed": 0,
+    "skipped": 0
+  },
+  "local_sql": {
+    "status": "PASS - FOCUSED SQL PROOFS ONLY",
+    "passed": 12,
+    "failed": 0,
+    "cleanup": "PASS - scratch database and owned test files removed",
+    "result_file": "local-sql-result-20261214-143743-43779693.json",
+    "run_log": "local-sql-run-20261214-143743-43779693.log",
+    "sourceHead": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+    "coreAssemblySha256": "FBDFCA867EE084627D23D483B6488E8C92B53EB679432BFB4D9AA6BA89A21837",
+    "result_sha256": "dca0c4546d5f04020ab19a13e51398d014440bd76acbe74c5082d19fa9031813",
+    "coverageLimits": [
+      "Synthetic policy tables, not production extension metadata.",
+      "Numbering service is real; synthetic document failure does not execute full SO/PO/quotation/sourced-PO save services.",
+      "Attachment service is real; permanent ownership stamp/owner rollback is synthetic, not PoOrderService SaveNewCoreAsync.",
+      "No new production rule hook exists. Full save/import/approval/PR/CJ regression remains separately required.",
+      "IIS, interactive browser/stale circuit, multi-node rollout, independent review and Gates 1+ NOT covered."
+    ]
+  },
+  "prototype_checks": {
+    "passed": 25,
+    "failed": 0,
+    "sqlServer": "NOT RUN",
+    "browserInteractive": "NOT RUN",
+    "iis": "NOT RUN"
+  },
+  "runner_passed": 34,
+  "runner_failed": 0,
+  "gate": "PARTIAL / BLOCKED"
+}

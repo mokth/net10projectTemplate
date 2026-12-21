@@ -115,7 +115,10 @@ else
                                   OnGridInstance="@OnGridInstance"
                                   OnSelectionsEventHandle="@OnSelectionsEvent"
                                   OnButtonEventHandle="@OnButtonClick"
-                                  OnActionEventHandle="@OnActionClick" />
+                                  OnActionEventHandle="@OnActionClick"
+                                  PrintMenuCode="@MenuCodes.PurchaseInvoice"
+                                  PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Procurement, ReportDocTypes.PurchaseInvoice, MenuCodes.PurchaseInvoice, row.DocNo, row.DocNo))"
+                                  OnPrintNotification="@(msg => ErrorMessage = msg)" />
             }
         </section>
     </div>

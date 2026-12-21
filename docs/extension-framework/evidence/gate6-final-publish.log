@@ -1,0 +1,57 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+C:\wincom\net10projects\ErpWeb.UI\Sales\Transactions\SaSo.razor(16,5): warning RZ10012: Found markup element with unexpected name 'NavigationLock'. If this is intended to be a component, add a @using directive for its namespace. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotGenealogyInquiry.razor.cs(27,23): warning CS0108: 'IvLotGenealogyInquiry.ErrorMessage' hides inherited member 'PageBase.ErrorMessage'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotGenealogyInquiry.razor.cs(71,20): warning CS0108: 'IvLotGenealogyInquiry.IsBusy' hides inherited member 'PageBase.IsBusy'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotInquiry.razor.cs(28,40): warning CS0108: 'IvLotInquiry.Navigation' hides inherited member 'PageBase.Navigation'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrShiftList.razor.cs(24,40): warning CS0108: 'PrShiftList.Navigation' hides inherited member 'PageBase.Navigation'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\WorkOrders\PrFinishedGoodReceiptList.razor.cs(227,111): warning CS8602: Dereference of a possibly null reference. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrProductDefQuickHelper.cs(86,34): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrProductDefQuickHelper.cs(88,34): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrOperatorList.razor.cs(97,73): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrOperatorList.razor.cs(118,20): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Transactions\IvStockReturn.razor.cs(668,30): warning CS8602: Dereference of a possibly null reference. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+  ErpWeb -> C:\wincom\net10projects\artifacts\extension-gate6-final-20261218-221011\standard\
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\ErpWeb\ErpWeb.csproj (in 2.21 sec).
+  9 of 10 projects are up-to-date for restore.
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  GroupABC.Customization -> C:\wincom\net10projects\GroupABC.Customization\bin\Release\net10.0\GroupABC.Customization.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+  ErpWeb -> C:\wincom\net10projects\artifacts\extension-gate6-final-20261218-221011\group\
+PASS - GroupABC publish isolation and shared assembly identity.
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\ErpWeb\ErpWeb.csproj (in 870 ms).
+  8 of 9 projects are up-to-date for restore.
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:15.21
+PASS default Standard graph restored.
