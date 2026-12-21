@@ -17,6 +17,7 @@ public static class ReportingEndpoints
 
         builder.Services.TryAddSingleton<IReportCatalogService>(_ => new FileSystemReportCatalogService(reportsRoot));
         builder.Services.TryAddScoped<IReportAuthorizationService, ReportAuthorizationService>();
+        builder.Services.TryAddScoped<ISqlViewReportDataLoader, SqlViewReportDataLoader>();
         builder.Services.TryAddSingleton<IReportRenderService, DevExpressReportRenderService>();
 
         // Register read-only document data providers for all 35 transaction DocTypes across all 6 modules.
@@ -113,6 +114,7 @@ public static class ReportingEndpoints
         string docType,
         IReportAuthorizationService authorization,
         IReportCatalogService catalog,
+        ISqlViewReportDataLoader sqlViewLoader,
         IReportDataProviderResolver providerResolver,
         IReportRenderService renderer,
         ILoggerFactory loggerFactory,
@@ -195,23 +197,57 @@ public static class ReportingEndpoints
             return Results.NotFound("The selected report template was not found for your company.");
         }
 
+        var dataRequest = new ReportDataRequest
+        {
+            Descriptor = descriptor,
+            Actor = auth.Actor,
+            Key = new ReportDocumentKey(docNo, revision, recordId)
+        };
+
         var provider = providerResolver.Resolve(descriptor.Module, descriptor.DocType);
-        if (provider is null)
+
+        // For documents with row-level ownership/type rules (e.g. PO SelfViewEdit, CN/DN true type),
+        // always verify service read authority before querying the SQL view.
+        ReportDataResult? providerFallback = null;
+        if (descriptor.RequiresServiceRowAuthorization && provider is not null)
+        {
+            providerFallback = await provider.LoadAsync(dataRequest, ct);
+            if (!providerFallback.Succeeded)
+            {
+                providerFallback.DataSet?.Dispose();
+                return providerFallback.FailureKind switch
+                {
+                    ReportFailureKind.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+                    ReportFailureKind.InvalidRequest => Results.BadRequest(providerFallback.ErrorMessage ?? "Invalid report request."),
+                    ReportFailureKind.NotConfigured => Results.Problem(detail: providerFallback.ErrorMessage, statusCode: StatusCodes.Status501NotImplemented),
+                    _ => Results.NotFound(providerFallback.ErrorMessage ?? "Document not found.")
+                };
+            }
+        }
+
+        // 1. Prefer support-maintained SQL view (dbo.vw_Rpt_{Module}_{DocType}) when present in SQL Server.
+        var dataResult = await sqlViewLoader.TryLoadFromViewAsync(dataRequest, ct);
+        if (dataResult is not null)
+        {
+            providerFallback?.DataSet?.Dispose();
+        }
+        else if (providerFallback is not null)
+        {
+            // 2. Fallback to already-loaded DTO dataset when SQL view has not been created yet.
+            dataResult = providerFallback;
+        }
+        else if (provider is not null)
+        {
+            // 2. Fallback to C# DTO provider when SQL view has not been created yet.
+            dataResult = await provider.LoadAsync(dataRequest, ct);
+        }
+        else
         {
             return Results.Problem(
                 title: "Report data source not configured",
-                detail: $"Report template '{template.ReportName}' was found, but a server data provider is not yet implemented for {descriptor.DisplayName}.",
+                detail: $"Neither SQL view dbo.{descriptor.SqlViewName} nor a C# data provider is configured for {descriptor.DisplayName}.",
                 statusCode: StatusCodes.Status501NotImplemented);
         }
-
-        var dataResult = await provider.LoadAsync(
-            new ReportDataRequest
-            {
-                Descriptor = descriptor,
-                Actor = auth.Actor,
-                Key = new ReportDocumentKey(docNo, revision, recordId)
-            },
-            ct);
 
         if (!dataResult.Succeeded || dataResult.DataSet is null)
         {

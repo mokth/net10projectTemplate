@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Data;
 using System.Diagnostics;
 using System.Xml;
@@ -10,12 +9,14 @@ using ErpWeb.Core.Reporting;
 namespace ErpWeb.Report.Reporting;
 
 /// <summary>
-/// Hardened DevExpress XtraReport (.repx) PDF renderer.
+/// Hardened DevExpress XtraReport (.repx) PDF renderer compatible with VS 2026 Report Designer exports.
 /// - Serializes DevExpress 26.1.3 engine calls behind a process-wide SemaphoreSlim(1, 1)
 ///   to avoid GDI+ font cache corruption observed under concurrent document generation.
-/// - Pre-validates XML .repx files (size limit, DTD/XXE prohibition, XML serializer root).
-/// - Denies report script execution and strips any embedded data sources before binding
-///   only the server-produced read-only DataSet.
+/// - Pre-validates XML .repx files (size limit, DTD/XXE prohibition, XML serializer root, script denial).
+/// - Strips design-time <c>&lt;ComponentStorage&gt;</c> / <c>SqlDataSource</c> XML in memory before
+///   loading so developer SQL connections are never instantiated on the server.
+/// - Preserves VS Designer <c>DataMember</c> names (e.g. <c>vw_Rpt_Sales_SalesOrder</c>) by aligning
+///   the server-produced DataTable name before binding.
 /// </summary>
 public sealed class DevExpressReportRenderService : IReportRenderService
 {
@@ -41,7 +42,7 @@ public sealed class DevExpressReportRenderService : IReportRenderService
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(dataSet);
 
-        ValidateRepxXmlFile(template.FilePath);
+        var sanitizedXmlBytes = LoadAndSanitizeRepxXml(template.FilePath);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -52,7 +53,8 @@ public sealed class DevExpressReportRenderService : IReportRenderService
         {
             var stopwatch = Stopwatch.StartNew();
 
-            using var report = XtraReport.FromFile(template.FilePath, loadState: true);
+            using var xmlStream = new MemoryStream(sanitizedXmlBytes, writable: false);
+            using var report = XtraReport.FromXmlStream(xmlStream, loadState: true);
             HardenAndBindReport(report, dataSet, defaultDataMember);
 
             await report.CreateDocumentAsync(token);
@@ -95,7 +97,7 @@ public sealed class DevExpressReportRenderService : IReportRenderService
         }
     }
 
-    private static void ValidateRepxXmlFile(string filePath)
+    public static byte[] LoadAndSanitizeRepxXml(string filePath)
     {
         if (!File.Exists(filePath))
         {
@@ -121,7 +123,8 @@ public sealed class DevExpressReportRenderService : IReportRenderService
             });
 
             var doc = XDocument.Load(reader, LoadOptions.None);
-            if (!string.Equals(doc.Root?.Name.LocalName, "XtraReportsLayoutSerializer", StringComparison.Ordinal))
+            var root = doc.Root;
+            if (root is null || !string.Equals(root.Name.LocalName, "XtraReportsLayoutSerializer", StringComparison.Ordinal))
             {
                 throw new ReportRenderException(
                     ReportFailureKind.InvalidRequest,
@@ -138,6 +141,23 @@ public sealed class DevExpressReportRenderService : IReportRenderService
                     ReportFailureKind.InvalidRequest,
                     "Report templates containing embedded scripts are not permitted.");
             }
+
+            // Strip any design-time ComponentStorage (e.g. VS 2026 SqlDataSource / ObjectDataSource)
+            // and #Ref DataSource attributes in memory so dev SQL connections are never instantiated.
+            root.Elements()
+                .Where(e => string.Equals(e.Name.LocalName, "ComponentStorage", StringComparison.OrdinalIgnoreCase))
+                .Remove();
+
+            foreach (var elem in doc.Descendants())
+            {
+                elem.Attributes()
+                    .Where(a => string.Equals(a.Name.LocalName, "DataSource", StringComparison.OrdinalIgnoreCase))
+                    .Remove();
+            }
+
+            using var outStream = new MemoryStream();
+            doc.Save(outStream);
+            return outStream.ToArray();
         }
         catch (ReportRenderException)
         {
@@ -154,7 +174,6 @@ public sealed class DevExpressReportRenderService : IReportRenderService
 
     private static void HardenAndBindReport(XtraReport report, DataSet dataSet, string defaultDataMember)
     {
-        // Strip any report scripts and embedded external data source definitions.
         report.ScriptsSource = string.Empty;
         report.ScriptReferencesString = string.Empty;
         report.ComponentStorage.Clear();
@@ -176,26 +195,40 @@ public sealed class DevExpressReportRenderService : IReportRenderService
             }
         }
 
+        // If the .repx declares a VS Designer view DataMember (e.g. "vw_Rpt_Sales_SalesOrder")
+        // that isn't already a table name, alias the primary Lines table to that exact DataMember
+        // so both direct field bindings and CalculatedFields resolve natively without edits.
+        var declaredMember = report.DataMember?.Trim();
+        var primaryTableName = dataSet.Tables.Contains(defaultDataMember)
+            ? defaultDataMember
+            : (dataSet.Tables.Count > 0 ? dataSet.Tables[0].TableName : string.Empty);
+
+        if (!string.IsNullOrWhiteSpace(declaredMember)
+            && !IsValidDataMember(dataSet, declaredMember)
+            && !declaredMember.Contains('.')
+            && !string.IsNullOrEmpty(primaryTableName)
+            && dataSet.Tables.Contains(primaryTableName))
+        {
+            dataSet.Tables[primaryTableName]!.TableName = declaredMember;
+            primaryTableName = declaredMember;
+        }
+
         report.DataSource = dataSet;
 
-        // Preserve explicit DataMember if the .repx declares a valid table/relation from our DataSet;
-        // otherwise bind to the provider's default table (typically "Lines").
         if (string.IsNullOrWhiteSpace(report.DataMember)
             || !IsValidDataMember(dataSet, report.DataMember))
         {
-            report.DataMember = dataSet.Tables.Contains(defaultDataMember)
-                ? defaultDataMember
-                : (dataSet.Tables.Count > 0 ? dataSet.Tables[0].TableName : string.Empty);
+            report.DataMember = primaryTableName;
         }
 
-        // Bind any nested DetailReportBands to the same server-owned DataSet (never embedded connections).
+        // Bind any nested DetailReportBands to the same server-owned DataSet.
         foreach (var detailReport in report.AllControls<DetailReportBand>())
         {
             detailReport.DataSource = dataSet;
             if (!string.IsNullOrWhiteSpace(detailReport.DataMember)
                 && !IsValidDataMember(dataSet, detailReport.DataMember))
             {
-                detailReport.DataMember = dataSet.Tables.Contains("Lines") ? "Lines" : string.Empty;
+                detailReport.DataMember = primaryTableName;
             }
         }
     }

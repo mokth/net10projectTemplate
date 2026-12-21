@@ -69,7 +69,15 @@ public sealed record ReportDescriptor(
     string DisplayName,
     bool RequiresRevision = false,
     string? RequiredMonetaryPermission = null,
-    bool RequiresCanViewPriceClaim = false);
+    bool RequiresCanViewPriceClaim = false,
+    bool RequiresServiceRowAuthorization = false)
+{
+    /// <summary>
+    /// Standard SQL Server view name for support-maintained report datasets (e.g. <c>vw_Rpt_Sales_SalesOrder</c>).
+    /// Support staff can alter or add columns in this view via SSMS without recompiling the app.
+    /// </summary>
+    public string SqlViewName => $"vw_Rpt_{Module}_{DocType}";
+}
 
 /// <summary>
 /// Canonical allowlist of every printable transaction document type across all six ERP modules.
@@ -98,19 +106,19 @@ public static class ReportRegistry
         new(ReportModules.Sales, ReportDocTypes.DeliveryOrder, MenuCodes.SalesDeliveryOrder, "Delivery Order"),
         new(ReportModules.Sales, ReportDocTypes.Invoice, MenuCodes.SalesInvoice, "Sales Invoice",
             RequiredMonetaryPermission: PermissionCodes.ViewPrice, RequiresCanViewPriceClaim: true),
-        new(ReportModules.Sales, ReportDocTypes.CreditNote, MenuCodes.SalesCreditNote, "Sales Credit Note"),
-        new(ReportModules.Sales, ReportDocTypes.DebitNote, MenuCodes.SalesDebitNote, "Sales Debit Note"),
+        new(ReportModules.Sales, ReportDocTypes.CreditNote, MenuCodes.SalesCreditNote, "Sales Credit Note", RequiresServiceRowAuthorization: true),
+        new(ReportModules.Sales, ReportDocTypes.DebitNote, MenuCodes.SalesDebitNote, "Sales Debit Note", RequiresServiceRowAuthorization: true),
 
         // Procurement (9)
-        new(ReportModules.Procurement, ReportDocTypes.PurchaseRequisition, MenuCodes.PurchaseRequisition, "Purchase Requisition"),
+        new(ReportModules.Procurement, ReportDocTypes.PurchaseRequisition, MenuCodes.PurchaseRequisition, "Purchase Requisition", RequiresServiceRowAuthorization: true),
         new(ReportModules.Procurement, ReportDocTypes.PurchaseOrder, MenuCodes.PurchaseOrder, "Purchase Order",
-            RequiresRevision: true, RequiredMonetaryPermission: PermissionCodes.ViewCost),
+            RequiresRevision: true, RequiredMonetaryPermission: PermissionCodes.ViewCost, RequiresServiceRowAuthorization: true),
         new(ReportModules.Procurement, ReportDocTypes.PurchaseInvoice, MenuCodes.PurchaseInvoice, "Purchase Invoice"),
-        new(ReportModules.Procurement, ReportDocTypes.PurchaseCreditNote, MenuCodes.PurchaseCreditNote, "Purchase Credit Note"),
-        new(ReportModules.Procurement, ReportDocTypes.PurchaseDebitNote, MenuCodes.PurchaseDebitNote, "Purchase Debit Note"),
+        new(ReportModules.Procurement, ReportDocTypes.PurchaseCreditNote, MenuCodes.PurchaseCreditNote, "Purchase Credit Note", RequiresServiceRowAuthorization: true),
+        new(ReportModules.Procurement, ReportDocTypes.PurchaseDebitNote, MenuCodes.PurchaseDebitNote, "Purchase Debit Note", RequiresServiceRowAuthorization: true),
         new(ReportModules.Procurement, ReportDocTypes.SelfBilledInvoice, MenuCodes.PurchaseSbInvoice, "Self-Billed Invoice"),
-        new(ReportModules.Procurement, ReportDocTypes.SelfBilledCreditNote, MenuCodes.PurchaseSbCreditNote, "Self-Billed Credit Note"),
-        new(ReportModules.Procurement, ReportDocTypes.SelfBilledDebitNote, MenuCodes.PurchaseSbDebitNote, "Self-Billed Debit Note"),
+        new(ReportModules.Procurement, ReportDocTypes.SelfBilledCreditNote, MenuCodes.PurchaseSbCreditNote, "Self-Billed Credit Note", RequiresServiceRowAuthorization: true),
+        new(ReportModules.Procurement, ReportDocTypes.SelfBilledDebitNote, MenuCodes.PurchaseSbDebitNote, "Self-Billed Debit Note", RequiresServiceRowAuthorization: true),
         new(ReportModules.Procurement, ReportDocTypes.Sourcing, MenuCodes.PurchaseSourcing, "Purchase Sourcing"),
 
         // Production / Planning (7)

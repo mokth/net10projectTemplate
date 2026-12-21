@@ -16,6 +16,9 @@
 
   <ItemGroup>
     <SupportedPlatform Include="browser" />
+    <Compile Update="Designs\**\*Report.cs">
+      <SubType>Component</SubType>
+    </Compile>
   </ItemGroup>
 
   <ItemGroup>
