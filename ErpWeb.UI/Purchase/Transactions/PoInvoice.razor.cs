@@ -49,6 +49,12 @@ public partial class PoInvoice : CommercialPageBase
     protected IReadOnlyList<object> SelectedPoLines { get; set; } = [];
     protected bool PoPickerVisible;
     protected bool PoPickerLoading;
+    protected bool LineEditVisible;
+    protected LineEdit? EditingLine;
+    protected decimal LineEditQty;
+    protected decimal LineEditUnitPrice;
+    protected string? LineEditGlCode;
+    protected string? LineEditError;
     protected string? PoPickerSearchText;
     protected int PoPickerTotalCount;
     protected bool PoPickerHasMore => PoPickerRows.Count < PoPickerTotalCount;
@@ -385,6 +391,7 @@ public partial class PoInvoice : CommercialPageBase
                 ICode = row.ICode ?? string.Empty,
                 IDesc = row.IDesc,
                 Qty = row.InvoiceableQty,
+                MaxInvoiceableQty = row.InvoiceableQty,
                 UnitPrice = row.PoUnitPrice,
                 SellingUom = row.PurchaseUom,
                 TaxGroup = row.TaxGroup,
@@ -400,6 +407,82 @@ public partial class PoInvoice : CommercialPageBase
 
         RecalcTotals();
         PoPickerVisible = false;
+    }
+
+    protected void OpenLineEdit(LineEdit line)
+    {
+        if (!CanMutateLines)
+        {
+            return;
+        }
+
+        EditingLine = line;
+        LineEditQty = line.Qty;
+        LineEditUnitPrice = line.UnitPrice;
+        LineEditGlCode = line.ItemGlCode;
+        LineEditError = null;
+        LineEditVisible = true;
+    }
+
+    protected void CloseLineEdit()
+    {
+        LineEditVisible = false;
+        EditingLine = null;
+        LineEditError = null;
+    }
+
+    protected void ApplyLineEdit()
+    {
+        if (EditingLine is null || !CanMutateLines)
+        {
+            CloseLineEdit();
+            return;
+        }
+
+        if (LineEditQty <= 0m)
+        {
+            LineEditError = "Quantity must be greater than zero.";
+            return;
+        }
+
+        if (EditingLine.MaxInvoiceableQty.HasValue && LineEditQty > EditingLine.MaxInvoiceableQty.Value)
+        {
+            LineEditError = $"Quantity cannot exceed invoiceable quantity {EditingLine.MaxInvoiceableQty.Value:n4}.";
+            return;
+        }
+
+        if (LineEditUnitPrice < 0m)
+        {
+            LineEditError = "Unit price cannot be negative.";
+            return;
+        }
+
+        var trimmedGl = string.IsNullOrWhiteSpace(LineEditGlCode) ? null : LineEditGlCode.Trim();
+        if (trimmedGl is { Length: > 20 })
+        {
+            LineEditError = "Item GL code cannot exceed 20 characters.";
+            return;
+        }
+
+        EditingLine.Qty = Math.Round(LineEditQty, 4, MidpointRounding.AwayFromZero);
+        EditingLine.UnitPrice = Math.Round(LineEditUnitPrice, 6, MidpointRounding.AwayFromZero);
+        EditingLine.ItemGlCode = trimmedGl;
+        var amount = Math.Round(EditingLine.Qty * EditingLine.UnitPrice, 2, MidpointRounding.AwayFromZero);
+        EditingLine.Amount = amount;
+        EditingLine.NetAmount = amount;
+        RecalcTotals();
+        CloseLineEdit();
+    }
+
+    protected void RemoveLine(LineEdit line)
+    {
+        if (!CanMutateLines)
+        {
+            return;
+        }
+
+        EditLines.Remove(line);
+        RecalcTotals();
     }
 
     protected async Task CopyFromInvAsync()
@@ -639,6 +722,7 @@ public partial class PoInvoice : CommercialPageBase
         public string ICode { get; set; } = string.Empty;
         public string? IDesc { get; set; }
         public decimal Qty { get; set; }
+        public decimal? MaxInvoiceableQty { get; set; }
         public decimal UnitPrice { get; set; }
         public string? SellingUom { get; set; }
         public decimal ItemDiscount { get; set; }

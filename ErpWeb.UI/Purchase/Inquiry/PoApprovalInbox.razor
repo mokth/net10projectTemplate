@@ -251,20 +251,24 @@
                                   Click="OpenReassign"
                                   Enabled="@(!IsSubmitting)" />
                     }
+                    @if (IsSelfSubmitted)
+                    {
+                        <span class="sdoc-popup-hint me-auto">You cannot approve a document you created or submitted.</span>
+                    }
                     @if (IsPending)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                                   Text="Return"
                                   Click="@(() => BeginDecision(ProcurementApprovalDecisions.Return))"
-                                  Enabled="@(!IsSubmitting)" />
+                                  Enabled="@(!IsSubmitting && !IsSelfSubmitted)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Danger"
                                   Text="Reject"
                                   Click="@(() => BeginDecision(ProcurementApprovalDecisions.Reject))"
-                                  Enabled="@(!IsSubmitting)" />
+                                  Enabled="@(!IsSubmitting && !IsSelfSubmitted)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="Approve"
                                   Click="@(() => BeginDecision(ProcurementApprovalDecisions.Approve))"
-                                  Enabled="@(!IsSubmitting)" />
+                                  Enabled="@(!IsSubmitting && !IsSelfSubmitted)" />
                     }
                 </div>
             </div>

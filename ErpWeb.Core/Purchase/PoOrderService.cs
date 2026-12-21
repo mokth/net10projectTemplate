@@ -1072,6 +1072,9 @@ public sealed partial class PoOrderService : IPoOrderService
 								cancellationToken: cancellationToken);
 							await AuditDeletedFieldsAsync(db, header, context.UserId!, cancellationToken);
                             db.PoOrders.Remove(header);
+							// Flush deletion inside the same transaction so LivePoConsumedForPrAsync
+							// does not still count the deleted PO's lines when recalculating PR status.
+							await db.SaveChangesAsync(cancellationToken);
 							await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, prKeys, cancellationToken);
 							await db.SaveChangesAsync(cancellationToken);
 							await tx.CommitAsync(cancellationToken);

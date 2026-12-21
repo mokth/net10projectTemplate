@@ -179,15 +179,30 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
             CreatedDate = now,
             CreatedBy = uid
         };
+        var bandSequenceByCurrency = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var band in policy.Bands.OrderBy(x => x.Currency, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.MinInclusive))
         {
+            var currency = band.Currency.Trim().ToUpperInvariant();
+            int bandSequence;
+            if (band.NotRequired)
+            {
+                bandSequence = 0;
+            }
+            else
+            {
+                bandSequence = bandSequenceByCurrency.TryGetValue(currency, out var currentSeq)
+                    ? currentSeq + 1
+                    : 1;
+                bandSequenceByCurrency[currency] = bandSequence;
+            }
+
             var bandEntity = new ProcurementApprovalBand
             {
-                Currency = band.Currency.Trim().ToUpperInvariant(),
+                Currency = currency,
                 MinInclusive = PoPrCalc.RoundMoney(band.MinInclusive),
                 MaxExclusive = band.MaxExclusive is null ? null : PoPrCalc.RoundMoney(band.MaxExclusive.Value),
                 NotRequired = band.NotRequired,
-                Sequence = band.NotRequired ? 0 : 1
+                Sequence = bandSequence
             };
             var seq = 1;
             foreach (var level in band.Levels.OrderBy(x => x.Sequence))

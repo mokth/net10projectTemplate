@@ -183,6 +183,7 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
     {
         AppliedType = type;
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -206,6 +207,7 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
     protected async Task ApplySearchAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -214,6 +216,7 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
     {
         SearchText = text ?? string.Empty;
         CancelPendingSearch();
+        ClearSelection();
         _searchDebounce = new Timer(400) { AutoReset = false };
         var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
@@ -263,6 +266,7 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
         AppliedDateTo = DraftDateTo;
         FilterPopupVisible = false;
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -277,6 +281,7 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
         AppliedDateTo = null;
         FilterPopupVisible = false;
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -350,6 +355,7 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
             }
 
             ConfirmVisible = false;
+            ClearSelection();
             await ReloadGridAsync();
         }
         finally
@@ -363,6 +369,12 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
     {
         ErrorMessage = null;
         OperatorFailure = null;
+    }
+
+    private void ClearSelection()
+    {
+        _selectedRows.Clear();
+        _grid?.ClearSelection();
     }
 
     private void SyncDataSourceFilters()
@@ -409,10 +421,12 @@ public partial class PoInvoiceList : CommercialPageBase, IDisposable
             {
                 ErrorMessage = result.ErrorMessage ?? "Unable to load documents.";
                 TotalCount = 0;
+                StateHasChanged();
                 return;
             }
 
             TotalCount = result.ListPage.TotalCount;
+            StateHasChanged();
         });
 
         if (!result.Succeeded || result.ListPage is null) return ([], 0);

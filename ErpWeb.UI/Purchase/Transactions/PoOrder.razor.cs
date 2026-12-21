@@ -52,6 +52,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         !IsNewMode
         && !IsCopyMode
         && !IsCancelledStatus
+        && !string.Equals(StatusDisplay, PoOrderStatuses.Closed, StringComparison.OrdinalIgnoreCase)
         && !string.IsNullOrWhiteSpace(PoNo)
         && !ApprovalLocksEdits
         && CanSubmitPermission;

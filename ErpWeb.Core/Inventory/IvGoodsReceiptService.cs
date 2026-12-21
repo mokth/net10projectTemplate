@@ -587,6 +587,12 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             return IvGoodsReceiptOperationResult.Fail(validated.ErrorMessage);
         }
 
+        var trimmedRefNo = (request.RefNo ?? string.Empty).Trim();
+        if (trimmedRefNo.Length > 20)
+        {
+            return IvGoodsReceiptOperationResult.Fail("Ref No cannot exceed 20 characters.");
+        }
+
         var batchNo = await _runningNumbers.GetNextAsync(db, context.CompanyCode!, RunningNumberKeys.IvBatch, cancellationToken);
         var now = DateTime.UtcNow;
         var userId = Truncate(context.UserId!, 10);
@@ -693,6 +699,12 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         if (validated.ErrorMessage is not null)
         {
             return IvGoodsReceiptOperationResult.Fail(validated.ErrorMessage);
+        }
+
+        var trimmedRefNo = (request.RefNo ?? string.Empty).Trim();
+        if (trimmedRefNo.Length > 20)
+        {
+            return IvGoodsReceiptOperationResult.Fail("Ref No cannot exceed 20 characters.");
         }
 
         var now = DateTime.UtcNow;
@@ -1386,7 +1398,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             value = batchNo.ToString();
         }
 
-        return TruncateOptional(value, 50);
+        return TruncateOptional(value, 20);
     }
 
     private UserContext ValidateUserContext()
