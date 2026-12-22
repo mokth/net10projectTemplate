@@ -1,0 +1,462 @@
+@page "/admin/dynamic-reports"
+@inherits PageBase
+@using DevExpress.Blazor
+@using ErpWeb.Core.Reporting
+@using ErpWeb.UI.Components.Pages
+
+<PageTitle>Dynamic Report Setup</PageTitle>
+
+<div class="iv-page dra-page" aria-busy="@(IsLoading || IsSubmitting)">
+    <header class="iv-hero">
+        <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-table-list"></i></div>
+        <div class="iv-hero__copy">
+            <p class="iv-eyebrow">Administration</p>
+            <h1 class="iv-title">Dynamic Report Setup</h1>
+            <p>Add a report, choose which users are allowed to run it, check that it works, and publish it so it appears in the module's Dynamic Reports menu.</p>
+            <div class="iv-chips">
+                <span class="iv-chip">Company @CurrentUser.CompanyCode</span>
+                <span class="iv-chip">@Definitions.Count report(s)</span>
+            </div>
+        </div>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+    {
+        <div class="iv-toast iv-toast--err" role="alert">
+            <span>@ErrorMessage</span>
+            <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss error">×</button>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(StatusMessage))
+    {
+        <div class="iv-toast iv-toast--ok" role="status">
+            <span>@StatusMessage</span>
+            <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss message">×</button>
+        </div>
+    }
+
+    @if (IsLoading)
+    {
+        <section class="iv-card" role="status" aria-busy="true">Loading dynamic report definitions…</section>
+    }
+    else if (!HasAccess)
+    {
+        <section class="iv-card" role="status">
+            Dynamic Report Setup requires <strong>SYSTEM_ADMIN</strong> authority and <code>Features:DynamicReports</code> enabled.
+        </section>
+    }
+    else
+    {
+        <section class="iv-card dra-list-card">
+            <div class="dra-toolbar">
+                <h2 class="dra-section-title">Registered Dynamic Reports</h2>
+                <div class="dra-toolbar__actions">
+                    <DxButton Text="Refresh"
+                              IconCssClass="fa-solid fa-rotate"
+                              RenderStyle="ButtonRenderStyle.Secondary"
+                              Enabled="@(!IsSubmitting)"
+                              Click="@ReloadAsync" />
+                    <DxButton Text="New Report"
+                              IconCssClass="fa-solid fa-plus"
+                              RenderStyle="ButtonRenderStyle.Primary"
+                              Enabled="@(!IsSubmitting)"
+                              Click="@StartNewDraft" />
+                </div>
+            </div>
+
+            @if (Definitions.Count == 0)
+            {
+                <div class="dra-empty" role="status">No dynamic reports registered for company @CurrentUser.CompanyCode yet. Click <strong>New Report</strong> to create a draft.</div>
+            }
+            else
+            {
+                <DxGrid Data="@Definitions"
+                        PageSize="15"
+                        PagerVisible="true"
+                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                        TextWrapEnabled="false"
+                        ShowFilterRow="false"
+                        ShowSearchBox="false"
+                        ShowGroupPanel="false"
+                        CssClass="dra-grid">
+                    <Columns>
+                        <DxGridCommandColumn Width="95px" MinWidth="85" Caption="Action" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var row = (DynamicReportDefinitionDto)cell.DataItem;
+                                }
+                                <DxButton Text="Edit"
+                                          RenderStyle="ButtonRenderStyle.Primary"
+                                          RenderStyleMode="ButtonRenderStyleMode.Text"
+                                          Enabled="@(!IsSubmitting)"
+                                          Click="@(() => SelectDefinitionAsync(row))" />
+                            </CellDisplayTemplate>
+                        </DxGridCommandColumn>
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportDefinitionDto.ReportId)"
+                                          Caption="Report ID"
+                                          Width="170px"
+                                          MinWidth="135" />
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportDefinitionDto.ReportName)"
+                                          Caption="Report Name"
+                                          Width="240px"
+                                          MinWidth="180" />
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportDefinitionDto.Module)"
+                                          Caption="Module"
+                                          Width="125px"
+                                          MinWidth="105" />
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportDefinitionDto.SqlViewName)"
+                                          Caption="SQL View (rpt_dynamic)"
+                                          Width="220px"
+                                          MinWidth="160" />
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportDefinitionDto.ReportFile)"
+                                          Caption="Print Layout"
+                                          Width="180px"
+                                          MinWidth="135" />
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportDefinitionDto.IsEnabled)"
+                                          Caption="Status"
+                                          Width="115px"
+                                          MinWidth="95">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var row = (DynamicReportDefinitionDto)cell.DataItem;
+                                }
+                                <span class="dra-status @(row.IsEnabled ? "dra-status--enabled" : "dra-status--draft")">
+                                    @(row.IsEnabled ? "Published" : "Draft / Disabled")
+                                </span>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportDefinitionDto.ModifiedUtc)"
+                                          Caption="Modified (UTC)"
+                                          Width="165px"
+                                          MinWidth="135"
+                                          DisplayFormat="yyyy-MM-dd HH:mm" />
+                    </Columns>
+                </DxGrid>
+            }
+        </section>
+
+        @if (EditorOpen)
+        {
+            <section class="iv-card dra-editor-card">
+                <div class="dra-toolbar">
+                    <div>
+                        <h2 class="dra-section-title">@(Form.IsNew ? "New Dynamic Report" : $"Edit Report — {Form.ReportName}")</h2>
+                        <p class="dra-subtitle">
+                            @if (!Form.IsNew && SelectedDefinition is not null)
+                            {
+                                <span>Status: <strong>@(SelectedDefinition.IsEnabled ? "Published" : "Draft / Disabled")</strong> · </span>
+                            }
+                            Follow the steps: <strong>1. Fill in details</strong> → <strong>2. Save Draft</strong> → <strong>3. Check &amp; Validate</strong> → <strong>4. Publish</strong>.
+                        </p>
+                    </div>
+                    <div class="dra-toolbar__actions">
+                        <DxButton Text="Close Editor"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Enabled="@(!IsSubmitting)"
+                                  Click="@CloseEditor" />
+                    </div>
+                </div>
+
+                <div class="dra-form-grid">
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="dra-report-id">@(Form.IsNew ? "Report Code *" : "Report Code")</label>
+                        <DxTextBox InputId="dra-report-id"
+                                   Text="@Form.ReportId"
+                                   TextChanged="@((string v) => OnReportIdChanged(v))"
+                                   TextExpression="@(() => Form.ReportId)"
+                                   BindValueMode="BindValueMode.OnInput"
+                                   ReadOnly="@(!Form.IsNew)"
+                                   Enabled="@(!IsSubmitting)"
+                                   NullText="e.g. SALES_SUMMARY"
+                                   InputCssClass="@(Form.IsNew ? "required-field" : null)" />
+                        <span class="dra-field-hint">Short unique code (letters, numbers, underscore). Cannot be changed later.</span>
+                    </div>
+
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="dra-report-name">Report Name *</label>
+                        <DxTextBox InputId="dra-report-name"
+                                   @bind-Text="Form.ReportName"
+                                   Enabled="@(!IsSubmitting)"
+                                   NullText="e.g. Sales Summary by Customer"
+                                   InputCssClass="required-field" />
+                        <span class="dra-field-hint">The name users see in the Dynamic Reports dropdown.</span>
+                    </div>
+
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="dra-module">Menu Section (Module) *</label>
+                        <DxComboBox InputId="dra-module"
+                                    Data="@ModuleOptions"
+                                    Value="@Form.Module"
+                                    ValueChanged="@((string v) => OnModuleChanged(v))"
+                                    ValueExpression="@(() => Form.Module)"
+                                    ValueFieldName="@nameof(DynamicReportModuleInfo.Module)"
+                                    TextFieldName="@nameof(DynamicReportModuleInfo.DisplayName)"
+                                    Enabled="@(!IsSubmitting)"
+                                    InputCssClass="required-field" />
+                        <span class="dra-field-hint">Where this report appears (e.g. Sales → Dynamic Reports).</span>
+                    </div>
+
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="dra-view-name">Data Source (SQL View Name) *</label>
+                        <DxTextBox InputId="dra-view-name"
+                                   @bind-Text="Form.SqlViewName"
+                                   Enabled="@(!IsSubmitting)"
+                                   NullText="e.g. vw_Dyn_Sales_Summary"
+                                   InputCssClass="required-field" />
+                        <span class="dra-field-hint">Prepared view inside <code>rpt_dynamic</code>. Ask IT/support if you don't know it.</span>
+                    </div>
+
+                    <div class="iv-field dra-field-wide">
+                        <label class="iv-field__label" for="dra-repx-file">Print / PDF Layout (Optional)</label>
+                        <div class="dra-repx-row">
+                            <DxComboBox InputId="dra-repx-file"
+                                        Data="@AvailableTemplates"
+                                        @bind-Value="Form.ReportFile"
+                                        ValueFieldName="@nameof(DynamicReportTemplateOption.FileName)"
+                                        TextFieldName="@nameof(DynamicReportTemplateOption.FileName)"
+                                        NullText="None (view on screen only)"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                        Enabled="@(!IsSubmitting)"
+                                        CssClass="w-100" />
+                            <DxButton Text="Scan Folder"
+                                      IconCssClass="fa-solid fa-folder-open"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      Enabled="@(!IsSubmitting && !string.IsNullOrWhiteSpace(Form.ReportId))"
+                                      Click="@RefreshTemplatesAsync" />
+                        </div>
+                        <span class="dra-field-hint">Optional <code>.repx</code> file in <code>Reports/Dynamic/@CurrentUser.CompanyCode/@EffectiveReportIdFolder/</code>. Leave blank if users only need the screen grid.</span>
+                    </div>
+                </div>
+
+                <div class="dra-grants-box">
+                    <h3 class="dra-subsection-title">Who Can Run This Report? (Required Screen Access) *</h3>
+                    <p class="dra-hint">Pick the ERP screen(s) a user must already have permission to open before they can run this report. Add at least <strong>1 screen</strong>.</p>
+                    <div class="dra-grants-header">
+                        <DxCheckBox Checked="@OnlyShowCurrentModuleMenus"
+                                    CheckedChanged="@((bool v) => OnOnlyCurrentModuleChanged(v))"
+                                    CheckedExpression="@(() => OnlyShowCurrentModuleMenus)"
+                                    Enabled="@(!IsSubmitting)">
+                            Only show @CurrentModuleDisplayName screens
+                        </DxCheckBox>
+                    </div>
+
+                    <div class="dra-grant-row">
+                        <DxComboBox Data="@DisplayedSourceMenus"
+                                    @bind-Value="GrantMenuCodeToAdd"
+                                    ValueFieldName="@nameof(DynamicReportLookupOption.Value)"
+                                    TextFieldName="@nameof(DynamicReportLookupOption.Label)"
+                                    SearchMode="ListSearchMode.AutoSearch"
+                                    SearchFilterCondition="ListSearchFilterCondition.Contains"
+                                    NullText="Search by screen name (e.g. Sales Invoice)…"
+                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                    Enabled="@(!IsSubmitting)"
+                                    CssClass="dra-grant-menu" />
+                        <DxButton Text="Add Screen"
+                                  IconCssClass="fa-solid fa-plus"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Enabled="@(!IsSubmitting && !string.IsNullOrWhiteSpace(GrantMenuCodeToAdd))"
+                                  Click="@AddSourceGrantToPolicy" />
+                    </div>
+
+                    <div class="dra-grant-checks">
+                        <span class="dra-grant-checks__label">Extra protection (only tick if this report shows sensitive amounts):</span>
+                        <DxCheckBox @bind-Checked="GrantViewPrice" Enabled="@(!IsSubmitting)">Must allow View Price</DxCheckBox>
+                        <DxCheckBox @bind-Checked="GrantViewCost" Enabled="@(!IsSubmitting)">Must allow View Cost</DxCheckBox>
+                        <DxCheckBox @bind-Checked="GrantViewProfit" Enabled="@(!IsSubmitting)">Must allow View Profit</DxCheckBox>
+                        <DxCheckBox @bind-Checked="GrantRequiresPriceClaim" Enabled="@(!IsSubmitting)">Account allowed to view prices</DxCheckBox>
+                    </div>
+
+                    @if (ConfiguredGrants.Count == 0)
+                    {
+                        <div class="dra-grants-empty" role="status">
+                            No screen access added yet. Select a screen above and click <strong>Add Screen</strong>.
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="dra-grant-list">
+                            @foreach (var grant in ConfiguredGrants)
+                            {
+                                <div class="dra-grant-item">
+                                    <div class="dra-grant-item__info">
+                                        <span class="dra-grant-item__name">@ResolveMenuLabel(grant.MenuCode)</span>
+                                        <div class="dra-grant-item__tags">
+                                            @if (grant.Actions.Count == 0 && !grant.RequiresPriceClaim)
+                                            {
+                                                <span class="dra-tag">Screen Access only</span>
+                                            }
+                                            @foreach (var action in grant.Actions)
+                                            {
+                                                <span class="dra-tag dra-tag--accent">@FormatActionLabel(action)</span>
+                                            }
+                                            @if (grant.RequiresPriceClaim)
+                                            {
+                                                <span class="dra-tag dra-tag--accent">Account allowed to view prices</span>
+                                            }
+                                        </div>
+                                    </div>
+                                    <DxButton Text="Remove"
+                                              IconCssClass="fa-solid fa-trash-can"
+                                              RenderStyle="ButtonRenderStyle.Danger"
+                                              RenderStyleMode="ButtonRenderStyleMode.Text"
+                                              Enabled="@(!IsSubmitting)"
+                                              Click="@(() => RemoveSourceGrant(grant.MenuCode))" />
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(PolicyParseWarning))
+                    {
+                        <p class="dra-policy-warn" role="alert">@PolicyParseWarning</p>
+                    }
+                </div>
+
+                <div class="dra-advanced-box">
+                    <DxButton Text="@(ShowAdvancedPolicy ? "Hide Advanced Settings (Policy JSON)" : "Show Advanced Settings (Policy JSON)")"
+                              IconCssClass="@(ShowAdvancedPolicy ? "fa-solid fa-chevron-up" : "fa-solid fa-sliders")"
+                              RenderStyle="ButtonRenderStyle.Secondary"
+                              RenderStyleMode="ButtonRenderStyleMode.Text"
+                              Enabled="@(!IsSubmitting)"
+                              Click="@ToggleAdvancedPolicy" />
+
+                    @if (ShowAdvancedPolicy)
+                    {
+                        <div class="iv-field dra-policy-field">
+                            <label class="iv-field__label" for="dra-policy-json">Policy JSON (Optional column labels, lookups &amp; sorting) *</label>
+                            <DxMemo InputId="dra-policy-json"
+                                    Text="@Form.PolicyJson"
+                                    TextChanged="@((string v) => OnPolicyJsonChanged(v))"
+                                    TextExpression="@(() => Form.PolicyJson)"
+                                    Rows="10"
+                                    Enabled="@(!IsSubmitting)"
+                                    InputCssClass="required-field dra-mono" />
+                            <span class="dra-field-hint">Automatically updated when you add or remove screens above. Only edit manually for custom column labels, dropdown lookups, or default sort order.</span>
+                        </div>
+                    }
+                </div>
+
+                <div class="dra-editor-actions">
+                    <DxButton Text="@(IsSubmitting ? "Saving…" : "1. Save Draft")"
+                              IconCssClass="fa-solid fa-floppy-disk"
+                              RenderStyle="ButtonRenderStyle.Primary"
+                              Enabled="@(!IsSubmitting)"
+                              Click="@SaveDraftAsync" />
+
+                    @if (!Form.IsNew && SelectedDefinition is not null)
+                    {
+                        <DxButton Text="2. Check & Validate"
+                                  IconCssClass="fa-solid fa-stethoscope"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Enabled="@(!IsSubmitting)"
+                                  Click="@ValidateDraftAsync" />
+
+                        <DxButton Text="3. Publish"
+                                  IconCssClass="fa-solid fa-circle-check"
+                                  RenderStyle="ButtonRenderStyle.Success"
+                                  Enabled="@(!IsSubmitting)"
+                                  Click="@OpenPublishConfirm" />
+
+                        @if (SelectedDefinition.IsEnabled)
+                        {
+                            <DxButton Text="Disable Report"
+                                      IconCssClass="fa-solid fa-ban"
+                                      RenderStyle="ButtonRenderStyle.Warning"
+                                      Enabled="@(!IsSubmitting)"
+                                      Click="@OpenDisableConfirm" />
+                        }
+                    }
+                </div>
+
+                @if (ValidationPreview is not null)
+                {
+                    <div class="dra-validation-panel">
+                        <h3 class="dra-subsection-title">
+                            Validation Summary —
+                            <span class="@(ValidationPreview.IsValid ? "dra-valid-ok" : "dra-valid-err")">
+                                @(ValidationPreview.IsValid ? "Ready to Publish" : "Action Required")
+                            </span>
+                        </h3>
+
+                        @if (ValidationPreview.Errors.Count > 0)
+                        {
+                            <ul class="dra-error-list" role="alert">
+                                @foreach (var err in ValidationPreview.Errors)
+                                {
+                                    <li>@err</li>
+                                }
+                            </ul>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(ValidationPreview.ComputedStamp))
+                        {
+                            <p class="dra-hint">Approved Source Stamp (SHA-256): <code>@ValidationPreview.ComputedStamp</code></p>
+                        }
+
+                        @if (ValidationPreview.Columns.Count > 0)
+                        {
+                            <DxGrid Data="@ValidationPreview.Columns"
+                                    PageSize="25"
+                                    PagerVisible="true"
+                                    ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                    TextWrapEnabled="false"
+                                    ShowFilterRow="false"
+                                    ShowSearchBox="false"
+                                    ShowGroupPanel="false"
+                                    CssClass="dra-validation-grid">
+                                <Columns>
+                                    <DxGridDataColumn FieldName="@nameof(DynamicReportValidationColumnDto.Ordinal)" Caption="#" Width="65px" MinWidth="55" TextAlignment="GridTextAlignment.Right" />
+                                    <DxGridDataColumn FieldName="@nameof(DynamicReportValidationColumnDto.ColumnName)" Caption="SQL Column" Width="180px" MinWidth="135" />
+                                    <DxGridDataColumn FieldName="@nameof(DynamicReportValidationColumnDto.SqlTypeName)" Caption="SQL Type" Width="135px" MinWidth="110" />
+                                    <DxGridDataColumn FieldName="@nameof(DynamicReportValidationColumnDto.Label)" Caption="Display Label" Width="180px" MinWidth="135" />
+                                    <DxGridDataColumn FieldName="@nameof(DynamicReportValidationColumnDto.EditorKind)" Caption="Generated Filter" Width="145px" MinWidth="115">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var c = (DynamicReportValidationColumnDto)cell.DataItem;
+                                            }
+                                            @(c.IsScopeColumn ? "Tenant Scope (Server)" : c.EditorKind ?? "Unsupported")
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn FieldName="@nameof(DynamicReportValidationColumnDto.LookupKey)" Caption="Lookup" Width="150px" MinWidth="110" />
+                                    <DxGridDataColumn FieldName="@nameof(DynamicReportValidationColumnDto.Issue)" Caption="Validation Status" Width="280px" MinWidth="180">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var c = (DynamicReportValidationColumnDto)cell.DataItem;
+                                            }
+                                            @(c.IsSupported ? "OK" : c.Issue ?? "Unsupported")
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                </Columns>
+                            </DxGrid>
+                        }
+                    </div>
+                }
+            </section>
+        }
+    }
+</div>
+
+<DxPopup HeaderText="@ConfirmTitle"
+         @bind-Visible="ConfirmVisible"
+         CloseOnOutsideClick="false"
+         ShowCloseButton="true"
+         ShowFooter="true"
+         Width="480px"
+         CssClass="common-popup">
+    <BodyContentTemplate>
+        <p>@ConfirmMessage</p>
+    </BodyContentTemplate>
+    <FooterContentTemplate>
+        <div class="dra-popup-footer">
+            <DxButton Text="Cancel"
+                      RenderStyle="ButtonRenderStyle.Secondary"
+                      Enabled="@(!IsSubmitting)"
+                      Click="@CancelConfirm" />
+            <DxButton Text="@ConfirmActionText"
+                      RenderStyle="@ConfirmRenderStyle"
+                      Enabled="@(!IsSubmitting)"
+                      Click="@ExecuteConfirmedActionAsync" />
+        </div>
+    </FooterContentTemplate>
+</DxPopup>

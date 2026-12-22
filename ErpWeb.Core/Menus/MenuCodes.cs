@@ -354,6 +354,17 @@ public static class MenuCodes
     /// </summary>
     public const string AdminSettings = "ADMIN_SETTINGS";
     public const string AdminExtensions = "ADMIN_EXTENSIONS";
+
+    // Dynamic Reports (one module reader menu per module + SYSTEM_ADMIN setup menu).
+    public const string DynamicReportsInventory = "DYN_RPT_INV";
+    public const string DynamicReportsSales = "DYN_RPT_SALES";
+    public const string DynamicReportsProcurement = "DYN_RPT_PO";
+    public const string DynamicReportsProduction = "DYN_RPT_PROD";
+    public const string DynamicReportsQa = "DYN_RPT_QA";
+    public const string DynamicReportsSubcon = "DYN_RPT_SUBCON";
+    public const string DynamicReportsAdmin = "DYN_RPT_ADMIN";
+    public const string DynamicReportSetup = "DYN_RPT_SETUP";
+
     /// <summary>Obsolete alias — use <see cref="AdminSmNum"/>.</summary>
     public const string SalesSmNum = AdminSmNum;
     /// <summary>Obsolete alias — use <see cref="AdminSmNumDate"/>.</summary>

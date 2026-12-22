@@ -147,6 +147,7 @@ public class AppDbContext : DbContext
     public DbSet<RoleMenuPermission> RoleMenuPermissions => Set<RoleMenuPermission>();
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<AdLookupValue> AdLookupValues => Set<AdLookupValue>();
+    public DbSet<AdDynamicReport> AdDynamicReports => Set<AdDynamicReport>();
     public DbSet<MsRunningNo> MsRunningNos => Set<MsRunningNo>();
     public DbSet<AdSmNum> AdSmNums => Set<AdSmNum>();
     public DbSet<AdSmNumDate> AdSmNumDates => Set<AdSmNumDate>();

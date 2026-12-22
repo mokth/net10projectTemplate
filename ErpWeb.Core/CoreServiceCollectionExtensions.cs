@@ -192,6 +192,8 @@ public static class CoreServiceCollectionExtensions
 
         services.AddScoped<IAccessRightService, AccessRightService>();
 
+        services.AddScoped<ErpWeb.Core.Reporting.IDynamicReportFeatureGuard, ErpWeb.Core.Reporting.DynamicReportFeatureGuard>();
+
         services.AddScoped<INavigationService, NavigationService>();
 
         services.AddScoped<IRunningNumberService, RunningNumberService>();

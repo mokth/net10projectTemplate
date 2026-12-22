@@ -1,0 +1,98 @@
+.dr-selector-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: flex-end;
+}
+
+.dr-selector-field {
+    flex: 1 1 320px;
+    max-width: 560px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.dr-field-label {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--field-label, var(--text));
+    margin: 0;
+}
+
+.dr-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--line);
+}
+
+.dr-card-title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.dr-card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 0.25rem;
+    font-size: 0.8125rem;
+    color: var(--muted);
+}
+
+.dr-action-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.dr-dirty-banner {
+    margin-bottom: 0.9rem;
+    padding: 0.55rem 0.75rem;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.8125rem;
+}
+
+.dr-filters-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 0.9rem 1rem;
+}
+
+.dr-results-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+
+.dr-results-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.dr-results-count {
+    font-size: 0.8125rem;
+    color: var(--muted);
+}
+
+.dr-empty {
+    padding: 1.25rem 0.5rem;
+    color: var(--muted);
+    font-size: 0.9rem;
+}

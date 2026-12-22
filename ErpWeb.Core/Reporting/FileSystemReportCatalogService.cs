@@ -6,14 +6,16 @@ namespace ErpWeb.Core.Reporting;
 /// Resolves runtime DevExpress XML (.repx) report templates from the predictable directory layout:
 ///   {ReportsRoot}/{Module}/{DocType}/*.repx                  (Standard reports)
 ///   {ReportsRoot}/{Module}/{DocType}/{CompanyCode}/*.repx    (Company-specific custom reports)
+///   {ReportsRoot}/Dynamic/{CompanyCode}/{ReportId}/*.repx    (Company-owned dynamic report layouts)
 ///
 /// Reads live from disk on each request so deploying a new .repx takes effect immediately
-/// without recompiling or restarting. Strictly enforces path-traversal protection and
-/// cross-company isolation.
+/// without recompiling or restarting. Strictly enforces path-traversal protection, reparse-point
+/// rejection, and cross-company isolation.
 /// </summary>
-public sealed class FileSystemReportCatalogService : IReportCatalogService
+public sealed class FileSystemReportCatalogService : IReportCatalogService, IDynamicReportTemplateCatalog
 {
     private const string RepxExtension = ".repx";
+    private const string DynamicFolderName = "Dynamic";
 
     private static readonly Regex SafeCompanyRegex = new(@"^[A-Za-z0-9_-]{1,20}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex SafeReportNameRegex = new(@"^[A-Za-z0-9 _.-]{1,120}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -192,6 +194,155 @@ public sealed class FileSystemReportCatalogService : IReportCatalogService
             isCompanySpecific,
             normalizedCompany,
             candidatePath));
+    }
+
+    public Task<IReadOnlyList<DynamicReportTemplateOption>> ListTemplatesAsync(
+        string companyCode,
+        string reportId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var normalizedCompany = NormalizeCompanyCode(companyCode);
+        if (normalizedCompany is null
+            || !DynamicReportIdentifiers.TryNormalizeReportId(reportId, out var normalizedReportId))
+        {
+            return Task.FromResult<IReadOnlyList<DynamicReportTemplateOption>>([]);
+        }
+
+        var reportDir = TryResolveSafeDynamicDirectory(normalizedCompany, normalizedReportId);
+        if (reportDir is null || !Directory.Exists(reportDir))
+        {
+            return Task.FromResult<IReadOnlyList<DynamicReportTemplateOption>>([]);
+        }
+
+        var list = new List<DynamicReportTemplateOption>();
+        foreach (var filePath in EnumerateRepxFiles(reportDir))
+        {
+            var fileName = Path.GetFileName(filePath);
+            if (!DynamicReportIdentifiers.IsValidReportFileName(fileName))
+            {
+                continue;
+            }
+
+            var display = Path.GetFileNameWithoutExtension(fileName);
+            list.Add(new DynamicReportTemplateOption(fileName, display));
+        }
+
+        list.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.FileName, b.FileName));
+        return Task.FromResult<IReadOnlyList<DynamicReportTemplateOption>>(list);
+    }
+
+    public Task<ResolvedDynamicReportTemplate?> ResolveTemplateAsync(
+        string companyCode,
+        string reportId,
+        string reportFile,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var normalizedCompany = NormalizeCompanyCode(companyCode);
+        if (normalizedCompany is null
+            || !DynamicReportIdentifiers.TryNormalizeReportId(reportId, out var normalizedReportId)
+            || !DynamicReportIdentifiers.IsValidReportFileName(reportFile))
+        {
+            return Task.FromResult<ResolvedDynamicReportTemplate?>(null);
+        }
+
+        var trimmedFile = reportFile.Trim();
+        var reportDir = TryResolveSafeDynamicDirectory(normalizedCompany, normalizedReportId);
+        if (reportDir is null || !Directory.Exists(reportDir))
+        {
+            return Task.FromResult<ResolvedDynamicReportTemplate?>(null);
+        }
+
+        var candidatePath = Path.GetFullPath(Path.Combine(reportDir, trimmedFile));
+        var reportDirWithSep = EnsureTrailingSeparator(Path.GetFullPath(reportDir));
+        if (!candidatePath.StartsWith(_reportsRootFullPath, StringComparison.OrdinalIgnoreCase)
+            || !candidatePath.StartsWith(reportDirWithSep, StringComparison.OrdinalIgnoreCase))
+        {
+            return Task.FromResult<ResolvedDynamicReportTemplate?>(null);
+        }
+
+        if (!File.Exists(candidatePath))
+        {
+            return Task.FromResult<ResolvedDynamicReportTemplate?>(null);
+        }
+
+        // Reject reparse points / symlinks on the file itself.
+        if ((File.GetAttributes(candidatePath) & FileAttributes.ReparsePoint) != 0)
+        {
+            return Task.FromResult<ResolvedDynamicReportTemplate?>(null);
+        }
+
+        // Canonical filename check (defends against trailing space/dot quirks on Windows).
+        var actualName = Path.GetFileName(candidatePath);
+        if (!string.Equals(actualName, trimmedFile, StringComparison.OrdinalIgnoreCase))
+        {
+            return Task.FromResult<ResolvedDynamicReportTemplate?>(null);
+        }
+
+        return Task.FromResult<ResolvedDynamicReportTemplate?>(new ResolvedDynamicReportTemplate(
+            normalizedCompany,
+            normalizedReportId,
+            actualName,
+            candidatePath));
+    }
+
+    /// <summary>
+    /// Resolves Reports/Dynamic/{CompanyCode}/{ReportId} and verifies that neither the Reports root
+    /// nor any intermediate directory segment is a reparse point / symlink.
+    /// </summary>
+    private string? TryResolveSafeDynamicDirectory(string normalizedCompany, string normalizedReportId)
+    {
+        var rootWithoutSep = _reportsRootFullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!Directory.Exists(rootWithoutSep) || IsReparsePoint(rootWithoutSep))
+        {
+            return null;
+        }
+
+        string[] segments = [DynamicFolderName, normalizedCompany, normalizedReportId];
+        var current = _reportsRootFullPath;
+        foreach (var segment in segments)
+        {
+            if (string.IsNullOrWhiteSpace(segment)
+                || segment.Contains("..", StringComparison.Ordinal)
+                || segment.IndexOfAny(['/', '\\', ':']) >= 0)
+            {
+                return null;
+            }
+
+            current = Path.GetFullPath(Path.Combine(current, segment));
+            var currentWithSep = EnsureTrailingSeparator(current);
+            if (!currentWithSep.StartsWith(_reportsRootFullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (!Directory.Exists(current))
+            {
+                return null;
+            }
+
+            if (IsReparsePoint(current))
+            {
+                return null;
+            }
+        }
+
+        return current;
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private static IEnumerable<string> EnumerateRepxFiles(string directoryPath)

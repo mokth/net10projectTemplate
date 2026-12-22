@@ -15,10 +15,12 @@ public static class ReportingEndpoints
         var baseDirReportsRoot = Path.Combine(AppContext.BaseDirectory, "Reports");
         var reportsRoot = Directory.Exists(contentReportsRoot) ? contentReportsRoot : baseDirReportsRoot;
 
-        builder.Services.TryAddSingleton<IReportCatalogService>(_ => new FileSystemReportCatalogService(reportsRoot));
+        var sharedCatalog = new FileSystemReportCatalogService(reportsRoot);
+        builder.Services.TryAddSingleton<IReportCatalogService>(sharedCatalog);
         builder.Services.TryAddScoped<IReportAuthorizationService, ReportAuthorizationService>();
         builder.Services.TryAddScoped<ISqlViewReportDataLoader, SqlViewReportDataLoader>();
         builder.Services.TryAddSingleton<IReportRenderService, DevExpressReportRenderService>();
+        builder.Services.AddDynamicReporting(sharedCatalog);
 
         // Register read-only document data providers for all 35 transaction DocTypes across all 6 modules.
         // Inventory (9)
@@ -76,6 +78,8 @@ public static class ReportingEndpoints
 
         app.MapGet("/reporting/print/{module}/{docType}", HandlePrintAsync)
             .RequireAuthorization(ErpAuthPolicies.ErpAccess);
+
+        app.MapDynamicReportingEndpoints();
     }
 
     private static async Task<IResult> HandleCatalogAsync(

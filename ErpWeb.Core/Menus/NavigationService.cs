@@ -1,4 +1,5 @@
 using ErpWeb.Core.Purchase;
+using ErpWeb.Core.Reporting;
 using ErpWeb.Extensions.Abstractions;
 
 namespace ErpWeb.Core.Menus;
@@ -10,6 +11,7 @@ public sealed class NavigationService : INavigationService
     private readonly IPurchaseSourcingFeatureGuard? _purchaseSourcingGuard;
     private readonly IExtensionMenuEntitlement? _extensionEntitlement;
     private readonly ICommercialPageRouter? _commercialRouter;
+    private readonly IDynamicReportFeatureGuard? _dynamicReportFeatureGuard;
 
     /// <summary>
     /// Menu codes rendered outside the tree (e.g. in a pinned utility area)
@@ -22,12 +24,16 @@ public sealed class NavigationService : INavigationService
         IMenuService menuService,
         IAccessRightService accessRights,
         IPurchaseSourcingFeatureGuard? purchaseSourcingGuard = null,
-        IExtensionMenuEntitlement? extensionEntitlement = null, ICommercialPageRouter? commercialRouter = null)
+        IExtensionMenuEntitlement? extensionEntitlement = null,
+        ICommercialPageRouter? commercialRouter = null,
+        IDynamicReportFeatureGuard? dynamicReportFeatureGuard = null)
     {
         _menuService = menuService;
         _accessRights = accessRights;
         _purchaseSourcingGuard = purchaseSourcingGuard;
-        _extensionEntitlement = extensionEntitlement; _commercialRouter = commercialRouter;
+        _extensionEntitlement = extensionEntitlement;
+        _commercialRouter = commercialRouter;
+        _dynamicReportFeatureGuard = dynamicReportFeatureGuard;
     }
 
     public async Task<IReadOnlyList<MenuNavItem>> GetSidebarAsync(CancellationToken cancellationToken = default)
@@ -67,6 +73,14 @@ public sealed class NavigationService : INavigationService
             if (string.Equals(node.Code, MenuCodes.PurchaseSourcing, StringComparison.OrdinalIgnoreCase))
             {
                 if (_purchaseSourcingGuard is null || !await _purchaseSourcingGuard.IsEnabledAsync(cancellationToken))
+                {
+                    return null;
+                }
+            }
+
+            if (DynamicReportModules.IsDynamicReportMenu(node.Code))
+            {
+                if (_dynamicReportFeatureGuard is null || !_dynamicReportFeatureGuard.CanShowMenu(node.Code))
                 {
                     return null;
                 }
