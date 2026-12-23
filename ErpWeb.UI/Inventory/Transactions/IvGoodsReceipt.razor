@@ -81,7 +81,7 @@
                                         ValueFieldName="@nameof(IvGoodsReceiptTrxTypeOption.Code)"
                                         Value="@TrxTypeDisplay"
                                         ValueChanged="@OnTrxTypeChangedAsync"
-                                        Enabled="@CanEditDocument"
+                                        Enabled="@CanMutateLines"
                                         ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never"
                                         NullText="Select type" CssClass="erp-form-control--md" InputCssClass="required-field" ValueExpression="@(() => TrxTypeDisplay)" />
                         </Template>
@@ -132,6 +132,7 @@
                     <div>
                         <p class="mr-eyebrow">Lines</p>
                         <h2 class="mr-lines__title">PO receipt lines</h2>
+                        <p class="mr-popup-hint mt-1">Source qty / limit shows the PO balance snapshot on saved receipts (or remaining available at import), not live PO availability.</p>
                     </div>
                     <div class="mr-row-actions">
                     @if (CanEditDocument)
@@ -140,7 +141,7 @@
                                   Text="Add from PO"
                                   IconCssClass="fa-solid fa-file-invoice"
                                   Click="@OpenPoPickerAsync"
-                                  Enabled="@(!IsSubmitting)" />
+                                  Enabled="@CanMutateLines" />
                     }
                     </div>
                 </div>
@@ -169,32 +170,33 @@
                                                   IconCssClass="fa-solid fa-pen"
                                                   title="Edit"
                                                   Click="@(() => EditLineAsync(line))"
-                                                  Enabled="@(!IsSubmitting)" />
+                                                  Enabled="@CanMutateLines" />
                                         <DxButton RenderStyle="ButtonRenderStyle.Danger"
                                                   RenderStyleMode="ButtonRenderStyleMode.Text"
                                                   IconCssClass="fa-solid fa-trash"
                                                   title="Remove"
                                                   Click="@(() => RemoveLine(line))"
-                                                  Enabled="@(!IsSubmitting)" />
+                                                  Enabled="@CanMutateLines" />
                                     </div>
                                 </CellDisplayTemplate>
                             </DxGridCommandColumn>
                         }
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.PoNo)" Caption="PO No" Width="110px" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.PoRelNo)" Caption="Rel" Width="56px" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.PoLineNo)" Caption="PO Line" Width="80px" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ICode)" Caption="Item" Width="155px" MinWidth="135" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToWarehouse)" Caption="Warehouse" Width="110px" MinWidth="105">
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.PoNo)" Caption="PO No" Width="135px" MinWidth="120" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.PoRelNo)" Caption="Rev" Width="64px" MinWidth="56" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.PoLineNo)" Caption="PO Line" Width="80px" MinWidth="70" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ICode)" Caption="Item" Width="160px" MinWidth="135" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.IDesc)" Caption="Description" Width="240px" MinWidth="180" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToWarehouse)" Caption="Warehouse" Width="120px" MinWidth="105">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvGoodsReceiptLineVm)context.DataItem).ToWarehouse)
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToLocation)" Caption="Location" Width="110px" MinWidth="100">
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToLocation)" Caption="Location" Width="115px" MinWidth="100">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvGoodsReceiptLineVm)context.DataItem).ToLocation)
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToLotNo)" Caption="Lot" Width="120px" MinWidth="105">
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToLotNo)" Caption="Lot" Width="125px" MinWidth="105">
                             <CellDisplayTemplate>
                                 @DisplayOrDash(((IvGoodsReceiptLineVm)context.DataItem).ToLotNo)
                             </CellDisplayTemplate>
@@ -207,12 +209,17 @@
                                 @(expiry is null ? "—" : expiry.Value.ToString("dd/MM/yyyy"))
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.FrPurQty)" Caption="FrPurQty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToRecvQty)" Caption="ToRecvQty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToStdQty)" Caption="StdQty" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.Uom)" Caption="UOM" Width="80px" MinWidth="65" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.UnitPrice)" Caption="Price" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.Amount)" Caption="Amount" Width="110px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.FrPurQty)" Caption="Source qty / limit" Width="140px" MinWidth="115" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToRecvQty)" Caption="Receive qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.Uom)" Caption="Purchase UOM" Width="105px" MinWidth="80" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.ToStdQty)" Caption="Stock qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.StdUom)" Caption="Stock UOM" Width="95px" MinWidth="75">
+                            <CellDisplayTemplate>
+                                @DisplayOrDash(((IvGoodsReceiptLineVm)context.DataItem).StdUom)
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.UnitPrice)" Caption="Price" Width="110px" MinWidth="95" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptLineVm.Amount)" Caption="Amount" Width="125px" MinWidth="110" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                     </Columns>
                     <TotalSummary>
                         <DxGridSummaryItem FieldName="@nameof(IvGoodsReceiptLineVm.Amount)"
@@ -233,7 +240,7 @@
                                           Text="Add from PO"
                                           IconCssClass="fa-solid fa-file-invoice"
                                           Click="@OpenPoPickerAsync"
-                                          Enabled="@(!IsSubmitting)" />
+                                          Enabled="@CanMutateLines" />
                             }
                         </div>
                     </EmptyDataAreaTemplate>
@@ -287,7 +294,7 @@
                                   Text="Cancel"
                                   IconCssClass="fa-solid fa-xmark"
                                   Click="@OnCancelAsync"
-                                  Enabled="@(!IsSubmitting)" />
+                                  Enabled="@(!IsSubmitting && !IsImportingPoLines)" />
                         <PermissionAuthorize MenuCode="@MenuCodes.InventoryGoodsReceipt" Permission="@(IsNewMode ? PermissionCodes.Add : PermissionCodes.Edit)">
                             <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                       Text="@(IsSubmitting ? "Saving…" : "Save")"
@@ -303,15 +310,17 @@
 
     <DxPopup HeaderText="Add from purchase order"
              CloseOnOutsideClick="false"
-             CloseOnEscape="true"
-             Width="860px"
+             CloseOnEscape="@(!IsImportingPoLines)"
+             ShowCloseButton="@(!IsImportingPoLines)"
+             Width="min(96vw, 1140px)"
              CssClass="mr-popup common-popup"
-             @bind-Visible="@PoPickerVisible">
+             Visible="@PoPickerVisible"
+             VisibleChanged="@OnPoPickerVisibleChanged">
         <Content>
             <div class="mr-popup-body">
                 @if (!string.IsNullOrWhiteSpace(PoPickerError))
                 {
-                    <p class="mr-popup-error">@PoPickerError</p>
+                    <p class="mr-popup-error" role="alert">@PoPickerError</p>
                 }
                 <div class="erp-inline-search erp-inline-search--popup">
                     <label class="erp-inline-search__caption" for="iv-goods-receipt-po-search">Search PO lines</label>
@@ -323,51 +332,144 @@
                                    BindValueMode="BindValueMode.OnInput"
                                    NullText="PO no, vendor, item code or description…"
                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                                   Enabled="@(!PoPickerLoading)" />
+                                   Enabled="@(!PoPickerLoading && !IsImportingPoLines)" />
                     </div>
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                               IconCssClass="fa-solid fa-magnifying-glass"
                               CssClass="erp-inline-search__button"
                               Click="@ApplyPoPickerSearchAsync"
-                              Enabled="@(!PoPickerLoading)"
+                              Enabled="@(!PoPickerLoading && !IsImportingPoLines)"
                               aria-label="Search purchase order lines"
                               title="Search purchase order lines" />
                 </div>
 
                 @if (PoPickerLoading)
                 {
-                    <p class="mb-0">Searching purchase order lines…</p>
+                    <p class="mb-0 mt-2">Searching purchase order lines…</p>
                 }
                 else if (PoPickerRows.Count > 0)
                 {
-                    <p class="mr-popup-hint mb-2">Select PO lines to receive. Default quantity is the remaining balance.</p>
+                    <div class="mr-picker-meta">
+                        <span class="mr-chip">Loaded: @PoPickerRows.Count (max 50)</span>
+                        <span class="mr-chip">Eligible: @EligiblePoPickerRows.Count</span>
+                        <span class="mr-chip @(SelectedPoPickerRows.Count > 0 ? "mr-chip--new" : "")">Selected: @SelectedPoPickerRows.Count</span>
+                        @if (PoPickerMayBeIncomplete)
+                        {
+                            <span class="mr-picker-warn" role="status">Search may be incomplete; refine by PO number or item.</span>
+                        }
+                    </div>
+
+                    @if (EligiblePoGroups.Count > 0)
+                    {
+                        <div class="mr-picker-quickbar">
+                            @if (EligiblePoGroups.Count > 1)
+                            {
+                                <div class="mr-picker-quickbar__select">
+                                    <DxComboBox Data="@EligiblePoGroups"
+                                                TData="IvGoodsReceiptPoGroupOption"
+                                                TValue="string"
+                                                TextFieldName="@nameof(IvGoodsReceiptPoGroupOption.DisplayText)"
+                                                ValueFieldName="@nameof(IvGoodsReceiptPoGroupOption.Key)"
+                                                Value="@SelectedPoGroupKey"
+                                                ValueChanged="@OnSelectedPoGroupChanged"
+                                                ValueExpression="@(() => SelectedPoGroupKey)"
+                                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never"
+                                                Enabled="@(!IsImportingPoLines && !PoPickerLoading)"
+                                                CssClass="w-100" />
+                                </div>
+                            }
+                            @if (ActivePoGroup is not null)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          Text="@ActivePoGroup.SelectAllButtonText"
+                                          IconCssClass="fa-solid fa-check-double"
+                                          Click="@SelectAllForActivePoGroup"
+                                          Enabled="@(!IsImportingPoLines && !PoPickerLoading)" />
+                            }
+                            @if (SelectedPoPickerRows.Count > 0)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          RenderStyleMode="ButtonRenderStyleMode.Text"
+                                          Text="Clear selection"
+                                          Click="@ClearAllPoPickerSelections"
+                                          Enabled="@(!IsImportingPoLines && !PoPickerLoading)" />
+                            }
+                        </div>
+                    }
+
+                    <p class="mr-popup-hint mb-2">Tick PO lines to receive. Selected rows default to full available quantity and can be adjusted inline before adding.</p>
                     <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@PoPickerRows"
                             TextWrapEnabled="false"
                             KeyFieldName="@nameof(IvGoodsReceiptPoPickerRow.RowKey)"
-                            SelectionMode="GridSelectionMode.Multiple"
-                            AllowSelectRowByClick="true"
-                            SelectAllCheckboxMode="GridSelectAllCheckboxMode.AllPages"
-                            SelectedDataItems="@SelectedPoPickerRows"
-                            SelectedDataItemsChanged="@OnSelectedPoPickerRowsChanged"
+                            AllowSelectRowByClick="false"
                             ShowFilterRow="false"
                             ShowGroupPanel="false"
                             ShowSearchBox="false"
                             PageSize="10"
                             CssClass="mr-line-grid">
                         <Columns>
-                            <DxGridSelectionColumn Width="48px" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PoNo)" Caption="PO No" Width="110px" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PoRelNo)" Caption="Rel" Width="56px" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PoLineNo)" Caption="Line" Width="64px" />
+                            <DxGridDataColumn Caption=" " Width="48px" MinWidth="44" AllowSort="false" FixedPosition="GridColumnFixedPosition.Left">
+                                <CellDisplayTemplate>
+                                    @{
+                                        var row = (IvGoodsReceiptPoPickerRow)context.DataItem;
+                                    }
+                                    <div class="mr-picker-check" @onclick:stopPropagation="true" @onmousedown:stopPropagation="true">
+                                        <DxCheckBox T="bool"
+                                                    Checked="@row.IsSelected"
+                                                    CheckedChanged="@((bool v) => OnTogglePoPickerRow(row, v))"
+                                                    CheckedExpression="@(() => row.IsSelected)"
+                                                    Enabled="@(row.IsEligible && !IsImportingPoLines && !PoPickerLoading)"
+                                                    title="@(row.IsEligible ? $"Select PO {row.PoNo} rev {row.PoRelNo} line {row.PoLineNo}" : "No available quantity")" />
+                                    </div>
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PoNo)" Caption="PO No" Width="135px" MinWidth="120" />
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PoRelNo)" Caption="Rev" Width="60px" MinWidth="54" />
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PoLineNo)" Caption="Line" Width="64px" MinWidth="56" />
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.SupplierDisplay)" Caption="Supplier" Width="190px" MinWidth="145" />
                             <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.ICode)" Caption="Item" Width="155px" MinWidth="135" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.IDesc)" Caption="Description" Width="280px" MinWidth="210" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.BalanceQty)" Caption="Balance" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.DraftQty)" Caption="Draft" Width="90px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.AvailableQty)" Caption="Available" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
-                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PurchaseUom)" Caption="UOM" Width="72px" />
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.IDesc)" Caption="Description" Width="240px" MinWidth="180" />
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.BalanceQty)" Caption="PO balance" Width="110px" MinWidth="95" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.DraftQty)" Caption="Draft qty (NEW receipts)" Width="145px" MinWidth="120" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.AvailableQty)" Caption="Available to select" Width="130px" MinWidth="110" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn Caption="Receive qty" Width="155px" MinWidth="135" AllowSort="false" TextAlignment="GridTextAlignment.Right">
+                                <CellDisplayTemplate>
+                                    @{
+                                        var row = (IvGoodsReceiptPoPickerRow)context.DataItem;
+                                    }
+                                    @if (!row.IsEligible)
+                                    {
+                                        <span class="mr-picker-unavail">0 available</span>
+                                    }
+                                    else if (row.IsSelected)
+                                    {
+                                        <div class="mr-picker-qty-cell" @onclick:stopPropagation="true" @onmousedown:stopPropagation="true">
+                                            <DxSpinEdit T="decimal"
+                                                        Value="@row.DraftRecvQty"
+                                                        ValueChanged="@((decimal val) => OnPickerDraftQtyChanged(row, val))"
+                                                        ValueExpression="@(() => row.DraftRecvQty)"
+                                                        Increment="1m"
+                                                        DisplayFormat="n4"
+                                                        BindValueMode="BindValueMode.OnInput"
+                                                        Enabled="@(!IsImportingPoLines && !PoPickerLoading)"
+                                                        CssClass="mr-picker-qty-input"
+                                                        InputCssClass="@(row.HasDraftError ? "mr-picker-qty-input--err" : null)" />
+                                            @if (!string.IsNullOrWhiteSpace(row.DraftQtyError))
+                                            {
+                                                <span class="mr-picker-qty-err" role="alert">@row.DraftQtyError</span>
+                                            }
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <span class="mr-picker-qty-muted">@row.AvailableQty.ToString("n4")</span>
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.PurchaseUom)" Caption="UOM" Width="76px" MinWidth="65" />
                             @if (IsStockGr)
                             {
-                                <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.ToWarehouse)" Caption="Warehouse" Width="110px" MinWidth="100">
+                                <DxGridDataColumn FieldName="@nameof(IvGoodsReceiptPoPickerRow.ToWarehouse)" Caption="Warehouse" Width="115px" MinWidth="100">
                                     <CellDisplayTemplate>
                                         @DisplayOrDash(((IvGoodsReceiptPoPickerRow)context.DataItem).ToWarehouse)
                                     </CellDisplayTemplate>
@@ -382,12 +484,13 @@
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                               Text="Close"
                               IconCssClass="fa-solid fa-xmark"
-                              Click="@ClosePoPicker" />
+                              Click="@ClosePoPicker"
+                              Enabled="@(!IsImportingPoLines)" />
                     <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                              Text="Add selected"
+                              Text="@(IsImportingPoLines ? "Adding…" : SelectedPoPickerRows.Count > 0 ? $"Add selected ({SelectedPoPickerRows.Count})" : "Add selected")"
                               IconCssClass="fa-solid fa-plus"
                               Click="@AddFromPoAsync"
-                              Enabled="@(!PoPickerLoading && SelectedPoPickerRows.Count > 0)" />
+                              Enabled="@CanAddSelectedPoLines" />
                 </div>
             </div>
         </Content>
@@ -415,12 +518,13 @@
                                     <DxTextBox Text="@LinePopup.PoLineNo.ToString()" ReadOnly="true" ValidationEnabled="false" CssClass="erp-form-control--xs" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Balance qty" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="Source qty / limit" ColSpanMd="4">
                                 <Template>
 <DxSpinEdit Value="@LinePopup.FrPurQty"
                                                 DisplayFormat="n4"
                                                 ReadOnly="true" ValidationEnabled="false"
                                                 CssClass="erp-form-control--sm" />
+                                    <p class="mr-popup-hint mt-1">Snapshot limit (not live PO availability).</p>
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Item" ColSpanMd="6">

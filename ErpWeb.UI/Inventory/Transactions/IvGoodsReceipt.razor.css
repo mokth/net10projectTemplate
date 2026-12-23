@@ -276,6 +276,75 @@
     font-size: 0.86rem;
 }
 
+.mr-picker-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0 8px;
+}
+
+.mr-picker-warn {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--mr-hold);
+    background: var(--mr-hold-bg);
+    padding: 3px 8px;
+    border-radius: 999px;
+}
+
+.mr-picker-quickbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.mr-picker-quickbar__select {
+    min-width: 260px;
+    flex: 0 1 360px;
+}
+
+.mr-picker-check {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.mr-picker-qty-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: flex-end;
+}
+
+.mr-picker-qty-input {
+    width: 124px;
+}
+
+.mr-picker-qty-input--err {
+    border-color: var(--danger, #b42318);
+}
+
+.mr-picker-qty-err {
+    color: var(--danger, #b42318);
+    font-size: 0.72rem;
+    line-height: 1.2;
+    white-space: normal;
+    text-align: right;
+}
+
+.mr-picker-qty-muted,
+.mr-picker-unavail {
+    color: var(--mr-muted);
+    font-size: 0.84rem;
+}
+
+.mr-picker-unavail {
+    font-style: italic;
+}
+
 .mr-amount-preview {
     display: flex;
     align-items: center;
