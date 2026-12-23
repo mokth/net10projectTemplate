@@ -2634,6 +2634,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
             // (StdPsize/StdQty/UOM/StockControl), never the current Item Master pack factor. Manual
             // lines resolve the item master primary factor and fail — never assume 1 — on a bad pair.
             decimal pack;
+            var factorFailed = false;
             var invoiceStdUom = item.StdUom;
             var invoiceStockControl = item.StockControl;
             if (linkedDoDetail is not null)
@@ -2645,6 +2646,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 pack = frozen ?? 0m;
                 if (frozen is null)
                 {
+                    factorFailed = true;
                     errors[$"Lines[{lineNo - 1}].DoNo"] =
                         "The Delivery Order line has no usable UOM conversion snapshot. Correct the Delivery Order before invoicing this line.";
                 }
@@ -2661,6 +2663,7 @@ public sealed class SaInvoiceService : ISaInvoiceService
                 pack = frozen ?? 0m;
                 if (frozen is null)
                 {
+                    factorFailed = true;
                     errors[$"Lines[{lineNo - 1}].SoNo"] =
                         "The Sales Order line has no usable UOM conversion snapshot. Correct the Sales Order before invoicing this line.";
                 }
@@ -2678,14 +2681,17 @@ public sealed class SaInvoiceService : ISaInvoiceService
                     out var packError);
                 if (packError is not null)
                 {
-                    errors[$"Lines[{lineNo - 1}].Qty"] = packError;
+                    factorFailed = true;
+                    errors.TryAdd(
+                        $"Lines[{lineNo - 1}].Qty",
+                        SaItemPackValidationMessage.Format(iCode, item, packError));
                 }
             }
 
-            var stdQty = IvQty.Round(qty * pack);
-            if (stdQty == 0m && qty > 0m)
+            var stdQty = factorFailed ? 0m : IvQty.Round(qty * pack);
+            if (!factorFailed && stdQty == 0m && qty > 0m)
             {
-                errors[$"Lines[{lineNo - 1}].Qty"] = "Standard quantity must not be zero.";
+                errors.TryAdd($"Lines[{lineNo - 1}].Qty", "Standard quantity must not be zero.");
             }
 
             if (requiresOverrideValidation)

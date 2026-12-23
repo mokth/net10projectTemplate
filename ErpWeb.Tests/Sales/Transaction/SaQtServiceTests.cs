@@ -1221,6 +1221,39 @@ public partial class SaQtServiceTests : IAsyncLifetime
         Assert.Equal(FixedToday.AddDays(SaQtValidity.DefaultValidityDays), save.Document!.ValidUntil);
     }
 
+    [Fact]
+    public async Task SaveNew_stock_item_with_missing_pack_surfaces_real_uom_error_instead_of_zero_std_qty()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.Add(new IvStockMaster
+            {
+                CompanyCode = "DEMO",
+                ICode = "QT-NO-PACK",
+                IDesc = "Different UOM without pack factor",
+                IClassCode = "RAW",
+                StdUom = "EA",
+                SellingUom = "BOX",
+                StdPackSize = null,
+                StockControl = true,
+                IsActive = true,
+                SellingPrice = 10m,
+                SellingGlCode = "GLSALE",
+                Classification = "CLASS-A",
+                DefWarehouse = "MAIN"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var save = await CreateQtSut().SaveNewAsync(QtRequest(qty: 2m, price: 10m, iCode: "QT-NO-PACK"));
+
+        Assert.False(save.Succeeded);
+        Assert.Equal(SaQtErrorKind.Validation, save.ErrorKind);
+        Assert.Contains("QT-NO-PACK", save.ValidationErrors["Lines[0].OrderQty"], StringComparison.Ordinal);
+        Assert.Contains("1 BOX = n EA", save.ValidationErrors["Lines[0].OrderQty"], StringComparison.Ordinal);
+        Assert.DoesNotContain("Standard quantity must not be zero", save.ValidationErrors["Lines[0].OrderQty"], StringComparison.Ordinal);
+    }
+
     private SaQtService CreateQtSut(
         Mock<IAccessRightService>? access = null,
         ErpWeb.Core.Settings.IAppSettingService? settings = null,

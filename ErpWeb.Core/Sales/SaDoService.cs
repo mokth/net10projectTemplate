@@ -2817,6 +2817,7 @@ public sealed class SaDoService : ISaDoService
             // master primary factor and fail (never assume 1) when a different UOM has no factor.
             decimal stdPsize;
             decimal stdQty;
+            var factorFailed = false;
             var doStdUom = item.StdUom;
             var doStockControl = item.StockControl;
             if (salesOrderDetail is not null)
@@ -2829,6 +2830,7 @@ public sealed class SaDoService : ISaDoService
                 {
                     stdPsize = 0m;
                     stdQty = 0m;
+                    factorFailed = true;
                     errors[$"Lines[{lineNo - 1}].SoLine"] =
                         "The Sales Order line has no usable UOM conversion snapshot. Correct the Sales Order before delivering this line.";
                 }
@@ -2851,15 +2853,21 @@ public sealed class SaDoService : ISaDoService
                     out var packError);
                 if (packError is not null)
                 {
-                    errors[$"Lines[{lineNo - 1}].Qty"] = packError;
+                    factorFailed = true;
+                    stdQty = 0m;
+                    errors.TryAdd(
+                        $"Lines[{lineNo - 1}].Qty",
+                        SaItemPackValidationMessage.Format(iCode, item, packError));
                 }
-
-                stdQty = IvQty.Round(qty * stdPsize);
+                else
+                {
+                    stdQty = IvQty.Round(qty * stdPsize);
+                }
             }
 
-            if (stdQty == 0m && qty > 0m)
+            if (!factorFailed && stdQty == 0m && qty > 0m)
             {
-                errors[$"Lines[{lineNo - 1}].Qty"] = "Standard quantity must not be zero.";
+                errors.TryAdd($"Lines[{lineNo - 1}].Qty", "Standard quantity must not be zero.");
             }
 
             long? deliveryRequestSourceId = line.DeliveryRequestSourceId;

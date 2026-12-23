@@ -2011,15 +2011,20 @@ public sealed partial class SaSoService : ISaSoService
                 item.StdUom,
                 item.StdPackSize,
                 out var packError);
+            var stdQty = 0m;
             if (packError is not null)
             {
-                errors[$"Lines[{index}].OrderQty"] = packError;
+                errors.TryAdd(
+                    $"Lines[{index}].OrderQty",
+                    SaItemPackValidationMessage.Format(iCode, item, packError));
             }
-
-            var stdQty = SaSoQty.RoundQty(orderQty * stdPsize);
-            if (stdQty == 0m && orderQty > 0m)
+            else
             {
-                errors[$"Lines[{index}].OrderQty"] = "Standard quantity must not be zero.";
+                stdQty = SaSoQty.RoundQty(orderQty * stdPsize);
+                if (stdQty == 0m && orderQty > 0m)
+                {
+                    errors.TryAdd($"Lines[{index}].OrderQty", "Standard quantity must not be zero.");
+                }
             }
 
             var warehouse = (line.Warehouse ?? item.DefWarehouse ?? fallbackWh ?? string.Empty).Trim();

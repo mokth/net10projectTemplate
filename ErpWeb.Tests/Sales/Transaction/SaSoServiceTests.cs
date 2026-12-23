@@ -2272,6 +2272,131 @@ public partial class SaSoServiceTests : IAsyncLifetime
         Assert.Null(line.OverrideReason);
     }
 
+    [Fact]
+    public async Task SaveNew_stock_item_with_missing_or_invalid_pack_surfaces_real_uom_error_instead_of_zero_std_qty()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.AddRange(
+                new IvStockMaster
+                {
+                    CompanyCode = "DEMO",
+                    ICode = "NO-SELL-UOM",
+                    IDesc = "Missing selling UOM",
+                    IClassCode = "RAW",
+                    StdUom = "EA",
+                    SellingUom = null,
+                    StockControl = true,
+                    IsActive = true,
+                    SellingPrice = 10m,
+                    SellingGlCode = "GLSALE",
+                    Classification = "CLASS-A",
+                    DefWarehouse = "MAIN"
+                },
+                new IvStockMaster
+                {
+                    CompanyCode = "DEMO",
+                    ICode = "NO-STD-UOM",
+                    IDesc = "Missing std UOM",
+                    IClassCode = "RAW",
+                    StdUom = null,
+                    SellingUom = "EA",
+                    StockControl = true,
+                    IsActive = true,
+                    SellingPrice = 10m,
+                    SellingGlCode = "GLSALE",
+                    Classification = "CLASS-A",
+                    DefWarehouse = "MAIN"
+                },
+                new IvStockMaster
+                {
+                    CompanyCode = "DEMO",
+                    ICode = "DIFF-NO-PACK",
+                    IDesc = "Different UOM without pack factor",
+                    IClassCode = "RAW",
+                    StdUom = "EA",
+                    SellingUom = "BOX",
+                    StdPackSize = null,
+                    StockControl = true,
+                    IsActive = true,
+                    SellingPrice = 10m,
+                    SellingGlCode = "GLSALE",
+                    Classification = "CLASS-A",
+                    DefWarehouse = "MAIN"
+                },
+                new IvStockMaster
+                {
+                    CompanyCode = "DEMO",
+                    ICode = "TINY-PACK",
+                    IDesc = "Tiny valid pack factor",
+                    IClassCode = "RAW",
+                    StdUom = "EA",
+                    SellingUom = "BOX",
+                    StdPackSize = 0.0001m,
+                    StockControl = true,
+                    IsActive = true,
+                    SellingPrice = 10m,
+                    SellingGlCode = "GLSALE",
+                    Classification = "CLASS-A",
+                    DefWarehouse = "MAIN"
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var so = CreateSoSut();
+        var result = await so.SaveNewAsync(new SaSoSaveRequest
+        {
+            SoDate = FixedToday,
+            CustCode = "CUST01",
+            Currency = "MYR",
+            PayCode = "NET30",
+            CustPo = "PO-PACK-TEST",
+            SalesRep = "SM1",
+            Lines =
+            [
+                SoLine("NO-SELL-UOM", 5m, 10m),
+                SoLine("NO-STD-UOM", 5m, 10m),
+                SoLine("DIFF-NO-PACK", 5m, 10m),
+                SoLine("TINY-PACK", 0.0001m, 10m),
+                SoLine("NO-SELL-UOM", 0m, 10m)
+            ]
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(SaSoErrorKind.Validation, result.ErrorKind);
+
+        Assert.Contains("NO-SELL-UOM", result.ValidationErrors["Lines[0].OrderQty"], StringComparison.Ordinal);
+        Assert.Contains("Selling UOM", result.ValidationErrors["Lines[0].OrderQty"], StringComparison.Ordinal);
+        Assert.DoesNotContain("Standard quantity must not be zero", result.ValidationErrors["Lines[0].OrderQty"], StringComparison.Ordinal);
+
+        Assert.Contains("NO-STD-UOM", result.ValidationErrors["Lines[1].OrderQty"], StringComparison.Ordinal);
+        Assert.Contains("Standard UOM", result.ValidationErrors["Lines[1].OrderQty"], StringComparison.Ordinal);
+        Assert.DoesNotContain("Standard quantity must not be zero", result.ValidationErrors["Lines[1].OrderQty"], StringComparison.Ordinal);
+
+        Assert.Contains("DIFF-NO-PACK", result.ValidationErrors["Lines[2].OrderQty"], StringComparison.Ordinal);
+        Assert.Contains("1 BOX = n EA", result.ValidationErrors["Lines[2].OrderQty"], StringComparison.Ordinal);
+        Assert.DoesNotContain("Standard quantity must not be zero", result.ValidationErrors["Lines[2].OrderQty"], StringComparison.Ordinal);
+
+        // Genuine tiny-qty rounding to zero still reports Standard quantity must not be zero.
+        Assert.Equal("Standard quantity must not be zero.", result.ValidationErrors["Lines[3].OrderQty"]);
+
+        // Zero OrderQty still reports Order quantity must be greater than zero.
+        Assert.Equal("Order quantity must be greater than zero.", result.ValidationErrors["Lines[4].OrderQty"]);
+
+        // Manual DO and manual Invoice also surface the real Item Master pack error instead of clobbering it.
+        var doResult = await CreateDoSut().SaveNewAsync(DoRequest(qty: 5m, price: 10m, iCode: "DIFF-NO-PACK"));
+        Assert.False(doResult.Succeeded);
+        Assert.Equal(SaDoErrorKind.Validation, doResult.ErrorKind);
+        Assert.Contains("DIFF-NO-PACK", doResult.ValidationErrors["Lines[0].Qty"], StringComparison.Ordinal);
+        Assert.Contains("1 BOX = n EA", doResult.ValidationErrors["Lines[0].Qty"], StringComparison.Ordinal);
+
+        var invResult = await CreateInvoiceSut().SaveNewAsync(InvoiceRequest(qty: 5m, price: 10m, iCode: "NO-SELL-UOM"));
+        Assert.False(invResult.Succeeded);
+        Assert.Equal(SaInvoiceErrorKind.Validation, invResult.ErrorKind);
+        Assert.Contains("NO-SELL-UOM", invResult.ValidationErrors["Lines[0].Qty"], StringComparison.Ordinal);
+        Assert.Contains("Selling UOM", invResult.ValidationErrors["Lines[0].Qty"], StringComparison.Ordinal);
+    }
+
     private static SaSoLineRequest SoLine(
         string iCode,
         decimal qty,
