@@ -113,7 +113,8 @@ public sealed class StockPostingCoordinator : IStockPostingCoordinator
             if (replay is not null)
             {
                 await transaction.RollbackAsync(cancellationToken);
-                if (!string.Equals(replay.RequestFingerprint, command.Evidence.RequestFingerprint, StringComparison.Ordinal))
+                if (!string.Equals(replay.RequestFingerprint, command.Evidence.RequestFingerprint, StringComparison.Ordinal)
+                    || !string.Equals(replay.SourceSnapshotHash, command.Evidence.SourceSnapshotHash, StringComparison.Ordinal))
                     return Failure<T>(new(
                         StockLedgerErrorCodes.RequestIdReused,
                         "The request ID was already used with different semantic input."));
@@ -265,7 +266,8 @@ public sealed class StockPostingCoordinator : IStockPostingCoordinator
             && x.RequestId == command.RequestId, cancellationToken);
         if (replay is not null)
         {
-            if (!string.Equals(replay.RequestFingerprint, command.Evidence.RequestFingerprint, StringComparison.Ordinal))
+            if (!string.Equals(replay.RequestFingerprint, command.Evidence.RequestFingerprint, StringComparison.Ordinal)
+                || !string.Equals(replay.SourceSnapshotHash, command.Evidence.SourceSnapshotHash, StringComparison.Ordinal))
                 return new(true, false, null, new(
                     StockLedgerErrorCodes.RequestIdReused,
                     "The request ID was already used with different semantic input."));

@@ -60,6 +60,8 @@ public sealed class IvSpShipmentResult
 {
     public bool Succeeded { get; init; }
     public bool HasIncompleteLines { get; init; }
+    public bool NeedsReplanning { get; init; }
+    public string? ReplanningReason { get; init; }
     public string? ErrorMessage { get; init; }
     public IvSpShipmentErrorKind ErrorKind { get; init; }
     public int BatchId { get; init; }

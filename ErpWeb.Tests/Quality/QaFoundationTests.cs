@@ -70,68 +70,142 @@ public class QaFoundationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Policy_refuses_to_enable_physical_warehouse_hold()
+    public async Task Policy_single_company_toggle_enables_all_qa_workflows_together_and_disables_when_no_obligations()
     {
-        var result = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand
+        var policies = CreatePolicyService();
+        var enabled = await policies.SaveAsync(new QaPolicySaveCommand
         {
             InspectorApproverSeparation = true,
-            PhysicalHoldEnabled = true
+            Enabled = true
         });
-        Assert.False(result.Succeeded);
-        Assert.Contains("frozen", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("physical hold", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.True(enabled.Succeeded, enabled.ErrorMessage);
+        Assert.True(enabled.Policy!.Enabled);
+        Assert.True(enabled.Policy.IncomingInspectionEnabled);
+        Assert.True(enabled.Policy.FinalFgInspectionEnabled);
+        Assert.True(enabled.Policy.LogicalHoldEnabled);
+        Assert.True(enabled.Policy.PhysicalHoldEnabled);
+        Assert.True(enabled.Policy.NonGoodEnabled);
+
+        // Turning off succeeds when no posted QA allocations or active holds exist.
+        var disabled = await policies.SaveAsync(new QaPolicySaveCommand
+        {
+            InspectorApproverSeparation = true,
+            Enabled = false,
+            RowVersion = enabled.Policy.RowVersion
+        });
+        Assert.True(disabled.Succeeded, disabled.ErrorMessage);
+        Assert.False(disabled.Policy!.Enabled);
+        Assert.False(disabled.Policy.IncomingInspectionEnabled);
+        Assert.False(disabled.Policy.FinalFgInspectionEnabled);
+        Assert.False(disabled.Policy.LogicalHoldEnabled);
+        Assert.False(disabled.Policy.PhysicalHoldEnabled);
+        Assert.False(disabled.Policy.NonGoodEnabled);
     }
 
     [Fact]
-    public async Task Policy_refuses_to_enable_nongood_daily_production_gate()
+    public async Task Policy_refuses_to_turn_off_while_active_holds_or_posted_allocations_exist()
     {
-        var result = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand
+        var policies = CreatePolicyService();
+        var enabled = await policies.SaveAsync(new QaPolicySaveCommand
         {
             InspectorApproverSeparation = true,
-            NonGoodEnabled = true
+            Enabled = true
         });
-        Assert.False(result.Succeeded);
-        Assert.Contains("frozen", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("non-good", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.True(enabled.Succeeded, enabled.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+            db.QaPhysicalHolds.Add(new ErpWeb.Model.Entities.Quality.QaPhysicalHold
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseId = 1,
+                CaseLineId = 1,
+                BalLocId = 10,
+                ItemCode = "A100",
+                WarehouseCode = "MAIN",
+                LocationCode = "BIN1",
+                LotNo = "LOT-1",
+                ItemStatus = IvItemStatuses.Active,
+                ReservedBaseQty = 5m,
+                Status = QaLogicalHoldStatuses.Active,
+                Cause = QaLogicalHoldCauses.KeepHold,
+                CreatedAtUtc = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var turnOff = await policies.SaveAsync(new QaPolicySaveCommand
+        {
+            InspectorApproverSeparation = true,
+            Enabled = false,
+            RowVersion = enabled.Policy!.RowVersion
+        });
+        Assert.False(turnOff.Succeeded);
+        Assert.Equal(QaReadinessMessages.CannotTurnOffWithObligations, turnOff.ErrorMessage);
     }
 
     [Fact]
-    public async Task Policy_refuses_to_enable_finished_goods_inspection_gate()
+    public async Task Policy_refuses_to_enable_when_posting_schema_is_incomplete()
     {
-        var result = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand
+        await using var partialConn = new SqliteConnection("DataSource=:memory:");
+        await partialConn.OpenAsync();
+        var partialOptions = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(partialConn).Options;
+        IDbContextFactory<AppDbContext> partialFactory = new TestDbContextFactory(partialOptions);
+        await using (var db = await partialFactory.CreateDbContextAsync())
+        {
+            await db.Database.EnsureCreatedAsync();
+            await db.Database.ExecuteSqlRawAsync("DROP TABLE QaReceiptBatchLink;");
+        }
+
+        var partialPolicies = new QaPolicyService(partialFactory, _tenant.Object, _access.Object);
+        var result = await partialPolicies.SaveAsync(new QaPolicySaveCommand
         {
             InspectorApproverSeparation = true,
-            FinalFgInspectionEnabled = true
+            Enabled = true
         });
         Assert.False(result.Succeeded);
-        Assert.Contains("frozen", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("finished-goods", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("incomplete", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task Policy_refuses_to_enable_incoming_inspection_gate()
+    public async Task Policy_rejects_stale_row_version_and_isolates_non_qa_companies()
     {
-        var result = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand
+        var policies = CreatePolicyService();
+        var first = await policies.SaveAsync(new QaPolicySaveCommand
         {
             InspectorApproverSeparation = true,
-            IncomingInspectionEnabled = true
+            Enabled = true
         });
-        Assert.False(result.Succeeded);
-        Assert.Contains("frozen", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("incoming", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-    }
+        Assert.True(first.Succeeded, first.ErrorMessage);
 
-    [Fact]
-    public async Task Policy_refuses_to_enable_logical_wip_hold()
-    {
-        var result = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand
+        // Stamp a non-empty RowVersion (SQLite does not auto-generate SQL Server rowversion)
+        await using (var db = await _factory.CreateDbContextAsync())
         {
-            InspectorApproverSeparation = true,
-            LogicalHoldEnabled = true
+            await db.Database.ExecuteSqlRawAsync("UPDATE QaPolicy SET RowVersion = X'01020304' WHERE CompanyCode = 'DEMO';");
+        }
+
+        var stale = await policies.SaveAsync(new QaPolicySaveCommand
+        {
+            InspectorApproverSeparation = false,
+            Enabled = true,
+            RowVersion = [9, 9, 9, 9]
         });
-        Assert.False(result.Succeeded);
-        Assert.Contains("frozen", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("logical hold", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.False(stale.Succeeded);
+        Assert.Equal(QaCaseMessages.PolicyChangedReload, stale.ErrorMessage);
+
+        // A different company remains completely unaffected (QA off by default).
+        _scope = new InventoryTenantScope { CompanyCode = "OTHER", BranchCode = "HQ", UserId = "tester" };
+        BindTenant();
+        var otherPolicy = await policies.GetAsync();
+        Assert.True(otherPolicy.Succeeded, otherPolicy.ErrorMessage);
+        Assert.False(otherPolicy.Policy!.Enabled);
+        Assert.False(otherPolicy.Policy.IncomingInspectionEnabled);
+        Assert.False(otherPolicy.Policy.FinalFgInspectionEnabled);
+        Assert.False(otherPolicy.Policy.LogicalHoldEnabled);
+        Assert.False(otherPolicy.Policy.PhysicalHoldEnabled);
+        Assert.False(otherPolicy.Policy.NonGoodEnabled);
     }
 
     [Fact]

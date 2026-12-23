@@ -50,7 +50,9 @@ internal static class QaInquiryQuerying
                 || (x.WorkOrderNo != null && x.WorkOrderNo.Contains(text))
                 || (x.PoNo != null && x.PoNo.Contains(text))
                 || (x.DeliveryNote != null && x.DeliveryNote.Contains(text))
-                || x.Lines.Any(l => l.ItemCode.Contains(text) || (l.LotNo != null && l.LotNo.Contains(text))));
+                || x.Lines.Any(l => l.ItemCode.Contains(text)
+                    || (l.LotNo != null && l.LotNo.Contains(text))
+                    || (l.PoNo != null && l.PoNo.Contains(text))));
         }
 
         if (!string.IsNullOrWhiteSpace(query.ItemCode))
@@ -68,7 +70,8 @@ internal static class QaInquiryQuerying
         if (!string.IsNullOrWhiteSpace(query.PoNo))
         {
             var po = query.PoNo.Trim();
-            rows = rows.Where(x => x.PoNo == po);
+            rows = rows.Where(x => x.Lines.Any(l => l.PoNo == po)
+                || (x.PoNo == po && (!x.Lines.Any() || x.Lines.Any(l => l.PoNo == null))));
         }
 
         if (!string.IsNullOrWhiteSpace(query.WorkOrderNo))

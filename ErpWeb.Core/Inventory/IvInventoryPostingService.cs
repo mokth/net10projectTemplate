@@ -324,6 +324,91 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                 : "A sealed V2 posting already exists for this batch, but the document is not POSTED. Posting was not repeated. Run posting reconciliation."));
     }
 
+    private async Task<IvInventoryPostingBatchResult?> TryResolveStandaloneSealedReplayAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        int batchNo,
+        bool reversal,
+        CancellationToken cancellationToken)
+    {
+        if (_coordinator is null || _historyWriter is null)
+            return null;
+
+        var batchInfo = await db.IvTrxBatches.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo)
+            .Select(x => new { x.Id, x.TrxType, x.TrxDtTime, x.BatchStatus, x.PostingOperationId, x.RollbackOperationId })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (batchInfo is null)
+            return null;
+
+        var command = await InventoryStockPostingCommandFactory.CreateAsync(
+            db, companyCode, branchCode, batchNo, reversal, batchInfo.TrxDtTime, cancellationToken);
+        var replay = await db.StockPostings.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.CompanyCode == companyCode
+            && x.BranchCode == branchCode
+            && x.CommandType == command.CommandType
+            && x.RequestId == command.RequestId, cancellationToken);
+        if (replay is null)
+            return null;
+
+        if (!string.Equals(replay.RequestFingerprint, command.Evidence.RequestFingerprint, StringComparison.Ordinal)
+            || !string.Equals(replay.SourceSnapshotHash, command.Evidence.SourceSnapshotHash, StringComparison.Ordinal))
+        {
+            return IvInventoryPostingBatchResult.Fail(
+                batchNo,
+                "The request ID was already used with different semantic input.");
+        }
+
+        if (replay.SealedAtUtc is null)
+        {
+            return IvInventoryPostingBatchResult.Fail(
+                batchNo,
+                "An unsealed posting exists for this request.");
+        }
+
+        var expectedStatus = reversal ? IvBatchStatuses.New : IvBatchStatuses.Posted;
+        if (string.Equals(batchInfo.BatchStatus, expectedStatus, StringComparison.OrdinalIgnoreCase))
+        {
+            var opId = reversal ? batchInfo.RollbackOperationId : batchInfo.PostingOperationId;
+            return IvInventoryPostingBatchResult.Ok(batchNo, opId ?? Guid.Empty);
+        }
+
+        return IvInventoryPostingBatchResult.Fail(
+            batchNo,
+            reversal
+                ? "A sealed V2 rollback posting already exists for this batch, but the document is not NEW. Rollback was not repeated. Run posting reconciliation."
+                : "A sealed V2 posting already exists for this batch, but the document is not POSTED. Posting was not repeated. Run posting reconciliation.");
+    }
+
+    private static string? ValidateRollbackCycleGuard(
+        IvTrxBatch batch,
+        IReadOnlyList<IvTrxBatchDetail> details,
+        IvGoodsReceiptRollbackTarget? target)
+    {
+        if (target is null)
+            return null;
+
+        if (target.ExpectedDocumentRevision is int expectedRev)
+        {
+            var actualRev = details.Count == 0 ? 0 : details.Max(x => x.DocumentRevision);
+            if (actualRev != expectedRev)
+            {
+                return "This goods receipt posting cycle has changed (for example, it was already rolled back and reposted). Reload and confirm before rolling back.";
+            }
+        }
+
+        if (target.ExpectedPostingOperationId is Guid expectedOpId && expectedOpId != Guid.Empty)
+        {
+            if (batch.PostingOperationId != expectedOpId)
+            {
+                return "This goods receipt posting cycle has changed (for example, it was already rolled back and reposted). Reload and confirm before rolling back.";
+            }
+        }
+
+        return null;
+    }
+
     private static void AdvanceBatchDocumentRevision(IReadOnlyList<IvTrxBatchDetail> details)
     {
         if (details.Count == 0)
@@ -375,11 +460,25 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         CancellationToken cancellationToken = default) =>
         DispatchAsync(trxType, batchNos, post: false, cancellationToken);
 
+    public Task<IvInventoryPostingResult> RollbackAsync(
+        string trxType,
+        IReadOnlyList<IvGoodsReceiptRollbackTarget> targets,
+        CancellationToken cancellationToken = default)
+    {
+        if (targets is null || targets.Count == 0)
+            return Task.FromResult(IvInventoryPostingResult.Fail("No record selected."));
+        var byBatch = new Dictionary<int, IvGoodsReceiptRollbackTarget>();
+        foreach (var target in targets)
+            byBatch.TryAdd(target.BatchNo, target);
+        return DispatchAsync(trxType, targets.Select(x => x.BatchNo).ToList(), post: false, cancellationToken, byBatch);
+    }
+
     private async Task<IvInventoryPostingResult> DispatchAsync(
         string trxType,
         IReadOnlyList<int> batchNos,
         bool post,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<int, IvGoodsReceiptRollbackTarget>? rollbackTargets = null)
     {
         var type = (trxType ?? string.Empty).Trim().ToUpperInvariant();
         var isMr = string.Equals(type, IvTrxTypes.MiscellaneousReceipt, StringComparison.OrdinalIgnoreCase);
@@ -454,9 +553,11 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                     if (isGr || isNg)
                     {
                         var expectedTrxType = isNg ? IvTrxTypes.NonStockGoodsReceive : IvTrxTypes.GoodsReceive;
+                        IvGoodsReceiptRollbackTarget? rollbackTarget = null;
+                        rollbackTargets?.TryGetValue(batchNo, out rollbackTarget);
                         return post
                             ? await PostGoodsReceiptAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct)
-                            : await RollBackGoodsReceiptAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct);
+                            : await RollBackGoodsReceiptAsync(scope.CompanyCode, scope.BranchCode!, scope.UserId, batchNo, expectedTrxType, ct, rollbackTarget);
                     }
                     if (isMi || isSc || isVr)
                     {
@@ -1315,6 +1416,12 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+        if (await TryResolveStandaloneSealedReplayAsync(
+                db, companyCode, branchCode, batchNo, reversal: false, cancellationToken) is { } sealedReplay)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return sealedReplay;
+        }
         if (expectedTrxType == IvTrxTypes.GoodsReceive
             && await RejectFastPathStalenessAsync(db, companyCode, branchCode,
                 batchNo, expectedTrxType, cancellationToken) is { } staleRoute)
@@ -1413,8 +1520,28 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         string userId,
         int batchNo,
         string expectedTrxType,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IvGoodsReceiptRollbackTarget? rollbackTarget = null)
     {
+        if (rollbackTarget is not null)
+        {
+            await using var precheckDb = await _dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var precheckTx = await precheckDb.Database.BeginTransactionAsync(cancellationToken);
+            await new BranchStockTransactionLock().AcquireAsync(precheckDb, companyCode, branchCode, cancellationToken);
+            var precheckSnapshot = await LoadGoodsReceiptSnapshotAsync(precheckDb, companyCode, branchCode, batchNo, expectedTrxType, cancellationToken);
+            if (precheckSnapshot.Error is not null)
+            {
+                await precheckTx.RollbackAsync(cancellationToken);
+                return IvInventoryPostingBatchResult.Fail(batchNo, precheckSnapshot.Error);
+            }
+            if (ValidateRollbackCycleGuard(precheckSnapshot.Batch!, precheckSnapshot.Details!, rollbackTarget) is string staleCycle)
+            {
+                await precheckTx.RollbackAsync(cancellationToken);
+                return IvInventoryPostingBatchResult.Fail(batchNo, staleCycle);
+            }
+            await precheckTx.RollbackAsync(cancellationToken);
+        }
+
         if (_openPeriodBackdatedReplayEnabled
             && expectedTrxType == IvTrxTypes.GoodsReceive
             && _coordinator is not null
@@ -1466,6 +1593,12 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         {
             await tx.RollbackAsync(cancellationToken);
             return IvInventoryPostingBatchResult.Fail(batchNo, snapshot.Error);
+        }
+
+        if (ValidateRollbackCycleGuard(snapshot.Batch!, snapshot.Details!, rollbackTarget) is string cycleError)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return IvInventoryPostingBatchResult.Fail(batchNo, cycleError);
         }
 
         var identityError = await ValidateGoodsReceiptRollbackIdentityAsync(
@@ -5282,19 +5415,21 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
         IEnumerable<PoOrder> orders,
         CancellationToken cancellationToken)
     {
-        var codes = orders
+        var orderList = orders as ICollection<PoOrder> ?? orders.ToList();
+        var companyCode = orderList.Select(x => x.CompanyCode).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+        var codes = orderList
             .SelectMany(x => x.Details)
             .Select(x => (x.ICode ?? string.Empty).Trim())
             .Where(x => x.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (codes.Count == 0)
+        if (codes.Count == 0 || string.IsNullOrWhiteSpace(companyCode))
         {
             return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         }
 
         return await db.IvStockMasters.AsNoTracking()
-            .Where(x => codes.Contains(x.ICode))
+            .Where(x => x.CompanyCode == companyCode && codes.Contains(x.ICode))
             .Select(x => new { x.ICode, x.IType })
             .ToDictionaryAsync(x => x.ICode, x => x.IType, StringComparer.OrdinalIgnoreCase, cancellationToken);
     }

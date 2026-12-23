@@ -123,7 +123,7 @@ public sealed partial class ProductionFinishedGoodReceiptService
                     throw new FgException(qaClaimError);
             }
             else if (await (qaFg ?? DisabledQaFgAuthorization.Instance).RestoreFinishedGoodAsync(
-                    db, scope.CompanyCode, scope.BranchCode!, r.BatchId, ct) is string qaRestoreError)
+                    db, scope.CompanyCode, scope.BranchCode!, r.BatchId, r.DocumentRevision, ct) is string qaRestoreError)
                 throw new FgException(qaRestoreError);
             var snapshot = StockPostingFingerprint.Create(new { request.Id, Version = Convert.ToBase64String(request.ExpectedVersion), Command = commandType, request.Reason },
                 new { r.BatchId, r.WorkOrderId, r.DocumentRevision, EffectiveAt = date, Lines = r.Sources.OrderBy(x => x.Id).Select(s => new {

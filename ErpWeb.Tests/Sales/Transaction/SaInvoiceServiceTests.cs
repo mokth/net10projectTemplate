@@ -461,6 +461,116 @@ public class SaInvoiceServiceTests : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
+    [Theory]
+    [InlineData(new object[] { 80, true })]
+    [InlineData(new object[] { 81, false })]
+    public async Task Direct_stock_invoice_post_respects_twenty_unit_quality_hold(decimal quantity, bool allowed)
+    {
+        DateTime today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Asia/Kuala_Lumpur")).Date;
+        int balId = await SeedBalLocAsync(100m, today.AddDays(-5.0));
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCompanyAsync(db);
+            await InventoryLedgerTestFixture.SeedActiveEpochAsync(db);
+            await InventoryLedgerTestFixture.SeedCostPolicyAsync(db, "MOVING_AVERAGE");
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 100m, 10m);
+            await InventoryLedgerTestFixture.SeedOpeningValuationFactAsync(db, "A100", 100m, 10m, today.AddDays(-6.0));
+            IvBalLoc balance = await db.IvBalLocs.SingleAsync((IvBalLoc x) => x.Id == balId);
+            db.QaPolicies.Add(new QaPolicy
+            {
+                CompanyCode = "DEMO",
+                Version = 1,
+                Enabled = true,
+                IsPublished = true,
+                PhysicalHoldEnabled = true,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "TEST"
+            });
+            QaCaseLine line = new QaCaseLine
+            {
+                LineNo = 1,
+                ItemCode = "A100",
+                Uom = "EA",
+                Qty = 20m
+            };
+            QaCase qa = new QaCase
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseNo = "QA-DIRECT-INVOICE",
+                CaseDate = today,
+                Status = "APPROVED",
+                SourceType = "INVENTORY_STOCK",
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "TEST",
+                Lines = new List<QaCaseLine>(1) { line }
+            };
+            qa.PhysicalHolds.Add(new QaPhysicalHold
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseLine = line,
+                BalLocId = balId,
+                ItemCode = balance.ICode,
+                WarehouseCode = balance.WhCode,
+                LocationCode = balance.LocCode,
+                LotNo = (balance.LotNo ?? string.Empty),
+                ItemStatus = balance.IStatus,
+                ReservedBaseQty = 20m,
+                Status = "ACTIVE",
+                Cause = "KEEP_HOLD",
+                CreatedAtUtc = DateTime.UtcNow
+            });
+            db.QaCases.Add(qa);
+            await db.SaveChangesAsync();
+        }
+        IvInventoryPostingService posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory, "DEMO", "HQ", null, null, enableBackdatedReplay: false, null, new QaPhysicalHoldAuthorizationService());
+        SaInvoiceService invoice = CreateSut(posting, "SITE", null, null, new FixedCurrentDateService(today));
+        SaInvoiceOperationResult saved = await invoice.SaveNewAsync(Request(quantity, 20m, "CUST01", today));
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        SaInvoiceOperationResult shipment = await ShipAsync(invoice, saved.InvNo);
+        Assert.True(shipment.Succeeded, shipment.ErrorMessage);
+        Assert.True(shipment.Document.ShipmentComplete);
+        int postingsBefore;
+        int factsBefore;
+        int historiesBefore;
+        await using (AppDbContext db2 = await _factory.CreateDbContextAsync())
+        {
+            postingsBefore = await db2.StockPostings.CountAsync();
+            factsBefore = await db2.StockValuationFacts.CountAsync();
+            historiesBefore = await db2.IvTrxHistories.CountAsync();
+        }
+        SaInvoiceOperationResult post = await invoice.PostAsync([saved.InvNo]);
+        Assert.Equal(allowed, post.Succeeded);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        StockCostState state = await verify.StockCostStates.SingleAsync((StockCostState x) => x.ItemCode == "A100");
+        QaPhysicalHold hold = await verify.QaPhysicalHolds.SingleAsync();
+        Assert.Equal<(string, decimal)>(("ACTIVE", 20m), (hold.Status, hold.ReservedBaseQty));
+        if (allowed)
+        {
+            Assert.Equal("POSTED", (await verify.SaInvoices.SingleAsync()).Status);
+            decimal expected = 20m;
+            Assert.Equal(expected, (await verify.IvBalLocs.SingleAsync((IvBalLoc x) => x.Id == balId)).StdQty);
+            Assert.Equal((20m, 200m), (state.OnHandBaseQty, state.InventoryValue));
+            return;
+        }
+        string error = post.ErrorMessage ?? post.Posting.FirstOrDefault()?.ErrorMessage ?? string.Empty;
+        Assert.Contains("Quality holds", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("NEW", (await verify.SaInvoices.SingleAsync()).Status);
+        decimal expected2 = 100m;
+        Assert.Equal(expected2, (await verify.IvBalLocs.SingleAsync((IvBalLoc x) => x.Id == balId)).StdQty);
+        Assert.Equal((100m, 1000m), (state.OnHandBaseQty, state.InventoryValue));
+        int expected3 = postingsBefore;
+        Assert.Equal(expected3, await verify.StockPostings.CountAsync());
+        int expected4 = factsBefore;
+        Assert.Equal(expected4, await verify.StockValuationFacts.CountAsync());
+        int expected5 = historiesBefore;
+        Assert.Equal(expected5, await verify.IvTrxHistories.CountAsync());
+        IvTrxBatch batch = await verify.IvTrxBatches.Include((IvTrxBatch x) => x.Details).SingleAsync((IvTrxBatch x) => x.TrxType == "SP" && x.RefNo == saved.InvNo);
+        Assert.Equal("NEW", batch.BatchStatus);
+        Assert.Equal(quantity, Assert.Single(batch.Details).FrStdQty);
+    }
+
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     private async Task AssertIncompleteSalesCostEvidenceIsUnresolvedAsync(

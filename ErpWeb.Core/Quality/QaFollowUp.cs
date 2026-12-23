@@ -46,7 +46,12 @@ internal static class QaFollowUp
                 && (excludeActionNo is null || x.ActionNo != excludeActionNo))
             .Sum(x => x.Qty));
 
-    public static string? ValidateNewQty(QaCase entity, QaCaseLine line, string actionType, decimal qty)
+    public static string? ValidateNewQty(
+        QaCase entity,
+        QaCaseLine line,
+        string actionType,
+        decimal qty,
+        decimal? existingOutputHoldQty = null)
     {
         if (!QaActionTypes.IsQuantitative(actionType))
         {
@@ -59,7 +64,20 @@ internal static class QaFollowUp
             return "Follow-up quantity must be greater than zero.";
         }
 
-        var remaining = IvQty.Round(DecisionQty(line, actionType) - AssignedQty(entity, line, actionType));
+        var decisionCap = DecisionQty(line, actionType);
+        if (string.Equals(entity.SourceType, QaSourceTypes.ProductionOutputNonGood, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(actionType, QaActionTypes.Rework, StringComparison.OrdinalIgnoreCase)
+            && existingOutputHoldQty is > 0m)
+        {
+            var holdCap = IvQty.Round(existingOutputHoldQty.Value);
+            var effectiveCap = Math.Max(decisionCap, holdCap);
+            var remainingHoldRework = IvQty.Round(effectiveCap - AssignedQty(entity, line, actionType));
+            return requested > remainingHoldRework
+                ? "Rework follow-up quantity cannot exceed the existing Daily Production hold quantity."
+                : null;
+        }
+
+        var remaining = IvQty.Round(decisionCap - AssignedQty(entity, line, actionType));
         return requested > remaining
             ? "Follow-up quantity cannot exceed the remaining reject, rework, or hold decision quantity."
             : null;

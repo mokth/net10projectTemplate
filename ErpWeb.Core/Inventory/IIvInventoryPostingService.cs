@@ -182,6 +182,12 @@ public interface IIvInventoryPostingService
         IReadOnlyList<int> batchNos,
         CancellationToken cancellationToken = default);
 
+    Task<IvInventoryPostingResult> RollbackAsync(
+        string trxType,
+        IReadOnlyList<IvGoodsReceiptRollbackTarget> targets,
+        CancellationToken cancellationToken = default) =>
+        RollbackAsync(trxType, targets.Select(x => x.BatchNo).ToList(), cancellationToken);
+
     /// <summary>
     /// Stock-out post on the caller's context and transaction. Does not SaveChanges or Commit.
     /// Caller must already have begun a transaction on <paramref name="db"/>.

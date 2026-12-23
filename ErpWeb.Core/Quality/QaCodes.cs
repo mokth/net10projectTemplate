@@ -226,6 +226,10 @@ public static class QaCaseMessages
         "Complete or cancel open follow-up tasks before closing this case. Follow-up is a QA task, not a stock posting.";
     public const string FollowUpNotInstalled =
         "Follow-up tracking is not installed on this database. Inspection records still save. Attachments stay deferred.";
+    public const string SupplierCodeTooLong =
+        "Supplier code is longer than QA can store (maximum 20 characters). Contact your administrator.";
+    public const string FollowUpRequestChanged =
+        "This follow-up request was already used with different details. Reload and try again.";
     public const string AttachmentsDeferred =
         "Attachments are not enabled. Record completion evidence as text on the follow-up task.";
     public const string ReinspectionBlocked =

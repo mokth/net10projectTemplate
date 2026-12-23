@@ -657,7 +657,8 @@ public sealed class ProductionStockAdjustmentServiceTests : IAsyncDisposable
             }],
         });
         Assert.False(saved.Succeeded);
-        Assert.Equal(QaReadinessMessages.FinalFgFrozen, saved.Message);
+        Assert.Contains("FG staging", saved.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("blocked", saved.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
     private ProductionStockAdjustmentService CreateService(

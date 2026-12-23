@@ -1963,7 +1963,7 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
             else if (policy?.NonGoodEnabled == true)
             {
                 dailyBlocked = true;
-                dailyMsg = QaReadinessMessages.NonGoodFrozen;
+                dailyMsg = QaReadinessMessages.QuickEntryDailyRequiresStandard;
             }
         }
 
@@ -1977,7 +1977,7 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
             else if (policy?.FinalFgInspectionEnabled == true)
             {
                 fgBlocked = true;
-                fgMsg = QaReadinessMessages.FinalFgFrozen;
+                fgMsg = QaReadinessMessages.QuickEntryFgRequiresStandard;
             }
         }
 

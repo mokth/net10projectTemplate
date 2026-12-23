@@ -809,7 +809,9 @@ public sealed class FinishedGoodReceiptSqlServerTests
         bool valueInventory = false, bool singleContribution = false,
         decimal singleContributionQty = 10m,
         decimal singleContributionValue = 120m,
-        IQaFgAuthorization? qaFg = null)
+        IQaFgAuthorization? qaFg = null,
+        IQaLogicalHoldAuthorization? qaHold = null,
+        IQaPhysicalHoldAuthorization? qaPhysical = null)
     {
         await using var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync(); await db.Database.EnsureCreatedAsync();
         var company = existingCompany;
@@ -857,7 +859,7 @@ public sealed class FinishedGoodReceiptSqlServerTests
         });
         await db.SaveChangesAsync();
         var fixture = new Fixture(factory, company, order.Uid, pool.Uid, route.Uid,
-            operation.Uid, branch, valueInventory, qaFg);
+            operation.Uid, branch, valueInventory, qaFg, qaHold, qaPhysical);
         // The third contributor remains unused by FIFO for a six-unit receipt, but it must
         // still be retained as a pooled-value dependency.
         if (singleContribution)
@@ -1067,11 +1069,11 @@ public sealed class FinishedGoodReceiptSqlServerTests
         Assert.NotNull((await verify.ProductionBalLots.SingleAsync(x => x.Uid == f.PoolId)).ProductionLocationId);
     }
 
-    private sealed class FailureWriter(Func<bool> fail) : IProductionStockWriter
+    private sealed class FailureWriter(Func<bool> fail, IQaLogicalHoldAuthorization? qaHold = null) : IProductionStockWriter
     {
         public async Task<IReadOnlyList<ProductionBalLotMovement>> ApplyAsync(StockPostingContext context, IReadOnlyCollection<ProductionStockLeg> legs, CancellationToken cancellationToken = default)
         {
-            var result = await new ProductionStockWriter(new StockMovementRegistry()).ApplyAsync(context, legs, cancellationToken);
+            var result = await new ProductionStockWriter(new StockMovementRegistry(), qaHold).ApplyAsync(context, legs, cancellationToken);
             if (fail()) throw new InvalidOperationException("Injected failure after stock legs");
             return result;
         }
@@ -1519,7 +1521,9 @@ public sealed class FinishedGoodReceiptSqlServerTests
         private readonly StockPostingCoordinator _coordinator;
         public Fixture(TestDbContextFactory factory, string company, long order, long pool,
             long route, long operation, string branch = "HQ", bool valueInventory = false,
-            IQaFgAuthorization? qaFg = null)
+            IQaFgAuthorization? qaFg = null,
+            IQaLogicalHoldAuthorization? qaHold = null,
+            IQaPhysicalHoldAuthorization? qaPhysical = null)
         {
             _branch = branch;
             Factory = factory; Company = company; OrderId = order; PoolId = pool; _route = route; _operation = operation;
@@ -1537,8 +1541,8 @@ public sealed class FinishedGoodReceiptSqlServerTests
                 new NoActiveStockFreezeGuard(),
                 valueInventory ? new InventoryValuationService() : null);
             Service = new(factory, tenant, access.Object, clock.Object, numbers.Object, new BranchStockTransactionLock(), _coordinator,
-                new IvStockPostingRepository(), new FailureWriter(() => FailAfterProduction), new IvInventoryHistoryWriter(),
-                null, qaFg);
+                new IvStockPostingRepository(), new FailureWriter(() => FailAfterProduction, qaHold), new IvInventoryHistoryWriter(),
+                null, qaFg, qaPhysical: qaPhysical);
         }
         public FinishedGoodReceiptSaveRequest Draft(decimal qty) => new() { WorkOrderId = OrderId, EffectiveDate = BusinessDate,
             Lines = [new() { ProductionBalLotId = PoolId, Quantity = qty, Warehouse = "WH" }] };

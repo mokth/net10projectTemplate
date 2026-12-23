@@ -51,6 +51,7 @@ BEGIN
         TrxType nvarchar(10) NOT NULL,
         BatchNo int NOT NULL,
         BatchDetailId int NOT NULL,
+        DocumentRevision int NOT NULL CONSTRAINT DF_QaPhysicalAllocation_Rev DEFAULT (0),
         PostingOperationId uniqueidentifier NULL,
         PostedAtUtc datetime2 NOT NULL,
         ReversedAtUtc datetime2 NULL,

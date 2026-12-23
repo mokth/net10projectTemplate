@@ -31,6 +31,77 @@ public class QaSchemaReadinessTests : IAsyncLifetime
 
     public Task InitializeAsync() => Task.CompletedTask;
 
+    [Fact]
+    public async Task Fresh_context_observes_schema_deployment_after_an_absent_probe()
+    {
+        await using SqliteConnection connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using AppDbContext beforeDeployment = new AppDbContext(options);
+        QaSchemaReadinessResult absent = await QaSchemaReadiness.EvaluateAsync(beforeDeployment);
+        Assert.True(absent.ShouldSkipAllQaQueries);
+        Assert.Equal("QA_HISTORY_UNKNOWN", absent.Provenance);
+        await using (AppDbContext deployment = new AppDbContext(options))
+        {
+            Assert.True(await deployment.Database.EnsureCreatedAsync());
+        }
+        Assert.True((await QaSchemaReadiness.EvaluateAsync(beforeDeployment)).ShouldSkipAllQaQueries);
+        await using AppDbContext afterDeployment = new AppDbContext(options);
+        QaSchemaReadinessResult freshContext = await QaSchemaReadiness.EvaluateAsync(afterDeployment);
+        Assert.False(freshContext.ShouldSkipAllQaQueries);
+        Assert.False(freshContext.ProbeFailed);
+        Assert.True(freshContext.CanQueryCaseGraph);
+    }
+
+    [Fact]
+    public async Task Fresh_context_recovers_after_a_failed_probe()
+    {
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("erpweb-qa-schema-");
+        string databasePath = Path.Combine(scratch.FullName, "readiness.db");
+        DbContextOptions<AppDbContext> readOptions = SqliteDbContextOptionsBuilderExtensions.UseSqlite(connectionString: new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false
+        }.ToString(), optionsBuilder: new DbContextOptionsBuilder<AppDbContext>()).Options;
+        try
+        {
+            await using AppDbContext failedContext = new AppDbContext(readOptions);
+            QaSchemaReadinessResult failed = await QaSchemaReadiness.EvaluateAsync(failedContext);
+            Assert.True(failed.ProbeFailed);
+            QaFeatureDecision decision = failed.ForFeature(failed.Incoming);
+            Assert.False(decision.Skip);
+            Assert.NotNull(decision.Error);
+            DbContextOptions<AppDbContext> writeOptions = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Pooling = false
+            }.ToString()).Options;
+            await using (AppDbContext deployment = new AppDbContext(writeOptions))
+            {
+                Assert.True(await deployment.Database.EnsureCreatedAsync());
+            }
+            Assert.True((await QaSchemaReadiness.EvaluateAsync(failedContext)).ProbeFailed);
+            await using AppDbContext recoveredContext = new AppDbContext(readOptions);
+            QaSchemaReadinessResult recovered = await QaSchemaReadiness.EvaluateAsync(recoveredContext);
+            Assert.False(recovered.ProbeFailed);
+            Assert.True(recovered.CanQueryCaseGraph);
+        }
+        finally
+        {
+            string[] array = new string[4] { "", "-wal", "-shm", "-journal" };
+            foreach (string suffix in array)
+            {
+                string path = databasePath + suffix;
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            scratch.Delete();
+        }
+    }
+
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
@@ -90,6 +161,7 @@ public class QaSchemaReadinessTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
         {
             await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys=OFF;");
+            await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS QaReceiptBatchLink;");
             await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS QaReceiptAllocation;");
             await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS QaReceiptGrant;");
         }
@@ -137,11 +209,29 @@ public class QaSchemaReadinessTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Policy_save_refuses_to_turn_gates_on()
+    public async Task Policy_save_enables_all_gates_when_schema_is_complete_and_refuses_when_incomplete()
     {
-        var result = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand { IncomingInspectionEnabled = true });
-        Assert.False(result.Succeeded);
-        Assert.Contains("frozen", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        var enabled = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand { Enabled = true });
+        Assert.True(enabled.Succeeded, enabled.ErrorMessage);
+        Assert.True(enabled.Policy!.Enabled);
+        Assert.True(enabled.Policy.IncomingInspectionEnabled);
+        Assert.True(enabled.Policy.FinalFgInspectionEnabled);
+        Assert.True(enabled.Policy.LogicalHoldEnabled);
+        Assert.True(enabled.Policy.PhysicalHoldEnabled);
+        Assert.True(enabled.Policy.NonGoodEnabled);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys=OFF; DROP TABLE QaReceiptBatchLink;");
+        }
+
+        var blocked = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand
+        {
+            Enabled = true,
+            RowVersion = enabled.Policy.RowVersion
+        });
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("incomplete", blocked.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }
 
     private IQaPolicyService CreatePolicyService()

@@ -267,6 +267,13 @@ public class QaFollowUpTests : IAsyncLifetime
         });
         Assert.False(action.Succeeded);
         Assert.Equal(QaCaseMessages.FollowUpNotInstalled, action.ErrorMessage);
+
+        var review = await cases.SubmitForReviewAsync(Review(inspected.Case));
+        Assert.True(review.Succeeded, review.ErrorMessage);
+        _scope = Scope("approver");
+        BindTenant();
+        var approved = await cases.ApproveAsync(Review(review.Case!));
+        Assert.True(approved.Succeeded, approved.ErrorMessage);
     }
 
     [Fact]
@@ -308,6 +315,90 @@ public class QaFollowUpTests : IAsyncLifetime
         await using var after = await _factory.CreateDbContextAsync();
         Assert.Equal(0, await after.IvTrxBatches.CountAsync());
         Assert.Equal(1, await after.QaCases.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(new object[] { "line" })]
+    [InlineData(new object[] { "type" })]
+    [InlineData(new object[] { "quantity" })]
+    public async Task Reused_follow_up_request_id_rejects_different_action_details(string changed)
+    {
+        QaResult approved = await ApproveWithRejectAsync(10m, 4m);
+        IQaCaseService cases = CreateCaseService();
+        Guid requestId = Guid.NewGuid();
+        QaResult first = await cases.SaveActionAsync(new QaActionSaveCommand
+        {
+            CaseNo = approved.Case.CaseNo,
+            RowVersion = approved.Case.RowVersion,
+            LineNo = 1,
+            ActionType = "FOLLOW_UP",
+            Qty = 0m,
+            Reason = "Call supplier",
+            RequestId = requestId
+        });
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        QaResult retry = await cases.SaveActionAsync(new QaActionSaveCommand
+        {
+            CaseNo = first.Case.CaseNo,
+            RowVersion = first.Case.RowVersion,
+            LineNo = ((!(changed == "line")) ? 1 : 2),
+            ActionType = ((changed == "type") ? "REJECT" : "FOLLOW_UP"),
+            Qty = ((changed == "quantity") ? 1m : 0m),
+            Reason = "Call supplier",
+            RequestId = requestId
+        });
+        Assert.False(retry.Succeeded);
+        Assert.Equal(QaCaseMessages.FollowUpRequestChanged, retry.ErrorMessage);
+        QaResult current = await cases.GetAsync(first.Case.CaseNo);
+        Assert.True(current.Succeeded, current.ErrorMessage);
+        Assert.Equal(first.Case.Audit.Count, current.Case.Audit.Count);
+        QaActionDto original = Assert.Single(current.Case.Actions, (QaActionDto x) => x.RequestId == requestId);
+        Assert.Equal<(int, string, decimal)>((1, "FOLLOW_UP", 0m), (original.LineNo, original.ActionType, original.Qty));
+    }
+
+    [Theory]
+    [InlineData(new object[] { "REJECT" })]
+    [InlineData(new object[] { "REWORK" })]
+    [InlineData(new object[] { "HOLD" })]
+    public async Task Approval_requires_follow_up_tracking_for_an_actionable_disposition(string disposition)
+    {
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys=OFF;");
+            await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS QaCorrectiveAction;");
+            await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS QaInspectionAttempt;");
+        }
+        IQaCaseService cases = CreateCaseService();
+        QaResult started = await StartIncomingAsync(cases, 5m);
+        QaResult inspected = await cases.SaveInspectionAsync(new QaInspectionSaveCommand
+        {
+            CaseNo = started.Case.CaseNo,
+            RowVersion = started.Case.RowVersion,
+            Lines = [new QaInspectionLineCommand
+            {
+                LineNo = 1,
+                Result = "FAIL",
+                InspectedQty = 5m,
+                Dispositions = [new QaDispositionDto
+                {
+                    Kind = disposition,
+                    Qty = 5m
+                }]
+            }]
+        });
+        Assert.True(inspected.Succeeded, inspected.ErrorMessage);
+        QaResult review = await cases.SubmitForReviewAsync(Review(inspected.Case));
+        Assert.True(review.Succeeded, review.ErrorMessage);
+        _scope = Scope("approver");
+        BindTenant();
+        QaResult approval = await cases.ApproveAsync(Review(review.Case));
+        Assert.False(approval.Succeeded);
+        Assert.Equal(QaCaseMessages.FollowUpNotInstalled, approval.ErrorMessage);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        QaCase stored = await verify.QaCases.SingleAsync((QaCase x) => x.CaseNo == review.Case.CaseNo);
+        Assert.Equal("PENDING_REVIEW", stored.Status);
+        Assert.False(await verify.QaAuditEvents.AnyAsync((QaAuditEvent x) => x.CaseId == stored.Uid && x.EventType == "APPROVED"));
+        Assert.Empty(await verify.StockPostings.ToListAsync());
     }
 
     private async Task<QaResult> ApproveWithRejectAsync(decimal qty, decimal reject)

@@ -51,6 +51,7 @@ public partial class QaCaseEntry : PageBase
     protected bool CanOpenDailyProduction;
     protected string? StatusMessage;
     protected string? PopupError;
+    protected string? SourcePopupError;
     protected string SourceSearchText = string.Empty;
     protected byte[] RowVersion = [];
     protected CaseEditor Header { get; set; } = CaseEditor.New();
@@ -127,7 +128,7 @@ public partial class QaCaseEntry : PageBase
                     ? "FG posted"
                     : string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
                         ? "Inspection approved"
-                        : "Record-only";
+                        : string.Empty;
     protected string PageHeading => IsNewMode ? "New quality case" : $"Quality case {CaseNoDisplay}";
     protected string ModeChip => IsNewMode ? "New" : IsViewMode ? "View" : "Edit";
     protected string CaseNoDisplay => string.IsNullOrWhiteSpace(Header.CaseNo) ? "New" : Header.CaseNo;
@@ -146,6 +147,30 @@ public partial class QaCaseEntry : PageBase
     protected DateTime? DraftActionDueDate { get; set; }
     protected string? ReinspectReason { get; set; }
     protected string SupplierDisplay => string.Join(" · ", new[] { Header.SupplierCode, Header.SupplierName }.Where(x => !string.IsNullOrWhiteSpace(x)));
+    protected bool HasMultiplePurchaseOrders => IsIncoming && Lines
+        .Select(x => string.IsNullOrWhiteSpace(x.PoNo)
+            ? $"{Header.PoNo?.Trim()}|{Header.PoRelNo ?? 0}"
+            : $"{x.PoNo.Trim()}|{x.PoRelNo ?? 0}")
+        .Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
+    protected string? SourceDocumentDisplay => IsIncoming && Lines.Count > 0
+        ? PurchaseOrderDisplay ?? Header.SourceDocNo
+        : Header.SourceDocNo;
+    protected bool SourceLinkMatchesLines => !IsIncoming || Lines.All(x =>
+        string.IsNullOrWhiteSpace(x.PoNo)
+        || (string.Equals(x.PoNo.Trim(), Header.PoNo?.Trim(), StringComparison.OrdinalIgnoreCase)
+            && (x.PoRelNo ?? 0) == (Header.PoRelNo ?? 0)));
+    protected string? PurchaseOrderDisplay
+    {
+        get
+        {
+            if (HasMultiplePurchaseOrders) return "Multiple purchase orders";
+            var first = Lines.FirstOrDefault();
+            var hasLinePo = !string.IsNullOrWhiteSpace(first?.PoNo);
+            var po = hasLinePo ? first!.PoNo : Header.PoNo;
+            var release = hasLinePo ? first!.PoRelNo : Header.PoRelNo;
+            return string.IsNullOrWhiteSpace(po) ? null : $"{po} / {release ?? 0}";
+        }
+    }
     protected string LinePopupTitle => CanInspect && !CanEditDocument ? "Inspect line" : "Case line";
 
     protected bool CanOpenDestination(QaDestinationDto destination)
@@ -561,6 +586,7 @@ public partial class QaCaseEntry : PageBase
             return;
         }
 
+        SourcePopupError = null;
         SourcePopupVisible = true;
         await ApplySourceSearchAsync();
     }
@@ -589,24 +615,34 @@ public partial class QaCaseEntry : PageBase
 
     protected void SelectSource(QaSourceRow row)
     {
-        Header.SourceType = row.SourceType;
-        Header.SourceDocType = row.SourceDocType;
-        Header.SourceDocNo = row.SourceDocNo;
-        Header.SourceHeaderId = row.SourceHeaderId;
-        Header.SourceDocumentRevision = row.SourceDocumentRevision;
-        Header.SupplierCode = FirstNonEmpty(row.SupplierCode, Header.SupplierCode);
-        Header.SupplierName = FirstNonEmpty(row.SupplierName, Header.SupplierName);
-        Header.DeliveryNote = FirstNonEmpty(row.DeliveryNote, Header.DeliveryNote);
-        Header.PoNo = FirstNonEmpty(row.PoNo, Header.PoNo);
-        if (row.PoRelNo is not null)
+        var addingIncoming = string.Equals(row.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase)
+            && Lines.Count > 0;
+        if (addingIncoming && !string.Equals(Header.SupplierCode?.Trim() ?? string.Empty,
+                row.SupplierCode?.Trim() ?? string.Empty, StringComparison.OrdinalIgnoreCase))
         {
-            Header.PoRelNo = row.PoRelNo;
+            SourcePopupError = "All purchase orders on this delivery must be from the same supplier.";
+            if (!SourcePopupVisible) ErrorMessage = SourcePopupError;
+            return;
         }
 
-        Header.WorkOrderNo = FirstNonEmpty(row.WorkOrderNo, Header.WorkOrderNo);
-        Header.ProductionBalLotId = row.ProductionBalLotId ?? Header.ProductionBalLotId;
-        Header.SourceHref = row.SourceHref;
-        Header.EligibilityNote = row.EligibilityNote;
+        SourcePopupError = null;
+        if (!addingIncoming)
+        {
+            Header.SourceType = row.SourceType;
+            Header.SourceDocType = row.SourceDocType;
+            Header.SourceDocNo = row.SourceDocNo;
+            Header.SourceHeaderId = row.SourceHeaderId;
+            Header.SourceDocumentRevision = row.SourceDocumentRevision;
+            Header.SupplierCode = FirstNonEmpty(row.SupplierCode, Header.SupplierCode);
+            Header.SupplierName = FirstNonEmpty(row.SupplierName, Header.SupplierName);
+            Header.DeliveryNote = FirstNonEmpty(row.DeliveryNote, Header.DeliveryNote);
+            Header.PoNo = FirstNonEmpty(row.PoNo, Header.PoNo);
+            if (row.PoRelNo is not null) Header.PoRelNo = row.PoRelNo;
+            Header.WorkOrderNo = FirstNonEmpty(row.WorkOrderNo, Header.WorkOrderNo);
+            Header.ProductionBalLotId = row.ProductionBalLotId ?? Header.ProductionBalLotId;
+            Header.SourceHref = row.SourceHref;
+            Header.EligibilityNote = row.EligibilityNote;
+        }
         AddSourceLine(row);
         IsDirty = true;
         SourcePopupVisible = false;
@@ -636,12 +672,14 @@ public partial class QaCaseEntry : PageBase
             LocationCode = row.LocationCode,
             ItemStatus = row.ItemStatus,
             SourceLineId = row.SourceLineId,
+            PoNo = row.PoNo,
+            PoRelNo = row.PoRelNo,
             PoLineNo = row.PoLineNo,
             SourceIdentity = row.DisplayText
         });
     }
 
-    private static bool SameSourceLine(LineEditor line, QaSourceRow row)
+    private bool SameSourceLine(LineEditor line, QaSourceRow row)
     {
         if (row.SourceLineId is > 0)
         {
@@ -651,7 +689,8 @@ public partial class QaCaseEntry : PageBase
         if (row.PoLineNo is > 0)
         {
             return line.PoLineNo == row.PoLineNo
-                && string.Equals(line.ItemCode, row.ItemCode, StringComparison.OrdinalIgnoreCase);
+                && string.Equals(line.PoNo ?? Header.PoNo, row.PoNo, StringComparison.OrdinalIgnoreCase)
+                && (line.PoNo is null ? Header.PoRelNo ?? 0 : line.PoRelNo ?? 0) == (row.PoRelNo ?? 0);
         }
 
         if (row.ProductionBalLotId is > 0)
@@ -667,6 +706,15 @@ public partial class QaCaseEntry : PageBase
 
     private static string? FirstNonEmpty(string? preferred, string? fallback) =>
         string.IsNullOrWhiteSpace(preferred) ? fallback : preferred;
+
+    protected string? LinePurchaseOrder(LineEditor line)
+    {
+        if (!IsIncoming) return null;
+        var po = string.IsNullOrWhiteSpace(line.PoNo) ? Header.PoNo : line.PoNo;
+        if (string.IsNullOrWhiteSpace(po)) return null;
+        var release = string.IsNullOrWhiteSpace(line.PoNo) ? Header.PoRelNo : line.PoRelNo;
+        return $"PO {po} / {release ?? 0} · Line {line.PoLineNo}";
+    }
 
     private QaSourcePrefillQuery PrefillQuery() => new()
     {
@@ -1003,6 +1051,8 @@ public partial class QaCaseEntry : PageBase
         public string? LocationCode { get; set; }
         public string? ItemStatus { get; set; }
         public long? SourceLineId { get; set; }
+        public string? PoNo { get; set; }
+        public short? PoRelNo { get; set; }
         public short? PoLineNo { get; set; }
         public string? SourceIdentity { get; set; }
         public string? Remarks { get; set; }
@@ -1028,6 +1078,8 @@ public partial class QaCaseEntry : PageBase
             LocationCode = LocationCode,
             ItemStatus = ItemStatus,
             SourceLineId = SourceLineId,
+            PoNo = PoNo,
+            PoRelNo = PoRelNo,
             PoLineNo = PoLineNo,
             SourceIdentity = SourceIdentity,
             Remarks = Remarks
@@ -1056,6 +1108,8 @@ public partial class QaCaseEntry : PageBase
                 LocationCode = line.LocationCode,
                 ItemStatus = line.ItemStatus,
                 SourceLineId = line.SourceLineId,
+                PoNo = line.PoNo,
+                PoRelNo = line.PoRelNo,
                 PoLineNo = line.PoLineNo,
                 SourceIdentity = line.SourceIdentity,
                 Remarks = line.Remarks,
@@ -1090,6 +1144,8 @@ public partial class QaCaseEntry : PageBase
             LocationCode = line.LocationCode,
             ItemStatus = line.ItemStatus,
             SourceLineId = line.SourceLineId,
+            PoNo = line.PoNo,
+            PoRelNo = line.PoRelNo,
             PoLineNo = line.PoLineNo,
             SourceIdentity = line.SourceIdentity,
             Remarks = line.Remarks,

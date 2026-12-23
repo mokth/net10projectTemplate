@@ -1,10 +1,57 @@
-<div class="qa-record-only" role="note">
-    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-    <div>
-        <strong>Inspection record only — posting approval not active.</strong>
-        <p>
-            Saving, submitting, and approving a case records the inspection.
-            It does not move stock, change WIP, or authorize goods-receipt or finished-goods posting.
-        </p>
+@using ErpWeb.Core.Quality
+@inject IQaPolicyService Policies
+
+@if (IsPolicyEnabled)
+{
+    <div class="qa-record-only" role="note">
+        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+        <div>
+            <strong>Quality control active for this company.</strong>
+            <p>
+                Stock goods receipts, finished-goods receipts, non-good Daily Production, and holds enforce approved QA cases.
+                Non-stock receipts and good-only Daily Production remain exempt. Inventory and Production stay the sole owners of stock, WIP, and costing.
+            </p>
+        </div>
     </div>
-</div>
+}
+else
+{
+    <div class="qa-record-only" role="note">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <div>
+            <strong>Inspection record only — Quality posting control is off for this company.</strong>
+            <p>
+                Saving, submitting, and approving a case records the inspection without blocking goods receipt, finished-goods receipt, or production posting.
+            </p>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool? PolicyEnabled { get; set; }
+
+    private bool _loadedEnabled;
+
+    private bool IsPolicyEnabled => PolicyEnabled ?? _loadedEnabled;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (PolicyEnabled.HasValue)
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await Policies.GetAsync();
+            if (result.Succeeded && result.Policy is not null)
+            {
+                _loadedEnabled = result.Policy.Enabled;
+            }
+        }
+        catch
+        {
+            _loadedEnabled = false;
+        }
+    }
+}

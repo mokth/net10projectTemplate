@@ -6,9 +6,11 @@ using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Quality;
+using ErpWeb.Model.Repositories.Inventory;
 using ErpWeb.Tests.Infrastructure.Helpers;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Moq;
 
 namespace ErpWeb.Tests.Quality;
@@ -39,6 +41,131 @@ public class QaPhysicalHoldTests : IAsyncLifetime
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task Shipment_availability_subtracts_stock_reserved_by_a_quality_hold()
+    {
+        await EnableHoldAsync();
+        int pileId = await SeedPileAsync(100m);
+        QaResult approved = await ApproveStockHoldAsync(pileId, 20m, 100m);
+        Assert.True(approved.Succeeded, approved.ErrorMessage);
+        await using AppDbContext db = await _factory.CreateDbContextAsync();
+        IvSpShipmentService shipments = new IvSpShipmentService(new IvStockPostingRepository(), new IvStockTransactionRepository(), new RunningNumberService());
+        IvSpShipmentResult edit = await shipments.GetShipmentEditAsync(db, new IvSpShipmentEditQuery
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            LocationCode = "MAIN",
+            DocumentNo = "INV-QA",
+            DocumentDate = DateTime.Today,
+            SoLineNo = 1,
+            ICode = "A100",
+            FrWarehouse = "MAIN",
+            RequestedStdQty = 81m
+        });
+        Assert.True(edit.Succeeded, edit.ErrorMessage);
+        Assert.True(edit.HasIncompleteLines);
+        IvSpLotResult offered = Assert.Single(edit.Lots);
+        Assert.Equal(pileId, offered.FromBalLocId);
+        Assert.Equal(80m, offered.CurrentAvailableQty);
+        Assert.Equal(80m, offered.FrStdQty);
+        Assert.NotNull(await new QaPhysicalHoldAuthorizationService().AssertAndClaimStockOutAsync(db, "DEMO", "HQ", "SP", 1, [Need(pileId, "ACTIVE", 100m, 81m, 11)]));
+        Assert.Equal(100m, (await db.IvBalLocs.SingleAsync((IvBalLoc x) => x.Id == pileId)).StdQty);
+        Assert.Equal(20m, (await db.QaPhysicalHolds.SingleAsync()).ReservedBaseQty);
+    }
+
+    [Fact]
+    public async Task Hold_approval_keeps_hold_and_flags_overlapping_shipment_for_replanning()
+    {
+        await EnableHoldAsync();
+        int pileId = await SeedPileAsync(100m, 250m);
+        IvSpShipmentService shipments = new IvSpShipmentService(new IvStockPostingRepository(), new IvStockTransactionRepository(), new RunningNumberService());
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await using IDbContextTransaction transaction = await db.Database.BeginTransactionAsync();
+            IvSpShipmentResult shipment = await shipments.CreateOrReplaceShipmentAsync(db, new IvSpCreateOrReplaceCommand
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                LocationCode = "MAIN",
+                UserId = "tester",
+                DocumentNo = "INV-BEFORE-HOLD",
+                DocumentDate = DateTime.Today,
+                RequiredLines = [new IvSpRequiredLine
+                {
+                    Line = 1,
+                    ICode = "A100",
+                    StdQty = 81m,
+                    StdUom = "EA",
+                    FrWarehouse = "MAIN",
+                    StockControl = true
+                }]
+            });
+            Assert.True(shipment.Succeeded, shipment.ErrorMessage);
+            Assert.False(shipment.HasIncompleteLines);
+            Assert.Equal(81m, Assert.Single(shipment.Lots).FrStdQty);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        QaResult approved = await ApproveStockHoldAsync(pileId, 20m, 100m);
+        Assert.True(approved.Succeeded, approved.ErrorMessage);
+        Assert.Contains("INV-BEFORE-HOLD", approved.InfoMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("replanning", approved.InfoMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        IvTrxBatch batch = await verify.IvTrxBatches.Include((IvTrxBatch x) => x.Details).SingleAsync((IvTrxBatch x) => x.RefNo == "INV-BEFORE-HOLD");
+        Assert.Equal("NEW", batch.BatchStatus);
+        Assert.Equal(81m, Assert.Single(batch.Details).FrStdQty);
+        QaPhysicalHold hold = await verify.QaPhysicalHolds.SingleAsync();
+        Assert.Equal<(string, decimal)>(("ACTIVE", 20m), (hold.Status, hold.ReservedBaseQty));
+        IvBalLoc pile = await verify.IvBalLocs.SingleAsync((IvBalLoc x) => x.Id == pileId);
+        Assert.Equal((100m, 250m), (pile.StdQty, pile.Cost));
+        IvSpShipmentResult replanView = await shipments.GetShipmentEditAsync(verify, new IvSpShipmentEditQuery
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            LocationCode = "MAIN",
+            DocumentNo = "INV-BEFORE-HOLD",
+            DocumentDate = DateTime.Today,
+            SoLineNo = 1,
+            ICode = "A100",
+            FrWarehouse = "MAIN",
+            RequestedStdQty = 81m
+        });
+        Assert.True(replanView.Succeeded, replanView.ErrorMessage);
+        Assert.True(replanView.NeedsReplanning);
+        Assert.Contains("replan", replanView.ReplanningReason ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var lockedPile = await new IvStockPostingRepository().LockBalLocByIdForTenantAsync(verify, pileId, "DEMO", "HQ");
+        Assert.NotNull(lockedPile);
+        var postValidation = await shipments.ValidateShipmentForPostAsync(verify, new IvSpValidatePostQuery
+        {
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            LocationCode = "MAIN",
+            DocumentNo = "INV-BEFORE-HOLD",
+            DocumentDate = DateTime.Today,
+            Batch = batch,
+            Details = batch.Details.ToList(),
+            RequiredLines =
+            [
+                new IvSpRequiredLine
+                {
+                    Line = 1,
+                    ICode = "A100",
+                    StdQty = 81m,
+                    StdUom = "EA",
+                    FrWarehouse = "MAIN",
+                    StockControl = true
+                }
+            ],
+            LockedBalances = new Dictionary<int, IvBalLocLockResult>
+            {
+                [pileId] = lockedPile!
+            }
+        });
+        Assert.False(postValidation.Succeeded);
+        Assert.Contains("replan", postValidation.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(await new QaPhysicalHoldAuthorizationService().AssertAndClaimStockOutAsync(verify, "DEMO", "HQ", "SP", batch.BatchNo, [Need(pileId, "ACTIVE", pile.StdQty, 81m, batch.Details.Single().Id)]));
+    }
 
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 

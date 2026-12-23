@@ -2,12 +2,13 @@ using ErpWeb.Model.Data;
 
 namespace ErpWeb.Core.Inventory;
 
-/// <summary>Soft reservations that reduce available inventory without changing physical stock.</summary>
+/// <summary>Soft reservations and active QA physical holds that reduce available inventory without changing physical stock.</summary>
 public sealed record InventorySoftReservationAmounts(
     decimal NewSpReservedQty,
-    decimal DrReservedQty)
+    decimal DrReservedQty,
+    decimal QaPhysicalHoldReservedQty = 0m)
 {
-    public decimal TotalReservedQty => IvQty.Round(NewSpReservedQty + DrReservedQty);
+    public decimal TotalReservedQty => IvQty.Round(NewSpReservedQty + DrReservedQty + QaPhysicalHoldReservedQty);
 }
 
 public interface IInventorySoftReservationReader

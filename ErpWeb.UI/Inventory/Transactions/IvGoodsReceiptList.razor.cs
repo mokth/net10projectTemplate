@@ -304,10 +304,13 @@ public partial class IvGoodsReceiptList : PageBase, IDisposable
         try
         {
             var batchNos = _selectedRows.Select(x => x.BatchNo).ToList();
+            var rollbackTargets = _selectedRows
+                .Select(x => new IvGoodsReceiptRollbackTarget(x.BatchNo, x.DocumentRevision, x.PostingOperationId))
+                .ToList();
             IvGoodsReceiptOperationResult result = ConfirmAction switch
             {
                 "POST" => await GoodsReceipt.PostAsync(batchNos),
-                "ROLLBACK" => await GoodsReceipt.RollbackAsync(batchNos),
+                "ROLLBACK" => await GoodsReceipt.RollbackAsync(rollbackTargets),
                 _ => await GoodsReceipt.DeleteAsync(batchNos)
             };
 

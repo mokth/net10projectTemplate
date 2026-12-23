@@ -37,6 +37,9 @@ BEGIN
         LotNo nvarchar(50) NULL,
         AcceptedQty decimal(18,4) NOT NULL,
         RejectedQty decimal(18,4) NOT NULL CONSTRAINT DF_QaReceiptGrant_Rejected DEFAULT (0),
+        SourceUom nvarchar(10) NULL,
+        SourceAcceptedQty decimal(18,4) NULL,
+        ConversionFactor decimal(18,6) NULL,
         PolicyVersion int NOT NULL CONSTRAINT DF_QaReceiptGrant_Policy DEFAULT (0),
         Status nvarchar(20) NOT NULL CONSTRAINT DF_QaReceiptGrant_Status DEFAULT (N'OPEN'),
         ApprovedAtUtc datetime2 NOT NULL,
@@ -69,6 +72,8 @@ BEGIN
         CompanyCode nvarchar(5) NOT NULL,
         BranchCode nvarchar(5) NOT NULL,
         Qty decimal(18,4) NOT NULL,
+        SourceQty decimal(18,4) NULL,
+        RoundingDeltaQty decimal(18,4) NOT NULL CONSTRAINT DF_QaReceiptAllocation_RoundingDelta DEFAULT (0),
         Status nvarchar(20) NOT NULL,
         BatchNo int NOT NULL,
         BatchDetailId int NOT NULL,
@@ -93,6 +98,42 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_QaReceiptAllocation_Batch' AND object_id = OBJECT_ID(N'dbo.QaReceiptAllocation'))
     CREATE INDEX IX_QaReceiptAllocation_Batch
         ON dbo.QaReceiptAllocation (CompanyCode, BranchCode, BatchNo, Status);
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_QaReceiptAllocation_Batch_Rev' AND object_id = OBJECT_ID(N'dbo.QaReceiptAllocation'))
+    CREATE INDEX IX_QaReceiptAllocation_Batch_Rev
+        ON dbo.QaReceiptAllocation (CompanyCode, BranchCode, BatchNo, DocumentRevision, Status);
+GO
+
+IF OBJECT_ID(N'dbo.QaReceiptBatchLink', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.QaReceiptBatchLink
+    (
+        UID bigint IDENTITY(1,1) NOT NULL,
+        CompanyCode nvarchar(5) NOT NULL,
+        BranchCode nvarchar(5) NOT NULL,
+        BatchId int NOT NULL,
+        BatchNo int NOT NULL,
+        DeliveryInstanceId uniqueidentifier NOT NULL,
+        CaseId bigint NOT NULL,
+        LinkedAtUtc datetime2 NOT NULL,
+        LinkedBy nvarchar(20) NOT NULL,
+        RowVersion rowversion NOT NULL,
+        CONSTRAINT PK_QaReceiptBatchLink PRIMARY KEY CLUSTERED (UID),
+        CONSTRAINT FK_QaReceiptBatchLink_Case FOREIGN KEY (CaseId)
+            REFERENCES dbo.QaCase (UID)
+    );
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_QaReceiptBatchLink_Batch' AND object_id = OBJECT_ID(N'dbo.QaReceiptBatchLink'))
+    CREATE UNIQUE INDEX UX_QaReceiptBatchLink_Batch
+        ON dbo.QaReceiptBatchLink (CompanyCode, BranchCode, BatchNo);
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_QaReceiptBatchLink_Delivery' AND object_id = OBJECT_ID(N'dbo.QaReceiptBatchLink'))
+    CREATE INDEX IX_QaReceiptBatchLink_Delivery
+        ON dbo.QaReceiptBatchLink (CompanyCode, BranchCode, DeliveryInstanceId);
 GO
 
 PRINT N'create-qa-receipt-grant.sql complete. Incoming GRN grants only; flags stay off until an admin enables Incoming inspection.';

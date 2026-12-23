@@ -41,11 +41,11 @@ public sealed class QaPhysicalHoldAuthorizationService : IQaPhysicalHoldAuthoriz
                 hold => hold.CaseLineId == line.Uid || ReferenceEquals(hold.CaseLine, line)))
             .Select(line => new { Line = line, Qty = ReservedQty(line) })
             .Where(x => x.Qty > 0m)
-            .OrderBy(x => x.Line.ItemCode, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(x => x.Line.WarehouseCode, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(x => x.Line.LocationCode, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(x => x.Line.LotNo, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(x => x.Line.ItemStatus, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => (x.Line.ItemCode ?? string.Empty).Trim(), StringComparer.Ordinal)
+            .ThenBy(x => (x.Line.WarehouseCode ?? string.Empty).Trim(), StringComparer.Ordinal)
+            .ThenBy(x => (x.Line.LocationCode ?? string.Empty).Trim(), StringComparer.Ordinal)
+            .ThenBy(x => (x.Line.LotNo ?? string.Empty).Trim(), StringComparer.Ordinal)
+            .ThenBy(x => (x.Line.ItemStatus ?? string.Empty).Trim(), StringComparer.Ordinal)
             .ThenBy(x => x.Line.LineNo)
             .ToList();
         if (requested.Count == 0)
@@ -207,11 +207,20 @@ public sealed class QaPhysicalHoldAuthorizationService : IQaPhysicalHoldAuthoriz
         return remaining >= reserved ? null : FriendlyShortage(balLocId, reserved, remaining);
     }
 
+    public Task<string?> RestoreStockOutAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        int batchNo,
+        CancellationToken cancellationToken = default) =>
+        RestoreStockOutAsync(db, companyCode, branchCode, batchNo, documentRevision: null, cancellationToken);
+
     public async Task<string?> RestoreStockOutAsync(
         AppDbContext db,
         string companyCode,
         string branchCode,
         int batchNo,
+        int? documentRevision,
         CancellationToken cancellationToken = default)
     {
         var physical = await PreparePhysicalAsync(db, cancellationToken);
@@ -225,12 +234,17 @@ public sealed class QaPhysicalHoldAuthorizationService : IQaPhysicalHoldAuthoriz
             return physical.Error;
         }
 
-        var rows = await db.QaPhysicalAllocations
+        var query = db.QaPhysicalAllocations
             .Where(x => x.CompanyCode == companyCode
                         && x.BranchCode == branchCode
                         && x.BatchNo == batchNo
-                        && x.Status == QaReceiptAllocationStatuses.Posted)
-            .ToListAsync(cancellationToken);
+                        && x.Status == QaReceiptAllocationStatuses.Posted);
+        if (documentRevision is int rev)
+        {
+            query = query.Where(x => x.DocumentRevision == rev || x.DocumentRevision == 0);
+        }
+
+        var rows = await query.ToListAsync(cancellationToken);
         if (rows.Count == 0)
         {
             return null;
@@ -338,6 +352,126 @@ WHERE CompanyCode={companyCode} AND BranchCode={branchCode}
         IvQty.Round(line.Dispositions
             .Where(x => string.Equals(x.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase))
             .Sum(x => x.Qty));
+
+    internal static async Task<IReadOnlyList<string>> FindOverReservedShipmentsAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IEnumerable<QaPhysicalHold> placedHolds,
+        CancellationToken cancellationToken)
+    {
+        var activePlaced = placedHolds
+            .Where(x => string.Equals(x.Status, QaLogicalHoldStatuses.Active, StringComparison.OrdinalIgnoreCase)
+                        && x.BalLocId > 0)
+            .ToList();
+        if (activePlaced.Count == 0)
+        {
+            return [];
+        }
+
+        var balLocIds = activePlaced.Select(x => x.BalLocId).Distinct().ToList();
+        var balances = await db.IvBalLocs.AsNoTracking()
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
+                        && balLocIds.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, x => IvQty.Round(x.StdQty), cancellationToken);
+        if (balances.Count == 0)
+        {
+            return [];
+        }
+
+        var persistedHoldByBal = await ActiveRemainingByBalanceAsync(
+            db, companyCode, branchCode, balLocIds, cancellationToken);
+        var pendingByBal = activePlaced
+            .Where(x => x.Uid == 0)
+            .GroupBy(x => x.BalLocId)
+            .ToDictionary(g => g.Key, g => IvQty.Round(g.Sum(x => x.ReservedBaseQty)));
+
+        var spRows = await (
+            from d in db.IvTrxBatchDetails.AsNoTracking()
+            join b in db.IvTrxBatches.AsNoTracking() on d.BatchId equals b.Id
+            where d.CompanyCode == companyCode
+                  && d.BranchCode == branchCode
+                  && d.FromBalLocId.HasValue
+                  && balLocIds.Contains(d.FromBalLocId.Value)
+                  && b.CompanyCode == companyCode
+                  && b.BranchCode == branchCode
+                  && b.TrxType == IvTrxTypes.SalesOut
+                  && b.BatchStatus == IvBatchStatuses.New
+                  && b.DeletedAtUtc == null
+                  && b.ForceCloseDate == null
+            select new
+            {
+                BalLocId = d.FromBalLocId!.Value,
+                RefNo = b.RefNo ?? b.BatchNo.ToString(),
+                Qty = d.FrStdQty ?? 0m
+            }).ToListAsync(cancellationToken);
+
+        var impacted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var byBal in spRows.GroupBy(x => x.BalLocId))
+        {
+            if (!balances.TryGetValue(byBal.Key, out var onHand))
+            {
+                continue;
+            }
+
+            var held = IvQty.Round(
+                persistedHoldByBal.GetValueOrDefault(byBal.Key)
+                + pendingByBal.GetValueOrDefault(byBal.Key));
+            var eligible = IvQty.Round(onHand - held);
+            var totalSp = IvQty.Round(byBal.Sum(x => x.Qty));
+            if (totalSp > eligible)
+            {
+                foreach (var row in byBal)
+                {
+                    if (!string.IsNullOrWhiteSpace(row.RefNo))
+                    {
+                        impacted.Add(row.RefNo.Trim());
+                    }
+                }
+            }
+        }
+
+        return impacted.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    internal static async Task<IReadOnlyDictionary<int, decimal>> ActiveRemainingByBalanceAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IReadOnlyCollection<int> balLocIds,
+        CancellationToken cancellationToken)
+    {
+        if (balLocIds.Count == 0)
+        {
+            return new Dictionary<int, decimal>();
+        }
+
+        var holds = await db.QaPhysicalHolds.AsNoTracking()
+            .Include(x => x.Allocations)
+            .Where(x => x.CompanyCode == companyCode
+                        && x.BranchCode == branchCode
+                        && balLocIds.Contains(x.BalLocId)
+                        && x.Status == QaLogicalHoldStatuses.Active)
+            .ToListAsync(cancellationToken);
+
+        var result = new Dictionary<int, decimal>();
+        foreach (var group in holds.GroupBy(x => x.BalLocId))
+        {
+            var reserved = 0m;
+            foreach (var hold in group)
+            {
+                var posted = IvQty.Round(hold.Allocations
+                    .Where(x => x.Status == QaReceiptAllocationStatuses.Posted)
+                    .Sum(x => x.Qty));
+                reserved += Math.Max(0m, IvQty.Round(hold.ReservedBaseQty - posted));
+            }
+
+            result[group.Key] = IvQty.Round(reserved);
+        }
+
+        return result;
+    }
 
     internal static string FriendlyShortage(int balLocId, decimal reserved, decimal available) =>
         $"Quality holds {reserved:0.####} on warehouse pile {balLocId}. Only {available:0.####} is available. This is a reservation, not a QCHOLD status conversion.";
