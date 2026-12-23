@@ -203,6 +203,8 @@ public class QaFollowUpTests : IAsyncLifetime
     [Fact]
     public async Task Earlier_attempt_inspector_cannot_approve_after_reinspection()
     {
+        await new QaPolicyService(_factory, _tenant.Object, _access.Object)
+            .SaveAsync(new QaPolicySaveCommand { InspectorApproverSeparation = true });
         var cases = CreateCaseService();
         var started = await StartIncomingAsync(cases, 5m);
         var first = await cases.SaveInspectionAsync(Inspect(started.Case!, 5m, accept: 5m));

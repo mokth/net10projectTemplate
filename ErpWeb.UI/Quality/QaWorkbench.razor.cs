@@ -14,6 +14,7 @@ namespace ErpWeb.UI.Quality;
 public partial class QaWorkbench : PageBase, IDisposable
 {
     [Inject] private IQaCaseService Cases { get; set; } = default!;
+    [Inject] private IQaPolicyService Policies { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
 
     private DxGrid? _grid;
@@ -27,8 +28,10 @@ public partial class QaWorkbench : PageBase, IDisposable
     protected bool FilterPopupVisible;
     protected bool ConfirmVisible;
     protected bool HelpVisible;
+    protected bool SeparateApprovalEnabled;
     protected string? StatusMessage;
     protected string SearchText = string.Empty;
+    protected string ActiveQueueTab = "all";
     protected int TotalCount;
     protected int PendingReviewCount;
     protected QaInquiryPage Workload { get; set; } = new();
@@ -52,7 +55,7 @@ public partial class QaWorkbench : PageBase, IDisposable
     protected QaWorkbenchGridDataSource DataSource { get; private set; } = default!;
 
     protected string TotalCountLabel => TotalCount == 1 ? "1 case" : $"{TotalCount:N0} cases";
-    protected string PendingReviewLabel => PendingReviewCount == 1 ? "1 pending review" : $"{PendingReviewCount:N0} pending review";
+    protected string PendingReviewLabel => PendingReviewCount == 1 ? "1 pending approval" : $"{PendingReviewCount:N0} pending approval";
 
     protected bool HasActiveFilters =>
         !string.IsNullOrWhiteSpace(SearchText)
@@ -60,6 +63,24 @@ public partial class QaWorkbench : PageBase, IDisposable
         || !string.IsNullOrWhiteSpace(AppliedSource)
         || AppliedDateFrom is not null
         || AppliedDateTo is not null;
+
+    protected string EmptyHeading => ActiveQueueTab switch
+    {
+        "to-inspect" => "No cases waiting for inspection.",
+        "pending-approval" => "No cases pending approval.",
+        "completed" => "No completed quality cases found.",
+        _ => HasActiveFilters ? "No quality cases match the current filters." : "No quality cases yet."
+    };
+
+    protected string EmptyDescription => ActiveQueueTab switch
+    {
+        "to-inspect" => "All submitted QA requests have been inspected, or try switching to All.",
+        "pending-approval" => "There are no inspections waiting for QC approval right now.",
+        "completed" => "Completed inspections will appear here once finalized.",
+        _ => HasActiveFilters
+            ? "Clear the filters or search for a different case, source, supplier, or work order."
+            : "Start a case from Request QA on a source document, or create one here and look up the live source."
+    };
 
     protected IReadOnlyList<StatusFilterOption> StatusFilterOptions { get; } =
     [
@@ -77,15 +98,14 @@ public partial class QaWorkbench : PageBase, IDisposable
     [
         new() { Caption = "Case No", FieldName = nameof(QaCaseListRow.CaseNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
         new() { Caption = "Date", FieldName = nameof(QaCaseListRow.CaseDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
-        new() { Caption = "Status", FieldName = nameof(QaCaseListRow.StatusLabel), VisibleIndex = 3, Size = GridColumnSize.Status },
+        new() { Caption = "Outcome / Status", FieldName = nameof(QaCaseListRow.OutcomeLabel), VisibleIndex = 3, Size = GridColumnSize.Reference },
         new() { Caption = "Source", FieldName = nameof(QaCaseListRow.SourceTypeLabel), VisibleIndex = 4, Size = GridColumnSize.Name },
         new() { Caption = "Source doc", FieldName = nameof(QaCaseListRow.SourceDocNo), VisibleIndex = 5, Size = GridColumnSize.Reference },
         new() { Caption = "Supplier", FieldName = nameof(QaCaseListRow.SupplierName), VisibleIndex = 6, Size = GridColumnSize.Name },
         new() { Caption = "Work order", FieldName = nameof(QaCaseListRow.WorkOrderNo), VisibleIndex = 7, Size = GridColumnSize.DocumentNo },
         new() { Caption = "Lines", FieldName = nameof(QaCaseListRow.LineCount), Width = "80px", VisibleIndex = 8, Size = GridColumnSize.Tiny },
-        new() { Caption = "Next action", FieldName = nameof(QaCaseListRow.NextAction), VisibleIndex = 9, Size = GridColumnSize.Name },
-        new() { Caption = "Note", FieldName = nameof(QaCaseListRow.EligibilityNote), VisibleIndex = 10, Size = GridColumnSize.LongText },
-        ..AuditColumns.For(startVisibleIndex: 11)
+        new() { Caption = "Note for QC", FieldName = nameof(QaCaseListRow.NoteForQc), VisibleIndex = 9, Size = GridColumnSize.LongText },
+        ..AuditColumns.For(startVisibleIndex: 10)
     ];
 
     protected List<ButtonInfo> Buttons { get; set; } = [];
@@ -99,6 +119,9 @@ public partial class QaWorkbench : PageBase, IDisposable
         CanEdit = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Edit);
         CanDelete = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Delete);
 
+        var policyResult = await Policies.GetAsync();
+        SeparateApprovalEnabled = policyResult.Succeeded && policyResult.Policy?.InspectorApproverSeparation == true;
+
         Buttons =
         [
             new() { Text = "New QA", IConClass = "fas fa-plus", Style = "primary", Enabled = CanAdd },
@@ -107,13 +130,44 @@ public partial class QaWorkbench : PageBase, IDisposable
 
         ActionButtons =
         [
-            new() { Text = "View", IConClass = "fa-regular fa-eye", Style = "primary", ToolTip = "View case" },
+            new() { Text = "View", IConClass = "fa-regular fa-eye", Style = "primary", ToolTip = "View / Inspect case" },
             new() { Text = "Edit", IConClass = "far fa-edit", Style = "primary", ToolTip = "Edit draft", Enabled = CanEdit }
         ];
 
         SyncDataSourceFilters();
         await RefreshCompactPreviewAsync();
         IsBootstrapping = false;
+    }
+
+    protected bool IsWaitingForAnotherReviewer(QaCaseListRow row)
+    {
+        if (!SeparateApprovalEnabled || !row.IsPendingReview || string.IsNullOrWhiteSpace(row.InspectedBy))
+        {
+            return false;
+        }
+
+        var userId = (CurrentUser.UserId ?? string.Empty).Trim();
+        if (userId.Length > 20)
+        {
+            userId = userId[..20];
+        }
+
+        return !string.IsNullOrWhiteSpace(userId)
+            && string.Equals(row.InspectedBy, userId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    protected async Task SelectQueueTabAsync(string tab)
+    {
+        if (string.Equals(ActiveQueueTab, tab, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ActiveQueueTab = tab;
+        AppliedStatus = null;
+        DraftStatusKey = "all";
+        SyncDataSourceFilters();
+        await ReloadGridAsync();
     }
 
     protected void OnGridInstance(DxGrid gridInstance) => _grid = gridInstance;
@@ -161,7 +215,6 @@ public partial class QaWorkbench : PageBase, IDisposable
 
                 if (!QaCaseStatuses.CanEdit(info.SelectedRow.Status))
                 {
-                    StatusMessage = "Only draft quality cases can be edited.";
                     NavigateView(info.SelectedRow.CaseNo);
                     break;
                 }
@@ -241,6 +294,11 @@ public partial class QaWorkbench : PageBase, IDisposable
         AppliedSource = string.Equals(DraftSourceKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftSourceKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
+        if (!string.IsNullOrWhiteSpace(AppliedStatus))
+        {
+            ActiveQueueTab = "all";
+        }
+
         FilterPopupVisible = false;
         SyncDataSourceFilters();
         await ReloadGridAsync();
@@ -261,21 +319,27 @@ public partial class QaWorkbench : PageBase, IDisposable
         await ReloadGridAsync();
     }
 
-    private async Task BeginDeleteAsync()
+    private Task BeginDeleteAsync()
     {
         var draft = _selectedRows.FirstOrDefault(x => QaCaseStatuses.CanDelete(x.Status));
         if (draft is null)
         {
             ErrorMessage = "Select a draft quality case to delete.";
-            return;
+            return Task.CompletedTask;
         }
 
         ConfirmMessage = $"Delete draft {draft.CaseNo}? This cannot be undone.";
         ConfirmVisible = true;
+        return Task.CompletedTask;
     }
 
     protected async Task ConfirmDeleteAsync()
     {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
         var draft = _selectedRows.FirstOrDefault(x => QaCaseStatuses.CanDelete(x.Status));
         if (draft is null)
         {
@@ -307,12 +371,22 @@ public partial class QaWorkbench : PageBase, IDisposable
         await InvokeAsync(StateHasChanged);
     }
 
+    private IReadOnlyList<string>? QueueStatuses() => ActiveQueueTab switch
+    {
+        "to-inspect" => [QaCaseStatuses.Submitted, QaCaseStatuses.InInspection],
+        "pending-approval" => [QaCaseStatuses.PendingReview],
+        "completed" => [QaCaseStatuses.Approved, QaCaseStatuses.Rejected, QaCaseStatuses.Closed],
+        _ => null
+    };
+
     private void SyncDataSourceFilters()
     {
+        var tabStatuses = QueueStatuses();
         DataSource.UpdateFilters(new QaListQuery
         {
             SearchText = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim(),
-            Status = AppliedStatus,
+            Status = tabStatuses is null ? AppliedStatus : null,
+            Statuses = tabStatuses,
             SourceType = AppliedSource,
             DateFrom = AppliedDateFrom,
             DateTo = AppliedDateTo,
@@ -415,6 +489,7 @@ public sealed class QaWorkbenchGridDataSource : GridCustomDataSource
     {
         SearchText = source.SearchText,
         Status = source.Status,
+        Statuses = source.Statuses?.ToList(),
         SourceType = source.SourceType,
         DateFrom = source.DateFrom,
         DateTo = source.DateTo,

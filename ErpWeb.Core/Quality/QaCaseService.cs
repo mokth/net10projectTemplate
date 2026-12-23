@@ -61,7 +61,19 @@ public sealed class QaCaseService : IQaCaseService
         var rows = db.QaCases.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode);
 
-        if (!string.IsNullOrWhiteSpace(query.Status)
+        if (query.Statuses is { Count: > 0 })
+        {
+            var normalizedStatuses = query.Statuses
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (normalizedStatuses.Count > 0)
+            {
+                rows = rows.Where(x => normalizedStatuses.Contains(x.Status));
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(query.Status)
             && !string.Equals(query.Status, "all", StringComparison.OrdinalIgnoreCase))
         {
             var status = query.Status.Trim().ToUpperInvariant();
@@ -111,8 +123,50 @@ public sealed class QaCaseService : IQaCaseService
         var take = Math.Clamp(query.Take <= 0 ? 20 : query.Take, 1, 100);
         var skip = Math.Max(0, query.Skip);
         var total = await rows.CountAsync(cancellationToken);
-        var page = await rows.Skip(skip).Take(take)
-            .Select(x => new QaCaseListRow
+        var rawPage = await rows.Skip(skip).Take(take)
+            .Select(x => new
+            {
+                x.Uid,
+                x.CaseNo,
+                x.CaseDate,
+                x.Status,
+                x.SourceType,
+                x.SourceDocNo,
+                x.SupplierName,
+                x.WorkOrderNo,
+                LineCount = x.Lines.Count,
+                x.EligibilityNote,
+                x.Remarks,
+                x.InspectedBy,
+                x.ProductionBalLotId,
+                x.CreatedDate,
+                x.CreatedBy,
+                x.ModifiedDate,
+                x.ModifiedBy
+            })
+            .ToListAsync(cancellationToken);
+
+        var pageIds = rawPage.Select(x => x.Uid).ToList();
+        var dispByCase = pageIds.Count == 0
+            ? new Dictionary<long, (decimal Accept, decimal Reject, decimal Rework, decimal Hold)>()
+            : (await db.QaDispositionLines.AsNoTracking()
+                .Where(x => pageIds.Contains(x.CaseId))
+                .Select(x => new { x.CaseId, x.Kind, x.Qty })
+                .ToListAsync(cancellationToken))
+                .GroupBy(x => x.CaseId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => (
+                        Accept: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Accept, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty)),
+                        Reject: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty)),
+                        Rework: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Rework, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty)),
+                        Hold: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Hold, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty))
+                    ));
+
+        var page = rawPage.Select(x =>
+        {
+            var disp = dispByCase.GetValueOrDefault(x.Uid);
+            return new QaCaseListRow
             {
                 CaseNo = x.CaseNo,
                 CaseDate = x.CaseDate,
@@ -121,16 +175,214 @@ public sealed class QaCaseService : IQaCaseService
                 SourceDocNo = x.SourceDocNo,
                 SupplierName = x.SupplierName,
                 WorkOrderNo = x.WorkOrderNo,
-                LineCount = x.Lines.Count,
+                LineCount = x.LineCount,
                 EligibilityNote = x.EligibilityNote,
+                Remarks = x.Remarks,
+                InspectedBy = x.InspectedBy,
+                ProductionBalLotId = x.ProductionBalLotId,
+                AcceptedQty = disp.Accept,
+                RejectedQty = disp.Reject,
+                ReworkQty = disp.Rework,
+                HoldQty = disp.Hold,
                 CreatedDate = x.CreatedDate,
                 CreatedBy = x.CreatedBy,
                 ModifiedDate = x.ModifiedDate,
                 ModifiedBy = x.ModifiedBy
+            };
+        }).ToList();
+
+        return QaResult.OkList(new QaListPage { Rows = page, TotalCount = total });
+    }
+
+    public Task<QaResult> ListBySourceAsync(
+        string sourceType,
+        long sourceHeaderId,
+        CancellationToken cancellationToken = default) =>
+        ListBySourcesAsync([sourceType], sourceHeaderId, cancellationToken);
+
+    public async Task<QaResult> ListBySourcesAsync(
+        IReadOnlyCollection<string> sourceTypes,
+        long sourceHeaderId,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = RequireBranch();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (!await CanAsync(PermissionCodes.Access, cancellationToken))
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        var normalized = sourceTypes
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (normalized.Count == 0 || sourceHeaderId <= 0)
+        {
+            return QaResult.OkList(new QaListPage());
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var ready = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        if (ready.ShouldSkipAllQaQueries)
+        {
+            return QaResult.OkList(new QaListPage());
+        }
+
+        if (ready.ProbeFailed || !ready.CanQueryCaseGraph)
+        {
+            return QaResult.Fail(ready.UserMessage ?? QaReadinessMessages.Incomplete);
+        }
+
+        var query = db.QaCases.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode
+                        && x.BranchCode == scope.BranchCode
+                        && normalized.Contains(x.SourceType)
+                        && x.SourceHeaderId == sourceHeaderId)
+            .OrderByDescending(x => x.CaseDate)
+            .ThenByDescending(x => x.CaseNo);
+
+        return await MaterializeTraceabilityListAsync(db, query, cancellationToken);
+    }
+
+    public async Task<QaResult> ListByLotsAsync(
+        string sourceType,
+        IReadOnlyCollection<long> lotIds,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = RequireBranch();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (!await CanAsync(PermissionCodes.Access, cancellationToken))
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        var normalized = (sourceType ?? string.Empty).Trim().ToUpperInvariant();
+        var ids = lotIds.Where(x => x > 0).Distinct().ToList();
+        if (string.IsNullOrWhiteSpace(normalized) || ids.Count == 0)
+        {
+            return QaResult.OkList(new QaListPage());
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var ready = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        if (ready.ShouldSkipAllQaQueries)
+        {
+            return QaResult.OkList(new QaListPage());
+        }
+
+        if (ready.ProbeFailed || !ready.CanQueryCaseGraph)
+        {
+            return QaResult.Fail(ready.UserMessage ?? QaReadinessMessages.Incomplete);
+        }
+
+        var query = db.QaCases.AsNoTracking()
+            .Where(x => x.CompanyCode == scope.CompanyCode
+                        && x.BranchCode == scope.BranchCode
+                        && x.SourceType == normalized
+                        && x.ProductionBalLotId != null
+                        && ids.Contains(x.ProductionBalLotId.Value))
+            .OrderByDescending(x => x.CaseDate)
+            .ThenByDescending(x => x.CaseNo);
+
+        return await MaterializeTraceabilityListAsync(db, query, cancellationToken);
+    }
+
+    private static async Task<QaResult> MaterializeTraceabilityListAsync(
+        AppDbContext db,
+        IQueryable<QaCase> query,
+        CancellationToken cancellationToken)
+    {
+        var raw = await query.Take(100)
+            .Select(x => new
+            {
+                x.Uid,
+                x.CaseNo,
+                x.CaseDate,
+                x.Status,
+                x.SourceType,
+                x.SourceDocNo,
+                x.SupplierName,
+                x.WorkOrderNo,
+                LineCount = x.Lines.Count,
+                x.EligibilityNote,
+                x.Remarks,
+                x.InspectedBy,
+                x.ProductionBalLotId,
+                x.CreatedDate,
+                x.CreatedBy,
+                x.ModifiedDate,
+                x.ModifiedBy
             })
             .ToListAsync(cancellationToken);
 
-        return QaResult.OkList(new QaListPage { Rows = page, TotalCount = total });
+        if (raw.Count == 0)
+        {
+            return QaResult.OkList(new QaListPage());
+        }
+
+        var caseIds = raw.Select(x => x.Uid).ToList();
+        var dispByCase = (await db.QaDispositionLines.AsNoTracking()
+            .Where(x => caseIds.Contains(x.CaseId))
+            .Select(x => new { x.CaseId, x.Kind, x.Qty })
+            .ToListAsync(cancellationToken))
+            .GroupBy(x => x.CaseId)
+            .ToDictionary(
+                g => g.Key,
+                g => (
+                    Accept: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Accept, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty)),
+                    Reject: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty)),
+                    Rework: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Rework, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty)),
+                    Hold: IvQty.Round(g.Where(d => string.Equals(d.Kind, QaDispositionKinds.Hold, StringComparison.OrdinalIgnoreCase)).Sum(d => d.Qty))
+                ));
+
+        var sourceLinesByCase = (await db.QaCaseLines.AsNoTracking()
+            .Where(x => caseIds.Contains(x.CaseId) && x.SourceLineId != null)
+            .Select(x => new { x.CaseId, SourceLineId = x.SourceLineId!.Value })
+            .ToListAsync(cancellationToken))
+            .GroupBy(x => x.CaseId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<long>)g.Select(l => l.SourceLineId).Distinct().ToList());
+
+        var rows = raw.Select(x =>
+        {
+            var disp = dispByCase.GetValueOrDefault(x.Uid);
+            return new QaCaseListRow
+            {
+                CaseNo = x.CaseNo,
+                CaseDate = x.CaseDate,
+                Status = x.Status,
+                SourceType = x.SourceType,
+                SourceDocNo = x.SourceDocNo,
+                SupplierName = x.SupplierName,
+                WorkOrderNo = x.WorkOrderNo,
+                LineCount = x.LineCount,
+                EligibilityNote = x.EligibilityNote,
+                Remarks = x.Remarks,
+                InspectedBy = x.InspectedBy,
+                ProductionBalLotId = x.ProductionBalLotId,
+                AcceptedQty = disp.Accept,
+                RejectedQty = disp.Reject,
+                ReworkQty = disp.Rework,
+                HoldQty = disp.Hold,
+                SourceLineIds = sourceLinesByCase.GetValueOrDefault(x.Uid) ?? [],
+                CreatedDate = x.CreatedDate,
+                CreatedBy = x.CreatedBy,
+                ModifiedDate = x.ModifiedDate,
+                ModifiedBy = x.ModifiedBy
+            };
+        }).ToList();
+
+        return QaResult.OkList(new QaListPage { Rows = rows, TotalCount = rows.Count });
     }
 
     public async Task<QaResult> GetInquiryAsync(QaInquiryQuery query, CancellationToken cancellationToken = default)
@@ -336,6 +588,96 @@ public sealed class QaCaseService : IQaCaseService
         return await CommitCaseAsync(db, entity, cancellationToken);
     }
 
+    public async Task<QaResult> CreateAndSubmitAsync(QaCaseSaveCommand command, CancellationToken cancellationToken = default)
+    {
+        var scope = RequireWrite();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (!await CanAsync(PermissionCodes.Add, cancellationToken)
+            || !await CanAsync(PermissionCodes.Submit, cancellationToken))
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        var validation = ValidateDraft(command) ?? QaSourceResolver.FreezeGeneration(command);
+        if (validation is not null)
+        {
+            return QaResult.Fail(validation);
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (await SchemaErrorAsync(db, cancellationToken) is { } schemaError)
+        {
+            return schemaError;
+        }
+
+        var sourceError = await QaSourceResolver.RevalidateDraftAsync(db, scope, command, cancellationToken);
+        if (sourceError is not null)
+        {
+            return QaResult.Fail(sourceError);
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        var user = TruncateUser(scope.UserId);
+        QaCase entity;
+        var isNew = string.IsNullOrWhiteSpace(command.CaseNo);
+        if (isNew)
+        {
+            entity = new QaCase
+            {
+                CompanyCode = scope.CompanyCode,
+                BranchCode = scope.BranchCode!,
+                CaseNo = await AllocateCaseNoAsync(db, scope.CompanyCode, cancellationToken),
+                Status = QaCaseStatuses.Submitted,
+                DeliveryInstanceId = string.Equals(command.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase)
+                    ? Guid.NewGuid()
+                    : null,
+                CreatedDate = nowUtc,
+                CreatedBy = user
+            };
+            db.QaCases.Add(entity);
+        }
+        else
+        {
+            entity = await LoadCaseAsync(db, scope, command.CaseNo!, cancellationToken);
+            if (entity is null)
+            {
+                return QaResult.Fail("Quality case was not found.");
+            }
+
+            if (!QaCaseStatuses.CanEdit(entity.Status))
+            {
+                return QaResult.Fail("Only draft quality cases can be edited.");
+            }
+
+            if (Stale(entity, command.RowVersion))
+            {
+                return QaResult.Fail(QaCaseMessages.ChangedReload);
+            }
+
+            db.QaDispositionLines.RemoveRange(entity.Dispositions);
+            db.QaInspections.RemoveRange(entity.Inspections);
+            db.QaCaseLines.RemoveRange(entity.Lines);
+            entity.Dispositions.Clear();
+            entity.Inspections.Clear();
+            entity.Lines.Clear();
+            entity.Status = QaCaseStatuses.Submitted;
+        }
+
+        ApplyHeader(entity, command, scope.CompanyCode);
+        ReplaceLines(entity, command.Lines);
+        entity.SubmittedBy = user;
+        entity.SubmittedAtUtc = nowUtc;
+        entity.ModifiedDate = nowUtc;
+        entity.ModifiedBy = user;
+        AddAudit(entity, isNew ? QaAuditEvents.Created : QaAuditEvents.Saved, scope.UserId, entity.SourceType);
+        AddAudit(entity, QaAuditEvents.Submitted, scope.UserId, command.Remarks);
+        return await CommitCaseAsync(db, entity, cancellationToken);
+    }
+
     public Task<QaResult> SubmitAsync(QaReviewCommand command, CancellationToken cancellationToken = default) =>
         TransitionAsync(command, PermissionCodes.Submit, QaCaseStatuses.Draft, QaCaseStatuses.Submitted, QaAuditEvents.Submitted, cancellationToken);
 
@@ -378,15 +720,216 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail(QaCaseMessages.ChangedReload);
         }
 
-        var sourceError = await QaSourceResolver.RevalidateInspectionAsync(db, entity, command.Lines, cancellationToken);
+        var applyError = await ApplyInspectionLinesAsync(db, scope, entity, command, cancellationToken);
+        if (applyError is not null)
+        {
+            return QaResult.Fail(applyError);
+        }
+
+        entity.Status = QaCaseStatuses.InInspection;
+        entity.InspectedBy = TruncateUser(scope.UserId);
+        entity.InspectedAtUtc = DateTime.UtcNow;
+        entity.ModifiedDate = DateTime.UtcNow;
+        entity.ModifiedBy = TruncateUser(scope.UserId);
+        AddAudit(entity, QaAuditEvents.Inspected, scope.UserId, null);
+        return await CommitCaseAsync(db, entity, cancellationToken);
+    }
+
+    public async Task<QaResult> SaveInspectionAndSubmitForReviewAsync(
+        QaInspectionSaveCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = RequireWrite();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (!await CanAsync(PermissionCodes.Edit, cancellationToken)
+            || !await CanAsync(PermissionCodes.Submit, cancellationToken))
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (await SchemaErrorAsync(db, cancellationToken) is { } schemaError)
+        {
+            return schemaError;
+        }
+
+        var entity = await LoadCaseAsync(db, scope, command.CaseNo, cancellationToken);
+        if (entity is null)
+        {
+            return QaResult.Fail("Quality case was not found.");
+        }
+
+        if (!string.Equals(entity.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(entity.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase))
+        {
+            return QaResult.Fail("Inspection can only be recorded on a submitted or in-inspection case.");
+        }
+
+        if (Stale(entity, command.RowVersion))
+        {
+            return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        var applyError = await ApplyInspectionLinesAsync(db, scope, entity, command, cancellationToken);
+        if (applyError is not null)
+        {
+            return QaResult.Fail(applyError);
+        }
+
+        if (entity.Lines.Any(x =>
+                x.Inspections.Count == 0
+                || IvQty.Round(x.InspectedQty) != IvQty.Round(x.Qty)))
+        {
+            return QaResult.Fail(QaCaseMessages.InspectFullQuantity);
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        var user = TruncateUser(scope.UserId);
+        entity.Status = QaCaseStatuses.PendingReview;
+        entity.InspectedBy = user;
+        entity.InspectedAtUtc = nowUtc;
+        entity.ModifiedDate = nowUtc;
+        entity.ModifiedBy = user;
+        AddAudit(entity, QaAuditEvents.Inspected, scope.UserId, null);
+        AddAudit(entity, QaAuditEvents.ReviewSubmitted, scope.UserId, command.ReviewRemarks);
+        return await CommitCaseAsync(db, entity, cancellationToken);
+    }
+
+    public async Task<QaResult> CompleteInspectionAsync(
+        QaInspectionSaveCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = RequireWrite();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (!await CanAsync(PermissionCodes.Edit, cancellationToken))
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        var canComplete = await CanAsync(PermissionCodes.Submit, cancellationToken)
+            || await CanAsync(PermissionCodes.Approve, cancellationToken)
+            || await CanAsync(PermissionCodes.Reject, cancellationToken);
+        if (!canComplete)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (await SchemaErrorAsync(db, cancellationToken) is { } schemaError)
+        {
+            return schemaError;
+        }
+
+        var policy = await QaPolicyService.LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
+        if (policy?.InspectorApproverSeparation == true)
+        {
+            return QaResult.Fail("Separate QC approval is required. Submit this inspection for approval instead.");
+        }
+
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        var entity = await LoadCaseAsync(db, scope, command.CaseNo, cancellationToken);
+        if (entity is null)
+        {
+            return QaResult.Fail("Quality case was not found.");
+        }
+
+        if (!string.Equals(entity.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(entity.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase))
+        {
+            return QaResult.Fail("Inspection can only be completed on a submitted or in-inspection case.");
+        }
+
+        if (Stale(entity, command.RowVersion))
+        {
+            return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        var applyError = await ApplyInspectionLinesAsync(db, scope, entity, command, cancellationToken);
+        if (applyError is not null)
+        {
+            return QaResult.Fail(applyError);
+        }
+
+        if (entity.Lines.Any(x =>
+                x.Inspections.Count == 0
+                || IvQty.Round(x.InspectedQty) != IvQty.Round(x.Qty)))
+        {
+            return QaResult.Fail(QaCaseMessages.InspectFullQuantity);
+        }
+
+        if (_branchLock is not null && !string.IsNullOrWhiteSpace(scope.BranchCode))
+        {
+            await _branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode, cancellationToken);
+        }
+
+        var sourceError = await QaSourceResolver.RevalidateCaseAsync(db, entity, cancellationToken);
         if (sourceError is not null)
         {
             return QaResult.Fail(sourceError);
         }
 
+        var nowUtc = DateTime.UtcNow;
+        var user = TruncateUser(scope.UserId);
+        var finalStatus = command.RejectCase ? QaCaseStatuses.Rejected : QaCaseStatuses.Approved;
+        entity.InspectedBy = user;
+        entity.InspectedAtUtc = nowUtc;
+        entity.Status = finalStatus;
+        entity.ReviewedBy = user;
+        entity.ReviewedAtUtc = nowUtc;
+        entity.ReviewDecision = finalStatus;
+        entity.ReviewRemarks = TrimTo(command.ReviewRemarks, 500);
+        entity.ModifiedDate = nowUtc;
+        entity.ModifiedBy = user;
+        if (string.Equals(entity.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase))
+        {
+            entity.DeliveryInstanceId ??= Guid.NewGuid();
+        }
+
+        entity.EligibilityNote = QaEligibilityNotes.ForSource(entity.SourceType);
+
+        if (!command.RejectCase)
+        {
+            var followUp = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+            if (followUp.CanQueryFollowUp)
+            {
+                QaFollowUp.EnsureApprovedActions(entity, user);
+                if (entity.CorrectiveActions.Any(x => x.Uid == 0))
+                {
+                    AddAudit(entity, QaAuditEvents.ActionCreated, scope.UserId, "Follow-up tasks were created from reject, rework, and hold quantities.");
+                }
+            }
+        }
+
+        AddAudit(entity, QaAuditEvents.Inspected, scope.UserId, null);
+        AddAudit(entity, QaAuditEvents.ReviewSubmitted, scope.UserId, null);
+        AddAudit(entity, command.RejectCase ? QaAuditEvents.Rejected : QaAuditEvents.Approved, scope.UserId, command.ReviewRemarks ?? entity.EligibilityNote);
+        return await CommitCaseAsync(db, entity, cancellationToken, tx);
+    }
+
+    private static async Task<string?> ApplyInspectionLinesAsync(
+        AppDbContext db,
+        InventoryTenantScope scope,
+        QaCase entity,
+        QaInspectionSaveCommand command,
+        CancellationToken cancellationToken)
+    {
+        var sourceError = await QaSourceResolver.RevalidateInspectionAsync(db, entity, command.Lines, cancellationToken);
+        if (sourceError is not null)
+        {
+            return sourceError;
+        }
+
         if (command.Lines.Count == 0)
         {
-            return QaResult.Fail("Enter at least one inspection result.");
+            return "Enter at least one inspection result.";
         }
 
         var followUpReady = (await QaSchemaReadiness.EvaluateAsync(db, cancellationToken)).CanQueryFollowUp;
@@ -395,24 +938,24 @@ public sealed class QaCaseService : IQaCaseService
             var line = entity.Lines.FirstOrDefault(x => x.LineNo == lineCommand.LineNo);
             if (line is null)
             {
-                return QaResult.Fail($"Line {lineCommand.LineNo} was not found.");
+                return $"Line {lineCommand.LineNo} was not found.";
             }
 
             if (!QaInspectionResults.IsKnown(lineCommand.Result))
             {
-                return QaResult.Fail($"Inspection result on line {lineCommand.LineNo} is not valid.");
+                return $"Inspection result on line {lineCommand.LineNo} is not valid.";
             }
 
             var inspected = IvQty.Round(lineCommand.InspectedQty);
             if (inspected <= 0m || inspected > line.Qty)
             {
-                return QaResult.Fail($"Inspected quantity on line {lineCommand.LineNo} must be greater than zero and not exceed the case quantity.");
+                return $"Inspected quantity on line {lineCommand.LineNo} must be greater than zero and not exceed the case quantity.";
             }
 
             var dispositionError = ValidateDispositions(lineCommand.Dispositions, inspected, lineCommand.LineNo);
             if (dispositionError is not null)
             {
-                return QaResult.Fail(dispositionError);
+                return dispositionError;
             }
 
             line.InspectedQty = inspected;
@@ -446,13 +989,7 @@ public sealed class QaCaseService : IQaCaseService
             }
         }
 
-        entity.Status = QaCaseStatuses.InInspection;
-        entity.InspectedBy = TruncateUser(scope.UserId);
-        entity.InspectedAtUtc = DateTime.UtcNow;
-        entity.ModifiedDate = DateTime.UtcNow;
-        entity.ModifiedBy = TruncateUser(scope.UserId);
-        AddAudit(entity, QaAuditEvents.Inspected, scope.UserId, null);
-        return await CommitCaseAsync(db, entity, cancellationToken);
+        return null;
     }
 
     public async Task<QaResult> SubmitForReviewAsync(QaReviewCommand command, CancellationToken cancellationToken = default)
@@ -501,6 +1038,107 @@ public sealed class QaCaseService : IQaCaseService
         entity.ModifiedDate = DateTime.UtcNow;
         entity.ModifiedBy = TruncateUser(scope.UserId);
         AddAudit(entity, QaAuditEvents.ReviewSubmitted, scope.UserId, command.Remarks);
+        return await CommitCaseAsync(db, entity, cancellationToken);
+    }
+
+    public async Task<QaResult> WithdrawForInspectionAsync(
+        QaReviewCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = RequireWrite();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (!await CanAsync(PermissionCodes.Edit, cancellationToken))
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (await SchemaErrorAsync(db, cancellationToken) is { } schemaError)
+        {
+            return schemaError;
+        }
+
+        var entity = await LoadCaseAsync(db, scope, command.CaseNo, cancellationToken);
+        if (entity is null)
+        {
+            return QaResult.Fail("Quality case was not found.");
+        }
+
+        if (!string.Equals(entity.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase))
+        {
+            return QaResult.Fail("Only cases pending approval can be withdrawn.");
+        }
+
+        if (Stale(entity, command.RowVersion))
+        {
+            return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        entity.Status = QaCaseStatuses.InInspection;
+        entity.ModifiedDate = DateTime.UtcNow;
+        entity.ModifiedBy = TruncateUser(scope.UserId);
+        AddAudit(entity, QaAuditEvents.Withdrawn, scope.UserId, command.Remarks);
+        return await CommitCaseAsync(db, entity, cancellationToken);
+    }
+
+    public async Task<QaResult> ReturnToInspectorAsync(
+        QaReviewCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = RequireWrite();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (!await CanAsync(PermissionCodes.Approve, cancellationToken)
+            && !await CanAsync(PermissionCodes.Reject, cancellationToken))
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        if (string.IsNullOrWhiteSpace(command.Remarks))
+        {
+            return QaResult.Fail("Enter a reason for returning this case to the inspector.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (await SchemaErrorAsync(db, cancellationToken) is { } schemaError)
+        {
+            return schemaError;
+        }
+
+        var entity = await LoadCaseAsync(db, scope, command.CaseNo, cancellationToken);
+        if (entity is null)
+        {
+            return QaResult.Fail("Quality case was not found.");
+        }
+
+        if (!string.Equals(entity.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase))
+        {
+            return QaResult.Fail("Only cases pending approval can be returned to the inspector.");
+        }
+
+        if (Stale(entity, command.RowVersion))
+        {
+            return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        var policy = await QaPolicyService.LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
+        if (InspectorMayNotReview(entity, scope.UserId, policy))
+        {
+            return QaResult.Fail("The inspector cannot return this case. Use Withdraw instead, or let another reviewer return it.");
+        }
+
+        entity.Status = QaCaseStatuses.InInspection;
+        entity.ReviewRemarks = TrimTo(command.Remarks, 500);
+        entity.ModifiedDate = DateTime.UtcNow;
+        entity.ModifiedBy = TruncateUser(scope.UserId);
+        AddAudit(entity, QaAuditEvents.ReturnedToInspector, scope.UserId, command.Remarks);
         return await CommitCaseAsync(db, entity, cancellationToken);
     }
 
@@ -2064,7 +2702,7 @@ public sealed class QaCaseService : IQaCaseService
 
     private static bool InspectorMayNotReview(QaCase entity, string userId, QaPolicy? policy)
     {
-        if (!(policy?.InspectorApproverSeparation ?? true))
+        if (!(policy?.InspectorApproverSeparation ?? false))
         {
             return false;
         }

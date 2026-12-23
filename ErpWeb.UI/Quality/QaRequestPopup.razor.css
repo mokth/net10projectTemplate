@@ -1,0 +1,219 @@
+.qa-req-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: min(68vh, 580px);
+    overflow: auto;
+    padding-right: 2px;
+}
+
+.qa-req-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 0.88rem;
+    line-height: 1.4;
+}
+
+.qa-req-alert--err {
+    background: color-mix(in srgb, var(--danger, #b42318) 10%, var(--surface, #fff));
+    color: var(--danger, #b42318);
+    border: 1px solid color-mix(in srgb, var(--danger, #b42318) 30%, var(--line, #d7dde5));
+}
+
+.qa-req-alert--warn {
+    background: color-mix(in srgb, #b54708 10%, var(--surface, #fff));
+    color: #b54708;
+    border: 1px solid color-mix(in srgb, #b54708 30%, var(--line, #d7dde5));
+}
+
+.qa-req-toggle {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--muted, #667085) 10%, var(--surface, #fff));
+    align-self: flex-start;
+}
+
+.qa-req-toggle__btn {
+    border: 0;
+    background: transparent;
+    color: var(--muted, #667085);
+    padding: 6px 14px;
+    border-radius: 8px;
+    font-size: 0.86rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.qa-req-toggle__btn.is-active {
+    background: var(--surface, #fff);
+    color: var(--text, #1c2430);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.qa-req-hint,
+.qa-req-muted {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--muted, #667085);
+}
+
+.qa-req-empty {
+    padding: 16px;
+    border-radius: 10px;
+    border: 1px dashed var(--line, #d7dde5);
+    text-align: center;
+    color: var(--muted, #667085);
+}
+
+.qa-req-lots {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.qa-req-lot {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line, #d7dde5);
+    background: var(--surface, #fff);
+    color: var(--text, #1c2430);
+    cursor: pointer;
+}
+
+.qa-req-lot.is-selected {
+    border-color: var(--accent, #2f6fed);
+    background: color-mix(in srgb, var(--accent, #2f6fed) 7%, var(--surface, #fff));
+}
+
+.qa-req-lot__radio {
+    color: var(--accent, #2f6fed);
+}
+
+.qa-req-lot__info {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    min-width: 0;
+}
+
+.qa-req-lot__sub,
+.qa-req-sub {
+    display: block;
+    font-size: 0.8rem;
+    color: var(--muted, #667085);
+}
+
+.qa-req-lot__qty {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.qa-req-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: color-mix(in srgb, #b54708 12%, var(--surface, #fff));
+    color: #b54708;
+    margin-left: 6px;
+}
+
+.qa-req-list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--muted, #667085);
+}
+
+.qa-req-list-head__btns {
+    display: flex;
+    gap: 10px;
+}
+
+.qa-req-link {
+    border: 0;
+    background: transparent;
+    color: var(--accent, #2f6fed);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 0;
+    cursor: pointer;
+}
+
+.qa-req-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--line, #d7dde5);
+    border-radius: 10px;
+}
+
+.qa-req-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+}
+
+.qa-req-table th,
+.qa-req-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line, #d7dde5);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.qa-req-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.qa-req-table__chk {
+    width: 36px;
+}
+
+.qa-req-table__num {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.qa-req-note {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.qa-req-note__label {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--field-label, var(--muted, #667085));
+}
+
+.qa-req-record-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: var(--muted, #667085);
+}
+
+.qa-req-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    width: 100%;
+}

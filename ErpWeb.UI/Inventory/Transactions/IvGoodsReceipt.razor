@@ -1,5 +1,7 @@
 @page "/inventory/goods-receipts/{Mode:regex(^(new|edit|view)$)}"
 @page "/inventory/goods-receipts/{Mode:regex(^(new|edit|view)$)}/{BatchNo:int}"
+@using ErpWeb.Core.Quality
+@using ErpWeb.UI.Quality
 @inherits PageBase
 
 <PageTitle>@PageHeading</PageTitle>
@@ -42,6 +44,10 @@
                         <span class="mr-chip">@TrxTypeLabel(Header.TrxType)</span>
                         <span class="mr-chip">@LineCountLabel</span>
                         <span class="mr-chip">@BatchStatusDisplay</span>
+                        @if (IsViewMode && IsStockGr && QaOutcome is not null)
+                        {
+                            <QaHeroChip Outcome="@QaOutcome" />
+                        }
                     </div>
                 </div>
                 <div class="mr-hero__kpi">
@@ -115,15 +121,6 @@
                                   Text="Add from PO"
                                   IconCssClass="fa-solid fa-file-invoice"
                                   Click="@OpenPoPickerAsync"
-                                  Enabled="@(!IsSubmitting)" />
-                    }
-                    @if (IsStockGr && Lines.Count > 0)
-                    {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Request QA"
-                                  IconCssClass="fa-solid fa-clipboard-check"
-                                  title="Inspection record only — posting approval not active"
-                                  Click="@OnRequestQa"
                                   Enabled="@(!IsSubmitting)" />
                     }
                     </div>
@@ -223,6 +220,19 @@
                     </EmptyDataAreaTemplate>
                 </DxGrid>
             </section>
+
+            @if (IsViewMode && IsStockGr && BatchNo is > 0 && _batchId is > 0)
+            {
+                <QaSourceSection SourceType="@QaSourceTypes.PostedGrn"
+                                 SourceHeaderId="@_batchId"
+                                 SourceDocNo="@BatchNoDisplay"
+                                 ReturnUrl="@QaReturnUrl"
+                                 CanRequestQa="@CanRequestQa"
+                                 IneligibleHint="@QaIneligibleHint"
+                                 CardCssClass="mr-card"
+                                 OnOutcomeChanged="@OnQaOutcomeChanged"
+                                 OnStatusMessage="@OnQaStatusMessage" />
+            }
 
             <footer class="mr-footer">
                 <p class="mr-footer__hint">

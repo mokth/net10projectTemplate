@@ -93,6 +93,8 @@ public static class QaAuditEvents
     public const string ActionCompleted = "ACTION_COMPLETED";
     public const string ActionCancelled = "ACTION_CANCELLED";
     public const string ReinspectionStarted = "REINSPECTION_STARTED";
+    public const string Withdrawn = "WITHDRAWN";
+    public const string ReturnedToInspector = "RETURNED_TO_INSPECTOR";
 }
 
 public static class QaActionTypes
@@ -341,6 +343,8 @@ public static class QaLabels
         QaAuditEvents.ActionCompleted => "Follow-up completed",
         QaAuditEvents.ActionCancelled => "Follow-up cancelled",
         QaAuditEvents.ReinspectionStarted => "Reinspection started",
+        QaAuditEvents.Withdrawn => "Withdrawn for edits",
+        QaAuditEvents.ReturnedToInspector => "Returned to inspector",
         _ => Blank(eventType)
     };
 

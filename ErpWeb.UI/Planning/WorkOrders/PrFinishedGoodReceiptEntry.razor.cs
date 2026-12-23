@@ -38,6 +38,7 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
     protected FinishedGoodSourceFilterOptions FilterOptions { get; set; } = new();
     protected List<ProductionOutputChoice> Warehouses { get; set; } = [];
     protected string? StatusMessage;
+    protected QaOutcomeDisplay? QaOutcome;
     protected string SearchWo = string.Empty;
     protected string SearchWorkCentre = string.Empty;
     protected string SearchProcess = string.Empty;
@@ -131,10 +132,30 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         && string.Equals(Document.Status, "NEW", StringComparison.OrdinalIgnoreCase)
         && CanPostAccess;
     protected bool CanPost => ShowPost && !IsSubmitting;
+    protected bool IsNewStatus => string.Equals(Document.Status, "NEW", StringComparison.OrdinalIgnoreCase);
+    protected bool IsPostedStatus => string.Equals(Document.Status, "POSTED", StringComparison.OrdinalIgnoreCase);
+    protected IReadOnlyList<long> QaLotIds => Document.Lines
+        .Select(x => x.ProductionBalLotId)
+        .Where(x => x > 0)
+        .Distinct()
+        .ToList();
     protected bool CanRequestQa =>
-        !LoadFailed
+        IsViewMode
+        && !LoadFailed
         && !EntryPermissionDenied
-        && HasLockedWorkOrder;
+        && Id > 0
+        && Document.Id > 0
+        && IsNewStatus
+        && Document.Lines.Any(x => x.ProductionBalLotId > 0 && x.AvailableQty > 0m);
+    protected string? QaEligibleCue => CanRequestQa
+        ? "Request staging QA before posting (staging lots clear upon posting)."
+        : null;
+    protected string? QaIneligibleHint => IsViewMode && IsPostedStatus
+        ? "FG Receipt is already posted. Create an Inventory Stock QA from Quality Workbench if post-receipt inspection is needed."
+        : null;
+    protected string QaReturnUrl => Id > 0
+        ? $"/planning/finished-good-receipts/{Id}/view"
+        : "/planning/finished-good-receipts";
     protected bool CanRollback =>
         Id > 0
         && string.Equals(Document.Status, "POSTED", StringComparison.OrdinalIgnoreCase)
@@ -186,6 +207,7 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
         _pending = null;
         MoreFiltersVisible = false;
         SourcePickerVisible = false;
+        QaOutcome = null;
         CloseCostTrace();
 
         CanAdd = await Access.CanAsync(MenuCodes.PlanningFinishedGoodReceipt, PermissionCodes.Add);
@@ -414,21 +436,9 @@ public partial class PrFinishedGoodReceiptEntry : PageBase, IDisposable
     protected void OpenDeleteConfirm() => DeleteConfirmationVisible = true;
     protected void OpenChangeWorkOrderConfirm() => ChangeWorkOrderVisible = true;
 
-    protected void OnRequestQa()
-    {
-        var line = Editors.FirstOrDefault()?.Line ?? Document.Lines.FirstOrDefault();
-        var returnUrl = IsNewMode
-            ? "/planning/finished-good-receipts/new"
-            : IsEditMode
-                ? $"/planning/finished-good-receipts/{Id}/edit"
-                : $"/planning/finished-good-receipts/{Id}/view";
-        var href =
-            $"/quality/cases/new?source={Uri.EscapeDataString(QaSourceTypes.FgStagingLot)}"
-            + $"&workOrderNo={Uri.EscapeDataString(Document.WorkOrderNo ?? string.Empty)}"
-            + (line is null || line.ProductionBalLotId <= 0 ? string.Empty : $"&lotId={line.ProductionBalLotId}")
-            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
-        Navigation.NavigateTo(href);
-    }
+    protected void OnQaOutcomeChanged(QaOutcomeDisplay? outcome) => QaOutcome = outcome;
+
+    protected void OnQaStatusMessage(string message) => StatusMessage = message;
 
     protected void OpenEdit()
     {

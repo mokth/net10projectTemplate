@@ -15,7 +15,7 @@ public partial class QaSettings : PageBase
     protected bool IsSubmitting;
     protected bool CanEdit;
     protected bool HelpVisible;
-    protected bool InspectorApproverSeparation = true;
+    protected bool InspectorApproverSeparation;
     protected string? StatusMessage;
     protected string? InfoMessage;
     protected QaPolicyDto Policy { get; set; } = QaPolicyService.DefaultPolicy();

@@ -159,7 +159,7 @@ public sealed class QaPolicyService : IQaPolicyService
         LogicalHoldEnabled = false,
         PhysicalHoldEnabled = false,
         NonGoodEnabled = false,
-        InspectorApproverSeparation = true,
+        InspectorApproverSeparation = false,
         IsPublished = false
     };
 

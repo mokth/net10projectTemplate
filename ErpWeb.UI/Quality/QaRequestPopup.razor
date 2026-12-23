@@ -1,0 +1,180 @@
+@using ErpWeb.Core.Quality
+@using DevExpress.Blazor
+
+<DxPopup HeaderText="@PopupTitle"
+         CloseOnOutsideClick="false"
+         Width="720px"
+         CssClass="common-popup qa-req-popup"
+         ShowFooter="true"
+         Visible="@Visible"
+         VisibleChanged="@OnVisibleChangedAsync">
+    <BodyContentTemplate>
+        <div class="qa-req-body">
+            @if (!string.IsNullOrWhiteSpace(ErrorText))
+            {
+                <div class="qa-req-alert qa-req-alert--err" role="alert">@ErrorText</div>
+            }
+
+            @if (HasDualSource)
+            {
+                <div class="qa-req-toggle" role="radiogroup" aria-label="Inspection output type">
+                    <button type="button"
+                            class="qa-req-toggle__btn @(IsPrimaryActive ? "is-active" : null)"
+                            disabled="@(IsLoading || IsSubmitting)"
+                            @onclick="@(() => SwitchSourceAsync(PrimarySourceType))">
+                        @PrimarySourceLabel
+                    </button>
+                    <button type="button"
+                            class="qa-req-toggle__btn @(!IsPrimaryActive ? "is-active" : null)"
+                            disabled="@(IsLoading || IsSubmitting)"
+                            @onclick="@(() => SwitchSourceAsync(SecondarySourceType!))">
+                        @SecondarySourceLabel
+                    </button>
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(ActiveDuplicateWarning))
+            {
+                <div class="qa-req-alert qa-req-alert--warn" role="status">
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    <span>@ActiveDuplicateWarning</span>
+                </div>
+            }
+
+            @if (IsLoading)
+            {
+                <p class="qa-req-muted mb-0">Loading eligible items…</p>
+            }
+            else if (Items.Count == 0)
+            {
+                <div class="qa-req-empty">
+                    <p class="mb-0">No eligible live lines are available for QA on this source.</p>
+                </div>
+            }
+            else if (IsLotSelectionMode)
+            {
+                <p class="qa-req-hint">Select one staging lot to inspect (one QA case per lot).</p>
+                <div class="qa-req-lots" role="radiogroup" aria-label="Staging lots">
+                    @foreach (var item in Items)
+                    {
+                        var lotId = item.Row.ProductionBalLotId ?? 0;
+                        var selected = SelectedLotId == lotId;
+                        <button type="button"
+                                class="qa-req-lot @(selected ? "is-selected" : null)"
+                                disabled="@IsSubmitting"
+                                @onclick="@(() => SelectLot(lotId))">
+                            <span class="qa-req-lot__radio" aria-hidden="true">
+                                <i class="@(selected ? "fa-solid fa-circle-dot" : "fa-regular fa-circle")"></i>
+                            </span>
+                            <span class="qa-req-lot__info">
+                                <strong class="code-style">@item.Row.ItemCode</strong>
+                                @if (!string.IsNullOrWhiteSpace(item.Row.LotNo))
+                                {
+                                    <span class="qa-req-lot__sub">Lot @item.Row.LotNo</span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(item.CoveredByCaseNo))
+                                {
+                                    <span class="qa-req-tag">In @item.CoveredByCaseNo</span>
+                                }
+                            </span>
+                            <span class="qa-req-lot__qty">@item.Row.Qty.ToString("n4") @item.Row.Uom</span>
+                        </button>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="qa-req-list-head">
+                    <span>Items to inspect (@SelectedCount of @Items.Count selected)</span>
+                    @if (Items.Count > 1)
+                    {
+                        <div class="qa-req-list-head__btns">
+                            <button type="button" class="qa-req-link" disabled="@IsSubmitting" @onclick="SelectAllItems">Select all</button>
+                            <button type="button" class="qa-req-link" disabled="@IsSubmitting" @onclick="ClearAllItems">Clear</button>
+                        </div>
+                    }
+                </div>
+                <div class="qa-req-table-wrap">
+                    <table class="qa-req-table">
+                        <thead>
+                            <tr>
+                                <th class="qa-req-table__chk"></th>
+                                <th>Item</th>
+                                <th>Lot / Location</th>
+                                <th class="qa-req-table__num">Qty</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in Items)
+                            {
+                                <tr @key="item.Key">
+                                    <td class="qa-req-table__chk">
+                                        <DxCheckBox @bind-Checked="@item.Selected"
+                                                    AllowIndeterminateState="false"
+                                                    Enabled="@(!IsSubmitting)" />
+                                    </td>
+                                    <td>
+                                        <strong class="code-style">@item.Row.ItemCode</strong>
+                                        @if (!string.IsNullOrWhiteSpace(item.Row.ItemName))
+                                        {
+                                            <span class="qa-req-sub">@item.Row.ItemName</span>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(item.CoveredByCaseNo))
+                                        {
+                                            <span class="qa-req-tag">In @item.CoveredByCaseNo</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        <span>@(string.IsNullOrWhiteSpace(item.Row.LotNo) ? "—" : item.Row.LotNo)</span>
+                                        @if (!string.IsNullOrWhiteSpace(item.Row.WarehouseCode))
+                                        {
+                                            <span class="qa-req-sub">@item.Row.WarehouseCode@(string.IsNullOrWhiteSpace(item.Row.LocationCode) ? string.Empty : $" / {item.Row.LocationCode}")</span>
+                                        }
+                                    </td>
+                                    <td class="qa-req-table__num">@item.Row.Qty.ToString("n4") @item.Row.Uom</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            <div class="qa-req-note">
+                <label class="qa-req-note__label" for="qa-req-note-input">Note for QC (optional)</label>
+                <DxMemo InputId="qa-req-note-input"
+                        @bind-Text="@NoteForQc"
+                        Rows="2"
+                        maxlength="500"
+                        Enabled="@(!IsSubmitting && !IsLoading)"
+                        NullText="Optional instructions, batch info, or defect note for QC…" />
+            </div>
+
+            <p class="qa-req-record-note mb-0">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                <span>Inspection record only — does not change stock balances or document posting.</span>
+            </p>
+        </div>
+    </BodyContentTemplate>
+    <FooterContentTemplate>
+        <div class="qa-req-footer">
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                      Text="Cancel"
+                      IconCssClass="fa-solid fa-xmark"
+                      Click="@CloseAsync"
+                      Enabled="@(!IsSubmitting)" />
+            @if (CanInspectNow)
+            {
+                <DxButton RenderStyle="ButtonRenderStyle.Success"
+                          Text="@(IsSubmitting && _submittingInspectNow ? "Creating…" : "Request & Inspect Now")"
+                          IconCssClass="fa-solid fa-magnifying-glass"
+                          Click="@(() => SubmitAsync(inspectNow: true))"
+                          Enabled="@CanSubmitRequest" />
+            }
+            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                      Text="@(IsSubmitting && !_submittingInspectNow ? "Requesting…" : "Request QA")"
+                      IconCssClass="fa-solid fa-clipboard-check"
+                      Click="@(() => SubmitAsync(inspectNow: false))"
+                      Enabled="@CanSubmitRequest" />
+        </div>
+    </FooterContentTemplate>
+</DxPopup>

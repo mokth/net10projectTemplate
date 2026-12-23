@@ -39,14 +39,14 @@ public sealed class QaPolicyDto
     public bool LogicalHoldEnabled { get; init; }
     public bool PhysicalHoldEnabled { get; init; }
     public bool NonGoodEnabled { get; init; }
-    public bool InspectorApproverSeparation { get; init; } = true;
+    public bool InspectorApproverSeparation { get; init; } = false;
     public bool IsPublished { get; init; }
     public byte[] RowVersion { get; init; } = [];
 }
 
 public sealed class QaPolicySaveCommand
 {
-    public bool InspectorApproverSeparation { get; init; } = true;
+    public bool InspectorApproverSeparation { get; init; } = false;
     public bool Enabled { get; init; }
     public bool IncomingInspectionEnabled { get; init; }
     public bool FinalFgInspectionEnabled { get; init; }
@@ -60,6 +60,7 @@ public sealed class QaListQuery
 {
     public string? SearchText { get; set; }
     public string? Status { get; set; }
+    public IReadOnlyList<string>? Statuses { get; set; }
     public string? SourceType { get; set; }
     public DateTime? DateFrom { get; set; }
     public DateTime? DateTo { get; set; }
@@ -86,12 +87,22 @@ public sealed class QaCaseListRow
     public string? WorkOrderNo { get; init; }
     public int LineCount { get; init; }
     public string EligibilityNote { get; init; } = string.Empty;
+    public string? Remarks { get; init; }
+    public string? InspectedBy { get; init; }
+    public long? ProductionBalLotId { get; init; }
+    public decimal AcceptedQty { get; init; }
+    public decimal RejectedQty { get; init; }
+    public decimal ReworkQty { get; init; }
+    public decimal HoldQty { get; init; }
+    public IReadOnlyList<long> SourceLineIds { get; init; } = [];
     public DateTime CreatedDate { get; init; }
     public string CreatedBy { get; init; } = string.Empty;
     public DateTime? ModifiedDate { get; init; }
     public string? ModifiedBy { get; init; }
 
     public string StatusLabel => QaLabels.Status(Status);
+    public string OutcomeLabel => QaOutcomeDisplayHelper.ForCase(this).ShortLabel;
+    public string NoteForQc => string.IsNullOrWhiteSpace(Remarks) ? "—" : Remarks;
     public string SourceTypeLabel => QaLabels.Source(SourceType);
     public string NextAction => QaLabels.NextActionShort(Status);
     public bool IsPendingReview =>
@@ -246,6 +257,8 @@ public sealed class QaInspectionSaveCommand
     public string CaseNo { get; init; } = string.Empty;
     public byte[]? RowVersion { get; init; }
     public string? ReinspectionReason { get; init; }
+    public bool RejectCase { get; init; }
+    public string? ReviewRemarks { get; init; }
     public IReadOnlyList<QaInspectionLineCommand> Lines { get; init; } = [];
 }
 
