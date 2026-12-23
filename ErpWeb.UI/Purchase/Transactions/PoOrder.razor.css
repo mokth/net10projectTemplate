@@ -90,3 +90,35 @@
     color: #9f1239;
     background: #ffe4e6;
 }
+
+.poorder-collapse-bar {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line, #d7dde5);
+}
+
+.poorder-collapse-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border: 1px solid var(--line, #d7dde5);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text, inherit);
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.poorder-collapse-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    background: color-mix(in srgb, var(--accent, #2f6fed) 14%, transparent);
+    color: var(--accent, #2f6fed);
+}
+
+.poorder-optional-header {
+    margin-top: 8px;
+}

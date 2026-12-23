@@ -232,6 +232,10 @@
                                     {
                                         <p class="sdoc-field-hint">@StockReturnHint</p>
                                     }
+                                    else
+                                    {
+                                        <p class="sdoc-field-hint">Financial-only adjustment (no stock movement).</p>
+                                    }
                                     @FieldError("ReturnStock")
                                 </Template>
                             </DxFormLayoutItem>
@@ -407,7 +411,7 @@
                             <DxButton Text="Post"
                                       RenderStyle="ButtonRenderStyle.Success"
                                       Enabled="@CanPostCommand"
-                                      Click="@OnPostAsync" />
+                                      Click="@OnPostActionAsync" />
                             <DxButton Text="Delete"
                                       RenderStyle="ButtonRenderStyle.Danger"
                                       Enabled="@(CanEditPermission && !IsSubmitting)"
@@ -767,6 +771,73 @@
                               Text="@($"Add selected ({SelectedCandidateRows().Count})")"
                               Enabled="@(!LinePickerLoading && SelectedCandidateRows().Count > 0)"
                               Click="@AddSelectedCandidateLinesAsync" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+
+    <DxPopup HeaderText="Review physical stock-return credit note before posting"
+             CloseOnOutsideClick="false"
+             CloseOnEscape="@(!IsSubmitting)"
+             ShowCloseButton="@(!IsSubmitting)"
+             Width="min(94vw, 720px)"
+             CssClass="common-popup"
+             Visible="@StockReturnPostReviewVisible"
+             VisibleChanged="OnStockReturnPostReviewVisibleChanged">
+        <Content>
+            <div class="sdoc-popup-body">
+                @if (!string.IsNullOrWhiteSpace(StockReturnPostReviewError))
+                {
+                    <p class="sdoc-popup-error" role="alert">@StockReturnPostReviewError</p>
+                }
+                <p class="pocdn-review-banner" role="status">
+                    <strong>Physical stock return:</strong> posting will issue stock out of the selected warehouse pile(s) back to the vendor and post this credit note.
+                </p>
+                @if (IsEditMode)
+                {
+                    <p class="sdoc-field-hint">Posting submits the last saved version of @DocNoDisplay. Save first if you have unsaved edits.</p>
+                }
+                <dl class="pocdn-review-meta">
+                    <div><dt>Credit note</dt><dd>@DocNoDisplay</dd></div>
+                    <div><dt>Source PI</dt><dd>@(string.IsNullOrWhiteSpace(InvNo) ? "—" : InvNo)</dd></div>
+                    <div><dt>Reason</dt><dd>@(string.IsNullOrWhiteSpace(ReasonCode) ? "—" : ReasonCode)</dd></div>
+                    <div><dt>Supplier ref</dt><dd>@(string.IsNullOrWhiteSpace(SupplierDocNo) ? "—" : SupplierDocNo)</dd></div>
+                    <div><dt>Return stock</dt><dd><strong>Yes (physical stock movement)</strong></dd></div>
+                    <div><dt>Total (@Currency)</dt><dd><strong>@TotAmnt.ToString("n2")</strong> (Gross @GrossAmnt.ToString("n2") · Tax @Taxes.ToString("n2"))</dd></div>
+                </dl>
+
+                <table class="pocdn-review-table">
+                    <thead>
+                        <tr>
+                            <th>Item</th>
+                            <th>UOM</th>
+                            <th class="text-end">Qty</th>
+                            <th>Pile / Warehouse</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var line in Lines)
+                        {
+                            <tr>
+                                <td>@line.ICode @if (!string.IsNullOrWhiteSpace(line.IDesc)) { <span class="text-muted">— @line.IDesc</span> }</td>
+                                <td>@(string.IsNullOrWhiteSpace(line.StdUom) ? "—" : line.StdUom)</td>
+                                <td class="text-end">@line.Qty.ToString("n4")</td>
+                                <td>@(line.IsStockReturn ? $"{line.FrWarehouse} / {line.LocCode} {(string.IsNullOrWhiteSpace(line.LotNo) ? "" : $"· {line.LotNo}")}" : "Value only")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="sdoc-popup-footer">
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Cancel"
+                              Click="@CancelStockReturnPostReview"
+                              Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Success"
+                              Text="@(IsSubmitting ? "Posting…" : "Confirm & Post")"
+                              Click="@ConfirmStockReturnPostAsync"
+                              Enabled="@(CanPostCommand && !IsSubmitting)" />
                 </div>
             </div>
         </Content>

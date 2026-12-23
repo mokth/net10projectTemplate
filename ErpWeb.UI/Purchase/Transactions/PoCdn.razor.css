@@ -2,6 +2,58 @@
     margin-inline-start: auto;
 }
 
+.pocdn-review-banner {
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, #b54708 32%, var(--line, #d7dde5));
+    background: color-mix(in srgb, #b54708 10%, var(--surface, #fff));
+    color: #9a3412;
+    font-size: 0.86rem;
+}
+
+.pocdn-review-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 8px 12px;
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line, #d7dde5);
+}
+
+.pocdn-review-meta dt {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted, #667085);
+    font-weight: 600;
+}
+
+.pocdn-review-meta dd {
+    margin: 2px 0 0;
+    font-size: 0.88rem;
+}
+
+.pocdn-review-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+}
+
+.pocdn-review-table th,
+.pocdn-review-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line, #d7dde5);
+    text-align: left;
+}
+
+.pocdn-review-table th {
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    color: var(--muted, #667085);
+}
+
 @media (max-width: 767px) {
     .pocdn-footer__entry {
         margin-inline-start: 0;

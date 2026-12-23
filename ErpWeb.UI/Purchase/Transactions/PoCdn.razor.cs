@@ -59,6 +59,9 @@ public partial class PoCdn : PageBase, IDisposable
     protected bool SourceTransitionInProgress;
     protected bool SourceConfirmVisible;
     protected string? SourceConfirmMessage;
+    protected bool StockReturnPostReviewVisible;
+    protected string? StockReturnPostReviewError;
+    private PoCdnStockReturnPostSnapshot? _stockReturnPostSnapshot;
     protected string? CandidateImportError;
     protected int CandidateSkippedCount;
     protected IReadOnlyList<object> SelectedCandidateLines { get; set; } = [];
@@ -339,6 +342,9 @@ public partial class PoCdn : PageBase, IDisposable
         CandidateInvoice = null;
         SourceTransitionInProgress = false;
         SourceConfirmVisible = false;
+        StockReturnPostReviewVisible = false;
+        StockReturnPostReviewError = null;
+        _stockReturnPostSnapshot = null;
         InvoicePickerVisible = false;
         LinePickerVisible = false;
         CandidateLinePickerVisible = false;
@@ -369,6 +375,9 @@ public partial class PoCdn : PageBase, IDisposable
         CandidateInvoice = null;
         SourceTransitionInProgress = false;
         SourceConfirmVisible = false;
+        StockReturnPostReviewVisible = false;
+        StockReturnPostReviewError = null;
+        _stockReturnPostSnapshot = null;
         InvoicePickerVisible = false;
         LinePickerVisible = false;
         CandidateLinePickerVisible = false;
@@ -1450,6 +1459,73 @@ public partial class PoCdn : PageBase, IDisposable
         }
     }
 
+    protected Task OnPostActionAsync()
+    {
+        if (!CanPostCommand || string.IsNullOrWhiteSpace(DocNo))
+        {
+            return Task.CompletedTask;
+        }
+
+        if (!PoCdnStockReturnPostGuard.RequiresReviewModal(IsCreditNote, ReturnStock))
+        {
+            return OnPostAsync();
+        }
+
+        StockReturnPostReviewError = null;
+        _stockReturnPostSnapshot = PoCdnStockReturnPostSnapshot.Capture(DocNo, _rowVersion, ReturnStock);
+        StockReturnPostReviewVisible = true;
+        return Task.CompletedTask;
+    }
+
+    protected void CancelStockReturnPostReview()
+    {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
+        StockReturnPostReviewVisible = false;
+        StockReturnPostReviewError = null;
+        _stockReturnPostSnapshot = null;
+    }
+
+    protected void OnStockReturnPostReviewVisibleChanged(bool visible)
+    {
+        if (!visible && IsSubmitting)
+        {
+            StockReturnPostReviewVisible = true;
+            return;
+        }
+
+        if (visible)
+        {
+            StockReturnPostReviewVisible = true;
+            return;
+        }
+
+        CancelStockReturnPostReview();
+    }
+
+    protected async Task ConfirmStockReturnPostAsync()
+    {
+        if (IsSubmitting || !CanPostCommand)
+        {
+            return;
+        }
+
+        if (_stockReturnPostSnapshot is null
+            || !PoCdnStockReturnPostGuard.IsSnapshotCurrent(_stockReturnPostSnapshot, DocNo, _rowVersion, ReturnStock))
+        {
+            StockReturnPostReviewError = "Document state changed since this review opened. Close and reopen before posting.";
+            return;
+        }
+
+        _stockReturnPostSnapshot = null;
+        StockReturnPostReviewVisible = false;
+        StockReturnPostReviewError = null;
+        await OnPostAsync();
+    }
+
     protected async Task OnPostAsync()
     {
         if (IsSubmitting || string.IsNullOrWhiteSpace(DocNo)) return;
@@ -1890,4 +1966,44 @@ public sealed class PoCdnLineVm
         BalLocDisplay = dto.LotNo,
         StdUom = dto.StdUom
     };
+}
+
+public sealed record PoCdnStockReturnPostSnapshot(
+    string DocNo,
+    byte[] RowVersion,
+    bool ReturnStock)
+{
+    public static PoCdnStockReturnPostSnapshot Capture(string? docNo, byte[]? rowVersion, bool returnStock) =>
+        new((docNo ?? string.Empty).Trim(), rowVersion?.ToArray() ?? [], returnStock);
+}
+
+public static class PoCdnStockReturnPostGuard
+{
+    public static bool RequiresReviewModal(bool isCreditNote, bool returnStock) =>
+        isCreditNote && returnStock;
+
+    public static bool IsSnapshotCurrent(
+        PoCdnStockReturnPostSnapshot? snapshot,
+        string? currentDocNo,
+        byte[]? currentRowVersion,
+        bool currentReturnStock)
+    {
+        if (snapshot is null || string.IsNullOrWhiteSpace(snapshot.DocNo))
+        {
+            return false;
+        }
+
+        var normalizedDocNo = (currentDocNo ?? string.Empty).Trim();
+        if (!string.Equals(snapshot.DocNo, normalizedDocNo, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (snapshot.ReturnStock != currentReturnStock || !currentReturnStock)
+        {
+            return false;
+        }
+
+        return snapshot.RowVersion.SequenceEqual(currentRowVersion ?? []);
+    }
 }

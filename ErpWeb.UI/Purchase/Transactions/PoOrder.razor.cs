@@ -31,6 +31,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected string? StatusMessage;
     protected bool IsLoading = true;
     protected bool IsSubmitting;
+    protected bool OptionalHeaderExpanded;
     protected bool IsUploadingAttachment;
     protected bool PopupVisible;
     protected bool PrPickerVisible;
@@ -263,6 +264,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         ConfirmDiscardVisible = false;
         ConfirmSupplierChangeVisible = false;
         ConcurrencyVisible = false;
+        OptionalHeaderExpanded = IsReviseMode;
         PrPickerVisible = false;
         PopupVisible = false;
         _isDirty = false;
@@ -1170,6 +1172,23 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         Navigation.Resolve(
             $"/purchase/orders/attachments/{Uri.EscapeDataString(AttachmentDocId ?? string.Empty)}/file?docName={Uri.EscapeDataString(docName ?? string.Empty)}");
 
+    protected bool HasOptionalHeaderValues =>
+        !string.IsNullOrWhiteSpace(QuatationNo)
+        || !string.IsNullOrWhiteSpace(ProjId)
+        || !string.IsNullOrWhiteSpace(Ref1)
+        || !string.IsNullOrWhiteSpace(Ref2)
+        || !string.IsNullOrWhiteSpace(Ref3)
+        || !string.IsNullOrWhiteSpace(Ref4)
+        || !string.IsNullOrWhiteSpace(Buyer)
+        || !string.IsNullOrWhiteSpace(DeptCode)
+        || !string.IsNullOrWhiteSpace(RevisionReason)
+        || !string.IsNullOrWhiteSpace(SiRemark)
+        || !string.IsNullOrWhiteSpace(VendAddress1)
+        || !string.IsNullOrWhiteSpace(ShipName)
+        || !string.IsNullOrWhiteSpace(ShipAddress1);
+
+    protected void ToggleOptionalHeader() => OptionalHeaderExpanded = !OptionalHeaderExpanded;
+
     protected void DismissStatus() => StatusMessage = null;
     protected void DismissError() => ErrorMessage = null;
     protected void MarkDirtyOnly() => MarkDirty();
@@ -1233,6 +1252,10 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
                     x => x.Value,
                     StringComparer.OrdinalIgnoreCase);
                 ErrorMessage = BuildValidationMessage(ValidationErrors, result.ErrorMessage);
+                if (PoOrderHeaderCollapseLogic.ShouldAutoExpand(ValidationErrors))
+                {
+                    OptionalHeaderExpanded = true;
+                }
                 break;
             case PoOrderErrorKind.Concurrency:
                 ConcurrencyVisible = true;
@@ -1691,4 +1714,90 @@ public sealed class PoPrRemainingLineVm
             Purpose = dto.Purpose,
             OneTimeItemYn = dto.OneTimeItemYn
         };
+}
+
+public static class PoOrderHeaderCollapseLogic
+{
+    private static readonly HashSet<string> VisibleHeaderKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PoDate",
+        "VendCode",
+        "VendName",
+        "OneTime",
+        "CurCode",
+        "BuyingTerm",
+        "TermCode",
+        "Lines"
+    };
+
+    private static readonly HashSet<string> CollapsibleHeaderKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "QuatationNo",
+        "ProjId",
+        "Ref1",
+        "Ref2",
+        "Ref3",
+        "Ref4",
+        "Buyer",
+        "DeptCode",
+        "RevisionReason",
+        "SiRemark",
+        "VendAddress1",
+        "VendAddress2",
+        "VendAddress3",
+        "VendAddress4",
+        "VendCity",
+        "VendState",
+        "VendPostal",
+        "VendCountryCode",
+        "VendTel",
+        "VendFax",
+        "ShipName",
+        "ShipAddress1",
+        "ShipAddress2",
+        "ShipAddress3",
+        "ShipAddress4",
+        "ShipCity",
+        "ShipState",
+        "ShipPostal",
+        "ShipCountryCode",
+        "ShipTel",
+        "ShipFax"
+    };
+
+    public static bool ShouldAutoExpand(IReadOnlyDictionary<string, string>? validationErrors)
+    {
+        if (validationErrors is null || validationErrors.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var key in validationErrors.Keys)
+        {
+            var normalized = (key ?? string.Empty).Trim();
+            if (normalized.Length == 0)
+            {
+                return true;
+            }
+
+            if (CollapsibleHeaderKeys.Contains(normalized))
+            {
+                return true;
+            }
+
+            if (normalized.StartsWith("Lines[", StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith("Line", StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith("Ext.", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!VisibleHeaderKeys.Contains(normalized))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
