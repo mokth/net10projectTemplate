@@ -23,6 +23,7 @@ public partial class PoSbInvoice : PageBase
 {
     [Inject] private IPoSbInvoiceService Invoices { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public string? DocNo { get; set; }
@@ -33,10 +34,13 @@ public partial class PoSbInvoice : PageBase
     /// view -> edit must be detected here or the page stays on the mode it was created in.
     /// </summary>
     private string? _loadedKey;
+    private bool _isDirty;
+    private bool _openedFromPostSave;
 
     protected bool IsLoading = true;
     protected bool IsSubmitting;
     protected bool FilterPopupVisible;
+    protected bool ConfirmDiscardVisible;
     protected string? StatusMessage;
 
     protected PoSbInvoiceVm Model { get; set; } = new();
@@ -65,12 +69,28 @@ public partial class PoSbInvoice : PageBase
     /// Editing is refused while the e-Invoice status locks the document (SUBMITTING / SUBMITTED / VALID) —
     /// the service re-checks it, this only disables the controls.
     /// </summary>
-    protected bool IsEditable => !IsView && !Model.IsEInvoiceLocked;
+    protected bool IsEditable => !IsView && !Model.IsEInvoiceLocked && (IsNew ? CanAdd : CanEdit);
+    protected bool IsCleanEditMode => IsEdit && !_isDirty && IsEditable;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAdd
+        && (IsCleanEditMode || (IsView && _openedFromPostSave));
 
     protected bool CanMutateLines => IsEditable && !IsSubmitting;
 
     /// <summary>A document needs a vendor and at least one line before it can be saved.</summary>
-    protected bool CanSave => !string.IsNullOrWhiteSpace(Model.VendorCode) && EditLines.Count > 0;
+    protected bool CanSave =>
+        IsEditable
+        && !IsSubmitting
+        && (IsNew || _isDirty)
+        && !string.IsNullOrWhiteSpace(Model.VendorCode)
+        && EditLines.Count > 0;
+
+    protected string FooterHint => IsView
+        ? LineCountLabel
+        : IsCleanEditMode
+            ? $"No unsaved changes · {LineCountLabel}"
+            : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
 
     /// <summary>
     /// The e-Invoice panel is only meaningful for a SAVED document: an unsaved one has no document number
@@ -130,12 +150,27 @@ public partial class PoSbInvoice : PageBase
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        _openedFromPostSave = false;
 
         CanAdd = await AccessRights.CanAsync(MenuCodes.PurchaseSbInvoice, PermissionCodes.Add);
         CanEdit = await AccessRights.CanAsync(MenuCodes.PurchaseSbInvoice, PermissionCodes.Edit);
 
         await LoadLookupsAsync();
         await ReloadAsync();
+        if (!IsNew && IsEdit && (!CanEdit || Model.IsEInvoiceLocked) && !string.IsNullOrWhiteSpace(Model.DocNo))
+        {
+            Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                Navigation.Uri, $"/purchase/self-billed-invoices/view/{Uri.EscapeDataString(Model.DocNo)}"));
+            IsLoading = false;
+            return;
+        }
+        if (!IsNew && PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -213,6 +248,7 @@ public partial class PoSbInvoice : PageBase
     protected async Task OnVendorChangedAsync(string? vendorCode)
     {
         Model.VendorCode = vendorCode ?? string.Empty;
+        MarkDirty();
 
         if (string.IsNullOrWhiteSpace(Model.VendorCode))
         {
@@ -257,7 +293,11 @@ public partial class PoSbInvoice : PageBase
         PopupVisible = true;
     }
 
-    protected void OnDeleteLine(LineEdit line) => EditLines.Remove(line);
+    protected void OnDeleteLine(LineEdit line)
+    {
+        EditLines.Remove(line);
+        MarkDirty();
+    }
 
     protected void OnPopupSave()
     {
@@ -285,6 +325,7 @@ public partial class PoSbInvoice : PageBase
             EditLines.Add(Popup);
         }
 
+        MarkDirty();
         PopupVisible = false;
     }
 
@@ -315,7 +356,7 @@ public partial class PoSbInvoice : PageBase
 
     protected async Task SaveAsync()
     {
-        if (IsSubmitting)
+        if (!CanSave)
         {
             return;
         }
@@ -335,8 +376,39 @@ public partial class PoSbInvoice : PageBase
 
             if (result.Succeeded)
             {
-                StatusMessage = "Saved.";
-                navigateTo = "/purchase/self-billed-invoices";
+                _isDirty = false;
+                var savedDocNo = result.Document?.DocNo ?? Model.DocNo;
+                var savedMessage = string.IsNullOrWhiteSpace(savedDocNo)
+                    ? "Self-billed invoice saved."
+                    : $"Self-billed invoice {savedDocNo} saved.";
+
+                if (IsNew)
+                {
+                    if (string.IsNullOrWhiteSpace(savedDocNo))
+                    {
+                        ErrorMessage = "Self-billed invoice saved, but its document number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEdit
+                        ? $"/purchase/self-billed-invoices/edit/{Uri.EscapeDataString(savedDocNo)}"
+                        : $"/purchase/self-billed-invoices/view/{Uri.EscapeDataString(savedDocNo)}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    navigateTo = DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute);
+                }
+                else
+                {
+                    if (result.Document is not null)
+                    {
+                        ApplyDocument(result.Document);
+                    }
+                    else
+                    {
+                        await ReloadAsync();
+                    }
+
+                    StatusMessage = savedMessage;
+                }
             }
             else
             {
@@ -353,6 +425,47 @@ public partial class PoSbInvoice : PageBase
         {
             Navigation.NavigateTo(navigateTo);
         }
+    }
+
+    protected void MarkDirty()
+    {
+        if (IsEditable)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
+    }
+
+    protected Task OnCancelAsync()
+    {
+        if (IsEditable && _isDirty)
+        {
+            ConfirmDiscardVisible = true;
+            return Task.CompletedTask;
+        }
+
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/self-billed-invoices");
+        return Task.CompletedTask;
+    }
+
+    protected void OnKeepEditing() => ConfirmDiscardVisible = false;
+
+    protected void ConfirmDiscard()
+    {
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/self-billed-invoices");
+    }
+
+    protected void OnNewSbInvoice()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/purchase/self-billed-invoices/new");
     }
 
     protected void OnEditFromView() =>

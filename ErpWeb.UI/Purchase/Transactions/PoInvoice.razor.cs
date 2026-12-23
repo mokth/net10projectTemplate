@@ -19,6 +19,7 @@ public partial class PoInvoice : CommercialPageBase
 
     [Inject] private IPoInvoiceService Invoices { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     /// <summary>
     /// The (mode, document) pair this instance last loaded. See <see cref="OnParametersSetAsync"/>: the
@@ -27,9 +28,14 @@ public partial class PoInvoice : CommercialPageBase
     /// changes, the screen does not, and only a full page load corrects it.
     /// </summary>
     private string? _loadedKey;
+    private bool _isDirty;
+    private bool _openedFromPostSave;
 
     protected bool IsLoading = true;
     protected bool IsSubmitting;
+    protected bool ConfirmDiscardVisible;
+    protected bool CanAddPermission;
+    protected bool CanEditPermission;
     protected string? StatusMessage;
     protected PoInvoiceDocument Model { get; set; } = new()
     {
@@ -66,12 +72,24 @@ public partial class PoInvoice : CommercialPageBase
     }
 
     protected bool IsNew => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
+    protected bool IsEdit => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsView => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
-    protected bool IsEditable => !IsView && (IsNew || Model.CanEdit);
+    protected bool IsEditable => !IsView && (IsNew ? CanAddPermission : (Model.CanEdit && CanEditPermission));
+    protected bool IsCleanEditMode => IsEdit && !_isDirty && IsEditable;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsView && _openedFromPostSave));
     protected bool IsQuantityCorrection =>
         string.Equals(Model.Type, PoInvoiceTypes.CreditNote, StringComparison.OrdinalIgnoreCase);
     protected bool CanMutateLines => IsEditable && !IsSubmitting;
-    protected bool CanSave => IsEditable && !IsSubmitting;
+    protected bool CanSave => IsEditable && !IsSubmitting && (IsNew || _isDirty);
+    protected bool CanPostAction => Model.CanPost && !IsSubmitting && !_isDirty;
+    protected string FooterHint => IsView
+        ? LineCountLabel
+        : IsCleanEditMode
+            ? $"No unsaved changes · {LineCountLabel}"
+            : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
     protected bool CanEditFromView =>
         IsView && Model.CanEdit && !string.IsNullOrWhiteSpace(Model.DocNo);
 
@@ -169,8 +187,16 @@ public partial class PoInvoice : CommercialPageBase
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        _openedFromPostSave = false;
         _canAddCreditNote = false;
         _canAddDebitNote = false;
+
+        if (!await CheckInvoiceAccessAsync()) return;
+        CanAddPermission = await AccessRights.CanAsync(MenuCodes.PurchaseInvoice, PermissionCodes.Add);
+        if (!await CheckInvoiceAccessAsync()) return;
+        CanEditPermission = await AccessRights.CanAsync(MenuCodes.PurchaseInvoice, PermissionCodes.Edit);
 
         if (!await CheckInvoiceAccessAsync()) return;
         var lookups = await Invoices.GetLookupsAsync();
@@ -198,6 +224,18 @@ public partial class PoInvoice : CommercialPageBase
 
             Model = result.Document;
             EditLines = Model.Lines.Select(LineEdit.FromDto).ToList();
+            if (IsEdit && (!CanEditPermission || !Model.CanEdit) && !string.IsNullOrWhiteSpace(Model.DocNo))
+            {
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/purchase/invoices/view/{Uri.EscapeDataString(Model.DocNo)}"));
+                IsLoading = false;
+                return;
+            }
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
+            }
         }
         else
         {
@@ -240,6 +278,7 @@ public partial class PoInvoice : CommercialPageBase
         {
             Model.CurrRate = rate;
         }
+        MarkDirty();
     }
 
     protected void OnEditFromView() =>
@@ -257,6 +296,7 @@ public partial class PoInvoice : CommercialPageBase
     protected async Task OnVendorChanged(string? vendorCode)
     {
         Model.VendorCode = vendorCode ?? string.Empty;
+        MarkDirty();
         if (!string.IsNullOrWhiteSpace(Model.VendorCode)
             && string.Equals(ErrorMessage, "Select a vendor first.", StringComparison.Ordinal))
         {
@@ -406,6 +446,7 @@ public partial class PoInvoice : CommercialPageBase
         }
 
         RecalcTotals();
+        MarkDirty();
         PoPickerVisible = false;
     }
 
@@ -471,6 +512,7 @@ public partial class PoInvoice : CommercialPageBase
         EditingLine.Amount = amount;
         EditingLine.NetAmount = amount;
         RecalcTotals();
+        MarkDirty();
         CloseLineEdit();
     }
 
@@ -483,6 +525,7 @@ public partial class PoInvoice : CommercialPageBase
 
         EditLines.Remove(line);
         RecalcTotals();
+        MarkDirty();
     }
 
     protected async Task CopyFromInvAsync()
@@ -523,6 +566,7 @@ public partial class PoInvoice : CommercialPageBase
         Model.InvNo = src.InvNo;
         EditLines = src.Lines.Select(LineEdit.FromDto).ToList();
         RecalcTotals();
+        MarkDirty();
     }
 
     /// <summary>
@@ -534,7 +578,7 @@ public partial class PoInvoice : CommercialPageBase
 
     protected async Task SaveAsync()
     {
-        if (IsSubmitting)
+        if (!CanSave)
         {
             return;
         }
@@ -570,7 +614,31 @@ public partial class PoInvoice : CommercialPageBase
                 return;
             }
 
-            Navigation.NavigateTo("/purchase/invoices");
+            _isDirty = false;
+            var savedDocNo = result.Document.DocNo;
+            var savedMessage = string.IsNullOrWhiteSpace(savedDocNo)
+                ? "Purchase invoice saved."
+                : $"Purchase invoice {savedDocNo} saved.";
+
+            if (IsNew)
+            {
+                if (string.IsNullOrWhiteSpace(savedDocNo))
+                {
+                    ErrorMessage = "Purchase invoice saved, but its document number was not returned. Reload the list to continue.";
+                    return;
+                }
+
+                var targetRoute = CanEditPermission
+                    ? $"/purchase/invoices/edit/{Uri.EscapeDataString(savedDocNo)}"
+                    : $"/purchase/invoices/view/{Uri.EscapeDataString(savedDocNo)}";
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                return;
+            }
+
+            Model = result.Document;
+            EditLines = Model.Lines.Select(LineEdit.FromDto).ToList();
+            StatusMessage = savedMessage;
         }
         finally
         {
@@ -651,6 +719,18 @@ public partial class PoInvoice : CommercialPageBase
         {
             Model = result.Document;
             EditLines = Model.Lines.Select(LineEdit.FromDto).ToList();
+            if (IsEdit && (!CanEditPermission || !Model.CanEdit) && !string.IsNullOrWhiteSpace(Model.DocNo))
+            {
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/purchase/invoices/view/{Uri.EscapeDataString(Model.DocNo)}"));
+                IsLoading = false;
+                return;
+            }
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
+            }
         }
     }
 
@@ -710,6 +790,47 @@ public partial class PoInvoice : CommercialPageBase
         Model.GrossAmnt = EditLines.Sum(x => x.NetAmount);
         Model.Taxes = EditLines.Sum(x => x.TaxAmt);
         Model.TotAmnt = Model.GrossAmnt + Model.Taxes;
+    }
+
+    protected void MarkDirty()
+    {
+        if (IsEditable)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
+    }
+
+    protected Task OnCancelAsync()
+    {
+        if (IsEditable && _isDirty)
+        {
+            ConfirmDiscardVisible = true;
+            return Task.CompletedTask;
+        }
+
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/invoices");
+        return Task.CompletedTask;
+    }
+
+    protected void OnKeepEditing() => ConfirmDiscardVisible = false;
+
+    protected void ConfirmDiscard()
+    {
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/invoices");
+    }
+
+    protected void OnNewInvoice()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/purchase/invoices/new");
     }
 
     protected void GoBack() => DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/invoices");

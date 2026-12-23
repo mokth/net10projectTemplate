@@ -32,6 +32,7 @@ public partial class SaQt : PageBase, IDisposable
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
     [Inject] private ErpWeb.Core.Settings.IAppSettingService AppSettings { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     /// <summary>
     /// The offer window applied to a NEW quotation, from the company's SALES.QUOTE_VALID_DAYS setting.
@@ -54,6 +55,7 @@ public partial class SaQt : PageBase, IDisposable
     protected string? LoseError;
     protected string LostReasonDraft = string.Empty;
 
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanSendPermission;
     protected bool CanAcceptPermission;
@@ -121,6 +123,7 @@ public partial class SaQt : PageBase, IDisposable
     private SaQtLineVm? _editingLine;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private bool _disposed;
     private bool _isApplyingDefaults;
     private string? _pendingCustCode;
@@ -171,6 +174,11 @@ public partial class SaQt : PageBase, IDisposable
         && !IsTerminalStatus
         && !IsHistoricalRevision
         && string.Equals(StatusDisplay, SaQtStatuses.New, StringComparison.OrdinalIgnoreCase);
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     /// <summary>
     /// Plan Phase 4: the line price is editable only for an operator holding PRICE_OVERRIDE. Without it
     /// the field is shown but locked, so the resolved price is visible rather than hidden.
@@ -223,6 +231,7 @@ public partial class SaQt : PageBase, IDisposable
     protected bool CanSave =>
         CanEditDocument
         && !IsSubmitting
+        && (IsNewMode || IsReviseMode || _isDirty)
         && Lines.Count > 0
         && HasCustomer
         && CurrRateValid
@@ -276,9 +285,11 @@ public partial class SaQt : PageBase, IDisposable
         ConvertVisible = false;
         CancelVisible = false;
         _isDirty = false;
+        _openedFromPostSave = false;
         _pendingCustCode = null;
         PopupVisible = false;
 
+        CanAddPermission = await AccessRights.CanAsync(MenuCodes.SalesQuotation, PermissionCodes.Add);
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesQuotation, PermissionCodes.Edit);
         CanSendPermission = await AccessRights.CanAsync(MenuCodes.SalesQuotation, PermissionCodes.Submit);
         CanAcceptPermission = await AccessRights.CanAsync(MenuCodes.SalesQuotation, PermissionCodes.Approve);
@@ -345,8 +356,20 @@ public partial class SaQt : PageBase, IDisposable
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !CanEditPermission && !string.IsNullOrWhiteSpace(result.Document.QtNo))
+        {
+            Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                Navigation.Uri, $"/sales/quotations/view/{Uri.EscapeDataString(result.Document.QtNo)}"));
+            IsLoading = false;
+            return;
+        }
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
+        if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -1188,7 +1211,31 @@ public partial class SaQt : PageBase, IDisposable
             }
 
             _isDirty = false;
-            Navigation.NavigateTo("/sales/quotations");
+            var savedQtNo = result.Document?.QtNo ?? result.QtNo ?? QtNo;
+            if (string.IsNullOrWhiteSpace(savedQtNo))
+            {
+                ErrorMessage = "Quotation saved, but its document number was not returned. Reload the list to continue.";
+                return;
+            }
+
+            var savedMessage = $"Quotation {savedQtNo} saved.";
+            if (IsNewMode || IsReviseMode)
+            {
+                var targetRoute = CanEditPermission
+                    ? $"/sales/quotations/edit/{Uri.EscapeDataString(savedQtNo)}"
+                    : $"/sales/quotations/view/{Uri.EscapeDataString(savedQtNo)}";
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                return;
+            }
+
+            if (result.Document is not null)
+            {
+                ApplyDocument(result.Document);
+                RecalcDocument();
+            }
+
+            StatusMessage = savedMessage;
         }
         finally
         {
@@ -1347,8 +1394,18 @@ public partial class SaQt : PageBase, IDisposable
             return Task.CompletedTask;
         }
 
-        Navigation.NavigateTo("/sales/quotations");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/quotations");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewQuotation()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/sales/quotations/new");
     }
 
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/sales/quotations");
@@ -1372,7 +1429,7 @@ public partial class SaQt : PageBase, IDisposable
     {
         ConfirmDiscardVisible = false;
         _isDirty = false;
-        Navigation.NavigateTo("/sales/quotations");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/quotations");
     }
 
     protected async Task ReloadLatestAsync()
@@ -1618,6 +1675,8 @@ public partial class SaQt : PageBase, IDisposable
         if (CanEditDocument)
         {
             _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
         }
     }
 

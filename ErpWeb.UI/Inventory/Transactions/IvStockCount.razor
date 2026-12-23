@@ -63,6 +63,7 @@
                     <DxFormLayoutItem Caption="Count date *" ColSpanMd="3">
                         <Template>
                             <DxDateEdit @bind-Date="@Header.CountDate"
+                                        @bind-Date:after="MarkDirty"
                                         DisplayFormat="dd/MM/yyyy"
                                         Enabled="@CanConfigureScope"
                                         InputCssClass="required-field" />
@@ -75,7 +76,7 @@
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Counted by" ColSpanMd="3">
                         <Template>
-                            <DxTextBox @bind-Text="@Header.CountedBy" maxlength="10" ReadOnly="@(!CanConfigureScope)" />
+                            <DxTextBox @bind-Text="@Header.CountedBy" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" maxlength="10" ReadOnly="@(!CanConfigureScope)" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Posted batch" ColSpanMd="3">
@@ -86,6 +87,8 @@
                     <DxFormLayoutItem Caption="Remark" ColSpanMd="12">
                         <Template>
                             <DxMemo @bind-Text="@Header.Remark"
+                                    @bind-Text:after="MarkDirty"
+                                    BindValueMode="BindValueMode.OnInput"
                                     Rows="2"
                                     maxlength="250"
                                     ReadOnly="@(!CanConfigureScope)"
@@ -142,6 +145,7 @@
                                             TextFieldName="@nameof(ScopeOption.Name)"
                                             ValueFieldName="@nameof(ScopeOption.Code)"
                                             @bind-Value="@Header.LocCode"
+                                            @bind-Value:after="MarkDirty"
                                             ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                             NullText="All locations" />
                             </Template>
@@ -163,6 +167,7 @@
                                             TextFieldName="@nameof(ScopeOption.Name)"
                                             ValueFieldName="@nameof(ScopeOption.Code)"
                                             @bind-Value="@Header.ISubClassCode"
+                                            @bind-Value:after="MarkDirty"
                                             ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                             NullText="All sub classes" />
                             </Template>
@@ -173,18 +178,21 @@
                                             TextFieldName="@nameof(ScopeOption.Name)"
                                             ValueFieldName="@nameof(ScopeOption.Code)"
                                             @bind-Value="@Header.IType"
+                                            @bind-Value:after="MarkDirty"
                                             ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                             NullText="All types" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Include zero qty" ColSpanMd="4">
                             <Template>
-                                <DxCheckBox @bind-Checked="@Header.IncludeZeroQty" AllowIndeterminateState="false" />
+                                <DxCheckBox @bind-Checked="@Header.IncludeZeroQty" @bind-Checked:after="MarkDirty" AllowIndeterminateState="false" />
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Item status scope" ColSpanMd="6">
                             <Template>
                                 <DxTextBox @bind-Text="@Header.IStatus"
+                                           @bind-Text:after="MarkDirty"
+                                           BindValueMode="BindValueMode.OnInput"
                                            maxlength="20"
                                            NullText="All except SCRAPS" />
                                 <span class="sa-hint">Comma separated. Blank excludes SCRAPS.</span>
@@ -193,6 +201,8 @@
                         <DxFormLayoutItem Caption="Item codes" ColSpanMd="6">
                             <Template>
                                 <DxTextBox @bind-Text="@Header.ICodeList"
+                                           @bind-Text:after="MarkDirty"
+                                           BindValueMode="BindValueMode.OnInput"
                                            maxlength="1000"
                                            NullText="All items in scope" />
                                 <span class="sa-hint">Comma separated IN-list.</span>
@@ -302,21 +312,48 @@
 
             <section class="sa-card sa-actions">
                 <div class="sa-row-actions">
-                    @if (!IsViewMode)
+                    @if (IsViewMode)
                     {
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Back"
+                                  IconCssClass="fa-solid fa-arrow-left"
+                                  Click="@NavigateList" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New Count"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewCount"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
+                    }
+                    else if (CanConfigureScope)
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
+                                  Click="@OnCancelOrBackAsync"
+                                  Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New Count"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewCount"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="SAVE"
+                                  Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
                                   Click="@OnSaveAsync"
                                   Enabled="@(!IsSubmitting && CanSaveHeader)" />
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="EDIT"
-                                  IconCssClass="fa-solid fa-pen"
-                                  Click="@NavigateEdit"
-                                  Enabled="@(CanEditDocument && !IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Back"
+                                  IconCssClass="fa-solid fa-arrow-left"
+                                  Click="@NavigateList" />
                     }
 
                     @if (ShowPostButton)
@@ -345,16 +382,29 @@
                                   Click="@OnRecoverAsync"
                                   Enabled="@(!IsSubmitting)" />
                     }
-
-                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                              Text="BACK TO LIST"
-                              Click="@NavigateList" />
                 </div>
                 @if (!string.IsNullOrWhiteSpace(Header.RollbackReason))
                 {
                     <p class="sa-hint">@Header.RollbackReason</p>
                 }
             </section>
+
+            <DxPopup HeaderText="Discard changes?"
+                     ShowFooter="true"
+                     CloseOnOutsideClick="false"
+                     Width="420px"
+                     CssClass="common-popup"
+                     @bind-Visible="@ConfirmDiscardVisible">
+                <Content>
+                    <p class="mb-0">Unsaved stock count scope changes will be lost.</p>
+                </Content>
+                <FooterContentTemplate>
+                    <div class="d-flex justify-content-end gap-2 w-100">
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@OnKeepEditing" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard" Click="@ConfirmDiscard" />
+                    </div>
+                </FooterContentTemplate>
+            </DxPopup>
         }
     </div>
 

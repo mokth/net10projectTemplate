@@ -22,6 +22,7 @@ public partial class IvStockTransfer : PageBase
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -34,6 +35,7 @@ public partial class IvStockTransfer : PageBase
     protected string BatchNoDisplay = "AUTO";
     protected string BatchStatusDisplay = IvBatchStatuses.New;
     protected bool LocationsLoading;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
 
     private int _locationLoadVersion;
@@ -43,6 +45,7 @@ public partial class IvStockTransfer : PageBase
     private bool _lookupsLoaded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
 
     protected IvStockTransferHeaderVm Header { get; set; } = CreateHeader();
     protected List<IvStockTransferLineVm> Lines { get; set; } = [];
@@ -61,6 +64,11 @@ public partial class IvStockTransfer : PageBase
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
 
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool CanEditFromView =>
         IsViewMode
         && CanEditPermission
@@ -75,7 +83,7 @@ public partial class IvStockTransfer : PageBase
 
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : "View";
 
-    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && (IsNewMode || _isDirty) && Lines.Count > 0;
     protected bool IsEditingLine => _editingLine is not null;
     protected string PopupTitle => IsEditingLine ? "Edit transfer line" : "Add transfer line";
     protected string PopupPrimaryText => IsEditingLine ? "Update item" : "Add item";
@@ -110,6 +118,7 @@ public partial class IvStockTransfer : PageBase
 
         if (!_lookupsLoaded)
         {
+            CanAddPermission = await AccessRights.CanAsync(MenuCodes.InventoryStockTransfer, PermissionCodes.Add);
             CanEditPermission = await AccessRights.CanAsync(MenuCodes.InventoryStockTransfer, PermissionCodes.Edit);
             await LoadLookupsAsync();
             _lookupsLoaded = true;
@@ -135,6 +144,7 @@ public partial class IvStockTransfer : PageBase
         ConfirmDiscardVisible = false;
         _editingLine = null;
         _isDirty = false;
+        _openedFromPostSave = false;
 
         try
         {
@@ -165,9 +175,18 @@ public partial class IvStockTransfer : PageBase
             ApplyDocument(result.Document);
 
             if (IsEditMode
-                && !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
+                && (!CanEditPermission
+                    || !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase)))
             {
-                Navigation.NavigateTo($"/inventory/stock-transfer/view/{result.Document.BatchNo}");
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/inventory/stock-transfer/view/{result.Document.BatchNo}"));
+                return;
+            }
+
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
             }
         }
         finally
@@ -442,7 +461,7 @@ public partial class IvStockTransfer : PageBase
         PopupError = null;
         ErrorMessage = null;
         _editingLine = null;
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected void OnPopupCancel()
@@ -466,12 +485,12 @@ public partial class IvStockTransfer : PageBase
 
         Lines.Remove(line);
         RenumberLines();
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected async Task OnSaveAsync()
     {
-        if (IsSubmitting || !CanEditDocument)
+        if (IsSubmitting || !CanEditDocument || (!IsNewMode && !_isDirty))
         {
             return;
         }
@@ -529,7 +548,41 @@ public partial class IvStockTransfer : PageBase
             if (result.Succeeded)
             {
                 _isDirty = false;
-                Navigation.NavigateTo("/inventory/stock-transfer");
+                var savedBatchNo = result.BatchNo > 0 ? result.BatchNo : (BatchNo ?? 0);
+                var savedMessage = savedBatchNo > 0
+                    ? $"Stock transfer {savedBatchNo} saved."
+                    : "Stock transfer saved.";
+
+                if (IsNewMode)
+                {
+                    if (savedBatchNo <= 0)
+                    {
+                        ErrorMessage = "Stock transfer saved, but its batch number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEditPermission
+                        ? $"/inventory/stock-transfer/edit/{savedBatchNo}"
+                        : $"/inventory/stock-transfer/view/{savedBatchNo}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                    return;
+                }
+
+                if (result.Document is not null)
+                {
+                    ApplyDocument(result.Document);
+                }
+                else if (savedBatchNo > 0)
+                {
+                    var refreshed = await StockTransferService.GetAsync(savedBatchNo);
+                    if (refreshed.Succeeded && refreshed.Document is not null)
+                    {
+                        ApplyDocument(refreshed.Document);
+                    }
+                }
+
+                StatusMessage = savedMessage;
                 return;
             }
 
@@ -543,7 +596,7 @@ public partial class IvStockTransfer : PageBase
 
     protected Task OnCancelAsync()
     {
-        if (IsEditMode || _isDirty || (IsNewMode && Lines.Count > 0))
+        if (_isDirty || (IsNewMode && Lines.Count > 0))
         {
             ConfirmDiscardVisible = true;
             return Task.CompletedTask;
@@ -551,6 +604,26 @@ public partial class IvStockTransfer : PageBase
 
         DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/stock-transfer");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewTransfer()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/inventory/stock-transfer/new");
+    }
+
+    protected void MarkDirty()
+    {
+        if (CanEditDocument)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
     }
 
     protected Task OnCloseAsync()
@@ -853,7 +926,7 @@ public partial class IvStockTransfer : PageBase
             }
 
             RenumberLines();
-            _isDirty = true;
+            MarkDirty();
             SplitPopupVisible = false;
             SplitSourceLine = null;
             SplitPopupError = null;

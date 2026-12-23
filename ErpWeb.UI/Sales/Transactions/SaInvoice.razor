@@ -230,7 +230,7 @@ else
                         <Items>
                             <DxFormLayoutItem Caption="External doc no." ColSpanMd="6">
                                 <Template>
-                                    <DxTextBox @bind-Text="@PoNo" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@PoNo" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditDocument" MaxLength="50" />
                                 </Template>
                             </DxFormLayoutItem>
                             @if (ShowSourceCard)
@@ -252,34 +252,34 @@ else
                             <DxFormLayout SizeMode="SizeMode.Small">
                                 <DxFormLayoutItem Caption="Bill name *" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvName" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="required-field" />
+                                        <DxTextBox @bind-Text="@InvName" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" InputCssClass="required-field" />
                                         @FieldError("InvName")
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Address 1 *" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvAddress1" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="required-field" />
+                                        <DxTextBox @bind-Text="@InvAddress1" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" InputCssClass="required-field" />
                                         @FieldError("InvAddress1")
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Address 2" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvAddress2" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@InvAddress2" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Address 3" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvAddress3" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@InvAddress3" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Address 4" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvAddress4" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@InvAddress4" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="City *" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvCity" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="required-field" />
+                                        <DxTextBox @bind-Text="@InvCity" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" InputCssClass="required-field" />
                                         @FieldError("InvCity")
                                     </Template>
                                 </DxFormLayoutItem>
@@ -294,7 +294,7 @@ else
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Postal *" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvPostalCode" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="required-field" />
+                                        <DxTextBox @bind-Text="@InvPostalCode" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" InputCssClass="required-field" />
                                         @FieldError("InvPostalCode")
                                     </Template>
                                 </DxFormLayoutItem>
@@ -311,19 +311,19 @@ else
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="@(TelRequired ? "Tel *" : "Tel")" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvTel" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="@TelRequiredCss" />
+                                        <DxTextBox @bind-Text="@InvTel" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" InputCssClass="@TelRequiredCss" />
                                         @FieldError("InvTel")
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="@(EmailRequired ? "Email *" : "Email")" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvEmail" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" InputCssClass="@EmailRequiredCss" />
+                                        <DxTextBox @bind-Text="@InvEmail" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" InputCssClass="@EmailRequiredCss" />
                                         @FieldError("InvEmail")
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Fax" ColSpanMd="4">
                                     <Template>
-                                        <DxTextBox @bind-Text="@InvFax" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@InvFax" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="TIN" ColSpanMd="4">
@@ -361,27 +361,27 @@ else
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Ship name" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipName" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipName" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Address 1" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipAddress1" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipAddress1" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Address 2" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipAddress2" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipAddress2" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Address 3" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipAddress3" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipAddress3" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="City" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipCity" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipCity" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="State" ColSpanMd="6">
@@ -395,7 +395,7 @@ else
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Postal" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipPostalCode" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipPostalCode" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Country" ColSpanMd="6">
@@ -409,12 +409,12 @@ else
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Tel" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipTel" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipTel" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                                 <DxFormLayoutItem Caption="Fax" ColSpanMd="6">
                                     <Template>
-                                        <DxTextBox @bind-Text="@ShipFax" @bind-Text:after="OnShipFieldEdited" Enabled="@CanEditAddresses" />
+                                        <DxTextBox @bind-Text="@ShipFax" @bind-Text:after="OnShipFieldEdited" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                     </Template>
                                 </DxFormLayoutItem>
                             </DxFormLayout>
@@ -422,7 +422,7 @@ else
                     </DxTabPage>
                     <DxTabPage Text="Remarks">
                         <div class="sdoc-tab">
-                            <DxMemo @bind-Text="@Remark" @bind-Text:after="MarkDirtyOnly" Rows="5" Enabled="@CanEditDocument" CssClass="w-100" />
+                            <DxMemo @bind-Text="@Remark" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Rows="5" Enabled="@CanEditDocument" CssClass="w-100" />
                             @FieldError("Remark")
                         </div>
                     </DxTabPage>
@@ -596,15 +596,19 @@ else
                 <div class="sdoc-footer__actions">
                     @if (IsReadOnlyPresentation)
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
-                        @if (CanEditFromView)
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Back" IconCssClass="fa-solid fa-arrow-left" Click="@OnClose" />
+                        @if (CanShowNewAction)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Edit" IconCssClass="fa-solid fa-pen" Click="@OnEditFromView" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="New Invoice" IconCssClass="fa-solid fa-plus" Click="@OnNewInvoice" Enabled="@(!IsSubmitting)" />
                         }
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="@(IsCleanEditMode ? "Back" : "Cancel")" IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="New Invoice" IconCssClass="fa-solid fa-plus" Click="@OnNewInvoice" Enabled="@(!IsSubmitting)" />
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"

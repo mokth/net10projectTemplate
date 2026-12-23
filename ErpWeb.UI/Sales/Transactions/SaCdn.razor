@@ -16,7 +16,14 @@
                 <button type="button" class="sdoc-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
             </div>
         }
-        <SdValidationSummary Errors="@ValidationErrors" FallbackMessage="@ErrorMessage" OnDismiss="DismissError" />
+        @if (OperatorFailure is not null)
+        {
+            <ErpOperatorFailureBanner Failure="OperatorFailure" OnDismiss="DismissError" />
+        }
+        else
+        {
+            <SdValidationSummary Errors="@ValidationErrors" FallbackMessage="@ErrorMessage" OnDismiss="DismissError" />
+        }
 
         @if (IsLoading)
         {
@@ -34,6 +41,13 @@
                     <strong>@TotAmnt.ToString("n2")</strong>
                 </div>
             </header>
+
+            <SaDocNextActionBar Visible="@ShowCdnNextAction"
+                                ActionText="@CdnNextActionText"
+                                IconCssClass="fa-solid fa-check"
+                                Hint="@CdnNextActionHint"
+                                Enabled="@CdnNextActionEnabled"
+                                OnClick="@OnCdnNextAction" />
 
             <section class="sdoc-master">
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-header-form">
@@ -155,12 +169,12 @@
                         <Items>
                             <DxFormLayoutItem Caption="Ref no." ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="@RefNo" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@RefNo" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditDocument" MaxLength="50" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="External doc no." ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="@ExternalDocNo" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" MaxLength="50" />
+                                    <DxTextBox @bind-Text="@ExternalDocNo" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditDocument" MaxLength="50" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Project" ColSpanMd="3">
@@ -179,7 +193,7 @@
                                         @if (IsCreditNote)
                                         {
                                             <div class="sdoc-field-row">
-                                                <DxTextBox @bind-Text="@InvNo" @bind-Text:after="OnInvNoChangedAsync" Enabled="@CanEditDocument" NullText="Invoice no." />
+                                                <DxTextBox @bind-Text="@InvNo" @bind-Text:after="OnInvNoChangedAsync" BindValueMode="BindValueMode.OnDelayedInput" Enabled="@CanEditDocument" NullText="Invoice no." />
                                                 @if (ShowSourceCard && CanEditDocument)
                                                 {
                                                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
@@ -194,7 +208,7 @@
                                                 <p class="sdoc-hint" role="status">@ReservationIndicator</p>
                                             }
                                         }
-                                        <DxTextBox @bind-Text="@DoNo" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditDocument" NullText="DO no." />
+                                        <DxTextBox @bind-Text="@DoNo" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditDocument" NullText="DO no." />
                                         <IvCodeComboBox Data="@Departments"
                                                         Value="@Dept"
                                                         ValueChanged="@(v => { Dept = v; MarkDirtyOnly(); })"
@@ -221,23 +235,23 @@
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Address 1" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvAddress1" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox @bind-Text="@InvAddress1" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                             @FieldError("InvAddress1")
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Address 2" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvAddress2" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox @bind-Text="@InvAddress2" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Address 3" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvAddress3" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox @bind-Text="@InvAddress3" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="City" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvCity" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox @bind-Text="@InvCity" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="State" ColSpanMd="3">
@@ -251,7 +265,7 @@
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Postal" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvPostalCode" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox @bind-Text="@InvPostalCode" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Country" ColSpanMd="3">
@@ -266,12 +280,12 @@
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Tel" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvTel" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox @bind-Text="@InvTel" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Fax" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvFax" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox @bind-Text="@InvFax" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@CanEditAddresses" />
                                         </Template>
                                     </DxFormLayoutItem>
                                 </DxFormLayout>
@@ -279,7 +293,7 @@
                         </DxTabPage>
                         <DxTabPage Text="Remarks">
                             <div class="sdoc-tab">
-                                <DxMemo @bind-Text="@Remarks" @bind-Text:after="MarkDirtyOnly" Rows="5" Enabled="@CanEditDocument" CssClass="w-100" />
+                                <DxMemo @bind-Text="@Remarks" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Rows="5" Enabled="@CanEditDocument" CssClass="w-100" />
                                 @FieldError("Remarks")
                             </div>
                         </DxTabPage>
@@ -409,15 +423,27 @@
                 <div class="sdoc-footer__actions">
                     @if (!CanEditDocument)
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
-                        @if (CanEditFromView)
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Back" IconCssClass="fa-solid fa-arrow-left" Click="@OnClose" />
+                        @if (CanShowNewAction)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Edit" IconCssClass="fa-solid fa-pen" Click="@OnEditFromView" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="@NewActionText" IconCssClass="fa-solid fa-plus" Click="@OnNewCdn" Enabled="@(!IsSubmitting)" />
                         }
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
+                                  Click="@OnCancelAsync"
+                                  Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="@NewActionText"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewCdn"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -614,6 +640,20 @@
                 <div class="sdoc-popup-footer__actions">
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelCustChange" />
                     <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Change customer" Click="@ConfirmCustChangeAsync" />
+                </div>
+            </Content>
+        </DxPopup>
+
+        <DxPopup HeaderText="@PostConfirmHeader"
+                 CloseOnOutsideClick="false"
+                 Width="520px"
+                 CssClass="common-popup"
+                 @bind-Visible="@ConfirmPostVisible">
+            <Content>
+                <p class="sdoc-confirm__copy">@PostConfirmCopy</p>
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelPost" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="@CdnNextActionText" Click="@ConfirmPostAsync" Enabled="@(!IsSubmitting && CanPostCdn)" />
                 </div>
             </Content>
         </DxPopup>

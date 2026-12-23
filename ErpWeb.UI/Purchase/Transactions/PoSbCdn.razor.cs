@@ -29,6 +29,7 @@ public partial class PoSbCdn : PageBase
     [Inject] private IPoSbCdnService Notes { get; set; } = default!;
     [Inject] private IPoSbInvoiceService SbInvoices { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public string? DocNo { get; set; }
@@ -41,9 +42,12 @@ public partial class PoSbCdn : PageBase
     /// document are part of the key.
     /// </summary>
     private string? _loadedKey;
+    private bool _isDirty;
+    private bool _openedFromPostSave;
 
     protected bool IsLoading = true;
     protected bool IsSubmitting;
+    protected bool ConfirmDiscardVisible;
     protected string? StatusMessage;
 
     protected PoSbCdnVm Model { get; set; } = new();
@@ -80,11 +84,14 @@ public partial class PoSbCdn : PageBase
     // ── Mode / type helpers ──────────────────────────────────────────────────
 
     protected bool IsNew => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
+    protected bool IsEdit => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsView => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
 
     private bool IsDebitNote => string.Equals(_type, "DN", StringComparison.OrdinalIgnoreCase);
 
     protected string DocumentTypeName => IsDebitNote ? "Self-billed debit note" : "Self-billed credit note";
+
+    protected string NewActionText => IsDebitNote ? "New SB Debit Note" : "New SB Credit Note";
 
     protected string MenuCode => IsDebitNote ? MenuCodes.PurchaseSbDebitNote : MenuCodes.PurchaseSbCreditNote;
 
@@ -100,15 +107,29 @@ public partial class PoSbCdn : PageBase
     /// <summary>The LHDN code the payload will carry, for the title bar.</summary>
     private string LhdnTypeLabel => IsDebitNote ? "SBD (LHDN 13)" : "SBC (LHDN 12)";
 
-    protected bool IsEditable => !IsView && !Model.IsEInvoiceLocked;
+    protected bool IsEditable => !IsView && !Model.IsEInvoiceLocked && (IsNew ? CanAdd : CanEdit);
+    protected bool IsCleanEditMode => IsEdit && !_isDirty && IsEditable;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAdd
+        && (IsCleanEditMode || (IsView && _openedFromPostSave));
 
     protected bool CanMutateLines => IsEditable && !IsSubmitting;
 
     /// <summary>A note needs a vendor, an origin and at least one line.</summary>
     protected bool CanSave =>
-        !string.IsNullOrWhiteSpace(Model.VendorCode)
+        IsEditable
+        && !IsSubmitting
+        && (IsNew || _isDirty)
+        && !string.IsNullOrWhiteSpace(Model.VendorCode)
         && !string.IsNullOrWhiteSpace(Model.OriginSbInvNo)
         && EditLines.Count > 0;
+
+    protected string FooterHint => IsView
+        ? LineCountLabel
+        : IsCleanEditMode
+            ? $"No unsaved changes · {LineCountLabel}"
+            : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
 
     /// <summary>True once the originating self-billed invoice is known, so its lines can be offered.</summary>
     protected bool HasOrigin => !string.IsNullOrWhiteSpace(Model.OriginSbInvNo);
@@ -167,12 +188,29 @@ public partial class PoSbCdn : PageBase
     {
         _type = ResolveFamily();
         IsLoading = true;
+        ErrorMessage = null;
+        StatusMessage = null;
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        _openedFromPostSave = false;
 
         CanAdd = await AccessRights.CanAsync(MenuCode, PermissionCodes.Add);
         CanEdit = await AccessRights.CanAsync(MenuCode, PermissionCodes.Edit);
 
         await LoadLookupsAsync();
         await ReloadAsync();
+        if (!IsNew && IsEdit && (!CanEdit || Model.IsEInvoiceLocked) && !string.IsNullOrWhiteSpace(Model.DocNo))
+        {
+            Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                Navigation.Uri, $"{BaseRoute}/view/{Uri.EscapeDataString(Model.DocNo)}"));
+            IsLoading = false;
+            return;
+        }
+        if (!IsNew && PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -289,6 +327,7 @@ public partial class PoSbCdn : PageBase
     protected async Task OnVendorChangedAsync(string? vendorCode)
     {
         Model.VendorCode = vendorCode ?? string.Empty;
+        MarkDirty();
 
         if (string.IsNullOrWhiteSpace(Model.VendorCode))
         {
@@ -316,6 +355,7 @@ public partial class PoSbCdn : PageBase
     protected async Task OnOriginChangedAsync(string? originDocNo)
     {
         Model.OriginSbInvNo = originDocNo;
+        MarkDirty();
 
         // The line cache belongs to ONE origin: a grid loaded for the previous invoice must never
         // outlive the reference it describes.
@@ -437,7 +477,11 @@ public partial class PoSbCdn : PageBase
         PopupVisible = true;
     }
 
-    protected void OnDeleteLine(LineEdit line) => EditLines.Remove(line);
+    protected void OnDeleteLine(LineEdit line)
+    {
+        EditLines.Remove(line);
+        MarkDirty();
+    }
 
     protected void OnPopupSave()
     {
@@ -464,6 +508,7 @@ public partial class PoSbCdn : PageBase
             EditLines.Add(Popup);
         }
 
+        MarkDirty();
         PopupVisible = false;
     }
 
@@ -496,7 +541,7 @@ public partial class PoSbCdn : PageBase
 
     protected async Task SaveAsync()
     {
-        if (IsSubmitting)
+        if (!CanSave)
         {
             return;
         }
@@ -516,8 +561,31 @@ public partial class PoSbCdn : PageBase
 
             if (result.Succeeded)
             {
-                StatusMessage = "Saved.";
-                navigateTo = BaseRoute;
+                _isDirty = false;
+                var savedDocNo = result.Document?.DocNo ?? Model.DocNo;
+                var savedMessage = string.IsNullOrWhiteSpace(savedDocNo)
+                    ? $"{DocumentTypeName} saved."
+                    : $"{DocumentTypeName} {savedDocNo} saved.";
+
+                if (IsNew)
+                {
+                    if (string.IsNullOrWhiteSpace(savedDocNo))
+                    {
+                        ErrorMessage = $"{DocumentTypeName} saved, but its document number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEdit
+                        ? $"{BaseRoute}/edit/{Uri.EscapeDataString(savedDocNo)}"
+                        : $"{BaseRoute}/view/{Uri.EscapeDataString(savedDocNo)}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    navigateTo = DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute);
+                }
+                else
+                {
+                    await ReloadAsync();
+                    StatusMessage = savedMessage;
+                }
             }
             else
             {
@@ -534,6 +602,47 @@ public partial class PoSbCdn : PageBase
         {
             Navigation.NavigateTo(navigateTo);
         }
+    }
+
+    protected void MarkDirty()
+    {
+        if (IsEditable)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
+    }
+
+    protected Task OnCancelAsync()
+    {
+        if (IsEditable && _isDirty)
+        {
+            ConfirmDiscardVisible = true;
+            return Task.CompletedTask;
+        }
+
+        DocumentReturnNavigation.NavigateBack(Navigation, BaseRoute);
+        return Task.CompletedTask;
+    }
+
+    protected void OnKeepEditing() => ConfirmDiscardVisible = false;
+
+    protected void ConfirmDiscard()
+    {
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        DocumentReturnNavigation.NavigateBack(Navigation, BaseRoute);
+    }
+
+    protected void OnNewSbCdn()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo($"{BaseRoute}/new");
     }
 
     protected void OnEditFromView() => Navigation.NavigateTo(

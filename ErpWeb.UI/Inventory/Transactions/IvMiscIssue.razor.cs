@@ -21,6 +21,7 @@ public partial class IvMiscIssue : PageBase
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -30,12 +31,14 @@ public partial class IvMiscIssue : PageBase
     protected string? PopupError;
     protected string BatchNoDisplay = "AUTO";
     protected string BatchStatusDisplay = IvBatchStatuses.New;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
 
     private IvMiscIssueLineVm? _editingLine;
     private bool _lookupsLoaded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
 
     protected IvMiscIssueHeaderVm Header { get; set; } = CreateHeader();
     protected List<IvMiscIssueLineVm> Lines { get; set; } = [];
@@ -50,6 +53,11 @@ public partial class IvMiscIssue : PageBase
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
 
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool CanEditFromView =>
         IsViewMode
         && CanEditPermission
@@ -64,7 +72,7 @@ public partial class IvMiscIssue : PageBase
 
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : "View";
 
-    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && (IsNewMode || _isDirty) && Lines.Count > 0;
     protected bool IsEditingLine => _editingLine is not null;
     protected string PopupTitle => IsEditingLine ? "Edit issue line" : "Add issue line";
     protected string PopupPrimaryText => IsEditingLine ? "Update item" : "Add item";
@@ -99,6 +107,7 @@ public partial class IvMiscIssue : PageBase
 
         if (!_lookupsLoaded)
         {
+            CanAddPermission = await AccessRights.CanAsync(MenuCodes.InventoryMiscIssue, PermissionCodes.Add);
             CanEditPermission = await AccessRights.CanAsync(MenuCodes.InventoryMiscIssue, PermissionCodes.Edit);
             _lookupsLoaded = true;
         }
@@ -122,6 +131,7 @@ public partial class IvMiscIssue : PageBase
         ConfirmDiscardVisible = false;
         _editingLine = null;
         _isDirty = false;
+        _openedFromPostSave = false;
 
         try
         {
@@ -152,9 +162,18 @@ public partial class IvMiscIssue : PageBase
             ApplyDocument(result.Document);
 
             if (IsEditMode
-                && !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
+                && (!CanEditPermission
+                    || !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase)))
             {
-                Navigation.NavigateTo($"/inventory/misc-issue/view/{result.Document.BatchNo}");
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/inventory/misc-issue/view/{result.Document.BatchNo}"));
+                return;
+            }
+
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
             }
         }
         finally
@@ -362,7 +381,7 @@ public partial class IvMiscIssue : PageBase
         PopupError = null;
         ErrorMessage = null;
         _editingLine = null;
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected void OnPopupCancel()
@@ -386,12 +405,12 @@ public partial class IvMiscIssue : PageBase
 
         Lines.Remove(line);
         RenumberLines();
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected async Task OnSaveAsync()
     {
-        if (IsSubmitting || !CanEditDocument)
+        if (IsSubmitting || !CanEditDocument || (!IsNewMode && !_isDirty))
         {
             return;
         }
@@ -446,7 +465,41 @@ public partial class IvMiscIssue : PageBase
             if (result.Succeeded)
             {
                 _isDirty = false;
-                Navigation.NavigateTo("/inventory/misc-issue");
+                var savedBatchNo = result.BatchNo > 0 ? result.BatchNo : (BatchNo ?? 0);
+                var savedMessage = savedBatchNo > 0
+                    ? $"Miscellaneous issue {savedBatchNo} saved."
+                    : "Miscellaneous issue saved.";
+
+                if (IsNewMode)
+                {
+                    if (savedBatchNo <= 0)
+                    {
+                        ErrorMessage = "Miscellaneous issue saved, but its batch number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEditPermission
+                        ? $"/inventory/misc-issue/edit/{savedBatchNo}"
+                        : $"/inventory/misc-issue/view/{savedBatchNo}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                    return;
+                }
+
+                if (result.Document is not null)
+                {
+                    ApplyDocument(result.Document);
+                }
+                else if (savedBatchNo > 0)
+                {
+                    var refreshed = await MiscIssue.GetAsync(savedBatchNo);
+                    if (refreshed.Succeeded && refreshed.Document is not null)
+                    {
+                        ApplyDocument(refreshed.Document);
+                    }
+                }
+
+                StatusMessage = savedMessage;
                 return;
             }
 
@@ -460,7 +513,7 @@ public partial class IvMiscIssue : PageBase
 
     protected Task OnCancelAsync()
     {
-        if (IsEditMode || _isDirty || (IsNewMode && Lines.Count > 0))
+        if (_isDirty || (IsNewMode && Lines.Count > 0))
         {
             ConfirmDiscardVisible = true;
             return Task.CompletedTask;
@@ -468,6 +521,26 @@ public partial class IvMiscIssue : PageBase
 
         DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/misc-issue");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewIssue()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/inventory/misc-issue/new");
+    }
+
+    protected void MarkDirty()
+    {
+        if (CanEditDocument)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
     }
 
     protected Task OnCloseAsync()

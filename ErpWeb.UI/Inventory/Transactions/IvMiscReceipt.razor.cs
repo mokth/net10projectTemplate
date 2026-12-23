@@ -20,6 +20,7 @@ public partial class IvMiscReceipt : PageBase
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -30,6 +31,7 @@ public partial class IvMiscReceipt : PageBase
     protected string BatchNoDisplay = "AUTO";
     protected string BatchStatusDisplay = IvBatchStatuses.New;
     protected bool LocationsLoading;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected QaOutcomeDisplay? QaOutcome;
     private int _locationLoadVersion;
@@ -38,6 +40,7 @@ public partial class IvMiscReceipt : PageBase
     private bool _lookupsLoaded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private int? _batchId;
     private readonly InventoryLotEntryState _lotEntry = new();
 
@@ -62,6 +65,11 @@ public partial class IvMiscReceipt : PageBase
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
 
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool CanEditFromView =>
         IsViewMode
         && CanEditPermission
@@ -78,7 +86,7 @@ public partial class IvMiscReceipt : PageBase
 
     protected decimal DocumentTotal => Lines.Sum(x => x.Amount);
     protected decimal PopupAmount => decimal.Round(Popup.Quantity * Popup.UnitPrice, 2);
-    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && (IsNewMode || _isDirty) && Lines.Count > 0;
     protected bool IsPosted => string.Equals(BatchStatusDisplay, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase);
     protected bool CanRequestQa =>
         IsViewMode
@@ -105,6 +113,7 @@ public partial class IvMiscReceipt : PageBase
 
         if (!_lookupsLoaded)
         {
+            CanAddPermission = await AccessRights.CanAsync(MenuCodes.InventoryMiscReceipt, PermissionCodes.Add);
             CanEditPermission = await AccessRights.CanAsync(MenuCodes.InventoryMiscReceipt, PermissionCodes.Edit);
             await LoadLookupsAsync();
             _lookupsLoaded = true;
@@ -129,6 +138,7 @@ public partial class IvMiscReceipt : PageBase
         ConfirmDiscardVisible = false;
         _editingLine = null;
         _isDirty = false;
+        _openedFromPostSave = false;
         QaOutcome = null;
 
         try
@@ -161,9 +171,18 @@ public partial class IvMiscReceipt : PageBase
             ApplyDocument(result.Document);
 
             if (IsEditMode
-                && !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
+                && (!CanEditPermission
+                    || !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase)))
             {
-                Navigation.NavigateTo($"/inventory/misc-receipt/view/{result.Document.BatchNo}");
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/inventory/misc-receipt/view/{result.Document.BatchNo}"));
+                return;
+            }
+
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
             }
         }
         finally
@@ -248,8 +267,18 @@ public partial class IvMiscReceipt : PageBase
         Header.VendName = Vendors
             .FirstOrDefault(x => string.Equals(x.SuppCode, value, StringComparison.OrdinalIgnoreCase))
             ?.SuppName;
-        _isDirty = true;
+        MarkDirty();
         return Task.CompletedTask;
+    }
+
+    protected void MarkDirty()
+    {
+        if (CanEditDocument)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
     }
 
     private async Task RefreshPeekBatchNoAsync()
@@ -454,7 +483,7 @@ public partial class IvMiscReceipt : PageBase
         PopupError = null;
         ErrorMessage = null;
         _editingLine = null;
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected void OnPopupCancel()
@@ -478,12 +507,12 @@ public partial class IvMiscReceipt : PageBase
 
         Lines.Remove(line);
         RenumberLines();
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected async Task OnSaveAsync()
     {
-        if (IsSubmitting || !CanEditDocument)
+        if (IsSubmitting || !CanEditDocument || (!IsNewMode && !_isDirty))
         {
             return;
         }
@@ -556,7 +585,41 @@ public partial class IvMiscReceipt : PageBase
             if (result.Succeeded)
             {
                 _isDirty = false;
-                Navigation.NavigateTo("/inventory/misc-receipt");
+                var savedBatchNo = result.BatchNo > 0 ? result.BatchNo : (BatchNo ?? 0);
+                var savedMessage = savedBatchNo > 0
+                    ? $"Miscellaneous receipt {savedBatchNo} saved."
+                    : "Miscellaneous receipt saved.";
+
+                if (IsNewMode)
+                {
+                    if (savedBatchNo <= 0)
+                    {
+                        ErrorMessage = "Miscellaneous receipt saved, but its batch number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEditPermission
+                        ? $"/inventory/misc-receipt/edit/{savedBatchNo}"
+                        : $"/inventory/misc-receipt/view/{savedBatchNo}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                    return;
+                }
+
+                if (result.Document is not null)
+                {
+                    ApplyDocument(result.Document);
+                }
+                else if (savedBatchNo > 0)
+                {
+                    var refreshed = await MiscReceipt.GetAsync(savedBatchNo);
+                    if (refreshed.Succeeded && refreshed.Document is not null)
+                    {
+                        ApplyDocument(refreshed.Document);
+                    }
+                }
+
+                StatusMessage = savedMessage;
                 return;
             }
 
@@ -574,7 +637,7 @@ public partial class IvMiscReceipt : PageBase
 
     protected Task OnCancelAsync()
     {
-        if (IsEditMode || _isDirty || (IsNewMode && Lines.Count > 0))
+        if (_isDirty || (IsNewMode && Lines.Count > 0))
         {
             ConfirmDiscardVisible = true;
             return Task.CompletedTask;
@@ -582,6 +645,16 @@ public partial class IvMiscReceipt : PageBase
 
         DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/misc-receipt");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewReceipt()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/inventory/misc-receipt/new");
     }
 
     protected Task OnCloseAsync()

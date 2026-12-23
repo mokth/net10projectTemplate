@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Purchase.Transactions;
@@ -12,13 +13,16 @@ namespace ErpWeb.UI.Purchase.Transactions;
 public partial class PoSourcingWorkbench : PageBase
 {
     [Inject] private IPoSourcingService SourcingService { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public long? SourcingId { get; set; }
 
+    private bool _openedFromPostSave;
     protected bool IsLoading = true;
     protected bool IsSubmitting;
     protected bool IsDirty;
+    protected bool ConfirmDiscardVisible;
     protected int ActiveTabIndex;
 
     protected string? StatusMessage;
@@ -71,8 +75,15 @@ public partial class PoSourcingWorkbench : PageBase
     ];
 
     protected bool IsNew => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase) || SourcingId is null || SourcingId <= 0;
+    protected bool IsEdit => !IsNew && !IsReadOnlyMode;
     protected bool IsReadOnlyMode => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
     protected bool CanEditDocument => !IsReadOnlyMode && (IsNew ? Lookups.CanAdd : (Document?.CanEdit ?? Lookups.CanEdit));
+    protected bool IsCleanEditMode => IsEdit && !IsDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && Lookups.CanAdd
+        && (IsCleanEditMode || (IsReadOnlyMode && _openedFromPostSave));
+    protected bool CanSaveDraft => !IsSubmitting && CanEditDocument && (IsNew || IsDirty);
     protected bool CanEditFromView => IsReadOnlyMode && (Document?.CanEdit ?? false);
     protected bool CanApproveAward => !IsReadOnlyMode && Lookups.CanApprove;
 
@@ -88,6 +99,9 @@ public partial class PoSourcingWorkbench : PageBase
     {
         IsLoading = true;
         ErrorMessage = null;
+        StatusMessage = null;
+        ConfirmDiscardVisible = false;
+        _openedFromPostSave = false;
         ValidationErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         var lookupRes = await SourcingService.GetLookupsAsync();
@@ -104,6 +118,18 @@ public partial class PoSourcingWorkbench : PageBase
         if (!IsNew && SourcingId is long id && id > 0)
         {
             await LoadExistingDocumentAsync(id);
+            if (IsEdit && !CanEditDocument && Document is not null)
+            {
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/purchase/sourcing/view/{Document.SourcingId}"));
+                IsLoading = false;
+                return;
+            }
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
+            }
         }
         else
         {
@@ -195,7 +221,15 @@ public partial class PoSourcingWorkbench : PageBase
         }
     }
 
-    protected void MarkDirty() => IsDirty = true;
+    protected void MarkDirty()
+    {
+        if (CanEditDocument)
+        {
+            IsDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
+    }
     protected void DismissStatus() => StatusMessage = null;
     protected void DismissError()
     {
@@ -507,16 +541,17 @@ public partial class PoSourcingWorkbench : PageBase
 
     protected async Task OnSaveDraftAsync()
     {
-        if (IsSubmitting)
+        if (!CanSaveDraft)
         {
             return;
         }
 
-        using var blocking = BeginBlockingWork("Saving sourcing RFQ…");
+        string? navigateTo = null;
         IsSubmitting = true;
         DismissError();
         try
         {
+            using var blocking = BeginBlockingWork("Saving sourcing RFQ…");
             var res = await SourcingService.SaveDraftAsync(new PoSourcingSaveRequest
             {
                 SourcingId = IsNew ? null : SourcingId,
@@ -546,21 +581,67 @@ public partial class PoSourcingWorkbench : PageBase
                 return;
             }
 
+            var savedNo = res.Document.SourcingNo;
+            var savedMessage = string.IsNullOrWhiteSpace(savedNo)
+                ? "Sourcing RFQ saved."
+                : $"Sourcing RFQ {savedNo} saved.";
+            var wasNew = IsNew;
             BindDocument(res.Document);
-            StatusMessage = "Sourcing RFQ saved.";
-            if (IsNew)
+            if (wasNew)
             {
-                Navigation.NavigateTo($"/purchase/sourcing/edit/{res.Document.SourcingId}", replace: true);
+                var targetRoute = Lookups.CanEdit
+                    ? $"/purchase/sourcing/edit/{res.Document.SourcingId}"
+                    : $"/purchase/sourcing/view/{res.Document.SourcingId}";
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                navigateTo = DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute);
+            }
+            else
+            {
+                StatusMessage = savedMessage;
             }
         }
         finally
         {
             IsSubmitting = false;
         }
+
+        if (!string.IsNullOrWhiteSpace(navigateTo))
+        {
+            Navigation.NavigateTo(navigateTo, replace: true);
+        }
     }
 
-    protected void OnCancel() => Navigation.NavigateTo("/purchase/sourcing");
-    protected void OnClose() => Navigation.NavigateTo("/purchase/sourcing");
+    protected void OnCancel()
+    {
+        if (CanEditDocument && IsDirty)
+        {
+            ConfirmDiscardVisible = true;
+            return;
+        }
+
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/sourcing");
+    }
+
+    protected void OnKeepEditing() => ConfirmDiscardVisible = false;
+
+    protected void ConfirmDiscard()
+    {
+        ConfirmDiscardVisible = false;
+        IsDirty = false;
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/sourcing");
+    }
+
+    protected void OnNewSourcing()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/purchase/sourcing/new");
+    }
+
+    protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/sourcing");
     protected void OnEditFromView()
     {
         if (SourcingId is long id && id > 0)

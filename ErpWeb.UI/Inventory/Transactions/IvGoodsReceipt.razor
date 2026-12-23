@@ -61,6 +61,7 @@
                     <DxFormLayoutItem Caption="Transaction date *" ColSpanMd="3">
                         <Template>
                             <DxDateEdit @bind-Date="@Header.TrxDate"
+                                        @bind-Date:after="MarkDirty"
                                         DisplayFormat="dd/MM/yyyy"
                                         Enabled="@CanEditDocument"
                                         CssClass="erp-form-control--md"
@@ -89,6 +90,8 @@
                     <DxFormLayoutItem Caption="Ref No" ColSpanMd="3">
                         <Template>
                             <DxTextBox @bind-Text="@Header.RefNo"
+                                       @bind-Text:after="MarkDirty"
+                                       BindValueMode="BindValueMode.OnInput"
                                        NullText="Auto-generated if blank"
                                        maxlength="20"
                                        ReadOnly="@(!CanEditDocument)"
@@ -100,6 +103,8 @@
                         <DxFormLayoutItem Caption="@QaCaseCaption" ColSpanMd="3">
                             <Template>
                                 <DxTextBox @bind-Text="@Header.QaCaseNo"
+                                           @bind-Text:after="MarkDirty"
+                                           BindValueMode="BindValueMode.OnInput"
                                            NullText="@QaCaseNullText"
                                            maxlength="30"
                                            ReadOnly="@(!CanEditDocument)"
@@ -117,6 +122,8 @@
                     <DxFormLayoutItem Caption="Remark" ColSpanMd="@(IsStockGr ? 9 : 12)">
                         <Template>
                             <DxMemo @bind-Text="@Header.Remark"
+                                    @bind-Text:after="MarkDirty"
+                                    BindValueMode="BindValueMode.OnInput"
                                     Rows="2"
                                     maxlength="250"
                                     ReadOnly="@(!CanEditDocument)"
@@ -259,6 +266,10 @@
                     {
                         @($"{LineCountLabel} · Total {DocumentTotal:n2}")
                     }
+                    else if (IsCleanEditMode)
+                    {
+                        @($"No unsaved changes · {LineCountLabel} · Total {DocumentTotal:n2}")
+                    }
                     else
                     {
                         @(Lines.Count == 0 ? "Add at least one PO line to save this goods receipt." : $"{LineCountLabel} · Total {DocumentTotal:n2}")
@@ -268,26 +279,33 @@
                     @if (IsViewMode)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Close"
-                                  IconCssClass="fa-solid fa-xmark"
+                                  Text="Back"
+                                  IconCssClass="fa-solid fa-arrow-left"
                                   Click="@OnCloseAsync" />
-                        @if (CanEditFromView)
+                        @if (CanShowNewAction)
                         {
-                            <PermissionAuthorize MenuCode="@MenuCodes.InventoryGoodsReceipt" Permission="@PermissionCodes.Edit">
-                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                          Text="Edit"
-                                          IconCssClass="fa-solid fa-pen"
-                                          Click="@OnEditFromView" />
-                            </PermissionAuthorize>
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New GRN"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewGrn"
+                                      Enabled="@(!IsSubmitting)" />
                         }
                     }
                     else
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Cancel"
-                                  IconCssClass="fa-solid fa-xmark"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
                                   Click="@OnCancelAsync"
                                   Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New GRN"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewGrn"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                         <PermissionAuthorize MenuCode="@MenuCodes.InventoryGoodsReceipt" Permission="@(IsNewMode ? PermissionCodes.Add : PermissionCodes.Edit)">
                             <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                       Text="@(IsSubmitting ? "Saving…" : "Save")"

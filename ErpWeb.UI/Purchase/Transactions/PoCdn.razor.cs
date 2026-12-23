@@ -40,6 +40,7 @@ public partial class PoCdn : PageBase, IDisposable
     [Inject] private IPoCdnService Cdns { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -62,8 +63,10 @@ public partial class PoCdn : PageBase, IDisposable
     protected string? CandidateImportError;
     protected int CandidateSkippedCount;
     protected IReadOnlyList<object> SelectedCandidateLines { get; set; } = [];
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanPostPermission;
+    protected bool ConfirmDiscardVisible;
 
     // ── Header state ─────────────────────────────────────────────────────────
     protected string DocNoDisplay = "AUTO";
@@ -111,6 +114,8 @@ public partial class PoCdn : PageBase, IDisposable
     private byte[] _rowVersion = [];
     private string? _loadedKey;
     private string _type = "CN";
+    private bool _isDirty;
+    private bool _openedFromPostSave;
     private bool _disposed;
     private readonly CancellationTokenSource _cts = new();
     private int _sourceGeneration;
@@ -128,12 +133,30 @@ public partial class PoCdn : PageBase, IDisposable
     protected string ListRoute => IsCreditNote ? "/purchase/credit-notes" : "/purchase/debit-notes";
 
     protected string EditRouteFor(string docNo) =>
-        IsCreditNote ? $"/purchase/credit-notes/edit/{docNo}" : $"/purchase/debit-notes/edit/{docNo}";
+        IsCreditNote
+            ? $"/purchase/credit-notes/edit/{Uri.EscapeDataString(docNo)}"
+            : $"/purchase/debit-notes/edit/{Uri.EscapeDataString(docNo)}";
+
+    protected string ViewRouteFor(string docNo) =>
+        IsCreditNote
+            ? $"/purchase/credit-notes/view/{Uri.EscapeDataString(docNo)}"
+            : $"/purchase/debit-notes/view/{Uri.EscapeDataString(docNo)}";
+
+    protected string NewRoute =>
+        IsCreditNote ? "/purchase/credit-notes/new" : "/purchase/debit-notes/new";
+
+    protected string NewActionText =>
+        IsCreditNote ? "New Credit Note" : "New Debit Note";
 
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool IsNewDocument => string.Equals(Status, PoCdnStatuses.New, StringComparison.OrdinalIgnoreCase);
     protected bool IsPostedDocument => string.Equals(Status, PoCdnStatuses.Posted, StringComparison.OrdinalIgnoreCase);
 
@@ -162,7 +185,7 @@ public partial class PoCdn : PageBase, IDisposable
         || HasPendingSourceDifference;
     protected bool CanFindSource => CanEditDocument && HasVendor && !IsSubmitting;
     protected bool CanAddFromInvoice => CanMutateLines;
-    protected bool CanPostCommand => CanPostPermission && !IsSubmitting && !SourceUnresolved;
+    protected bool CanPostCommand => CanPostPermission && !IsSubmitting && !SourceUnresolved && !_isDirty;
 
     /// <summary>C43: DN lines can never move stock, so the header flag is CN-only.</summary>
     protected bool CanToggleReturnStock => CanEditDocument && IsCreditNote;
@@ -184,6 +207,7 @@ public partial class PoCdn : PageBase, IDisposable
     protected bool CanSave =>
         CanEditDocument
         && !IsSubmitting
+        && (IsNewMode || _isDirty)
         && Lines.Count > 0
         && HasVendor
         && !string.IsNullOrWhiteSpace(ReasonCode)
@@ -251,6 +275,9 @@ public partial class PoCdn : PageBase, IDisposable
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        _openedFromPostSave = false;
 
         try
         {
@@ -269,6 +296,7 @@ public partial class PoCdn : PageBase, IDisposable
                 ErrorMessage = lookups.ErrorMessage ?? "Unable to load lookups.";
             }
 
+            CanAddPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Add, _cts.Token);
             CanEditPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Edit, _cts.Token);
             CanPostPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Post, _cts.Token);
 
@@ -294,6 +322,19 @@ public partial class PoCdn : PageBase, IDisposable
                 }
 
                 ApplyDocument(result.Document);
+                if (IsEditMode && (!CanEditPermission || !IsNewDocument) && !string.IsNullOrWhiteSpace(result.Document.DocNo))
+                {
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                        Navigation.Uri, ViewRouteFor(result.Document.DocNo)));
+                    IsLoading = false;
+                    return;
+                }
+
+                if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+                {
+                    StatusMessage = savedNotice;
+                    _openedFromPostSave = true;
+                }
             }
         }
         catch (OperationCanceledException)
@@ -393,6 +434,7 @@ public partial class PoCdn : PageBase, IDisposable
     protected async Task OnDocDateChanged(DateTime newDate)
     {
         DocDate = newDate;
+        MarkDirty();
         await RefreshFxAsync();
     }
 
@@ -407,6 +449,7 @@ public partial class PoCdn : PageBase, IDisposable
     protected async Task OnVendorChanged(string? vendorCode)
     {
         VendorCode = vendorCode;
+        MarkDirty();
         if (string.IsNullOrWhiteSpace(vendorCode))
         {
             VendorName = null;
@@ -612,7 +655,11 @@ public partial class PoCdn : PageBase, IDisposable
             : $"Linked to internal PI {summary.InvNo}. Credit-note remaining is not a debit-note limit.";
     }
 
-    protected void OnReasonCodeChanged(string? code) => ReasonCode = code;
+    protected void OnReasonCodeChanged(string? code)
+    {
+        ReasonCode = code;
+        MarkDirty();
+    }
 
     // ── Invoice picker ───────────────────────────────────────────────────────
 
@@ -1237,6 +1284,7 @@ public partial class PoCdn : PageBase, IDisposable
         Lines.Remove(line);
         Renumber();
         RecalcDocument();
+        MarkDirty();
     }
 
     protected void OnPopupItemCleared()
@@ -1330,6 +1378,7 @@ public partial class PoCdn : PageBase, IDisposable
 
         Renumber();
         RecalcDocument();
+        MarkDirty();
         PopupVisible = false;
     }
 
@@ -1408,7 +1457,7 @@ public partial class PoCdn : PageBase, IDisposable
 
     protected async Task OnSaveAsync()
     {
-        if (IsSubmitting) return;
+        if (!CanSave) return;
 
         IsSubmitting = true;
         ErrorMessage = null;
@@ -1424,19 +1473,46 @@ public partial class PoCdn : PageBase, IDisposable
 
             RecalcDocument();
 
+            var docLabel = IsCreditNote ? "Purchase credit note" : "Purchase debit note";
             if (IsNewMode)
             {
                 var created = await Cdns.SaveNewAsync(ToRequest(), _cts.Token);
                 if (!HandleOperationResult(created, stayOnPage: false)) return;
 
-                navigateTo = ListRoute;
+                _isDirty = false;
+                var savedDocNo = created.Document?.DocNo ?? created.DocNo;
+                var savedMessage = string.IsNullOrWhiteSpace(savedDocNo)
+                    ? $"{docLabel} saved."
+                    : $"{docLabel} {savedDocNo} saved.";
+                if (string.IsNullOrWhiteSpace(savedDocNo))
+                {
+                    ErrorMessage = $"{docLabel} saved, but its document number was not returned. Reload the list to continue.";
+                    return;
+                }
+
+                var targetRoute = CanEditPermission ? EditRouteFor(savedDocNo) : ViewRouteFor(savedDocNo);
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                navigateTo = DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute);
             }
             else
             {
                 var updated = await Cdns.UpdateAsync(DocNo!, ToRequest(), _cts.Token);
                 if (!HandleOperationResult(updated, stayOnPage: true)) return;
 
-                navigateTo = ListRoute;
+                _isDirty = false;
+                var savedDocNo = updated.Document?.DocNo ?? updated.DocNo ?? DocNo;
+                if (updated.Document is not null)
+                {
+                    ApplyDocument(updated.Document);
+                }
+                else
+                {
+                    await ReloadCurrentAsync();
+                }
+
+                StatusMessage = string.IsNullOrWhiteSpace(savedDocNo)
+                    ? $"{docLabel} saved."
+                    : $"{docLabel} {savedDocNo} saved.";
             }
         }
         finally
@@ -1576,6 +1652,47 @@ public partial class PoCdn : PageBase, IDisposable
             // A failed reload must not silently leave stale state on screen.
             ErrorMessage = result.ErrorMessage ?? "Unable to reload the document. Refresh before continuing.";
         }
+    }
+
+    protected void MarkDirty()
+    {
+        if (CanEditDocument)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
+    }
+
+    protected Task OnCancelAsync()
+    {
+        if (CanEditDocument && _isDirty)
+        {
+            ConfirmDiscardVisible = true;
+            return Task.CompletedTask;
+        }
+
+        DocumentReturnNavigation.NavigateBack(Navigation, ListRoute);
+        return Task.CompletedTask;
+    }
+
+    protected void OnKeepEditing() => ConfirmDiscardVisible = false;
+
+    protected void ConfirmDiscard()
+    {
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        DocumentReturnNavigation.NavigateBack(Navigation, ListRoute);
+    }
+
+    protected void OnNewCdn()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo(NewRoute);
     }
 
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, ListRoute);

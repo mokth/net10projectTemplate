@@ -25,9 +25,11 @@ public partial class SaDeliveryRequestEntry : PageBase
     [Inject] private IPrProductDefService ProductDefs { get; set; } = default!;
     [Inject] private IPoPrService PurchaseRequests { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private LifecycleAction _pendingLifecycleAction;
 
     protected bool IsLoading { get; private set; } = true;
@@ -101,13 +103,18 @@ public partial class SaDeliveryRequestEntry : PageBase
             : IsEdit
                 && CanEditPermission
                 && string.Equals(Detail?.Status, SaDeliveryRequestStatuses.Draft, StringComparison.OrdinalIgnoreCase));
+    protected bool IsCleanEditMode => IsEdit && !_isDirty && CanEdit;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAdd
+        && (IsCleanEditMode || (IsView && _openedFromPostSave));
     protected bool CanEditFromView => IsView
         && IsReadOnlyPresentation
         && string.Equals(Detail?.Status, SaDeliveryRequestStatuses.Draft, StringComparison.OrdinalIgnoreCase)
         && CanEditPermission
         && !IsSubmitting;
     protected bool CanRelease => !IsSubmitting
-        && IsReadOnlyPresentation
+        && (IsReadOnlyPresentation || IsCleanEditMode)
         && string.Equals(Detail?.Status, SaDeliveryRequestStatuses.Draft, StringComparison.OrdinalIgnoreCase)
         && CanReleasePermission;
     protected bool CanCancel => !IsSubmitting
@@ -122,7 +129,7 @@ public partial class SaDeliveryRequestEntry : PageBase
     protected bool CanRefreshFulfilment => !IsSubmitting
         && Detail is not null
         && Detail.Status is SaDeliveryRequestStatuses.Released or SaDeliveryRequestStatuses.InProduction;
-    protected bool CanSave => CanEdit && SourceRows.Count > 0;
+    protected bool CanSave => CanEdit && (IsNew || _isDirty) && SourceRows.Count > 0;
     protected bool CanOfferWorkOrderCreation => !IsSubmitting
         && IsReadOnlyPresentation
         && Detail is not null
@@ -188,6 +195,7 @@ public partial class SaDeliveryRequestEntry : PageBase
         ConcurrencyVisible = false;
         _pendingLifecycleAction = LifecycleAction.None;
         _isDirty = false;
+        _openedFromPostSave = false;
         EligibleSources = [];
         SourceRows.Clear();
 
@@ -220,6 +228,11 @@ public partial class SaDeliveryRequestEntry : PageBase
         {
             ApplyDetail(result.Data);
             await LoadDefinitionOptionsAsync(result.Data.ProductCode, selectDefaultWhenEmpty: false);
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
+            }
         }
         else
         {
@@ -294,7 +307,23 @@ public partial class SaDeliveryRequestEntry : PageBase
             if (result.Succeeded && result.Data is not null)
             {
                 _isDirty = false;
-                Navigation.NavigateTo($"/sales/delivery-requests/view/{result.Data.Uid}");
+                var drNo = string.IsNullOrWhiteSpace(result.Data.DeliveryRequestNo)
+                    ? result.Data.Uid.ToString()
+                    : result.Data.DeliveryRequestNo;
+                var savedMessage = $"Delivery request {drNo} saved.";
+
+                if (IsNew)
+                {
+                    var targetRoute = CanEditPermission
+                        ? $"/sales/delivery-requests/edit/{result.Data.Uid}"
+                        : $"/sales/delivery-requests/view/{result.Data.Uid}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                    return;
+                }
+
+                ApplyDetail(result.Data);
+                StatusMessage = savedMessage;
             }
             else
             {
@@ -741,8 +770,18 @@ public partial class SaDeliveryRequestEntry : PageBase
             return Task.CompletedTask;
         }
 
-        Navigation.NavigateTo("/sales/delivery-requests");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/delivery-requests");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewDeliveryRequest()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/sales/delivery-requests/new");
     }
 
     protected void OnClose() =>
@@ -760,7 +799,7 @@ public partial class SaDeliveryRequestEntry : PageBase
     {
         ConfirmDiscardVisible = false;
         _isDirty = false;
-        Navigation.NavigateTo("/sales/delivery-requests");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/delivery-requests");
     }
 
     protected async Task ReloadLatestAsync()
@@ -789,6 +828,8 @@ public partial class SaDeliveryRequestEntry : PageBase
         if (CanEdit)
         {
             _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
         }
     }
 

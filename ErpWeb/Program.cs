@@ -95,6 +95,7 @@ try
 
     // The one navigation seam for pages (see ErpWeb.UI/Services/AppNavigation.cs).
     builder.Services.AddScoped<AppNavigation>();
+    builder.Services.AddScoped<EntryPostSaveNoticeService>();
 
     builder.Services.AddScoped<IGridLayoutStorage, LocalStorageGridLayoutStorage>();
 

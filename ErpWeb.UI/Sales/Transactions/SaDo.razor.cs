@@ -27,6 +27,7 @@ public partial class SaDo : CommercialPageBase, IDisposable
     [Inject] private ISaSalesRefService SalesRefService { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -95,6 +96,7 @@ public partial class SaDo : CommercialPageBase, IDisposable
     private bool _popupAdvancedExpanded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private bool _disposed;
     private bool _isApplyingDefaults;
     private bool _hasShipment;
@@ -170,6 +172,12 @@ public partial class SaDo : CommercialPageBase, IDisposable
         && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
         && (IsNewMode ? CanAddPermission : CanEditPermission);
     protected bool IsReadOnlyPresentation => IsViewMode || LoadFailed || !CanEditDocument;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !LoadFailed
+        && !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool HasUnsavedChanges => _isDirty && CanEditDocument && !IsSubmitting;
     protected bool CanEditAddresses =>
         CanEditDocument
@@ -245,6 +253,7 @@ public partial class SaDo : CommercialPageBase, IDisposable
     protected bool CanSave =>
         CanEditDocument
         && !IsSubmitting
+        && (IsNewMode || _isDirty)
         && Lines.Count > 0
         && HasCustomer
         && CurrRateValid
@@ -321,6 +330,7 @@ public partial class SaDo : CommercialPageBase, IDisposable
         DateShipmentWarning = false;
         NeedsShipment = false;
         _isDirty = false;
+        _openedFromPostSave = false;
         _pendingCustCode = null;
         _pendingNavigationUrl = null;
         PopupVisible = false;
@@ -414,6 +424,11 @@ public partial class SaDo : CommercialPageBase, IDisposable
         }
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
+        if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -1520,6 +1535,9 @@ public partial class SaDo : CommercialPageBase, IDisposable
 
             _isDirty = false;
             var savedDoNo = result.Document?.DoNo ?? result.DoNo ?? DoNo;
+            var savedMessage = string.IsNullOrWhiteSpace(savedDoNo)
+                ? "Delivery order saved."
+                : $"Delivery order {savedDoNo} saved.";
             if (IsNewMode)
             {
                 if (string.IsNullOrWhiteSpace(savedDoNo))
@@ -1528,7 +1546,11 @@ public partial class SaDo : CommercialPageBase, IDisposable
                     return;
                 }
 
-                Navigation.NavigateTo($"/sales/delivery-orders/edit/{Uri.EscapeDataString(savedDoNo)}");
+                var targetRoute = CanEditPermission
+                    ? $"/sales/delivery-orders/edit/{Uri.EscapeDataString(savedDoNo)}"
+                    : $"/sales/delivery-orders/view/{Uri.EscapeDataString(savedDoNo)}";
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
                 return;
             }
 
@@ -1538,7 +1560,7 @@ public partial class SaDo : CommercialPageBase, IDisposable
                 RecalcDocument();
             }
 
-            StatusMessage = "Delivery order saved.";
+            StatusMessage = savedMessage;
         }
         finally
         {
@@ -1779,8 +1801,18 @@ public partial class SaDo : CommercialPageBase, IDisposable
             return Task.CompletedTask;
         }
 
-        Navigation.NavigateTo("/sales/delivery-orders");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/delivery-orders");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewDo()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/sales/delivery-orders/new");
     }
 
     protected void OnBeforeInternalNavigation(LocationChangingContext context)
@@ -1816,20 +1848,26 @@ public partial class SaDo : CommercialPageBase, IDisposable
     {
         ConfirmDiscardVisible = false;
         _isDirty = false;
-        var target = string.IsNullOrWhiteSpace(_pendingNavigationUrl)
-            ? "/sales/delivery-orders"
-            : _pendingNavigationUrl;
+        var target = _pendingNavigationUrl;
         _pendingNavigationUrl = null;
-        Navigation.NavigateTo(target);
+        if (!string.IsNullOrWhiteSpace(target))
+        {
+            Navigation.NavigateTo(target);
+            return;
+        }
+
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/delivery-orders");
     }
 
     private string BuildFooterHint()
     {
         var baseText = IsReadOnlyPresentation
             ? LineCountLabel
-            : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
+            : IsCleanEditMode
+                ? $"No unsaved changes · {LineCountLabel}"
+                : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
 
-        if (!CanEditDocument || IsSubmitting || CanSave)
+        if (!CanEditDocument || IsSubmitting || CanSave || IsCleanEditMode)
         {
             return baseText;
         }
@@ -2045,6 +2083,8 @@ public partial class SaDo : CommercialPageBase, IDisposable
         if (CanEditDocument)
         {
             _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
         }
     }
 

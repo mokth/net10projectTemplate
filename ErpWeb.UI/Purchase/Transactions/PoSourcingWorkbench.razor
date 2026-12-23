@@ -114,6 +114,7 @@
                                     <Template>
                                         <DxTextBox Text="@Title"
                                                    TextChanged="@((string v) => { Title = v; MarkDirty(); })"
+                                                   BindValueMode="BindValueMode.OnInput"
                                                    MaxLength="200"
                                                    Enabled="@CanEditDocument"
                                                    InputCssClass="required-field"
@@ -200,6 +201,7 @@
                                     <Template>
                                         <DxMemo Text="@Remarks"
                                                 TextChanged="@((string? v) => { Remarks = v; MarkDirty(); })"
+                                                BindValueMode="BindValueMode.OnInput"
                                                 Rows="2"
                                                 MaxLength="500"
                                                 Enabled="@CanEditDocument"
@@ -538,37 +540,63 @@
             }
 
             <footer class="sdoc-footer">
-                <p class="sdoc-footer__hint">@(IsDirty ? "Unsaved changes" : "Ready") · @Lines.Count line(s) · @Suppliers.Count supplier(s)</p>
+                <p class="sdoc-footer__hint">@(IsReadOnlyMode ? $"{Lines.Count} line(s) · {Suppliers.Count} supplier(s)" : IsCleanEditMode ? $"No unsaved changes · {Lines.Count} line(s) · {Suppliers.Count} supplier(s)" : $"{(IsDirty ? "Unsaved changes" : "Ready")} · {Lines.Count} line(s) · {Suppliers.Count} supplier(s)")</p>
                 <div class="sdoc-footer__actions">
                     @if (IsReadOnlyMode)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Close"
-                                  IconCssClass="fa-solid fa-xmark"
+                                  Text="Back"
+                                  IconCssClass="fa-solid fa-arrow-left"
                                   Click="@OnClose" />
-                        @if (CanEditFromView)
+                        @if (CanShowNewAction)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                      Text="Edit"
-                                      IconCssClass="fa-solid fa-pen"
-                                      Click="@OnEditFromView" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New RFQ"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewSourcing"
+                                      Enabled="@(!IsSubmitting)" />
                         }
                     }
                     else
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Cancel"
-                                  IconCssClass="fa-solid fa-xmark"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
                                   Click="@OnCancel"
                                   Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New RFQ"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewSourcing"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
                                   Click="@OnSaveDraftAsync"
-                                  Enabled="@(!IsSubmitting && CanEditDocument)" />
+                                  Enabled="@CanSaveDraft" />
                     }
                 </div>
             </footer>
+
+            <DxPopup HeaderText="Discard changes?"
+                     ShowFooter="true"
+                     CloseOnOutsideClick="false"
+                     Width="420px"
+                     CssClass="common-popup"
+                     @bind-Visible="@ConfirmDiscardVisible">
+                <Content>
+                    <p class="mb-0">Unsaved changes to this sourcing RFQ draft will be lost.</p>
+                </Content>
+                <FooterContentTemplate>
+                    <div class="d-flex justify-content-end gap-2 w-100">
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@OnKeepEditing" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard" Click="@ConfirmDiscard" />
+                    </div>
+                </FooterContentTemplate>
+            </DxPopup>
         }
 
         <DxPopup HeaderText="RFQ Item Line"

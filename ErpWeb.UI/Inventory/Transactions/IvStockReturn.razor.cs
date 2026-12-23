@@ -17,6 +17,7 @@ public partial class IvStockReturn : PageBase
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -27,6 +28,7 @@ public partial class IvStockReturn : PageBase
     protected string BatchNoDisplay = "AUTO";
     protected string BatchStatusDisplay = IvBatchStatuses.New;
     protected bool LocationsLoading;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     private int _locationLoadVersion;
     private string? _pendingDefLocation;
@@ -34,6 +36,7 @@ public partial class IvStockReturn : PageBase
     private bool _lookupsLoaded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private readonly InventoryLotEntryState _lotEntry = new();
 
     protected IvStockReturnHeaderVm Header { get; set; } = CreateHeader();
@@ -50,6 +53,11 @@ public partial class IvStockReturn : PageBase
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
 
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool CanEditFromView =>
         IsViewMode
         && CanEditPermission
@@ -64,7 +72,7 @@ public partial class IvStockReturn : PageBase
 
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : "View";
 
-    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && (IsNewMode || _isDirty) && Lines.Count > 0;
     protected bool IsEditingLine => _editingLine is not null;
     protected string PopupTitle => IsEditingLine ? "Edit return line" : "Add return line";
     protected string PopupPrimaryText => IsEditingLine ? "Update item" : "Add item";
@@ -78,6 +86,7 @@ public partial class IvStockReturn : PageBase
 
         if (!_lookupsLoaded)
         {
+            CanAddPermission = await AccessRights.CanAsync(MenuCodes.InventoryStockReturn, PermissionCodes.Add);
             CanEditPermission = await AccessRights.CanAsync(MenuCodes.InventoryStockReturn, PermissionCodes.Edit);
             await LoadLookupsAsync();
             _lookupsLoaded = true;
@@ -102,6 +111,7 @@ public partial class IvStockReturn : PageBase
         ConfirmDiscardVisible = false;
         _editingLine = null;
         _isDirty = false;
+        _openedFromPostSave = false;
 
         try
         {
@@ -132,9 +142,18 @@ public partial class IvStockReturn : PageBase
             ApplyDocument(result.Document);
 
             if (IsEditMode
-                && !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
+                && (!CanEditPermission
+                    || !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase)))
             {
-                Navigation.NavigateTo($"/inventory/stock-return/view/{result.Document.BatchNo}");
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/inventory/stock-return/view/{result.Document.BatchNo}"));
+                return;
+            }
+
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
             }
         }
         finally
@@ -396,7 +415,7 @@ public partial class IvStockReturn : PageBase
         PopupError = null;
         ErrorMessage = null;
         _editingLine = null;
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected void OnPopupCancel()
@@ -420,12 +439,12 @@ public partial class IvStockReturn : PageBase
 
         Lines.Remove(line);
         RenumberLines();
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected async Task OnSaveAsync()
     {
-        if (IsSubmitting || !CanEditDocument)
+        if (IsSubmitting || !CanEditDocument || (!IsNewMode && !_isDirty))
         {
             return;
         }
@@ -486,7 +505,41 @@ public partial class IvStockReturn : PageBase
             if (result.Succeeded)
             {
                 _isDirty = false;
-                Navigation.NavigateTo("/inventory/stock-return");
+                var savedBatchNo = result.BatchNo > 0 ? result.BatchNo : (BatchNo ?? 0);
+                var savedMessage = savedBatchNo > 0
+                    ? $"Stock return {savedBatchNo} saved."
+                    : "Stock return saved.";
+
+                if (IsNewMode)
+                {
+                    if (savedBatchNo <= 0)
+                    {
+                        ErrorMessage = "Stock return saved, but its batch number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEditPermission
+                        ? $"/inventory/stock-return/edit/{savedBatchNo}"
+                        : $"/inventory/stock-return/view/{savedBatchNo}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                    return;
+                }
+
+                if (result.Document is not null)
+                {
+                    ApplyDocument(result.Document);
+                }
+                else if (savedBatchNo > 0)
+                {
+                    var refreshed = await StockReturn.GetAsync(savedBatchNo);
+                    if (refreshed.Succeeded && refreshed.Document is not null)
+                    {
+                        ApplyDocument(refreshed.Document);
+                    }
+                }
+
+                StatusMessage = savedMessage;
                 return;
             }
 
@@ -504,7 +557,7 @@ public partial class IvStockReturn : PageBase
 
     protected Task OnCancelAsync()
     {
-        if (IsEditMode || _isDirty || (IsNewMode && Lines.Count > 0))
+        if (_isDirty || (IsNewMode && Lines.Count > 0))
         {
             ConfirmDiscardVisible = true;
             return Task.CompletedTask;
@@ -512,6 +565,26 @@ public partial class IvStockReturn : PageBase
 
         DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/stock-return");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewReturn()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/inventory/stock-return/new");
+    }
+
+    protected void MarkDirty()
+    {
+        if (CanEditDocument)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
     }
 
     protected Task OnCloseAsync()

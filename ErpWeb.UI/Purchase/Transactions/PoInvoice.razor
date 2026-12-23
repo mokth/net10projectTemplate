@@ -52,6 +52,7 @@ else
                                                 ValueFieldName="Value"
                                                 TextFieldName="Text"
                                                 @bind-Value="Model.Type"
+                                                @bind-Value:after="MarkDirty"
                                                 Enabled="@IsNew"
                                                 CssClass="w-100" />
                                 </Template>
@@ -64,6 +65,7 @@ else
                             <DxFormLayoutItem Caption="Date *" ColSpanMd="12">
                                 <Template>
                                     <DxDateEdit @bind-Date="Model.DocDate"
+                                                @bind-Date:after="MarkDirty"
                                                 DisplayFormat="dd/MM/yyyy"
                                                 Enabled="@IsEditable"
                                                 InputCssClass="required-field" />
@@ -81,7 +83,7 @@ else
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="@($"{SupplierInvCaption} *")" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox @bind-Text="Model.InvNo" Enabled="@IsEditable" InputCssClass="required-field" CssClass="w-100" />
+                                    <DxTextBox @bind-Text="Model.InvNo" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" InputCssClass="required-field" CssClass="w-100" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -102,7 +104,7 @@ else
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Name" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox @bind-Text="Model.VendorName" Enabled="@IsEditable" />
+                                    <DxTextBox @bind-Text="Model.VendorName" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -128,14 +130,14 @@ else
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Rate" ColSpanMd="12">
                                 <Template>
-                                    <DxSpinEdit @bind-Value="Model.CurrRate" Enabled="@IsEditable" CssClass="w-100" />
+                                    <DxSpinEdit @bind-Value="Model.CurrRate" @bind-Value:after="MarkDirty" BindValueMode="BindValueMode.OnDelayedInput" Enabled="@IsEditable" CssClass="w-100" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Payment term" ColSpanMd="12">
                                 <Template>
                                     <IvCodeComboBox Data="@PayCodes"
                                                     Value="@Model.PayCode"
-                                                    ValueChanged="@((string? v) => Model.PayCode = v)"
+                                                    ValueChanged="@((string? v) => { Model.PayCode = v; MarkDirty(); })"
                                                     Enabled="@IsEditable"
                                                     NullText="Select payment term" />
                                 </Template>
@@ -146,6 +148,7 @@ else
                                                 TextFieldName="@nameof(PoInvoiceTaxGroupLookupRow.DisplayText)"
                                                 ValueFieldName="@nameof(PoInvoiceTaxGroupLookupRow.TaxGrCode)"
                                                 @bind-Value="Model.TaxGrCode"
+                                                @bind-Value:after="MarkDirty"
                                                 SearchMode="ListSearchMode.AutoSearch"
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@IsEditable"
@@ -155,7 +158,7 @@ else
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Price tol %" ColSpanMd="12">
                                 <Template>
-                                    <DxSpinEdit @bind-Value="PriceToleranceEdit" Enabled="@IsEditable" CssClass="w-100" />
+                                    <DxSpinEdit @bind-Value="PriceToleranceEdit" @bind-Value:after="MarkDirty" BindValueMode="BindValueMode.OnDelayedInput" Enabled="@IsEditable" CssClass="w-100" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -168,6 +171,7 @@ else
                                 <Template>
                                     <IvCodeComboBox Data="@Projects"
                                                     @bind-Value="Model.ProjId"
+                                                    @bind-Value:after="MarkDirty"
                                                     Enabled="@IsEditable"
                                                     NullText="Select project" />
                                 </Template>
@@ -176,18 +180,19 @@ else
                                 <Template>
                                     <IvCodeComboBox Data="@Departments"
                                                     @bind-Value="Model.Dept"
+                                                    @bind-Value:after="MarkDirty"
                                                     Enabled="@IsEditable"
                                                     NullText="Select department" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Ref no." ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="Model.RefNo" Enabled="@IsEditable" MaxLength="50" />
+                                    <DxTextBox @bind-Text="Model.RefNo" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" MaxLength="50" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="External doc no." ColSpanMd="3">
                                 <Template>
-                                    <DxTextBox @bind-Text="Model.ExternalDocNo" Enabled="@IsEditable" MaxLength="50" />
+                                    <DxTextBox @bind-Text="Model.ExternalDocNo" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" MaxLength="50" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -201,52 +206,52 @@ else
                                 <DxFormLayout SizeMode="SizeMode.Small">
                                     <DxFormLayoutItem Caption="Address 1" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.InvAddress1" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.InvAddress1" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Address 2" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.InvAddress2" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.InvAddress2" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Address 3" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.InvAddress3" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.InvAddress3" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Address 4" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.InvAddress4" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.InvAddress4" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="City" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.City" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.City" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="State" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.State" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.State" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Postal" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.PostalCode" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.PostalCode" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Country" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.Country" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.Country" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Tel" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.Tel" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.Tel" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Fax" ColSpanMd="3">
                                         <Template>
-                                            <DxTextBox @bind-Text="Model.Fax" Enabled="@IsEditable" />
+                                            <DxTextBox @bind-Text="Model.Fax" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" />
                                         </Template>
                                     </DxFormLayoutItem>
                                 </DxFormLayout>
@@ -254,7 +259,7 @@ else
                         </DxTabPage>
                         <DxTabPage Text="Remarks">
                             <div class="sdoc-tab">
-                                <DxMemo @bind-Text="Model.Remarks" Rows="5" Enabled="@IsEditable" CssClass="w-100" />
+                                <DxMemo @bind-Text="Model.Remarks" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Rows="5" Enabled="@IsEditable" CssClass="w-100" />
                             </div>
                         </DxTabPage>
                     </DxTabs>
@@ -375,19 +380,31 @@ else
             </section>
 
             <footer class="sdoc-footer">
-                <p class="sdoc-footer__hint">@LineCountLabel</p>
+                <p class="sdoc-footer__hint">@FooterHint</p>
                 <div class="sdoc-footer__actions">
                     @if (IsView)
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@GoBack" />
-                        @if (CanEditFromView)
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Back" IconCssClass="fa-solid fa-arrow-left" Click="@GoBack" />
+                        @if (CanShowNewAction)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Edit" IconCssClass="fa-solid fa-pen" Click="@OnEditFromView" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="New Invoice" IconCssClass="fa-solid fa-plus" Click="@OnNewInvoice" Enabled="@(!IsSubmitting)" />
                         }
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@GoBack" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
+                                  Click="@OnCancelAsync"
+                                  Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New Invoice"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewInvoice"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -396,7 +413,7 @@ else
                     }
                     @if (Model.CanPost)
                     {
-                        <DxButton Text="Post" RenderStyle="ButtonRenderStyle.Success" Click="@PostAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton Text="Post" RenderStyle="ButtonRenderStyle.Success" Click="@PostAsync" Enabled="@CanPostAction" title="@(_isDirty ? "Save changes before posting." : "Post purchase invoice")" />
                     }
                     @if (Model.CanRollback)
                     {
@@ -416,6 +433,23 @@ else
                     }
                 </div>
             </footer>
+
+            <DxPopup HeaderText="Discard changes?"
+                     ShowFooter="true"
+                     CloseOnOutsideClick="false"
+                     Width="420px"
+                     CssClass="common-popup"
+                     @bind-Visible="@ConfirmDiscardVisible">
+                <Content>
+                    <p class="mb-0">Unsaved changes to this purchase invoice will be lost.</p>
+                </Content>
+                <FooterContentTemplate>
+                    <div class="d-flex justify-content-end gap-2 w-100">
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@OnKeepEditing" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard" Click="@ConfirmDiscard" />
+                    </div>
+                </FooterContentTemplate>
+            </DxPopup>
         }
 
         <DxPopup HeaderText="Invoiceable PO lines"

@@ -22,6 +22,7 @@ public partial class IvGoodsReceipt : PageBase
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
     [Inject] private IQaPolicyService QaPolicies { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -37,6 +38,7 @@ public partial class IvGoodsReceipt : PageBase
     protected string BatchStatusDisplay = IvBatchStatuses.New;
     protected string TrxTypeDisplay = IvTrxTypes.GoodsReceive;
     protected bool LocationsLoading;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanAccessQuality;
     protected bool IncomingQaControlEnabled;
@@ -57,6 +59,7 @@ public partial class IvGoodsReceipt : PageBase
     private bool _lookupsLoaded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private int? _batchId;
     private string? _loadedQaCaseNo;
 
@@ -112,6 +115,11 @@ public partial class IvGoodsReceipt : PageBase
         : "/inventory/goods-receipts";
 
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool CanEditFromView =>
         IsViewMode
         && CanEditPermission
@@ -127,7 +135,7 @@ public partial class IvGoodsReceipt : PageBase
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : "View";
 
     protected decimal DocumentTotal => Lines.Sum(x => x.Amount);
-    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && (IsNewMode || _isDirty) && Lines.Count > 0;
     protected bool IsEditingLine => _editingLine is not null;
     protected string LinePopupTitle => IsEditingLine ? "Edit receipt line" : "Receipt line";
     protected string LinePopupPrimaryText => IsEditingLine ? "Update line" : "Add line";
@@ -147,6 +155,7 @@ public partial class IvGoodsReceipt : PageBase
 
         if (!_lookupsLoaded)
         {
+            CanAddPermission = await AccessRights.CanAsync(MenuCodes.InventoryGoodsReceipt, PermissionCodes.Add);
             CanEditPermission = await AccessRights.CanAsync(MenuCodes.InventoryGoodsReceipt, PermissionCodes.Edit);
             CanAccessQuality = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Access);
             try
@@ -184,6 +193,7 @@ public partial class IvGoodsReceipt : PageBase
         ConfirmTrxTypeVisible = false;
         _editingLine = null;
         _isDirty = false;
+        _openedFromPostSave = false;
         QaOutcome = null;
 
         try
@@ -222,9 +232,18 @@ public partial class IvGoodsReceipt : PageBase
             ApplyDocument(result.Document);
 
             if (IsEditMode
-                && !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase))
+                && (!CanEditPermission
+                    || !string.Equals(result.Document.BatchStatus, IvBatchStatuses.New, StringComparison.OrdinalIgnoreCase)))
             {
-                Navigation.NavigateTo($"/inventory/goods-receipts/view/{result.Document.BatchNo}");
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                    Navigation.Uri, $"/inventory/goods-receipts/view/{result.Document.BatchNo}"));
+                return;
+            }
+
+            if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+            {
+                StatusMessage = savedNotice;
+                _openedFromPostSave = true;
             }
         }
         finally
@@ -321,7 +340,7 @@ public partial class IvGoodsReceipt : PageBase
 
         Header.TrxType = next;
         TrxTypeDisplay = next;
-        _isDirty = true;
+        MarkDirty();
         await InvokeAsync(StateHasChanged);
     }
 
@@ -345,7 +364,7 @@ public partial class IvGoodsReceipt : PageBase
         Lines = [];
         _editingLine = null;
         LinePopupVisible = false;
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected async Task OpenPoPickerAsync()
@@ -520,7 +539,7 @@ public partial class IvGoodsReceipt : PageBase
         }
 
         RenumberLines();
-        _isDirty = true;
+        MarkDirty();
         StatusMessage = added == 1 ? "1 PO line added." : $"{added} PO lines added.";
         PoPickerVisible = false;
         ErrorMessage = null;
@@ -684,7 +703,7 @@ public partial class IvGoodsReceipt : PageBase
         LinePopupError = null;
         ErrorMessage = null;
         _editingLine = null;
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected void CancelLineEdit()
@@ -708,12 +727,12 @@ public partial class IvGoodsReceipt : PageBase
 
         Lines.Remove(line);
         RenumberLines();
-        _isDirty = true;
+        MarkDirty();
     }
 
     protected async Task OnSaveAsync()
     {
-        if (IsSubmitting || !CanEditDocument)
+        if (IsSubmitting || !CanEditDocument || (!IsNewMode && !_isDirty))
         {
             return;
         }
@@ -794,7 +813,41 @@ public partial class IvGoodsReceipt : PageBase
             if (result.Succeeded)
             {
                 _isDirty = false;
-                Navigation.NavigateTo("/inventory/goods-receipts");
+                var savedBatchNo = result.BatchNo > 0 ? result.BatchNo : (BatchNo ?? 0);
+                var savedMessage = savedBatchNo > 0
+                    ? $"Goods receipt {savedBatchNo} saved."
+                    : "Goods receipt saved.";
+
+                if (IsNewMode)
+                {
+                    if (savedBatchNo <= 0)
+                    {
+                        ErrorMessage = "Goods receipt saved, but its batch number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEditPermission
+                        ? $"/inventory/goods-receipts/edit/{savedBatchNo}"
+                        : $"/inventory/goods-receipts/view/{savedBatchNo}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                    return;
+                }
+
+                if (result.Document is not null)
+                {
+                    ApplyDocument(result.Document);
+                }
+                else if (savedBatchNo > 0)
+                {
+                    var refreshed = await GoodsReceipt.GetAsync(savedBatchNo);
+                    if (refreshed.Succeeded && refreshed.Document is not null)
+                    {
+                        ApplyDocument(refreshed.Document);
+                    }
+                }
+
+                StatusMessage = savedMessage;
                 return;
             }
 
@@ -808,7 +861,7 @@ public partial class IvGoodsReceipt : PageBase
 
     protected Task OnCancelAsync()
     {
-        if (IsEditMode || _isDirty || (IsNewMode && Lines.Count > 0))
+        if (_isDirty || (IsNewMode && Lines.Count > 0))
         {
             ConfirmDiscardVisible = true;
             return Task.CompletedTask;
@@ -816,6 +869,26 @@ public partial class IvGoodsReceipt : PageBase
 
         DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/goods-receipts");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewGrn()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/inventory/goods-receipts/new");
+    }
+
+    protected void MarkDirty()
+    {
+        if (CanEditDocument)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
     }
 
     protected void OnQaOutcomeChanged(QaOutcomeDisplay? outcome) => QaOutcome = outcome;

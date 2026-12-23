@@ -24,6 +24,7 @@ public partial class SaSo : CommercialPageBase, IDisposable
     [Inject] private ISaSalesRefService SalesRefService { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -34,6 +35,7 @@ public partial class SaSo : CommercialPageBase, IDisposable
     protected bool ConfirmCustChangeVisible;
     protected bool ConcurrencyVisible;
     protected string? PopupError;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanCreateDoPermission;
     protected string SoNoDisplay = "AUTO";
@@ -96,6 +98,7 @@ public partial class SaSo : CommercialPageBase, IDisposable
     private bool _popupAdvancedExpanded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private bool _disposed;
     private bool _isApplyingDefaults;
     private string? _pendingCustCode;
@@ -162,6 +165,12 @@ public partial class SaSo : CommercialPageBase, IDisposable
     protected bool IsHistoricalRevision => !IsCurrentDocument || IsSupersededStatus;
     protected bool IsReadOnlyPresentation => IsViewMode || IsClosedStatus || LoadFailed;
     protected bool CanEditDocument => !LoadFailed && (IsNewMode || IsEditMode || IsReviseMode) && !IsViewMode && !IsClosedStatus && !IsHistoricalRevision;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !LoadFailed
+        && !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool HasUnsavedChanges => _isDirty && CanEditDocument && !IsSubmitting;
 
     /// <summary>
@@ -231,6 +240,7 @@ public partial class SaSo : CommercialPageBase, IDisposable
     protected bool CanSave =>
         CanEditDocument
         && !IsSubmitting
+        && (IsNewMode || IsReviseMode || _isDirty)
         && Lines.Count > 0
         && HasCustomer
         && CurrRateValid
@@ -302,12 +312,14 @@ public partial class SaSo : CommercialPageBase, IDisposable
         ConfirmCustChangeVisible = false;
         ConcurrencyVisible = false;
         _isDirty = false;
+        _openedFromPostSave = false;
         _pendingCustCode = null;
         _pendingNavigationUrl = null;
         PopupVisible = false;
 
+        CanAddPermission = await AccessRights.CanAsync(MenuCodes.SalesOrder, PermissionCodes.Add);
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesOrder, PermissionCodes.Edit);
-        _canAddSoFields = await AccessRights.CanAsync(MenuCodes.SalesOrder, PermissionCodes.Add);
+        _canAddSoFields = CanAddPermission;
         CanCreateDoPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Add);
         // Phase 4: without this the price control is read-only. The SERVER enforces the same rule, so
         // this only governs what the operator can attempt, not what is accepted.
@@ -373,9 +385,21 @@ public partial class SaSo : CommercialPageBase, IDisposable
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !CanEditPermission && !string.IsNullOrWhiteSpace(result.Document.SoNo))
+        {
+            Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                Navigation.Uri, $"/sales/sales-orders/view/{Uri.EscapeDataString(result.Document.SoNo)}"));
+            IsLoading = false;
+            return;
+        }
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
         ResetQuickAddDraft();
+        if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -1481,9 +1505,14 @@ public partial class SaSo : CommercialPageBase, IDisposable
                 return;
             }
 
+            var savedMessage = $"Sales order {savedSoNo} saved.";
             if (IsNewMode || IsReviseMode)
             {
-                Navigation.NavigateTo($"/sales/sales-orders/edit/{Uri.EscapeDataString(savedSoNo)}");
+                var targetRoute = CanEditPermission
+                    ? $"/sales/sales-orders/edit/{Uri.EscapeDataString(savedSoNo)}"
+                    : $"/sales/sales-orders/view/{Uri.EscapeDataString(savedSoNo)}";
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
                 return;
             }
 
@@ -1493,7 +1522,7 @@ public partial class SaSo : CommercialPageBase, IDisposable
                 RecalcDocument();
             }
 
-            StatusMessage = "Sales order saved.";
+            StatusMessage = savedMessage;
         }
         finally
         {
@@ -1534,8 +1563,18 @@ public partial class SaSo : CommercialPageBase, IDisposable
             return Task.CompletedTask;
         }
 
-        Navigation.NavigateTo("/sales/sales-orders");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/sales-orders");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewSo()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/sales/sales-orders/new");
     }
 
     protected void OnBeforeInternalNavigation(LocationChangingContext context)
@@ -1579,16 +1618,18 @@ public partial class SaSo : CommercialPageBase, IDisposable
             return;
         }
 
-        Navigation.NavigateTo("/sales/sales-orders");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/sales-orders");
     }
 
     private string BuildFooterHint()
     {
         var baseText = IsReadOnlyPresentation
             ? LineCountLabel
-            : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
+            : IsCleanEditMode
+                ? $"No unsaved changes · {LineCountLabel}"
+                : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
 
-        if (!CanEditDocument || IsSubmitting || CanSave)
+        if (!CanEditDocument || IsSubmitting || CanSave || IsCleanEditMode)
         {
             return baseText;
         }
@@ -1861,6 +1902,8 @@ public partial class SaSo : CommercialPageBase, IDisposable
         if (CanEditDocument)
         {
             _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
         }
     }
 

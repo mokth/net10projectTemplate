@@ -139,7 +139,7 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Warehouse" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox @bind-Text="@WarehouseCode" @bind-Text:after="MarkDirtyOnly" Enabled="@(CanEdit && SourceRows.Count == 0)" MaxLength="20" />
+                                    <DxTextBox @bind-Text="@WarehouseCode" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@(CanEdit && SourceRows.Count == 0)" MaxLength="20" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -150,7 +150,7 @@
                         <Items>
                             <DxFormLayoutItem Caption="Project" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox @bind-Text="@ProjectCode" @bind-Text:after="MarkDirtyOnly" Enabled="@(CanEdit && SourceRows.Count == 0)" MaxLength="20" />
+                                    <DxTextBox @bind-Text="@ProjectCode" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Enabled="@(CanEdit && SourceRows.Count == 0)" MaxLength="20" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Priority" ColSpanMd="12">
@@ -160,7 +160,7 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Remark" ColSpanMd="12">
                                 <Template>
-                                    <DxMemo @bind-Text="@Remark" @bind-Text:after="MarkDirtyOnly" Rows="3" Enabled="@CanEdit" MaxLength="500" />
+                                    <DxMemo @bind-Text="@Remark" @bind-Text:after="MarkDirtyOnly" BindValueMode="BindValueMode.OnInput" Rows="3" Enabled="@CanEdit" MaxLength="500" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>
@@ -433,14 +433,14 @@
             }
 
             <footer class="sdoc-footer">
-                <p class="sdoc-footer__hint">@(_isDirty ? "Unsaved changes" : "Ready") · @SourceRows.Count @(SourceRows.Count == 1 ? "source" : "sources")</p>
+                <p class="sdoc-footer__hint">@(IsReadOnlyPresentation ? $"{SourceRows.Count} {(SourceRows.Count == 1 ? "source" : "sources")}" : IsCleanEditMode ? $"No unsaved changes · {SourceRows.Count} {(SourceRows.Count == 1 ? "source" : "sources")}" : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {SourceRows.Count} {(SourceRows.Count == 1 ? "source" : "sources")}")</p>
                 <div class="sdoc-footer__actions">
                     @if (IsReadOnlyPresentation)
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
-                        @if (CanEditFromView)
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Back" IconCssClass="fa-solid fa-arrow-left" Click="@OnClose" />
+                        @if (CanShowNewAction)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Edit" IconCssClass="fa-solid fa-pen" Click="@OnEditFromView" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="New DR" IconCssClass="fa-solid fa-plus" Click="@OnNewDeliveryRequest" Enabled="@(!IsSubmitting)" />
                         }
                         @if (CanRefreshFulfilment)
                         {
@@ -461,7 +461,23 @@
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
+                                  Click="@OnCancelAsync"
+                                  Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New DR"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewDeliveryRequest"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
+                        @if (CanRelease)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Release" IconCssClass="fa-solid fa-check" Click="@BeginRelease" />
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save Draft")"
                                   IconCssClass="fa-solid fa-floppy-disk"

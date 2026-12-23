@@ -118,7 +118,7 @@
                                 <Template>
                                     <IvCodeComboBox Data="@PayCodes"
                                                     Value="@PayCode"
-                                                    ValueChanged="@((string? v) => PayCode = v)"
+                                                    ValueChanged="@((string? v) => { PayCode = v; MarkDirty(); })"
                                                     Enabled="@CanEditDocument"
                                                     NullText="Select payment term" />
                                     @FieldError("PayCode")
@@ -130,6 +130,7 @@
                                                 TextFieldName="@nameof(PoCdnTaxGroupLookupRow.DisplayText)"
                                                 ValueFieldName="@nameof(PoCdnTaxGroupLookupRow.TaxGrCode)"
                                                 @bind-Value="TaxGrCode"
+                                                @bind-Value:after="MarkDirty"
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
                                                 NullText="Default" />
@@ -140,6 +141,7 @@
                                 <Template>
                                     <IvCodeComboBox Data="@Departments"
                                                     @bind-Value="Dept"
+                                                    @bind-Value:after="MarkDirty"
                                                     Enabled="@CanEditDocument"
                                                     NullText="Select department" />
                                     @FieldError("Dept")
@@ -149,6 +151,7 @@
                                 <Template>
                                     <IvCodeComboBox Data="@Projects"
                                                     @bind-Value="ProjId"
+                                                    @bind-Value:after="MarkDirty"
                                                     Enabled="@CanEditDocument"
                                                     NullText="Select project" />
                                     @FieldError("ProjId")
@@ -225,7 +228,7 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Return stock" ColSpanMd="12">
                                 <Template>
-                                    <DxCheckBox @bind-Checked="ReturnStock" Enabled="@CanToggleReturnStock">
+                                    <DxCheckBox @bind-Checked="ReturnStock" @bind-Checked:after="MarkDirty" Enabled="@CanToggleReturnStock">
                                         Move physical stock back to the vendor
                                     </DxCheckBox>
                                     @if (ReturnStock)
@@ -244,6 +247,8 @@
                             <DxFormLayoutItem Caption="@(SupplierDocNoRequired ? "Supplier doc no *" : "Supplier doc no")" ColSpanMd="12">
                                 <Template>
                                     <DxTextBox @bind-Text="SupplierDocNo"
+                                               @bind-Text:after="MarkDirty"
+                                               BindValueMode="BindValueMode.OnInput"
                                                Enabled="@CanEditDocument"
                                                NullText="@(SupplierDocNoRequired ? "Required" : "Optional")"
                                                InputCssClass="@(SupplierDocNoRequired ? "required-field" : null)"
@@ -258,6 +263,7 @@
                             <DxFormLayoutItem Caption="@(SupplierDocDateRequired ? "Supplier doc date *" : "Supplier doc date")" ColSpanMd="12">
                                 <Template>
                                     <DxDateEdit @bind-Date="SupplierDocDate"
+                                                @bind-Date:after="MarkDirty"
                                                 DisplayFormat="dd/MM/yyyy"
                                                 Enabled="@CanEditDocument"
                                                 InputCssClass="@(SupplierDocDateRequired ? "required-field" : null)"
@@ -272,6 +278,8 @@
                             <DxFormLayoutItem Caption="External ref" ColSpanMd="12">
                                 <Template>
                                     <DxTextBox @bind-Text="ExternalDocNo"
+                                               @bind-Text:after="MarkDirty"
+                                               BindValueMode="BindValueMode.OnInput"
                                                Enabled="@CanEditDocument"
                                                NullText="Integration reference" />
                                     @FieldError("ExternalDocNo")
@@ -286,6 +294,8 @@
                             <DxFormLayoutItem Caption="@(SelectedReasonInfo?.InternalAdjustment == true ? "Remarks *" : "Remarks")" ColSpanMd="12">
                                 <Template>
                                     <DxTextBox @bind-Text="Remarks"
+                                               @bind-Text:after="MarkDirty"
+                                               BindValueMode="BindValueMode.OnInput"
                                                Enabled="@CanEditDocument"
                                                InputCssClass="@(SelectedReasonInfo?.InternalAdjustment == true ? "required-field" : null)" />
                                     @FieldError("Remarks")
@@ -429,10 +439,19 @@
                 <div class="sdoc-footer__actions pocdn-footer__entry">
                     @if (IsNewMode || IsEditMode)
                     {
-                        <DxButton Text="Cancel"
+                        <DxButton Text="@(IsCleanEditMode ? "Back" : "Cancel")"
                                   RenderStyle="ButtonRenderStyle.Secondary"
-                                  IconCssClass="fa-solid fa-xmark"
-                                  Click="@OnClose" />
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
+                                  Enabled="@(!IsSubmitting)"
+                                  Click="@OnCancelAsync" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton Text="@NewActionText"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Enabled="@(!IsSubmitting)"
+                                      Click="@OnNewCdn" />
+                        }
                         <DxButton Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   RenderStyle="ButtonRenderStyle.Primary"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -441,14 +460,31 @@
                     }
                     @if (IsViewMode)
                     {
-                        <DxButton Text="Close" RenderStyle="ButtonRenderStyle.Secondary" Click="@OnClose" />
-                        @if (CanEditFromView)
+                        <DxButton Text="Back" RenderStyle="ButtonRenderStyle.Secondary" IconCssClass="fa-solid fa-arrow-left" Click="@OnClose" />
+                        @if (CanShowNewAction)
                         {
-                            <DxButton Text="Edit" RenderStyle="ButtonRenderStyle.Primary" Click="@OnEditFromView" />
+                            <DxButton Text="@NewActionText" RenderStyle="ButtonRenderStyle.Secondary" IconCssClass="fa-solid fa-plus" Enabled="@(!IsSubmitting)" Click="@OnNewCdn" />
                         }
                     }
                 </div>
             </footer>
+
+            <DxPopup HeaderText="Discard changes?"
+                     ShowFooter="true"
+                     CloseOnOutsideClick="false"
+                     Width="420px"
+                     CssClass="common-popup"
+                     @bind-Visible="@ConfirmDiscardVisible">
+                <Content>
+                    <p class="mb-0">Unsaved changes to this document will be lost.</p>
+                </Content>
+                <FooterContentTemplate>
+                    <div class="d-flex justify-content-end gap-2 w-100">
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@OnKeepEditing" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard" Click="@ConfirmDiscard" />
+                    </div>
+                </FooterContentTemplate>
+            </DxPopup>
         }
     </SaDocPage>
 

@@ -74,6 +74,7 @@
                             <DxFormLayoutItem Caption="Requester" ColSpanMd="12">
                                 <Template>
                                     <DxTextBox @bind-Text="@Requester"
+                                               BindValueMode="BindValueMode.OnInput"
                                                @bind-Text:after="MarkDirtyOnly"
                                                Enabled="@CanEditDocument"
                                                MaxLength="50"
@@ -192,6 +193,7 @@
                             <DxFormLayoutItem Caption="Remarks" ColSpanMd="12">
                                 <Template>
                                     <DxMemo @bind-Text="@Remarks"
+                                            BindValueMode="BindValueMode.OnInput"
                                             @bind-Text:after="MarkDirtyOnly"
                                             Rows="2"
                                             Enabled="@CanEditDocument"
@@ -405,14 +407,14 @@
             </section>
 
             <footer class="sdoc-footer">
-                <p class="sdoc-footer__hint">@(_isDirty ? "Unsaved changes" : "Ready") · @LineCountLabel</p>
+                <p class="sdoc-footer__hint">@(IsReadOnlyPresentation ? LineCountLabel : IsCleanEditMode ? $"No unsaved changes · {LineCountLabel}" : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}")</p>
                 <div class="sdoc-footer__actions">
                     @if (IsReadOnlyPresentation)
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
-                        @if (CanEditFromView)
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Back" IconCssClass="fa-solid fa-arrow-left" Click="@OnClose" />
+                        @if (CanShowNewAction)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Edit" IconCssClass="fa-solid fa-pen" Click="@OnEditFromView" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="New PR" IconCssClass="fa-solid fa-plus" Click="@OnNewPr" Enabled="@(!IsSubmitting)" />
                         }
                         @if (CanSubmitApproval)
                         {
@@ -425,7 +427,19 @@
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
+                                  Click="@OnCancelAsync"
+                                  Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New PR"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewPr"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -433,7 +447,7 @@
                                   Enabled="@CanSave" />
                         @if (CanSubmitApproval)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Submit for approval" Click="@OnSubmitApprovalAsync" Enabled="@(!IsSubmitting)" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Submit for approval" Click="@OnSubmitApprovalAsync" Enabled="@(!IsSubmitting && !_isDirty)" />
                         }
                     }
                 </div>

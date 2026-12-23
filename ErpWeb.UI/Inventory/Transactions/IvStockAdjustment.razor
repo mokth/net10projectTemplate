@@ -56,6 +56,7 @@
                     <DxFormLayoutItem Caption="Transaction date *" ColSpanMd="4">
                         <Template>
                             <DxDateEdit @bind-Date="@Header.TrxDate"
+                                        @bind-Date:after="MarkDirty"
                                         DisplayFormat="dd/MM/yyyy"
                                         Enabled="@CanEditDocument"
                                         InputCssClass="required-field" />
@@ -69,6 +70,8 @@
                     <DxFormLayoutItem Caption="Ref No" ColSpanMd="4">
                         <Template>
                             <DxTextBox @bind-Text="@Header.RefNo"
+                                       @bind-Text:after="MarkDirty"
+                                       BindValueMode="BindValueMode.OnInput"
                                        NullText="Auto-generated if blank"
                                        maxlength="50"
                                        ReadOnly="@(!CanEditDocument)" />
@@ -77,6 +80,8 @@
                     <DxFormLayoutItem Caption="Remark" ColSpanMd="12">
                         <Template>
                             <DxMemo @bind-Text="@Header.Remark"
+                                    @bind-Text:after="MarkDirty"
+                                    BindValueMode="BindValueMode.OnInput"
                                     Rows="2"
                                     maxlength="250"
                                     ReadOnly="@(!CanEditDocument)"
@@ -223,6 +228,10 @@
                     {
                         @($"{LineCountLabel}. Inventory cost is calculated automatically when posted.")
                     }
+                    else if (IsCleanEditMode)
+                    {
+                        @($"No unsaved changes · {LineCountLabel}. Inventory cost is calculated automatically when posted.")
+                    }
                     else
                     {
                         @(Lines.Count == 0 ? "Add at least one line to save this adjustment." : $"{LineCountLabel}. Inventory cost is calculated automatically when posted.")
@@ -232,26 +241,33 @@
                     @if (IsViewMode)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Close"
-                                  IconCssClass="fa-solid fa-xmark"
+                                  Text="Back"
+                                  IconCssClass="fa-solid fa-arrow-left"
                                   Click="@OnCloseAsync" />
-                        @if (CanEditFromView)
+                        @if (CanShowNewAction)
                         {
-                            <PermissionAuthorize MenuCode="@MenuCodes.InventoryStockAdjustment" Permission="@PermissionCodes.Edit">
-                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                          Text="Edit"
-                                          IconCssClass="fa-solid fa-pen"
-                                          Click="@OnEditFromView" />
-                            </PermissionAuthorize>
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New Adjustment"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewAdjustment"
+                                      Enabled="@(!IsSubmitting)" />
                         }
                     }
                     else
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Cancel"
-                                  IconCssClass="fa-solid fa-xmark"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
                                   Click="@OnCancelAsync"
                                   Enabled="@(!IsSubmitting)" />
+                        @if (CanShowNewAction)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New Adjustment"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewAdjustment"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                         <PermissionAuthorize MenuCode="@MenuCodes.InventoryStockAdjustment" Permission="@(IsNewMode ? PermissionCodes.Add : PermissionCodes.Edit)">
                             <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                       Text="@(IsSubmitting ? "Saving…" : "Save")"

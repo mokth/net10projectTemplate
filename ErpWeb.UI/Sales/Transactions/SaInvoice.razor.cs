@@ -32,6 +32,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     [Inject] private IIvInventoryLookupService InventoryLookups { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -115,6 +116,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     private bool _popupAdvancedExpanded;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private bool _disposed;
     private bool _isApplyingDefaults;
     private bool _hasShipment;
@@ -199,6 +201,11 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         && string.Equals(StatusDisplay, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase)
         && (IsNewMode ? CanAddPermission : CanEditPermission);
     protected bool IsReadOnlyPresentation => IsViewMode || !CanEditDocument;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
 
     /// <summary>
     /// Phase 4: may this user move a line price away from the price the engine resolved? Without it the
@@ -321,6 +328,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     protected bool CanSave =>
         CanEditDocument
         && !IsSubmitting
+        && (IsNewMode || _isDirty)
         && Lines.Count > 0
         && HasCustomer
         && CurrRateValid
@@ -338,7 +346,17 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     {
         get
         {
-            if (IsReadOnlyPresentation || CanSave)
+            if (IsReadOnlyPresentation)
+            {
+                return LineCountLabel;
+            }
+
+            if (IsCleanEditMode)
+            {
+                return $"No unsaved changes · {LineCountLabel}";
+            }
+
+            if (CanSave)
             {
                 return $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
             }
@@ -455,6 +473,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         ConcurrencyVisible = false;
         DateShipmentWarning = false;
         _isDirty = false;
+        _openedFromPostSave = false;
         _pendingCustCode = null;
         PopupVisible = false;
         ResetSoPicker();
@@ -549,6 +568,11 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         PostWarnings = result.PostWarnings.ToList();
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
+        if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -2030,6 +2054,9 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
 
             _isDirty = false;
             var savedInvNo = result.Document?.InvNo ?? result.InvNo ?? InvNo;
+            var savedMessage = string.IsNullOrWhiteSpace(savedInvNo)
+                ? "Invoice saved."
+                : $"Invoice {savedInvNo} saved.";
             if (IsNewMode)
             {
                 if (string.IsNullOrWhiteSpace(savedInvNo))
@@ -2038,7 +2065,11 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
                     return;
                 }
 
-                Navigation.NavigateTo($"/sales/invoices/edit/{Uri.EscapeDataString(savedInvNo)}");
+                var targetRoute = CanEditPermission
+                    ? $"/sales/invoices/edit/{Uri.EscapeDataString(savedInvNo)}"
+                    : $"/sales/invoices/view/{Uri.EscapeDataString(savedInvNo)}";
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
                 return;
             }
 
@@ -2049,7 +2080,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
             }
 
             PostWarnings = result.PostWarnings.ToList();
-            StatusMessage = "Invoice saved.";
+            StatusMessage = savedMessage;
         }
         finally
         {
@@ -2281,8 +2312,18 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
             return Task.CompletedTask;
         }
 
-        Navigation.NavigateTo("/sales/invoices");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/invoices");
         return Task.CompletedTask;
+    }
+
+    protected void OnNewInvoice()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/sales/invoices/new");
     }
 
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/sales/invoices");
@@ -2293,7 +2334,7 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
     {
         ConfirmDiscardVisible = false;
         _isDirty = false;
-        Navigation.NavigateTo("/sales/invoices");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/sales/invoices");
     }
 
     protected async Task ReloadLatestAsync()
@@ -2558,6 +2599,8 @@ public partial class SaInvoice : CommercialPageBase, IDisposable
         if (CanEditDocument)
         {
             _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
             ValidationErrors.Clear();
         }
     }

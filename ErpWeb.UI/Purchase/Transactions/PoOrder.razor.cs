@@ -27,6 +27,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     [Inject] private IJSRuntime JsRuntime { get; set; } = default!;
     [Inject] private IHttpContextAccessor HttpContextAccessor { get; set; } = default!;
     [Inject] private IAntiforgery Antiforgery { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -39,6 +40,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected bool ConcurrencyVisible;
     protected string? PopupError;
     protected string? PrPickerError;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanSubmitPermission;
     protected ProcurementApprovalInstanceDto? ApprovalInstance { get; set; }
@@ -126,6 +128,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     private PoOrderLineVm? _editingLine;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private bool _disposed;
     private bool _clearLinesOnSupplierChange;
     private string? _pendingVendCode;
@@ -173,6 +176,11 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         && !IsCancelledStatus
         && !IsHistoricalRevision
         && !ApprovalLocksEdits;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool CanEditSupplier => CanEditDocument && !Lines.Any(x => x.IsReceived);
     protected bool CanEditFromView =>
         IsViewMode
@@ -194,6 +202,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected bool CanSave =>
         CanEditDocument
         && !IsSubmitting
+        && (IsNewMode || IsCopyMode || IsReviseMode || _isDirty)
         && Lines.Count > 0
         && !string.IsNullOrWhiteSpace(VendCode)
         && !string.IsNullOrWhiteSpace(CurCode);
@@ -266,12 +275,14 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         PrPickerVisible = false;
         PopupVisible = false;
         _isDirty = false;
+        _openedFromPostSave = false;
         _clearLinesOnSupplierChange = false;
         SelectedAttachmentName = null;
         AttachmentRows = [];
 
+        CanAddPermission = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Add);
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Edit);
-        _canAddPoFields = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Add);
+        _canAddPoFields = CanAddPermission;
         CanSubmitPermission = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Submit);
         var lookups = await Orders.GetLookupsAsync(_cts.Token);
         if (_disposed)
@@ -329,9 +340,21 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !CanEditPermission && !string.IsNullOrWhiteSpace(result.Document.PoNo))
+        {
+            Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                Navigation.Uri, $"/purchase/orders/view/{Uri.EscapeDataString(result.Document.PoNo)}"));
+            IsLoading = false;
+            return;
+        }
         TempDocId = null;
         await LoadApprovalAsync();
         await LoadAttachmentsAsync();
+        if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -940,7 +963,42 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
             }
 
             _isDirty = false;
-            Navigation.NavigateTo("/purchase/orders");
+            var savedPoNo = result.Document?.PoNo ?? result.PoNo ?? PoNo;
+            var savedMessage = string.IsNullOrWhiteSpace(savedPoNo)
+                ? "Purchase order saved."
+                : $"Purchase order {savedPoNo} saved.";
+
+            if (IsNewMode || IsCopyMode || IsReviseMode)
+            {
+                if (string.IsNullOrWhiteSpace(savedPoNo))
+                {
+                    ErrorMessage = "Purchase order saved, but its document number was not returned. Reload the list to continue.";
+                    return;
+                }
+
+                var targetRoute = CanEditPermission
+                    ? $"/purchase/orders/edit/{Uri.EscapeDataString(savedPoNo)}"
+                    : $"/purchase/orders/view/{Uri.EscapeDataString(savedPoNo)}";
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                return;
+            }
+
+            if (result.Document is not null)
+            {
+                ApplyDocument(result.Document);
+            }
+            else if (!string.IsNullOrWhiteSpace(savedPoNo))
+            {
+                var refreshed = await Orders.GetAsync(savedPoNo, _cts.Token);
+                if (!_disposed && refreshed.Succeeded && refreshed.Document is not null)
+                {
+                    ApplyDocument(refreshed.Document);
+                }
+            }
+
+            await LoadApprovalAsync();
+            StatusMessage = savedMessage;
         }
         finally
         {
@@ -957,7 +1015,17 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         }
 
         await DiscardDraftIfNeededAsync();
-        Navigation.NavigateTo("/purchase/orders");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/orders");
+    }
+
+    protected void OnNewPo()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/purchase/orders/new");
     }
 
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/orders");
@@ -1053,7 +1121,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         ConfirmDiscardVisible = false;
         _isDirty = false;
         await DiscardDraftIfNeededAsync();
-        Navigation.NavigateTo("/purchase/orders");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/orders");
     }
 
     protected async Task ReloadLatestAsync()
@@ -1407,6 +1475,8 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         if (CanEditDocument)
         {
             _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
         }
     }
 

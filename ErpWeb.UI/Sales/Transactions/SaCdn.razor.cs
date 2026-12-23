@@ -4,6 +4,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Services;
+using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
@@ -21,6 +22,7 @@ public partial class SaCdn : PageBase, IDisposable
     [Inject] private ISaSalesRefService SalesRefService { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
@@ -28,13 +30,16 @@ public partial class SaCdn : PageBase, IDisposable
     protected bool PopupVisible;
     protected bool ConfirmDiscardVisible;
     protected bool ConfirmCustChangeVisible;
+    protected bool ConfirmPostVisible;
     protected bool ConcurrencyVisible;
     protected bool InvoicePickerVisible;
     protected bool InvoicePickerLoading;
     protected string? PopupError;
     protected string? InvoicePickerError;
+    protected ErpOperatorFailureView? OperatorFailure { get; private set; }
     protected bool CanAddPermission;
     protected bool CanEditPermission;
+    protected bool CanPostPermission;
     protected bool IsArchived;
     protected string DocNoDisplay = "AUTO";
     protected string StatusDisplay = "NEW";
@@ -84,6 +89,7 @@ public partial class SaCdn : PageBase, IDisposable
     private SaCdnLineVm? _editingLine;
     private string? _loadedKey;
     private bool _isDirty;
+    private bool _openedFromPostSave;
     private bool _disposed;
     private bool _isApplyingDefaults;
     private string? _pendingCustCode;
@@ -181,11 +187,32 @@ public partial class SaCdn : PageBase, IDisposable
         IsCreditNote ? "/sales/credit-notes" : "/sales/debit-notes";
 
     protected string EditRouteFor(string docNo) =>
-        IsCreditNote ? $"/sales/credit-notes/edit/{docNo}" : $"/sales/debit-notes/edit/{docNo}";
+        IsCreditNote
+            ? $"/sales/credit-notes/edit/{Uri.EscapeDataString(docNo)}"
+            : $"/sales/debit-notes/edit/{Uri.EscapeDataString(docNo)}";
+
+    protected string ViewRouteFor(string docNo) =>
+        IsCreditNote
+            ? $"/sales/credit-notes/view/{Uri.EscapeDataString(docNo)}"
+            : $"/sales/debit-notes/view/{Uri.EscapeDataString(docNo)}";
+
+    protected string NewRoute =>
+        IsCreditNote ? "/sales/credit-notes/new" : "/sales/debit-notes/new";
+
+    protected string NewActionText =>
+        IsCreditNote ? "New Credit Note" : "New Debit Note";
+
+    protected string DocumentLabel =>
+        IsCreditNote ? "Credit Note" : "Debit Note";
 
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAddPermission
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     protected bool CanEditDocument =>
         !IsViewMode
         && !EInvoiceLocked
@@ -224,10 +251,47 @@ public partial class SaCdn : PageBase, IDisposable
     protected string LineCountLabel => Lines.Count == 1 ? "1 line" : $"{Lines.Count} lines";
     protected bool HasCustomer => !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanMutateLines => CanEditDocument && HasCustomer && CurrRateValid && !IsSubmitting;
+    protected bool CanPostCdn =>
+        !IsNewMode
+        && !IsArchived
+        && !EInvoiceLocked
+        && !string.IsNullOrWhiteSpace(DocNo)
+        && string.Equals(StatusDisplay, SaCdnStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && Lines.Count > 0
+        && !_isDirty
+        && !IsSubmitting
+        && CanPostPermission;
+    protected bool ShowCdnNextAction =>
+        CanPostCdn
+        || (!IsNewMode
+            && !IsArchived
+            && !EInvoiceLocked
+            && !string.IsNullOrWhiteSpace(DocNo)
+            && string.Equals(StatusDisplay, SaCdnStatuses.New, StringComparison.OrdinalIgnoreCase)
+            && CanPostPermission
+            && (_isDirty || Lines.Count == 0));
+    protected string CdnNextActionText =>
+        IsCreditNote ? "POST CREDIT NOTE" : "POST DEBIT NOTE";
+    protected string CdnNextActionHint =>
+        _isDirty
+            ? $"Save changes before posting the {DocumentLabel}."
+            : Lines.Count == 0
+                ? $"Add at least one line before posting the {DocumentLabel}."
+                : IsCreditNote && ReturnStock
+                    ? "Post the credit note transaction and return stock; MyInvois submission remains separate."
+                    : $"Post the {DocumentLabel.ToLowerInvariant()} transaction; MyInvois submission remains separate.";
+    protected bool CdnNextActionEnabled => CanPostCdn;
+    protected string PostConfirmHeader =>
+        IsCreditNote ? "Post credit note?" : "Post debit note?";
+    protected string PostConfirmCopy =>
+        IsCreditNote && ReturnStock
+            ? $"Post {DocNoDisplay}? Posting will update the Sales/Accounting transaction and return stock to inventory."
+            : $"Post {DocNoDisplay}? Posting will update the Sales/Accounting transaction.";
     protected bool TaxGroupRequired => _taxable == true;
     protected bool CanSave =>
         CanEditDocument
         && !IsSubmitting
+        && (IsNewMode || _isDirty)
         && Lines.Count > 0
         && HasCustomer
         && CurrRateValid
@@ -236,7 +300,17 @@ public partial class SaCdn : PageBase, IDisposable
     {
         get
         {
-            if (!CanEditDocument || CanSave)
+            if (!CanEditDocument)
+            {
+                return LineCountLabel;
+            }
+
+            if (IsCleanEditMode)
+            {
+                return $"No unsaved changes · {LineCountLabel}";
+            }
+
+            if (CanSave)
             {
                 return $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
             }
@@ -296,17 +370,21 @@ public partial class SaCdn : PageBase, IDisposable
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
         ValidationErrors.Clear();
         ConfirmDiscardVisible = false;
         ConfirmCustChangeVisible = false;
+        ConfirmPostVisible = false;
         ConcurrencyVisible = false;
         InvoicePickerVisible = false;
         _isDirty = false;
+        _openedFromPostSave = false;
         _pendingCustCode = null;
         PopupVisible = false;
 
         CanAddPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Add);
         CanEditPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Edit);
+        CanPostPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Post);
         // Phase 4: governs what the operator can ATTEMPT; the server enforces what is accepted.
         CanOverridePrice = await AccessRights.CanAsync(MenuCode, PermissionCodes.PriceOverride);
         var lookups = await Cdns.GetLookupsAsync(_type, _cts.Token);
@@ -363,6 +441,7 @@ public partial class SaCdn : PageBase, IDisposable
         {
             CanAddPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Add);
             CanEditPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Edit);
+            CanPostPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Post);
             CanOverridePrice = await AccessRights.CanAsync(MenuCode, PermissionCodes.PriceOverride);
             if (_disposed) return;
         }
@@ -386,6 +465,11 @@ public partial class SaCdn : PageBase, IDisposable
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
         await RefreshReservationIndicatorAsync();
+        if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+        {
+            StatusMessage = savedNotice;
+            _openedFromPostSave = true;
+        }
         IsLoading = false;
     }
 
@@ -1067,6 +1151,7 @@ public partial class SaCdn : PageBase, IDisposable
         IsSubmitting = true;
         ErrorMessage = null;
         StatusMessage = null;
+        OperatorFailure = null;
         ValidationErrors.Clear();
         try
         {
@@ -1079,7 +1164,33 @@ public partial class SaCdn : PageBase, IDisposable
             if (!HandleOperationResult(result, stayOnPage: true)) return;
 
             _isDirty = false;
-            Navigation.NavigateTo(ListRoute);
+            var savedDocNo = result.Document?.DocNo ?? result.DocNo ?? DocNo;
+            var docLabel = IsCreditNote ? "Credit note" : "Debit note";
+            var savedMessage = string.IsNullOrWhiteSpace(savedDocNo)
+                ? $"{docLabel} saved."
+                : $"{docLabel} {savedDocNo} saved.";
+
+            if (IsNewMode)
+            {
+                if (string.IsNullOrWhiteSpace(savedDocNo))
+                {
+                    ErrorMessage = $"{docLabel} saved, but its document number was not returned. Reload the list to continue.";
+                    return;
+                }
+
+                var targetRoute = CanEditPermission ? EditRouteFor(savedDocNo) : ViewRouteFor(savedDocNo);
+                PostSaveNotices.Set(targetRoute, savedMessage);
+                Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute));
+                return;
+            }
+
+            if (result.Document is not null)
+            {
+                ApplyDocument(result.Document);
+                RecalcDocument();
+            }
+
+            StatusMessage = savedMessage;
         }
         finally
         {
@@ -1095,11 +1206,98 @@ public partial class SaCdn : PageBase, IDisposable
             return Task.CompletedTask;
         }
 
-        Navigation.NavigateTo(ListRoute);
+        DocumentReturnNavigation.NavigateBack(Navigation, ListRoute);
         return Task.CompletedTask;
     }
 
+    protected void OnNewCdn()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo(NewRoute);
+    }
+
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, ListRoute);
+
+    protected void OnCdnNextAction()
+    {
+        if (CanPostCdn)
+        {
+            ConfirmPostVisible = true;
+        }
+        else if (_isDirty && CanPostPermission)
+        {
+            StatusMessage = $"Save changes before posting the {DocumentLabel}.";
+        }
+    }
+
+    protected void CancelPost() => ConfirmPostVisible = false;
+
+    protected async Task ConfirmPostAsync()
+    {
+        ConfirmPostVisible = false;
+        if (!CanPostCdn || string.IsNullOrWhiteSpace(DocNo))
+        {
+            return;
+        }
+
+        IsSubmitting = true;
+        ErrorMessage = null;
+        StatusMessage = null;
+        OperatorFailure = null;
+        ValidationErrors.Clear();
+        try
+        {
+            var result = await Cdns.PostAsync(
+            [
+                new SaCdnKeyedRequest
+                {
+                    DocNo = DocNo,
+                    RowVersion = _rowVersion
+                }
+            ], _cts.Token);
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                HandlePostFailure(result);
+                return;
+            }
+
+            if (IsViewMode)
+            {
+                var reload = await Cdns.GetAsync(DocNo, _cts.Token);
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (reload.Succeeded && reload.Document is not null)
+                {
+                    ApplyDocument(reload.Document);
+                    await ApplyCustomerDefaultsAsync(reload.Document.CustCode, addressApply: false, seq: _customerApplySeq);
+                    RecalcDocument();
+                    await RefreshReservationIndicatorAsync();
+                }
+
+                _isDirty = false;
+                StatusMessage = $"{DocumentLabel} {DocNo} posted.";
+                return;
+            }
+
+            Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, ViewRouteFor(DocNo)));
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
 
     protected void OnEditFromView() => Navigation.NavigateTo(EditRouteFor(DocNo!));
 
@@ -1107,12 +1305,13 @@ public partial class SaCdn : PageBase, IDisposable
     {
         ConfirmDiscardVisible = false;
         _isDirty = false;
-        Navigation.NavigateTo(ListRoute);
+        DocumentReturnNavigation.NavigateBack(Navigation, ListRoute);
     }
 
     protected async Task ReloadLatestAsync()
     {
         ConcurrencyVisible = false;
+        OperatorFailure = null;
         if (IsNewMode || string.IsNullOrWhiteSpace(DocNo)) return;
 
         var result = await Cdns.GetAsync(DocNo, _cts.Token);
@@ -1239,7 +1438,37 @@ public partial class SaCdn : PageBase, IDisposable
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        OperatorFailure = null;
+    }
+
+    private void HandlePostFailure(SaCdnOperationResult result)
+    {
+        if (result.Posting.Count > 0)
+        {
+            var concurrencyFailure = result.Posting.FirstOrDefault(x =>
+                !x.Succeeded
+                && string.Equals(x.ReasonCode, SaCdnReasonCodes.Concurrency, StringComparison.OrdinalIgnoreCase));
+            if (concurrencyFailure is not null)
+            {
+                ConcurrencyVisible = true;
+                ErrorMessage = concurrencyFailure.ErrorMessage ?? "This document was changed by another user.";
+                return;
+            }
+
+            var failed = result.Posting.Where(x => !x.Succeeded).ToList();
+            OperatorFailure = ErpOperatorFailureView.FromRecords(
+                failed.Select(x => new ErpOperatorFailureRecord(x.DocNo, x.ErrorMessage, x.OperatorError)),
+                result.Posting.Count);
+            ErrorMessage = result.ErrorMessage
+                ?? string.Join(" ", failed.Select(x => $"{x.DocNo}: {x.ErrorMessage}"));
+            return;
+        }
+
+        HandleOperationResult(result, stayOnPage: true);
+    }
 
     private bool HandleOperationResult(SaCdnOperationResult result, bool stayOnPage)
     {
@@ -1415,7 +1644,12 @@ public partial class SaCdn : PageBase, IDisposable
 
     private void MarkDirty()
     {
-        if (CanEditDocument) _isDirty = true;
+        if (CanEditDocument)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
     }
 
     protected void MarkDirtyOnly() => MarkDirty();

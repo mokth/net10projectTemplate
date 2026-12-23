@@ -5,6 +5,7 @@ using ErpWeb.Core.Security;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Inventory.Transactions;
@@ -14,6 +15,7 @@ public partial class IvStockCount : PageBase
     [Inject] private IIvStockCountService StockCount { get; set; } = default!;
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public string? CountNo { get; set; }
@@ -22,9 +24,12 @@ public partial class IvStockCount : PageBase
     private string? _countNo;
     private string? _rowVersion;
     private string _loadedKey = string.Empty;
+    private bool _isDirty;
+    private bool _openedFromPostSave;
 
     protected bool IsLoading = true;
     protected bool IsSubmitting;
+    protected bool ConfirmDiscardVisible;
     protected string? StatusMessage;
 
     /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
@@ -70,13 +75,20 @@ public partial class IvStockCount : PageBase
 
     private string NormalizedMode => (Mode ?? "new").Trim().ToLowerInvariant();
 
+    protected bool IsNewMode => NormalizedMode == "new";
+    protected bool IsEditMode => NormalizedMode == "edit";
     protected bool IsViewMode => NormalizedMode == "view";
     protected bool IsCountMode => NormalizedMode == "count";
     protected bool CanConfigureScope => NormalizedMode is "new" or "edit";
+    protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanConfigureScope;
+    protected bool CanShowNewAction =>
+        !IsSubmitting
+        && CanAdd
+        && (IsCleanEditMode || (IsViewMode && _openedFromPostSave));
     // Count entry is gated by the SHEET's status, not the route: a POSTED/CANCELLED sheet must not offer
     // an editor whose Save the service will always refuse.
     protected bool CanCountLines => IsCountMode && Header.CanCount;
-    protected bool CanSaveHeader => CanConfigureScope;
+    protected bool CanSaveHeader => CanConfigureScope && (IsNewMode || _isDirty);
     protected bool CanEditDocument => NormalizedMode == "edit";
     protected bool CanPostDocument => IsViewMode && CanPostPermission
         && Header.Status is IvStockCountStatuses.Counted or IvStockCountStatuses.RolledBack;
@@ -146,6 +158,10 @@ public partial class IvStockCount : PageBase
         _loadedKey = key;
         IsLoading = true;
         ErrorMessage = null;
+        StatusMessage = null;
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        _openedFromPostSave = false;
         FifoCostApprovalVisible = false;
         PendingCostApprovalLineId = null;
         FifoApprovedUnitCost = null;
@@ -165,6 +181,18 @@ public partial class IvStockCount : PageBase
             else
             {
                 await LoadDocumentAsync(CountNo!);
+                if (IsEditMode && !CanEditPermission && !string.IsNullOrWhiteSpace(_countNo))
+                {
+                    Navigation.NavigateTo(DocumentReturnNavigation.PreserveReturnUrl(
+                        Navigation.Uri, $"/inventory/stock-count/view/{Uri.EscapeDataString(_countNo)}"));
+                    return;
+                }
+
+                if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
+                {
+                    StatusMessage = savedNotice;
+                    _openedFromPostSave = true;
+                }
             }
         }
         finally
@@ -242,6 +270,7 @@ public partial class IvStockCount : PageBase
         // A warehouse/class change invalidates a location/sub-class that belonged to the old parent.
         Header.LocCode = null;
         Header.ISubClassCode = null;
+        MarkDirty();
         await RefreshLocationsAsync();
     }
 
@@ -303,7 +332,22 @@ public partial class IvStockCount : PageBase
                         return;
                     }
 
-                    StatusMessage = $"Stock count {saved.CountNo} created.";
+                    _isDirty = false;
+                    var savedCountNo = saved.CountNo;
+                    var savedMessage = string.IsNullOrWhiteSpace(savedCountNo)
+                        ? "Stock count saved."
+                        : $"Stock count {savedCountNo} saved.";
+                    if (string.IsNullOrWhiteSpace(savedCountNo))
+                    {
+                        ErrorMessage = "Stock count saved, but its document number was not returned. Reload the list to continue.";
+                        return;
+                    }
+
+                    var targetRoute = CanEditPermission
+                        ? $"/inventory/stock-count/edit/{Uri.EscapeDataString(savedCountNo)}"
+                        : $"/inventory/stock-count/view/{Uri.EscapeDataString(savedCountNo)}";
+                    PostSaveNotices.Set(targetRoute, savedMessage);
+                    navigateTo = DocumentReturnNavigation.PreserveReturnUrl(Navigation.Uri, targetRoute);
                 }
                 else
                 {
@@ -315,11 +359,17 @@ public partial class IvStockCount : PageBase
                         return;
                     }
 
-                    StatusMessage = $"Stock count {updated.CountNo} saved.";
-                }
+                    _isDirty = false;
+                    var savedCountNo = updated.CountNo ?? _countNo;
+                    if (!string.IsNullOrWhiteSpace(savedCountNo))
+                    {
+                        await LoadDocumentAsync(savedCountNo);
+                    }
 
-                // House convention: a successful save returns to the list.
-                navigateTo = "/inventory/stock-count";
+                    StatusMessage = string.IsNullOrWhiteSpace(savedCountNo)
+                        ? "Stock count saved."
+                        : $"Stock count {savedCountNo} saved.";
+                }
             }
             finally
             {
@@ -810,7 +860,48 @@ public partial class IvStockCount : PageBase
 
     // ── Navigation ───────────────────────────────────────────────────────────────────────────────
 
-    protected void NavigateList() => Navigation.NavigateTo("/inventory/stock-count");
+    protected void MarkDirty()
+    {
+        if (CanConfigureScope)
+        {
+            _isDirty = true;
+            _openedFromPostSave = false;
+            StatusMessage = null;
+        }
+    }
+
+    protected Task OnCancelOrBackAsync()
+    {
+        if (CanConfigureScope && _isDirty)
+        {
+            ConfirmDiscardVisible = true;
+            return Task.CompletedTask;
+        }
+
+        DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/stock-count");
+        return Task.CompletedTask;
+    }
+
+    protected void OnKeepEditing() => ConfirmDiscardVisible = false;
+
+    protected void ConfirmDiscard()
+    {
+        ConfirmDiscardVisible = false;
+        _isDirty = false;
+        DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/stock-count");
+    }
+
+    protected void OnNewCount()
+    {
+        if (!CanShowNewAction)
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/inventory/stock-count/new");
+    }
+
+    protected void NavigateList() => DocumentReturnNavigation.NavigateBack(Navigation, "/inventory/stock-count");
 
     protected void NavigateEdit()
     {

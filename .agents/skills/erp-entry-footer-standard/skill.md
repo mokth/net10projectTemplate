@@ -20,7 +20,7 @@ Users should not need to hunt for **Save**, **Cancel**, **Close** or **Edit** on
 
 Reference screen: `ErpWeb.UI/Inventory/Transactions/IvMiscReceipt.razor`, route `/inventory/misc-receipt/...` (inspect actual routes on the current branch).
 
-Expected, **editable New/Edit page**:
+Expected, **editable New / Dirty Edit page** (unsaved draft or modified fields):
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -31,14 +31,35 @@ Expected, **editable New/Edit page**:
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-Expected, **read-only View page**:
+Expected, **clean Edit page** (right after Save succeeds, or freshly opened with no unsaved edits):
 
 ```text
-│ Useful line/total/status hint                     [ Close ]  [ Edit ]    │
-│                                                secondary    PRIMARY*   │
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Green banner (after Save): "<Document> <DocNo> saved."                   │
+│ ... entry form and transaction lines ...                                 │
+├──────────────────────────────────────────────────────────────────────────┤
+│ No unsaved changes · line/total hint  [ Back ] [ New <Doc> ]* [ Save ]  │
+│                                      secondary   secondary    disabled  │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-`*` Show Edit **only** when the actual user permission and document status allow it. It is not a promise that every posted/closed document can be edited.
+Expected, **strict read-only View page**:
+
+```text
+│ Useful line/total/status hint                      [ Back ] [ New <Doc> ]**
+│                                                   secondary   secondary
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+`*` Show **New `<Doc>`** (`ButtonRenderStyle.Secondary`, `fa-solid fa-plus`) only when the user holds `PermissionCodes.Add` for the page's `MenuCode` and the page is in clean Edit mode (`!_isDirty && !IsSubmitting`). Clicking it opens `/new` and drops any inquiry `returnUrl`.
+
+`**` Standard **View** mode is strictly read-only (`[ Back ]` only — no `Edit` button in View mode; users edit from the listing grid's Edit action). Show `[ New <Doc> ]` in View mode **only** when an `Add`-only user (lacking `PermissionCodes.Edit`) saved a new document and landed on `/view/{docNo}` via the post-save fallback.
+
+Post-save behavior (Inventory, Sales, and Procurement):
+
+- Saving a New (or Copy/Revise) document **stays on the saved document** by redirecting to `/edit/{savedNo}` (or `/view/{savedNo}` if the user lacks `PermissionCodes.Edit`), carrying a one-shot green confirmation banner (`"<Document> <DocNo> saved."`) via `EntryPostSaveNoticeService` (preserving any inquiry `returnUrl`).
+- Updating in Edit mode refreshes the document in place (including `RowVersion`) and displays `"<Document> <DocNo> saved."`.
+- Editing any field or line immediately clears the post-save banner, flips `Back` → `Cancel`, hides `New <Doc>`, and re-enables `Save`. Use `BindValueMode.OnInput` on editable `DxTextBox`/`DxMemo` controls (and `OnDelayedInput`/`OnInput` on numeric inputs where appropriate) so typing and immediately clicking `Save` works on the first click without a blur trap.
 
 Principles:
 
@@ -84,15 +105,15 @@ The current repository may evolve. **If actual code disagrees, inspect it and do
 
 | Meaning | Label examples | DevExpress style | Typical icon | Important distinction |
 |---|---|---|---|---|
-| Persist new/edited draft | Save / Save Draft | `ButtonRenderStyle.Primary` | `fa-solid fa-floppy-disk` | Never silently post or change inventory/financial balances. |
-| Stop editing / return without saving | Cancel | `ButtonRenderStyle.Secondary` | `fa-solid fa-xmark` | Neutral, **not Danger**; protect unsaved changes. |
-| Leave read-only display | Close | `ButtonRenderStyle.Secondary` | `fa-solid fa-xmark` | Close/view navigation only, not document lifecycle Close. |
-| Enter permitted edit mode | Edit / Edit Draft | `ButtonRenderStyle.Primary` | `fa-solid fa-pen` | Only if permission + status + business eligibility allow. |
+| Persist new/edited draft | Save / Save Draft | `ButtonRenderStyle.Primary` | `fa-solid fa-floppy-disk` | Never silently post or change inventory/financial balances. Disabled in clean Edit mode (`!_isDirty`). |
+| Stop editing unsaved draft / dirty edits | Cancel | `ButtonRenderStyle.Secondary` | `fa-solid fa-xmark` | Neutral, **not Danger**; protect unsaved changes with discard confirmation. |
+| Return to list / inquiry from clean Edit or View | Back | `ButtonRenderStyle.Secondary` | `fa-solid fa-arrow-left` | Exits immediately via `DocumentReturnNavigation.NavigateBack` with no discard prompt. |
+| Start another new document from clean Edit (or `Add`-only post-save View) | New SO / New Receipt / New PO / etc. | `ButtonRenderStyle.Secondary` | `fa-solid fa-plus` | Gated by `PermissionCodes.Add`; opens `/new` and drops any inquiry `returnUrl`. |
 | Open/add/edit line inside popup | Add / Update / Apply | `ButtonRenderStyle.Primary` | matching existing icon | Cancel/Close remains Secondary. |
-| Post/accounting or inventory commit | Post | `ButtonRenderStyle.Success` where the current module uses it | existing module icon | Separate server workflow from Save; do not auto-post. |
+| Post/accounting or inventory commit | Post | `ButtonRenderStyle.Success` where the current module uses it | existing module icon | Separate server workflow from Save; do not auto-post; block while `_isDirty`. |
 | Reverse an eligible posting | Rollback | `ButtonRenderStyle.Warning` where current module uses it | existing module icon | Must remain gated and confirmed. |
 | Delete, discard or irreversible document cancellation | Delete / Discard / Cancel Document | `ButtonRenderStyle.Danger` | `fa-solid fa-trash` or established icon | **Document cancellation** is not the same as **Cancel editing**. |
-| Non-destructive assistance/navigation | Back / Lookup / Refresh / Copy | `ButtonRenderStyle.Secondary` | existing icon | Do not make all secondary utilities primary. |
+| Non-destructive assistance/navigation | Lookup / Refresh / Copy | `ButtonRenderStyle.Secondary` | existing icon | Do not make all secondary utilities primary. |
 
 **Colors must be consistent by meaning across pages and modes.** Use DevExpress `DxButton.RenderStyle`, the application's configured DevExpress Fluent theme, and existing semantic CSS variables. Do **not** independently hardcode blue/gray/red per module, recolor every icon, or override all buttons with a global `.dxbl-btn` CSS rule. Note that DevExpress `Primary` is theme-defined; do not assume it equals a hardcoded hex value.
 
@@ -104,12 +125,13 @@ The current repository may evolve. **If actual code disagrees, inspect it and do
 
 | Mode / condition | Footer must show | Required behavior |
 |---|---|---|
-| New, editable | `Cancel` → `Save` | `Cancel` exits safely; `Save` persists the draft when valid. |
-| Edit, editable | `Cancel` → `Save` | Dirty/unsaved changes require the established discard confirmation. |
-| View/read-only | `Close` → optional `Edit` | Never display Save as if editable; edit capability requires permissions/status. |
-| Saving | Disabled Cancel and Save (or the page's equivalent safe busy state); Save reads `Saving…` | No duplicate submission, no route loss, no accidental discard while saving. |
-| Posted / closed / historical view | `Close` (plus permitted dedicated workflow actions) | No ordinary Edit unless the original domain rules allow it. |
-| Validation error | Remain on entry with visible actionable feedback | Never save, post or silently navigate away on failure. |
+| New / Copy / Revise, editable | `Cancel` → `Save` | `Cancel` exits safely (prompts discard if dirty/has lines); `Save` persists the draft when valid and redirects to `/edit/{docNo}` (or `/view/{docNo}` if `!CanEdit`) with a one-shot green saved banner via `EntryPostSaveNoticeService`. |
+| Edit, clean (`!_isDirty`) | `Back` → optional `New <Doc>` (`CanAdd`) → `Save` (disabled) | `Back` navigates via `DocumentReturnNavigation.NavigateBack` with no discard prompt; `New <Doc>` navigates to `/new` (dropping `returnUrl`); `Save` is disabled until a field/line changes. |
+| Edit, dirty (`_isDirty`) | `Cancel` → `Save` | Any edit clears the post-save banner, flips `Back` → `Cancel`, hides `New <Doc>`, and re-enables `Save`; clicking `Cancel` opens discard confirmation (`Keep editing` / `Discard`). |
+| View / read-only | `Back` (plus `New <Doc>` **only** on `Add`-only post-save fallback) | Strictly read-only — no `Edit` button in View mode; users edit from the listing grid. |
+| Saving | Disabled Back/Cancel, New, and Save; Save reads `Saving…` | No duplicate submission, no route loss, no accidental discard while saving. |
+| Posted / closed / historical view | `Back` (plus permitted dedicated workflow actions) | Strictly read-only unless a dedicated lifecycle transition applies. |
+| Validation error | Remain on entry with visible actionable feedback | Never save, post, clear input, or falsely show a saved banner on failure. |
 
 Existing service/API/domain rules are authoritative. This skill may standardize **visual appearance and presentation gating** but must not relax validation, permission, status, month-end, future-date, stock/WIP, costing or rollback checks. Keep the existing route model and transaction behavior.
 
