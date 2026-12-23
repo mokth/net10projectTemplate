@@ -28,6 +28,29 @@
     justify-content: center;
 }
 
+.poinvoice-picker-item-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    line-height: 1.25;
+    min-width: 0;
+}
+
+.poinvoice-picker-item-stack__code {
+    font-weight: 600;
+    font-size: 0.86rem;
+    color: var(--text, #1c2430);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.poinvoice-picker-item-stack__desc {
+    font-size: 0.76rem;
+    color: var(--muted, #667085);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .poinvoice-picker-qty-cell {
     display: flex;
     flex-direction: column;

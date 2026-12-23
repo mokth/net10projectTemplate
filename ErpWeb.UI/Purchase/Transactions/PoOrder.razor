@@ -255,7 +255,9 @@ else
                     </button>
                 </div>
 
-                <div id="poorder-optional-header" class="@(OptionalHeaderExpanded ? "poorder-optional-header" : "d-none")">
+                <div id="poorder-optional-header"
+                     hidden="@(!OptionalHeaderExpanded)"
+                     class="@(OptionalHeaderExpanded ? "poorder-optional-header" : "poorder-optional-header poorder-optional-header--collapsed d-none")">
                     <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-header-form erp-form-scope">
                         <DxFormLayoutGroup ColSpanMd="12">
                             <HeaderContentTemplate>References</HeaderContentTemplate>

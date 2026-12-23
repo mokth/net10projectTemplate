@@ -122,3 +122,7 @@
 .poorder-optional-header {
     margin-top: 8px;
 }
+
+.poorder-optional-header--collapsed {
+    display: none;
+}

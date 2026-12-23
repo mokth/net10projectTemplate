@@ -38,7 +38,40 @@
 
 ---
 
-## 3. Issue Log (Pre-Existing / Out-of-Scope / Environment)
+## 3. Live Browser UAT Execution & Fixes Applied (`http://localhost:5099`)
+
+Executed live authenticated browser UAT across all 6 screens (`1366×768`, `1440×900`, and `390×844` on `PoApprovalInbox`) with zero `#blazor-error-ui` crashes and zero unwanted DB mutations.
+
+### Issues Found in Round 1 & Fixed + Re-Verified (5/5 PASS in Round 2)
+1. **`PoPr` & `PoOrder` optional header collapse (`PoPr.razor/.css`, `PoOrder.razor/.cs/.css`):**
+   - *Cause:* `App.razor` does not load Bootstrap utility CSS (`d-none`), so optional sections remained expanded; `PoOrder.InitializeNewAsync` also pre-populates `Buyer = CurrentUser.UserId`, triggering `"Filled"` on a blank new PO.
+   - *Fix:* Added HTML `hidden="@(!OptionalHeaderExpanded)"` + scoped `.popr-optional-header--collapsed` / `.poorder-optional-header--collapsed { display: none; }` (preserving DOM/bindings without `@if` unmounting) and excluded default new-PO `Buyer` from `HasOptionalHeaderValues`.
+   - *Re-verify (`1366×768`):* **PASS** — `PoPr` `Details` moved up from `y=577.5px` → `y=383.3px`; `PoOrder` `Items` moved up from `y=908.6px` (offscreen) → `y=387.3px` (above the fold), no premature `"Filled"` badge, and typed remarks survived collapse/expand.
+2. **`PoInvoice` vendor change/clear revert (`PoInvoice.razor/.cs`):**
+   - *Cause:* Restoring `Model.VendorCode = _committedVendorCode` passed an unchanged `SuppCode` parameter to `<PoSupplierPicker>`, so Blazor skipped re-syncing `SmartLookupInput` text/subtitle.
+   - *Fix:* Added `@key="_vendorPickerKey"` on `<PoSupplierPicker>` and incremented `_vendorPickerKey` on rejected vendor change/clear.
+   - *Re-verify (`1366×768`):* **PASS** — both changing vendor to `WINCOM` and clearing vendor displayed `"Remove existing source lines before changing or clearing the vendor."` and cleanly reverted the picker back to `SUP01` (`Alpha Supplier`) with zero errors or loops.
+3. **`PoInvoice` PO picker `Item` column concatenation & width (`PoInvoice.razor/.css`):**
+   - *Cause:* `.sdoc-cell-stack` is scoped to `.sdoc-page ::deep`, which did not match inside the teleported `DxPopup`.
+   - *Fix:* Added scoped `.poinvoice-picker-item-stack` in `PoInvoice.razor.css` and tightened picker column widths inside `min(96vw, 1140px)`.
+   - *Re-verify (`1366×768`):* **PASS** — `ICode` stacks cleanly above `IDesc`, and `PO Price` + `Details` breakdown columns fit cleanly inside the modal without horizontal scrolling.
+4. **`IvGoodsReceipt` empty-grid message & page horizontal scroll (`IvGoodsReceipt.razor.css`):**
+   - *Cause:* `.mr-page` / `.mr-lines` lacked `min-width: 0; max-width: 100%` and `.mr-empty` lacked sticky left positioning.
+   - *Fix:* Added `min-width: 0; max-width: 100%` containment and sticky left-aligned `.mr-empty` matching `SaDocPage`.
+   - *Re-verify (`1366×768`):* **PASS** — zero page-level horizontal scrollbar (`body` `1366.4px`, `main` `1026.4px`); empty-grid message cleanly visible at `x=421.4px`.
+5. **`PoApprovalInbox` mobile popup widths (`PoApprovalInbox.razor`):**
+   - *Cause:* Fixed widths (`480px`, `520px`, `720px`) overflowed `390×844`.
+   - *Fix:* Switched all 4 popups to responsive `Width="min(94vw, ...)"`.
+   - *Re-verify (`390×844`):* **PASS** — mobile cards (`390.21px`) and both `Filter approvals` and `Approval` popups fit within viewport with all controls and buttons accessible.
+
+### Pre-Existing / Out-of-Scope Observations Logged During Live UAT
+1. **`PoSupplierSearchPopup` (`ErpWeb.UI/Purchase/Lookups/` — reference-only/out of scope):** Single-clicking a supplier row highlights it in blue while leaving the `SELECT` button disabled; double-clicking is required to select.
+2. **Mobile Sidebar Default-Open (`MainLayout` — shared layout out of scope):** On fresh load at `390×844`, the app's left sidebar drawer starts open over `<main>` until `Hide menu` is tapped.
+3. **Dev DB Fixture Gap for GR Picker Live Rows (`GR1–GR4`):** Current local `ERPWeb` dev DB has 0 approved POs with remaining receivable balance (4 `RECEIVED`, 8 `NEW`, 7 `CLOSED`), so GR picker open/zero-auto-select/footer/discard passed live while multi-line GR picker selection/inline partial qty/lot staging rollback remain verified via `IvGoodsReceiptPickerStateTests` until an approved PO fixture is seeded in Phase 4.
+
+---
+
+## 4. Issue Log (Pre-Existing / Out-of-Scope / Environment)
 Logged per spec rules without halting bounded UI phases:
 1. **`PRE-RELEASE / UNPROVISIONED` — SQL Express Scratch Catalogs:** `ERPWEB_MULTI_WAC_SQL_TEST_CONNECTION` and `SqlServerTestConnection` are unset in this environment; SQL Server concurrency/replay tests skipped cleanly and remain required in Phase 4.
 2. **`PRE-RELEASE / NO PROCUREMENT PLAYWRIGHT SUITE` — Live Browser Matrix (`GR1–GR4`, `PI1–PI3`, `PRPO`, `CDN`, `SEC/UX`):** `ErpWeb.Tests` uses xUnit + SQLite + Moq (no Playwright/bUnit packages, and Hard Non-Goals prohibit adding packages). All picker/staging/rounding/collapse/guard/quick-link logic is covered by deterministic xUnit tests; live visual verification at `1366x768`, `1440x900`, and `390x844` (`PoApprovalInbox`) should be executed in Phase 4 against a running disposable DB.

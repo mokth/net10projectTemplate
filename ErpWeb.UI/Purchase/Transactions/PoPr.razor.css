@@ -75,3 +75,7 @@
 .popr-optional-header {
     margin-top: 8px;
 }
+
+.popr-optional-header--collapsed {
+    display: none;
+}

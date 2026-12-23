@@ -30,6 +30,7 @@ public partial class PoInvoice : CommercialPageBase, IDisposable
     /// </summary>
     private string? _loadedKey;
     private string _committedVendorCode = string.Empty;
+    private int _vendorPickerKey;
     private bool _revertingVendor;
     private int _vendorGen;
     private int _pickerGen;
@@ -326,6 +327,7 @@ public partial class PoInvoice : CommercialPageBase, IDisposable
                 InvalidatePoPickerWork();
                 PoPickerVisible = false;
                 Model.VendorCode = _committedVendorCode;
+                _vendorPickerKey++;
                 VendorGuardMessage = "Remove existing source lines before changing or clearing the vendor.";
             }
             finally
