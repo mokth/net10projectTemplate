@@ -49,9 +49,13 @@ else
                             <DxFormLayoutItem Caption="Type" ColSpanMd="12">
                                 <Template>
                                     <DxComboBox Data="@TypeOptions"
+                                                TData="PoInvoiceTypeOption"
+                                                TValue="string"
                                                 ValueFieldName="Value"
                                                 TextFieldName="Text"
-                                                @bind-Value="Model.Type"
+                                                Value="@Model.Type"
+                                                ValueChanged="@OnTypeChanged"
+                                                ValueExpression="@(() => Model.Type)"
                                                 Enabled="@IsNew"
                                                 CssClass="w-100" />
                                 </Template>
@@ -98,6 +102,10 @@ else
                                                       Enabled="@IsEditable"
                                                       NullText="Select vendor"
                                                       InputCssClass="w-100 required-field" />
+                                    @if (!string.IsNullOrWhiteSpace(VendorGuardMessage))
+                                    {
+                                        <p class="sdoc-field-error mb-0 mt-1" role="alert">@VendorGuardMessage</p>
+                                    }
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Name" ColSpanMd="12">
@@ -420,11 +428,27 @@ else
 
         <DxPopup HeaderText="Invoiceable PO lines"
                  CloseOnOutsideClick="false"
-                 Width="900px"
+                 Width="min(96vw, 1120px)"
                  CssClass="sdoc-popup common-popup"
-                 @bind-Visible="PoPickerVisible">
+                 Visible="@PoPickerVisible"
+                 VisibleChanged="@OnPoPickerVisibleChanged">
             <Content>
                 <div class="sdoc-popup-body">
+                    @if (!string.IsNullOrWhiteSpace(PoPickerError))
+                    {
+                        <p class="sdoc-popup-error" role="alert">@PoPickerError</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(PoPickerPagingNotice))
+                    {
+                        <div class="poinvoice-picker-notice" role="status">
+                            <span>@PoPickerPagingNotice</span>
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      RenderStyleMode="ButtonRenderStyleMode.Text"
+                                      Text="Refresh"
+                                      Click="@SearchPoPickerAsync"
+                                      Enabled="@(!PoPickerLoading)" />
+                        </div>
+                    }
                     <div class="erp-inline-search erp-inline-search--popup">
                         <label class="erp-inline-search__caption" for="po-invoice-po-picker-search">Search</label>
                         <div class="erp-inline-search__editor">
@@ -445,35 +469,137 @@ else
                     </div>
                     @if (PoPickerLoading && PoPickerRows.Count == 0)
                     {
-                        <p class="mb-0">Loading invoiceable PO lines…</p>
+                        <p class="mb-0 mt-2">Loading invoiceable PO lines…</p>
                     }
-                    else
+                    else if (PoPickerRows.Count > 0)
                     {
-                        @if (PoPickerTotalCount > 0)
-                        {
-                            <p class="sdoc-popup-hint mb-2">Showing @PoPickerRows.Count of @PoPickerTotalCount invoiceable line(s).</p>
-                        }
+                        <p class="sdoc-popup-hint mt-2 mb-2">
+                            Showing @PoPickerRows.Count of @PoPickerTotalCount invoiceable line(s) · Selected: @SelectedPoPickerRows.Count.
+                            @if (!IsQuantityCorrection)
+                            {
+                                <span> Selected rows default to full invoiceable quantity and can be adjusted inline before adding.</span>
+                            }
+                        </p>
                         <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@PoPickerRows"
                                 TextWrapEnabled="false"
-                                KeyFieldName="@nameof(PoInvoicePoLinePickerRow.DisplayText)"
+                                KeyFieldName="@nameof(PoInvoicePickerRowVm.RowKey)"
+                                AllowSelectRowByClick="false"
                                 PageSize="10"
-                                SelectionMode="GridSelectionMode.Multiple"
-                                @bind-SelectedDataItems="SelectedPoLines"
                                 CssClass="sdoc-line-grid">
                             <Columns>
-                                <DxGridSelectionColumn Width="40px" />
-                                <DxGridDataColumn FieldName="@nameof(PoInvoicePoLinePickerRow.PoNo)" Caption="PO" Width="120px" />
-                                <DxGridDataColumn FieldName="@nameof(PoInvoicePoLinePickerRow.Line)" Caption="Line" Width="60px" />
-                                <DxGridDataColumn FieldName="@nameof(PoInvoicePoLinePickerRow.ICode)" Caption="Item" Width="100px" />
-                                <DxGridDataColumn FieldName="@nameof(PoInvoicePoLinePickerRow.PurchaseUom)" Caption="UOM" Width="70px" />
-                                <DxGridDataColumn FieldName="@nameof(PoInvoicePoLinePickerRow.InvoiceableQty)" Caption="Invoiceable" Width="110px" DisplayFormat="n4" />
-                                <DxGridDataColumn FieldName="@nameof(PoInvoicePoLinePickerRow.PoUnitPrice)" Caption="PO Price" Width="110px" DisplayFormat="n6" />
+                                <DxGridDataColumn Caption=" " Width="46px" MinWidth="44" AllowSort="false" FixedPosition="GridColumnFixedPosition.Left">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var row = (PoInvoicePickerRowVm)context.DataItem;
+                                        }
+                                        <div class="poinvoice-picker-check" @onclick:stopPropagation="true" @onmousedown:stopPropagation="true">
+                                            <DxCheckBox T="bool"
+                                                        Checked="@row.IsSelected"
+                                                        CheckedChanged="@((bool v) => OnTogglePoPickerRow(row, v))"
+                                                        CheckedExpression="@(() => row.IsSelected)"
+                                                        Enabled="@(!PoPickerLoading && CanMutateLines)"
+                                                        title="@($"Select PO {row.PoNo} rev {row.PoRelNo} line {row.Line}")" />
+                                        </div>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(PoInvoicePickerRowVm.PoNo)" Caption="PO" Width="135px" MinWidth="120" />
+                                <DxGridDataColumn FieldName="@nameof(PoInvoicePickerRowVm.PoRelNo)" Caption="Rev" Width="60px" MinWidth="54" />
+                                <DxGridDataColumn FieldName="@nameof(PoInvoicePickerRowVm.Line)" Caption="Line" Width="60px" MinWidth="54" />
+                                <DxGridDataColumn FieldName="@nameof(PoInvoicePickerRowVm.ICode)" Caption="Item" Width="210px" MinWidth="165">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var row = (PoInvoicePickerRowVm)context.DataItem;
+                                        }
+                                        <div class="sdoc-cell-stack" title="@($"{row.ICode} {row.IDesc}")">
+                                            <span class="sdoc-cell-stack__primary">@row.ICode</span>
+                                            @if (!string.IsNullOrWhiteSpace(row.IDesc))
+                                            {
+                                                <span class="sdoc-cell-stack__secondary">@row.IDesc</span>
+                                            }
+                                        </div>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(PoInvoicePickerRowVm.PurchaseUom)" Caption="UOM" Width="72px" MinWidth="65" />
+                                <DxGridDataColumn FieldName="@nameof(PoInvoicePickerRowVm.InvoiceableQty)" Caption="Invoiceable" Width="115px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                                @if (!IsQuantityCorrection)
+                                {
+                                    <DxGridDataColumn Caption="Invoice qty" Width="155px" MinWidth="135" AllowSort="false" TextAlignment="GridTextAlignment.Right">
+                                        <CellDisplayTemplate>
+                                            @{
+                                                var row = (PoInvoicePickerRowVm)context.DataItem;
+                                            }
+                                            @if (row.IsSelected)
+                                            {
+                                                <div class="poinvoice-picker-qty-cell" @onclick:stopPropagation="true" @onmousedown:stopPropagation="true">
+                                                    <DxSpinEdit T="decimal"
+                                                                Value="@row.DraftQty"
+                                                                ValueChanged="@((decimal val) => OnPickerDraftQtyChanged(row, val))"
+                                                                ValueExpression="@(() => row.DraftQty)"
+                                                                Increment="1m"
+                                                                DisplayFormat="n4"
+                                                                BindValueMode="BindValueMode.OnInput"
+                                                                Enabled="@(!PoPickerLoading && CanMutateLines)"
+                                                                CssClass="poinvoice-picker-qty-input"
+                                                                InputCssClass="@(row.HasDraftError ? "poinvoice-picker-qty-input--err" : null)" />
+                                                    @if (!string.IsNullOrWhiteSpace(row.DraftQtyError))
+                                                    {
+                                                        <span class="poinvoice-picker-qty-err" role="alert">@row.DraftQtyError</span>
+                                                    }
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <span class="poinvoice-picker-qty-muted">@row.InvoiceableQty.ToString("n4")</span>
+                                            }
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                }
+                                <DxGridDataColumn FieldName="@nameof(PoInvoicePickerRowVm.PoUnitPrice)" Caption="PO Price" Width="115px" MinWidth="100" DisplayFormat="n6" TextAlignment="GridTextAlignment.Right" />
+                                @if (!IsQuantityCorrection)
+                                {
+                                    <DxGridDataColumn Caption="PO breakdown" Width="110px" MinWidth="95" AllowSort="false">
+                                        <CellDisplayTemplate>
+                                            @{
+                                                var row = (PoInvoicePickerRowVm)context.DataItem;
+                                                var isExpanded = InspectedPoPickerRow is not null
+                                                    && string.Equals(InspectedPoPickerRow.RowKey, row.RowKey, StringComparison.OrdinalIgnoreCase);
+                                            }
+                                            <div class="poinvoice-picker-info" @onclick:stopPropagation="true" @onmousedown:stopPropagation="true">
+                                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                          RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                          Text="@(isExpanded ? "Hide" : "Details")"
+                                                          IconCssClass="fa-solid fa-circle-info"
+                                                          Click="@(() => ToggleInspectPoPickerRow(row))"
+                                                          title="View PO aggregate quantity breakdown" />
+                                            </div>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                }
                             </Columns>
                         </DxGrid>
+
+                        @if (!IsQuantityCorrection && InspectedPoPickerRow is not null)
+                        {
+                            <div class="poinvoice-po-breakdown" role="region" aria-label="PO aggregate quantity breakdown">
+                                <div class="poinvoice-po-breakdown__head">
+                                    <strong>PO @InspectedPoPickerRow.PoNo / Rev @InspectedPoPickerRow.PoRelNo / Line @InspectedPoPickerRow.Line — @InspectedPoPickerRow.ICode</strong>
+                                    <span class="poinvoice-po-breakdown__note">PO aggregate quantities (not individual GRN allocation)</span>
+                                </div>
+                                <dl class="poinvoice-po-breakdown__grid">
+                                    <div><dt>Ordered</dt><dd>@InspectedPoPickerRow.OrderedQty.ToString("n4")</dd></div>
+                                    <div><dt>Received</dt><dd>@InspectedPoPickerRow.RecvQty.ToString("n4")</dd></div>
+                                    <div><dt>Returned</dt><dd>@InspectedPoPickerRow.ReturnQty.ToString("n4")</dd></div>
+                                    <div><dt>Net received</dt><dd>@InspectedPoPickerRow.NetReceivedQty.ToString("n4")</dd></div>
+                                    <div><dt>Invoiced</dt><dd>@InspectedPoPickerRow.InvoicedQty.ToString("n4")</dd></div>
+                                    <div><dt>Invoiceable</dt><dd><strong>@InspectedPoPickerRow.InvoiceableQty.ToString("n4")</strong></dd></div>
+                                </dl>
+                            </div>
+                        }
+
                         @if (PoPickerHasMore)
                         {
                             <div class="mt-2">
-                                <DxButton Text="Load more"
+                                <DxButton Text="@(PoPickerLoading ? "Loading…" : "Load more")"
                                           RenderStyle="ButtonRenderStyle.Secondary"
                                           Click="@LoadMorePoPickerAsync"
                                           Enabled="@(!PoPickerLoading)" />
@@ -483,8 +609,11 @@ else
                 </div>
                 <div class="sdoc-popup-footer">
                     <div class="sdoc-popup-footer__actions">
-                        <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => PoPickerVisible = false)" />
-                        <DxButton Text="Add selected" RenderStyle="ButtonRenderStyle.Primary" Click="@AddSelectedPoLines" Enabled="@(!PoPickerLoading)" />
+                        <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@ClosePoPicker" />
+                        <DxButton Text="@(SelectedPoPickerRows.Count > 0 ? $"Add selected ({SelectedPoPickerRows.Count})" : "Add selected")"
+                                  RenderStyle="ButtonRenderStyle.Primary"
+                                  Click="@AddSelectedPoLines"
+                                  Enabled="@CanAddSelectedPoLines" />
                     </div>
                 </div>
             </Content>
