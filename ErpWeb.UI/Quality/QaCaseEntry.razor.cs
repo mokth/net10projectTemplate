@@ -43,6 +43,8 @@ public partial class QaCaseEntry : PageBase
     protected bool ConfirmReinspectVisible;
     protected bool HelpVisible;
     protected bool SeparateApprovalEnabled;
+    protected QaPolicyDto Policy = QaPolicyService.DefaultPolicy();
+    protected bool QaControlActive => Policy.IsControlActiveForSource(Header.SourceType);
 
     protected bool CanAdd;
     protected bool CanEdit;
@@ -125,8 +127,13 @@ public partial class QaCaseEntry : PageBase
     protected bool CanCancelCase =>
         IsViewMode
         && CanDeletePermission
+        && Header.HeldQty <= 0m
+        && Header.PhysicalHeldQty <= 0m
+        && Header.PostedQty <= 0m
         && (string.Equals(Header.Status, QaCaseStatuses.Draft, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(Header.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase));
+            || string.Equals(Header.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Header.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Header.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase));
 
     protected bool CanCloseCase =>
         IsViewMode
@@ -151,6 +158,10 @@ public partial class QaCaseEntry : PageBase
         && Header.FollowUpReady
         && Header.HeldQty <= 0m
         && Header.PhysicalHeldQty <= 0m
+        && Header.PostedQty <= 0m
+        && !Header.Actions.Any(x =>
+            string.Equals(x.Status, QaActionStatuses.InProgress, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(x.Status, QaActionStatuses.Done, StringComparison.OrdinalIgnoreCase))
         && (string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Header.Status, QaCaseStatuses.Rejected, StringComparison.OrdinalIgnoreCase));
 
@@ -349,8 +360,11 @@ public partial class QaCaseEntry : PageBase
             CanOpenPurchaseCn = await AccessRights.CanAsync(MenuCodes.PurchaseCreditNote, PermissionCodes.Access);
             CanOpenDailyProduction = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Access);
 
-            var policyResult = await Policies.GetAsync();
-            SeparateApprovalEnabled = policyResult.Succeeded && policyResult.Policy?.InspectorApproverSeparation == true;
+            var policyResult = await Policies.GetEffectivePolicyAsync();
+            Policy = policyResult.Succeeded && policyResult.Policy is not null
+                ? policyResult.Policy
+                : QaPolicyService.DefaultPolicy();
+            SeparateApprovalEnabled = Policy.InspectorApproverSeparation;
             _permissionsLoaded = true;
         }
 
@@ -762,69 +776,104 @@ public partial class QaCaseEntry : PageBase
     }
 
     protected static bool IsPass(LineEditor line) =>
-        string.Equals(line.Result, QaInspectionResults.Pass, StringComparison.OrdinalIgnoreCase);
+        UnallocatedQty(line) == 0m
+        && line.AcceptQty == line.Qty
+        && line.RejectQty == 0m
+        && line.ReworkQty == 0m
+        && line.HoldQty == 0m;
 
-    protected static bool IsFail(LineEditor line) =>
-        string.Equals(line.Result, QaInspectionResults.Fail, StringComparison.OrdinalIgnoreCase);
-
-    protected static bool IsConditional(LineEditor line) =>
-        string.Equals(line.Result, QaInspectionResults.Conditional, StringComparison.OrdinalIgnoreCase);
-
-    protected static bool IsNonPass(LineEditor line) => !IsPass(line);
+    protected static bool IsNonPass(LineEditor line) =>
+        line.RejectQty > 0m || line.ReworkQty > 0m || line.HoldQty > 0m;
 
     protected static string LineNotesPlaceholder(LineEditor line) =>
-        IsFail(line)
-            ? "Reason for failure (recommended)"
-            : IsConditional(line)
-                ? "Conditional note (recommended)"
-                : "Optional";
+        IsNonPass(line)
+            ? "Reason for reject / issue (recommended)"
+            : "Optional";
 
     protected static decimal UnallocatedQty(LineEditor line) =>
-        line.InspectedQty - (line.AcceptQty + line.RejectQty + line.ReworkQty + line.HoldQty);
+        line.Qty - (line.AcceptQty + line.RejectQty + line.ReworkQty + line.HoldQty);
 
-    protected void OnLineResultChanged(LineEditor line, string value)
+    protected static string LineResultPillLabel(LineEditor line)
     {
-        line.Result = value;
-        if (IsPass(line))
+        if (UnallocatedQty(line) != 0m)
         {
-            line.AcceptQty = line.InspectedQty;
-            line.RejectQty = 0m;
-            line.ReworkQty = 0m;
-            line.HoldQty = 0m;
+            return "Check qty";
         }
-        else if (IsFail(line))
+
+        if (line.AcceptQty == line.Qty)
         {
-            line.AcceptQty = 0m;
-            line.RejectQty = line.InspectedQty;
-            line.ReworkQty = 0m;
-            line.HoldQty = 0m;
+            return "Pass";
         }
-        else if (IsConditional(line) && UnallocatedQty(line) != 0m)
-        {
-            line.AcceptQty = line.InspectedQty;
-            line.RejectQty = 0m;
-            line.ReworkQty = 0m;
-            line.HoldQty = 0m;
-        }
+
+        return line.AcceptQty > 0m ? "Partial" : "Fail";
     }
 
-    protected void OnLineInspectedQtyChanged(LineEditor line, decimal value)
+    protected static string LineResultPillCss(LineEditor line)
     {
-        line.InspectedQty = value;
-        if (IsPass(line))
+        if (UnallocatedQty(line) != 0m)
         {
-            line.AcceptQty = value;
-            line.RejectQty = 0m;
-            line.ReworkQty = 0m;
-            line.HoldQty = 0m;
+            return "qa-result-pill--warn";
         }
-        else if (IsFail(line))
+
+        if (line.AcceptQty == line.Qty)
         {
-            line.AcceptQty = 0m;
-            line.RejectQty = value;
-            line.ReworkQty = 0m;
-            line.HoldQty = 0m;
+            return "qa-result-pill--ok";
         }
+
+        return line.AcceptQty > 0m ? "qa-result-pill--warn" : "qa-result-pill--err";
+    }
+
+    protected static string DeriveResult(LineEditor line)
+    {
+        if (line.RejectQty == 0m && line.ReworkQty == 0m && line.HoldQty == 0m && line.AcceptQty > 0m)
+        {
+            return QaInspectionResults.Pass;
+        }
+
+        if (line.AcceptQty <= 0m && line.RejectQty > 0m && line.ReworkQty == 0m && line.HoldQty == 0m)
+        {
+            return QaInspectionResults.Fail;
+        }
+
+        return QaInspectionResults.Conditional;
+    }
+
+    protected void OnLineAcceptQtyChanged(LineEditor line, decimal value)
+    {
+        line.AcceptQty = ClampQty(value, line.Qty);
+        SyncDerivedLineState(line);
+    }
+
+    protected void OnLineRejectQtyChanged(LineEditor line, decimal value) =>
+        ApplyNonGoodEdit(line, v => line.RejectQty = v, value);
+
+    protected void OnLineReworkQtyChanged(LineEditor line, decimal value) =>
+        ApplyNonGoodEdit(line, v => line.ReworkQty = v, value);
+
+    protected void OnLineHoldQtyChanged(LineEditor line, decimal value) =>
+        ApplyNonGoodEdit(line, v => line.HoldQty = v, value);
+
+    private static void ApplyNonGoodEdit(LineEditor line, Action<decimal> assign, decimal value)
+    {
+        var wasBalanced = UnallocatedQty(line) == 0m;
+        assign(ClampQty(value, line.Qty));
+
+        var nonGood = line.RejectQty + line.ReworkQty + line.HoldQty;
+        if (wasBalanced || line.AcceptQty + nonGood > line.Qty)
+        {
+            line.AcceptQty = Math.Max(0m, line.Qty - nonGood);
+        }
+
+        SyncDerivedLineState(line);
+    }
+
+    private static decimal ClampQty(decimal value, decimal max) =>
+        value < 0m ? 0m : (value > max ? max : value);
+
+    private static void SyncDerivedLineState(LineEditor line)
+    {
+        line.InspectedQty = line.Qty;
+        line.Result = DeriveResult(line);
     }
 
     protected void OnDraftLineQtyChanged(LineEditor line, decimal value)
@@ -835,20 +884,18 @@ public partial class QaCaseEntry : PageBase
 
     protected static string? LineInspectError(LineEditor line)
     {
-        if (line.InspectedQty <= 0m)
-        {
-            return null;
-        }
-
-        if (line.InspectedQty > line.Qty)
-        {
-            return "Evaluated qty cannot exceed line qty.";
-        }
-
         var sum = line.AcceptQty + line.RejectQty + line.ReworkQty + line.HoldQty;
-        return sum == line.InspectedQty
-            ? null
-            : "Accept + reject + rework + hold must equal evaluated qty.";
+        if (sum > line.Qty)
+        {
+            return $"Total ({sum:0.####}) exceeds QA Qty ({line.Qty:0.####}).";
+        }
+
+        if (sum < line.Qty)
+        {
+            return $"Total ({sum:0.####}) must equal QA Qty ({line.Qty:0.####}) — {(line.Qty - sum):0.####} remaining.";
+        }
+
+        return null;
     }
 
     protected void ApplyPassAll()
@@ -877,12 +924,7 @@ public partial class QaCaseEntry : PageBase
 
         foreach (var line in Lines)
         {
-            if (line.InspectedQty != line.Qty)
-            {
-                ErrorMessage = $"Line {line.LineNo}: Evaluated qty must equal full line qty ({line.Qty:n4}) before finishing.";
-                return;
-            }
-
+            SyncDerivedLineState(line);
             var err = LineInspectError(line);
             if (!string.IsNullOrWhiteSpace(err))
             {
@@ -902,6 +944,11 @@ public partial class QaCaseEntry : PageBase
             return;
         }
 
+        foreach (var line in Lines)
+        {
+            SyncDerivedLineState(line);
+        }
+
         IsSubmitting = true;
         ErrorMessage = null;
         var command = BuildInspectionCommand(Lines);
@@ -918,9 +965,12 @@ public partial class QaCaseEntry : PageBase
         }
 
         LoadCase(result.Case);
-        StatusMessage = SeparateApprovalEnabled
+        var baseMessage = SeparateApprovalEnabled
             ? "Inspection submitted for QC approval."
             : "Inspection completed. Stock was not changed.";
+        StatusMessage = string.IsNullOrWhiteSpace(result.InfoMessage)
+            ? baseMessage
+            : $"{baseMessage} {result.InfoMessage}";
     }
 
     protected async Task SaveAllInspectionsAsync()
@@ -930,14 +980,20 @@ public partial class QaCaseEntry : PageBase
             return;
         }
 
-        var lines = Lines.Where(x => x.InspectedQty > 0m).ToList();
-        if (lines.Count == 0)
+        if (Lines.Count == 0)
         {
             ErrorMessage = "Enter at least one inspection result.";
             return;
         }
 
-        var firstError = lines.Select(LineInspectError).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+        foreach (var line in Lines)
+        {
+            SyncDerivedLineState(line);
+        }
+
+        var firstError = Lines
+            .Select(line => LineInspectError(line) is { } err ? $"Line {line.LineNo}: {err}" : null)
+            .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
         if (firstError is not null)
         {
             ErrorMessage = firstError;
@@ -946,7 +1002,7 @@ public partial class QaCaseEntry : PageBase
 
         IsSubmitting = true;
         ErrorMessage = null;
-        var result = await Cases.SaveInspectionAsync(BuildInspectionCommand(lines));
+        var result = await Cases.SaveInspectionAsync(BuildInspectionCommand(Lines));
         IsSubmitting = false;
         if (!result.Succeeded || result.Case is null)
         {
@@ -1167,6 +1223,8 @@ public partial class QaCaseEntry : PageBase
         if (string.IsNullOrWhiteSpace(po)) return null;
         var release = string.IsNullOrWhiteSpace(line.PoNo) ? Header.PoRelNo : line.PoRelNo;
         return $"PO {po} / {release ?? 0} · Line {line.PoLineNo}";
+    }
+
     private static string TruncateUser(string? userId)
     {
         var value = (userId ?? string.Empty).Trim();
@@ -1570,6 +1628,11 @@ public partial class QaCaseEntry : PageBase
                 editor.RejectQty = 0m;
                 editor.ReworkQty = 0m;
                 editor.HoldQty = 0m;
+            }
+            else if (preFillUninspected)
+            {
+                editor.InspectedQty = line.Qty;
+                editor.Result = DeriveResult(editor);
             }
 
             return editor;

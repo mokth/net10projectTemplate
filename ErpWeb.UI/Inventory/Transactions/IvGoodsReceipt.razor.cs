@@ -20,6 +20,7 @@ public partial class IvGoodsReceipt : PageBase
 
     [Inject] private IIvGoodsReceiptService GoodsReceipt { get; set; } = default!;
     [Inject] private IIvInventoryLookupService Lookups { get; set; } = default!;
+    [Inject] private IQaPolicyService QaPolicies { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
 
     protected string? StatusMessage;
@@ -37,6 +38,8 @@ public partial class IvGoodsReceipt : PageBase
     protected string TrxTypeDisplay = IvTrxTypes.GoodsReceive;
     protected bool LocationsLoading;
     protected bool CanEditPermission;
+    protected bool CanAccessQuality;
+    protected bool IncomingQaControlEnabled;
     protected QaOutcomeDisplay? QaOutcome;
     protected DateTime ExpiryMinimumDate => Header.TrxDate.Date;
     protected bool LineExpiryEnabled =>
@@ -72,10 +75,38 @@ public partial class IvGoodsReceipt : PageBase
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
     protected bool IsStockGr => string.Equals(Header.TrxType, IvTrxTypes.GoodsReceive, StringComparison.OrdinalIgnoreCase);
     protected bool IsPosted => string.Equals(BatchStatusDisplay, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase);
-    protected bool CanRequestQa => IsViewMode && IsStockGr && IsPosted && _batchId is > 0 && Lines.Count > 0;
-    protected string? QaIneligibleHint => IsViewMode && IsStockGr && !IsPosted && BatchNo is > 0
-        ? "Post this Goods Receipt to request QA."
-        : null;
+    protected bool HasLinkedPreGrnQa => !string.IsNullOrWhiteSpace(Header.QaCaseNo);
+    protected string QaCaseCaption => IncomingQaControlEnabled ? "QA Case *" : "QA Case";
+    protected string QaCaseNullText => IncomingQaControlEnabled ? "Required approved Pre-GRN QA case" : "Optional incoming QA case";
+    protected string LinkedQaCaseHref =>
+        $"/quality/cases/view/{Uri.EscapeDataString(Header.QaCaseNo.Trim())}?returnUrl={Uri.EscapeDataString(QaReturnUrl)}";
+    protected bool CanRequestQa => IsViewMode && IsStockGr && IsPosted && _batchId is > 0 && Lines.Count > 0 && !HasLinkedPreGrnQa;
+    protected string? QaIneligibleHint
+    {
+        get
+        {
+            if (!IsViewMode || !IsStockGr || BatchNo is not > 0)
+            {
+                return null;
+            }
+
+            if (!IsPosted)
+            {
+                if (HasLinkedPreGrnQa)
+                {
+                    return $"Linked to Pre-GRN QA case {Header.QaCaseNo.Trim()}. Ready to post approved quantity.";
+                }
+
+                return IncomingQaControlEnabled
+                    ? "Pre-GRN QA approval is required before posting. Link an approved Incoming QA Case No above (edit this draft or open from Quality Workbench)."
+                    : "Post this Goods Receipt to request QA.";
+            }
+
+            return HasLinkedPreGrnQa
+                ? $"Approved via Pre-GRN QA case {Header.QaCaseNo.Trim()}. If warehouse damage is found later, create an Inventory Stock QA from Quality Workbench."
+                : null;
+        }
+    }
     protected string QaReturnUrl => BatchNo is > 0
         ? $"/inventory/goods-receipts/view/{BatchNo.Value}"
         : "/inventory/goods-receipts";
@@ -117,6 +148,17 @@ public partial class IvGoodsReceipt : PageBase
         if (!_lookupsLoaded)
         {
             CanEditPermission = await AccessRights.CanAsync(MenuCodes.InventoryGoodsReceipt, PermissionCodes.Edit);
+            CanAccessQuality = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Access);
+            try
+            {
+                var qaPolicy = await QaPolicies.GetEffectivePolicyAsync();
+                IncomingQaControlEnabled = qaPolicy.Succeeded && qaPolicy.Policy?.IncomingInspectionEnabled == true;
+            }
+            catch
+            {
+                IncomingQaControlEnabled = false;
+            }
+
             await LoadLookupsAsync();
             _lookupsLoaded = true;
         }

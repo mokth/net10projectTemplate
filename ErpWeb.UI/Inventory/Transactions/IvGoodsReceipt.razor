@@ -97,13 +97,20 @@
                     </DxFormLayoutItem>
                     @if (IsStockGr)
                     {
-                        <DxFormLayoutItem Caption="QA Case" ColSpanMd="3">
+                        <DxFormLayoutItem Caption="@QaCaseCaption" ColSpanMd="3">
                             <Template>
                                 <DxTextBox @bind-Text="@Header.QaCaseNo"
-                                           NullText="Optional incoming QA case"
+                                           NullText="@QaCaseNullText"
                                            maxlength="30"
                                            ReadOnly="@(!CanEditDocument)"
+                                           InputCssClass="@(IncomingQaControlEnabled && CanEditDocument ? "required-field" : null)"
                                            CssClass="erp-form-control--md" />
+                                @if (IsViewMode && HasLinkedPreGrnQa && CanAccessQuality)
+                                {
+                                    <div class="mt-1">
+                                        <a href="@LinkedQaCaseHref">Open @Header.QaCaseNo.Trim()</a>
+                                    </div>
+                                }
                             </Template>
                         </DxFormLayoutItem>
                     }

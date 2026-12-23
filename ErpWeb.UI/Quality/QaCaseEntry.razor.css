@@ -314,6 +314,38 @@
     align-items: stretch;
 }
 
+.qa-inspect-card__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.qa-result-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.qa-result-pill--ok {
+    background: color-mix(in srgb, var(--mr-ok, #16794f) 14%, var(--mr-surface));
+    color: var(--mr-ok, #16794f);
+}
+
+.qa-result-pill--warn {
+    background: color-mix(in srgb, #b54708 14%, var(--mr-surface));
+    color: #b54708;
+}
+
+.qa-result-pill--err {
+    background: color-mix(in srgb, var(--danger, #b42318) 14%, var(--mr-surface));
+    color: var(--danger, #b42318);
+}
+
 .qa-audit {
     margin: 0;
     padding-left: 18px;

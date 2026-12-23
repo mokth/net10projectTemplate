@@ -52,6 +52,31 @@ public sealed class QaPolicyService : IQaPolicyService
         return QaResult.OkPolicy(policy is null ? DefaultPolicy() : Map(policy));
     }
 
+    public async Task<QaResult> GetEffectivePolicyAsync(CancellationToken cancellationToken = default)
+    {
+        var scope = _tenant.TryCompanyScope();
+        if (scope is null)
+        {
+            return QaResult.Fail("Not authorized.");
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var ready = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        if (ready.ShouldSkipAllQaQueries)
+        {
+            return QaResult.OkPolicy(DefaultPolicy(), QaReadinessMessages.NotInstalled);
+        }
+
+        if (ready.ProbeFailed || !ready.CanQueryPolicy)
+        {
+            return QaResult.Fail(ready.UserMessage ?? QaReadinessMessages.Incomplete);
+        }
+
+        var policy = await LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
+        var dto = policy is null ? DefaultPolicy() : MapReadOnly(policy);
+        return QaResult.OkPolicy(dto);
+    }
+
     public async Task<QaResult> SaveAsync(QaPolicySaveCommand command, CancellationToken cancellationToken = default)
     {
         var scope = _tenant.TryWriteScope() ?? _tenant.TryCompanyScope();
@@ -81,15 +106,33 @@ public sealed class QaPolicyService : IQaPolicyService
         var (incoming, finalFg, logical, physical, nonGood) = ResolveTargetFlags(command);
         var anyEnabled = incoming || finalFg || logical || physical || nonGood;
 
-        if (anyEnabled && !IsPostingSchemaReady(ready))
+        if (anyEnabled && !IsPostingSchemaReady(ready, incoming, finalFg, logical, physical, nonGood))
         {
             return QaResult.Fail(ready.UserMessage ?? QaReadinessMessages.Incomplete);
         }
 
-        if (WouldTurnOffGate(published, incoming, finalFg, logical, physical, nonGood)
-            && await HasStockObligationsAsync(db, scope.CompanyCode, ready, cancellationToken))
+        var blockedGates = await GetBlockedTurnOffGatesAsync(
+            db,
+            scope.CompanyCode,
+            published,
+            incoming,
+            finalFg,
+            logical,
+            physical,
+            nonGood,
+            ready,
+            cancellationToken);
+        if (blockedGates.Count > 0)
         {
-            return QaResult.Fail(QaReadinessMessages.CannotTurnOffWithObligations);
+            var isPerGateCommand = command.IncomingInspectionEnabled.HasValue
+                || command.FinalFgInspectionEnabled.HasValue
+                || command.LogicalHoldEnabled.HasValue
+                || command.PhysicalHoldEnabled.HasValue
+                || command.NonGoodEnabled.HasValue;
+            var message = isPerGateCommand
+                ? $"Cannot turn off {string.Join(", ", blockedGates)}: {QaReadinessMessages.CannotTurnOffWithObligations}"
+                : QaReadinessMessages.CannotTurnOffWithObligations;
+            return QaResult.Fail(message);
         }
 
         if (published is null)
@@ -179,83 +222,119 @@ public sealed class QaPolicyService : IQaPolicyService
         RowVersion = policy.RowVersion
     };
 
+    internal static QaPolicyDto MapReadOnly(QaPolicy policy) => new()
+    {
+        Version = policy.Version,
+        Enabled = policy.IncomingInspectionEnabled
+            || policy.FinalFgInspectionEnabled
+            || policy.LogicalHoldEnabled
+            || policy.PhysicalHoldEnabled
+            || policy.NonGoodEnabled,
+        IncomingInspectionEnabled = policy.IncomingInspectionEnabled,
+        FinalFgInspectionEnabled = policy.FinalFgInspectionEnabled,
+        LogicalHoldEnabled = policy.LogicalHoldEnabled,
+        PhysicalHoldEnabled = policy.PhysicalHoldEnabled,
+        NonGoodEnabled = policy.NonGoodEnabled,
+        InspectorApproverSeparation = policy.InspectorApproverSeparation,
+        IsPublished = policy.IsPublished,
+        RowVersion = []
+    };
+
     internal static (bool Incoming, bool FinalFg, bool Logical, bool Physical, bool NonGood) ResolveTargetFlags(
         QaPolicySaveCommand command)
     {
+        if (command.IncomingInspectionEnabled.HasValue
+            || command.FinalFgInspectionEnabled.HasValue
+            || command.LogicalHoldEnabled.HasValue
+            || command.PhysicalHoldEnabled.HasValue
+            || command.NonGoodEnabled.HasValue)
+        {
+            return (
+                command.IncomingInspectionEnabled ?? false,
+                command.FinalFgInspectionEnabled ?? false,
+                command.LogicalHoldEnabled ?? false,
+                command.PhysicalHoldEnabled ?? false,
+                command.NonGoodEnabled ?? false);
+        }
+
         if (command.Enabled)
         {
             return (true, true, true, true, true);
         }
 
-        return (
-            command.IncomingInspectionEnabled,
-            command.FinalFgInspectionEnabled,
-            command.LogicalHoldEnabled,
-            command.PhysicalHoldEnabled,
-            command.NonGoodEnabled);
+        return (false, false, false, false, false);
     }
 
-    private static bool IsPostingSchemaReady(QaSchemaReadinessResult ready) =>
-        ready.CanQueryCaseGraph
-        && ready.Incoming.IsReady
-        && ready.FinalFg.IsReady
-        && ready.Logical.IsReady
-        && ready.Physical.IsReady
-        && ready.NonGood.IsReady;
-
-    private static bool WouldTurnOffGate(
-        QaPolicy? published,
+    private static bool IsPostingSchemaReady(
+        QaSchemaReadinessResult ready,
         bool incoming,
         bool finalFg,
         bool logical,
         bool physical,
         bool nonGood) =>
-        published is not null
-        && ((published.IncomingInspectionEnabled && !incoming)
-            || (published.FinalFgInspectionEnabled && !finalFg)
-            || (published.LogicalHoldEnabled && !logical)
-            || (published.PhysicalHoldEnabled && !physical)
-            || (published.NonGoodEnabled && !nonGood));
+        ready.CanQueryCaseGraph
+        && (!incoming || ready.Incoming.IsReady)
+        && (!finalFg || ready.FinalFg.IsReady)
+        && (!logical || ready.Logical.IsReady)
+        && (!physical || ready.Physical.IsReady)
+        && (!nonGood || ready.NonGood.IsReady);
 
-    private static async Task<bool> HasStockObligationsAsync(
+    private static async Task<List<string>> GetBlockedTurnOffGatesAsync(
         AppDbContext db,
         string companyCode,
+        QaPolicy? published,
+        bool incoming,
+        bool finalFg,
+        bool logical,
+        bool physical,
+        bool nonGood,
         QaSchemaReadinessResult ready,
         CancellationToken cancellationToken)
     {
-        if (ready.Incoming.IsReady
+        var blocked = new List<string>();
+        if (published is null)
+        {
+            return blocked;
+        }
+
+        if (published.IncomingInspectionEnabled && !incoming
+            && ready.Incoming.IsReady
             && await db.QaReceiptAllocations.AnyAsync(
                 x => x.CompanyCode == companyCode && x.Status == QaReceiptAllocationStatuses.Posted,
                 cancellationToken))
         {
-            return true;
+            blocked.Add("Incoming Goods Receipt (GRN)");
         }
 
-        if (ready.FinalFg.IsReady
+        if (published.FinalFgInspectionEnabled && !finalFg
+            && ready.FinalFg.IsReady
             && await db.QaFgAllocations.AnyAsync(
                 x => x.CompanyCode == companyCode && x.Status == QaReceiptAllocationStatuses.Posted,
                 cancellationToken))
         {
-            return true;
+            blocked.Add("Finished Good Receipt (FG)");
         }
 
-        if (ready.NonGood.IsReady
+        if (published.NonGoodEnabled && !nonGood
+            && ready.NonGood.IsReady
             && await db.QaNonGoodAllocations.AnyAsync(
                 x => x.CompanyCode == companyCode && x.Status == QaReceiptAllocationStatuses.Posted,
                 cancellationToken))
         {
-            return true;
+            blocked.Add("Daily Production (Non-Good)");
         }
 
-        if (ready.Logical.IsReady
+        if (published.LogicalHoldEnabled && !logical
+            && ready.Logical.IsReady
             && await db.QaLogicalHolds.AnyAsync(
                 x => x.CompanyCode == companyCode && x.Status == QaLogicalHoldStatuses.Active,
                 cancellationToken))
         {
-            return true;
+            blocked.Add("Production WIP Hold");
         }
 
-        if (ready.Physical.IsReady
+        if (published.PhysicalHoldEnabled && !physical
+            && ready.Physical.IsReady
             && (await db.QaPhysicalHolds.AnyAsync(
                     x => x.CompanyCode == companyCode && x.Status == QaLogicalHoldStatuses.Active,
                     cancellationToken)
@@ -263,10 +342,10 @@ public sealed class QaPolicyService : IQaPolicyService
                     x => x.CompanyCode == companyCode && x.Status == QaReceiptAllocationStatuses.Posted,
                     cancellationToken)))
         {
-            return true;
+            blocked.Add("Warehouse & Shipment Hold");
         }
 
-        return false;
+        return blocked;
     }
 
     private static string TruncateUser(string userId) =>

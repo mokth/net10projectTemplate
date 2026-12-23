@@ -8,8 +8,15 @@
         <div>
             <strong>Quality control active for this company.</strong>
             <p>
-                Stock goods receipts, finished-goods receipts, non-good Daily Production, and holds enforce approved QA cases.
-                Non-stock receipts and good-only Daily Production remain exempt. Inventory and Production stay the sole owners of stock, WIP, and costing.
+                @if (ActiveGateLabels.Count > 0)
+                {
+                    <span>Active controls: <strong>@string.Join(", ", ActiveGateLabels)</strong>.</span>
+                    <span> Non-stock receipts and good-only Daily Production remain exempt. Inventory and Production stay the sole owners of stock, WIP, and costing.</span>
+                }
+                else
+                {
+                    <span>Approved QA cases enforce posting grants and holds. Non-stock receipts and good-only Daily Production remain exempt. Inventory and Production stay the sole owners of stock, WIP, and costing.</span>
+                }
             </p>
         </div>
     </div>
@@ -28,30 +35,33 @@ else
 }
 
 @code {
+    [Parameter] public QaPolicyDto? Policy { get; set; }
     [Parameter] public bool? PolicyEnabled { get; set; }
 
-    private bool _loadedEnabled;
+    private QaPolicyDto? _loadedPolicy;
 
-    private bool IsPolicyEnabled => PolicyEnabled ?? _loadedEnabled;
+    private QaPolicyDto? EffectivePolicy => Policy ?? _loadedPolicy;
+    private bool IsPolicyEnabled => Policy?.Enabled ?? PolicyEnabled ?? _loadedPolicy?.Enabled ?? false;
+    private IReadOnlyList<string> ActiveGateLabels => EffectivePolicy?.ActiveGateLabels() ?? [];
 
     protected override async Task OnInitializedAsync()
     {
-        if (PolicyEnabled.HasValue)
+        if (Policy is not null || PolicyEnabled.HasValue)
         {
             return;
         }
 
         try
         {
-            var result = await Policies.GetAsync();
+            var result = await Policies.GetEffectivePolicyAsync();
             if (result.Succeeded && result.Policy is not null)
             {
-                _loadedEnabled = result.Policy.Enabled;
+                _loadedPolicy = result.Policy;
             }
         }
         catch
         {
-            _loadedEnabled = false;
+            _loadedPolicy = null;
         }
     }
 }

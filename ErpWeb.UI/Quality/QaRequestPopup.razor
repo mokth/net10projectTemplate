@@ -149,9 +149,28 @@
                         NullText="Optional instructions, batch info, or defect note for QC…" />
             </div>
 
+            @if (CanInspectNow)
+            {
+                <div class="qa-req-open-now">
+                    <DxCheckBox @bind-Checked="@OpenInspectionAfterCreate"
+                                AllowIndeterminateState="false"
+                                Enabled="@(!IsSubmitting && !IsLoading)">
+                        Open inspection screen right away
+                    </DxCheckBox>
+                </div>
+            }
+
             <p class="qa-req-record-note mb-0">
-                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                <span>Inspection record only — does not change stock balances or document posting.</span>
+                @if (QaControlActive)
+                {
+                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                    <span>Quality control active — approved QA cases authorize posting grants and holds; Inventory and Production remain sole owners of stock and costing.</span>
+                }
+                else
+                {
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <span>Inspection record only — does not change stock balances or document posting.</span>
+                }
             </p>
         </div>
     </BodyContentTemplate>
@@ -162,18 +181,10 @@
                       IconCssClass="fa-solid fa-xmark"
                       Click="@CloseAsync"
                       Enabled="@(!IsSubmitting)" />
-            @if (CanInspectNow)
-            {
-                <DxButton RenderStyle="ButtonRenderStyle.Success"
-                          Text="@(IsSubmitting && _submittingInspectNow ? "Creating…" : "Request & Inspect Now")"
-                          IconCssClass="fa-solid fa-magnifying-glass"
-                          Click="@(() => SubmitAsync(inspectNow: true))"
-                          Enabled="@CanSubmitRequest" />
-            }
             <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                      Text="@(IsSubmitting && !_submittingInspectNow ? "Requesting…" : "Request QA")"
+                      Text="@(IsSubmitting ? "Submitting…" : "Submit QA Request")"
                       IconCssClass="fa-solid fa-clipboard-check"
-                      Click="@(() => SubmitAsync(inspectNow: false))"
+                      Click="@SubmitAsync"
                       Enabled="@CanSubmitRequest" />
         </div>
     </FooterContentTemplate>

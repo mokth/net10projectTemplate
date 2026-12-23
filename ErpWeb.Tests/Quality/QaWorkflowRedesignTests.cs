@@ -2,6 +2,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Quality;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Production;
@@ -331,13 +332,7 @@ public class QaWorkflowRedesignTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
         {
             await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys=OFF;");
-            foreach (var table in new[]
-            {
-                "QaCorrectiveAction", "QaInspectionAttempt", "QaNonGoodAllocation", "QaNonGoodGrant",
-                "QaPhysicalAllocation", "QaPhysicalHold", "QaLogicalHold", "QaFgAllocation", "QaFgGrant",
-                "QaReceiptAllocation", "QaReceiptGrant", "QaAuditEvent", "QaDispositionLine",
-                "QaInspection", "QaCaseLine", "QaCase", "QaPolicy"
-            })
+            foreach (var table in QaSchemaReadiness.AllowlistedTables.Reverse())
             {
                 await db.Database.ExecuteSqlRawAsync($"DROP TABLE IF EXISTS {table};");
             }
@@ -508,6 +503,130 @@ public class QaWorkflowRedesignTests : IAsyncLifetime
             TransDate = DateTime.Today
         });
         await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task CompleteInspectionAsync_issues_fg_grant_and_physical_hold_when_company_qa_is_enabled()
+    {
+        var enabled = await CreatePolicyService().SaveAsync(new QaPolicySaveCommand
+        {
+            Enabled = true,
+            InspectorApproverSeparation = false
+        });
+        Assert.True(enabled.Succeeded, enabled.ErrorMessage);
+
+        var cases = new QaCaseService(
+            _factory,
+            _tenant.Object,
+            _access.Object,
+            new RunningNumberService(),
+            new BranchStockTransactionLock(),
+            logicalHolds: new QaLogicalHoldAuthorizationService(),
+            physicalHolds: new QaPhysicalHoldAuthorizationService());
+
+        // 1. 1-click FG staging completion issues base-UOM QaFgGrant
+        var fgLotId = await SeedFgLotAsync(10m);
+        var fgCase = await cases.CreateAndSubmitAsync(new QaCaseSaveCommand
+        {
+            CaseDate = DateTime.Today,
+            SourceType = QaSourceTypes.FgStagingLot,
+            WorkOrderNo = "WO-9",
+            ProductionBalLotId = fgLotId,
+            Lines =
+            [
+                new QaCaseLineSaveCommand
+                {
+                    LineNo = 1,
+                    ItemCode = "FG1",
+                    Uom = "EA",
+                    Qty = 10m,
+                    LotNo = "FG-LOT-1"
+                }
+            ]
+        });
+        Assert.True(fgCase.Succeeded, fgCase.ErrorMessage);
+
+        var fgCompleted = await cases.CompleteInspectionAsync(new QaInspectionSaveCommand
+        {
+            CaseNo = fgCase.Case!.CaseNo,
+            RowVersion = fgCase.Case.RowVersion,
+            Lines =
+            [
+                new QaInspectionLineCommand
+                {
+                    LineNo = 1,
+                    Result = QaInspectionResults.Conditional,
+                    InspectedQty = 10m,
+                    Dispositions =
+                    [
+                        new QaDispositionDto { Kind = QaDispositionKinds.Accept, Qty = 8m },
+                        new QaDispositionDto { Kind = QaDispositionKinds.Reject, Qty = 2m }
+                    ]
+                }
+            ]
+        });
+        Assert.True(fgCompleted.Succeeded, fgCompleted.ErrorMessage);
+        Assert.Equal(QaCaseStatuses.Approved, fgCompleted.Case!.Status);
+        Assert.Equal(QaEligibilityNotes.FgGrant, fgCompleted.Case.EligibilityNote);
+
+        // 2. 1-click InventoryStock completion places active QaPhysicalHold without mutating stock
+        await SeedPileAsync(50m);
+        int pileId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            pileId = (await db.IvBalLocs.SingleAsync()).Id;
+        }
+
+        var holdCase = await cases.CreateAndSubmitAsync(new QaCaseSaveCommand
+        {
+            CaseDate = DateTime.Today,
+            SourceType = QaSourceTypes.InventoryStock,
+            SourceDocNo = pileId.ToString(),
+            Lines =
+            [
+                new QaCaseLineSaveCommand
+                {
+                    LineNo = 1,
+                    ItemCode = "RM1",
+                    Uom = "PCS",
+                    Qty = 50m,
+                    WarehouseCode = "MAIN",
+                    LocationCode = "BIN1",
+                    LotNo = "LOT-1",
+                    ItemStatus = IvItemStatuses.Active
+                }
+            ]
+        });
+        Assert.True(holdCase.Succeeded, holdCase.ErrorMessage);
+
+        var holdCompleted = await cases.CompleteInspectionAsync(new QaInspectionSaveCommand
+        {
+            CaseNo = holdCase.Case!.CaseNo,
+            RowVersion = holdCase.Case.RowVersion,
+            Lines =
+            [
+                new QaInspectionLineCommand
+                {
+                    LineNo = 1,
+                    Result = QaInspectionResults.Conditional,
+                    InspectedQty = 50m,
+                    Dispositions =
+                    [
+                        new QaDispositionDto { Kind = QaDispositionKinds.Accept, Qty = 35m },
+                        new QaDispositionDto { Kind = QaDispositionKinds.Hold, Qty = 15m }
+                    ]
+                }
+            ]
+        });
+        Assert.True(holdCompleted.Succeeded, holdCompleted.ErrorMessage);
+        Assert.Equal(15m, holdCompleted.Case!.PhysicalHeldQty);
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var grant = Assert.Single(await verify.QaFgGrants.ToListAsync());
+        Assert.Equal(8m, grant.AcceptedQty);
+        var hold = Assert.Single(await verify.QaPhysicalHolds.ToListAsync());
+        Assert.Equal(15m, hold.ReservedBaseQty);
+        Assert.Equal(QaLogicalHoldStatuses.Active, hold.Status);
     }
 
     private async Task<(int BalCount, decimal BalQty, int HistCount, int BatchCount, int CostCount, int WipCount, int MoveCount)> SnapshotStockAsync()

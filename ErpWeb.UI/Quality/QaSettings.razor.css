@@ -48,8 +48,20 @@
     background: var(--surface, #fff);
 }
 
+.qa-setting--master {
+    background: color-mix(in srgb, var(--accent, #2f6fed) 5%, var(--surface, #fff));
+    border-color: color-mix(in srgb, var(--accent, #2f6fed) 26%, var(--line, #d7dde5));
+}
+
 .qa-setting--frozen {
     background: color-mix(in srgb, var(--muted, #667085) 6%, var(--surface, #fff));
+}
+
+.qa-settings-note {
+    margin: 10px 0 0;
+    color: var(--muted, #667085);
+    font-size: 0.8rem;
+    line-height: 1.45;
 }
 
 .qa-setting__copy {

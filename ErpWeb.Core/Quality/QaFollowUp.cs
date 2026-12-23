@@ -8,6 +8,11 @@ internal static class QaFollowUp
     public static bool HasOpenActions(QaCase entity) =>
         entity.CorrectiveActions.Any(x => QaActionStatuses.IsOpen(x.Status));
 
+    public static bool HasActiveOrCompletedActions(QaCase entity) =>
+        entity.CorrectiveActions.Any(x =>
+            string.Equals(x.Status, QaActionStatuses.InProgress, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(x.Status, QaActionStatuses.Done, StringComparison.OrdinalIgnoreCase));
+
     public static bool HasActiveHold(QaCase entity)
     {
         var logical = entity.LogicalHolds.Any(x =>
@@ -29,7 +34,9 @@ internal static class QaFollowUp
         || entity.PhysicalHolds.SelectMany(x => x.Allocations).Any(Posted);
 
     public static bool CanReinspect(QaCase entity) =>
-        !HasActiveHold(entity) && !HasSealedAllocation(entity)
+        !HasActiveHold(entity)
+        && !HasSealedAllocation(entity)
+        && !HasActiveOrCompletedActions(entity)
         && (string.Equals(entity.Status, QaCaseStatuses.Rejected, StringComparison.OrdinalIgnoreCase)
             || string.Equals(entity.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase));
 

@@ -30,7 +30,7 @@
             <h1 class="iv-title">Quality Settings</h1>
             <div class="iv-chips">
                 <span class="iv-chip">@(Policy.Version == 0 ? "No saved policy yet" : $"Saved policy · version {Policy.Version}")</span>
-                <span class="iv-chip">@(Policy.Enabled ? "QA control active" : "Record-only")</span>
+                <span class="iv-chip">@ActiveGateSummaryChip</span>
             </div>
         </div>
         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
@@ -40,7 +40,7 @@
     </header>
 
     <section class="iv-card">
-        <QaRecordOnlyBanner PolicyEnabled="@Policy.Enabled" />
+        <QaRecordOnlyBanner Policy="@Policy" />
         @if (!string.IsNullOrWhiteSpace(InfoMessage))
         {
             <p class="qa-settings-info" role="status">@InfoMessage</p>
@@ -57,37 +57,114 @@
         {
             <section class="qa-settings-group" aria-labelledby="qa-settings-control">
                 <h2 id="qa-settings-control" class="iv-card__title">Company Quality Control</h2>
-                <p class="qa-settings-group__hint">One company-level switch controls all QA posting gates and holds. Companies that leave this off continue unchanged.</p>
+                <p class="qa-settings-group__hint">Enable QA only for the transactions your company needs — or use the quick switch to turn all 5 on/off together.</p>
                 <div class="qa-settings-list">
-                    <div class="qa-setting">
+                    <div class="qa-setting qa-setting--master">
                         <div class="qa-setting__copy">
-                            <label class="qa-setting__title" for="qa-company-enabled">Enable Quality Control for this company</label>
+                            <label class="qa-setting__title" for="qa-company-enabled">Enable all QA controls for this company</label>
                             <p class="qa-setting__help">
-                                Applies QA approval to stock goods receipts (GR), finished-goods receipts (FG), Daily Production with scrap/reject/hold quantities, WIP holds, and warehouse holds.
-                                Non-stock receipts and good-only Daily Production stay exempt. Cannot be turned off while posted QA allocations or active holds exist.
+                                Quick toggle to switch all 5 transaction gates on or off at once. Leave all off to stay record-only.
                             </p>
                         </div>
                         <div class="qa-setting__control">
-                            <span class="qa-setting__state @(QaEnabled ? "is-on" : "is-off")">@(QaEnabled ? "On" : "Off")</span>
+                            <span class="qa-setting__state @(DraftActiveGateCount > 0 ? "is-on" : "is-off")">@DraftActiveSummary</span>
                             <DxCheckBox InputId="qa-company-enabled"
-                                        @bind-Checked="@QaEnabled"
+                                        Checked="@AllGatesEnabled"
+                                        CheckedChanged="@((bool value) => OnToggleAllGates(value))"
+                                        CheckedExpression="@(() => AllGatesEnabled)"
+                                        AllowIndeterminateState="false"
+                                        Enabled="@CanEdit" />
+                        </div>
+                    </div>
+
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-gate-incoming">Incoming Goods Receipt (GRN)</label>
+                            <p class="qa-setting__help">
+                                Require approved Pre-GRN QA before posting stock Goods Receipts. Non-stock (Indirect NG) receipts stay exempt.
+                            </p>
+                        </div>
+                        <div class="qa-setting__control">
+                            <span class="qa-setting__state @(IncomingInspectionEnabled ? "is-on" : "is-off")">@(IncomingInspectionEnabled ? "On" : "Off")</span>
+                            <DxCheckBox InputId="qa-gate-incoming"
+                                        @bind-Checked="@IncomingInspectionEnabled"
+                                        AllowIndeterminateState="false"
+                                        Enabled="@CanEdit" />
+                        </div>
+                    </div>
+
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-gate-fg">Finished Good Receipt (FG)</label>
+                            <p class="qa-setting__help">
+                                Require approved QA before posting Finished Good Receipts from production staging.
+                            </p>
+                        </div>
+                        <div class="qa-setting__control">
+                            <span class="qa-setting__state @(FinalFgInspectionEnabled ? "is-on" : "is-off")">@(FinalFgInspectionEnabled ? "On" : "Off")</span>
+                            <DxCheckBox InputId="qa-gate-fg"
+                                        @bind-Checked="@FinalFgInspectionEnabled"
+                                        AllowIndeterminateState="false"
+                                        Enabled="@CanEdit" />
+                        </div>
+                    </div>
+
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-gate-nongood">Daily Production (Non-Good / Scrap / Reject / Hold)</label>
+                            <p class="qa-setting__help">
+                                Require QA approval for Daily Production documents that record scrap, reject, or hold qty. Good-only production stays exempt.
+                            </p>
+                        </div>
+                        <div class="qa-setting__control">
+                            <span class="qa-setting__state @(NonGoodEnabled ? "is-on" : "is-off")">@(NonGoodEnabled ? "On" : "Off")</span>
+                            <DxCheckBox InputId="qa-gate-nongood"
+                                        @bind-Checked="@NonGoodEnabled"
+                                        AllowIndeterminateState="false"
+                                        Enabled="@CanEdit" />
+                        </div>
+                    </div>
+
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-gate-wip">Production WIP Hold</label>
+                            <p class="qa-setting__help">
+                                Enforce QA holds on WIP / production balance lots so held WIP cannot be consumed or moved.
+                            </p>
+                        </div>
+                        <div class="qa-setting__control">
+                            <span class="qa-setting__state @(LogicalHoldEnabled ? "is-on" : "is-off")">@(LogicalHoldEnabled ? "On" : "Off")</span>
+                            <DxCheckBox InputId="qa-gate-wip"
+                                        @bind-Checked="@LogicalHoldEnabled"
+                                        AllowIndeterminateState="false"
+                                        Enabled="@CanEdit" />
+                        </div>
+                    </div>
+
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-gate-physical">Warehouse &amp; Shipment Hold</label>
+                            <p class="qa-setting__help">
+                                Enforce QA holds on warehouse stock so held stock cannot be issued or shipped.
+                            </p>
+                        </div>
+                        <div class="qa-setting__control">
+                            <span class="qa-setting__state @(PhysicalHoldEnabled ? "is-on" : "is-off")">@(PhysicalHoldEnabled ? "On" : "Off")</span>
+                            <DxCheckBox InputId="qa-gate-physical"
+                                        @bind-Checked="@PhysicalHoldEnabled"
                                         AllowIndeterminateState="false"
                                         Enabled="@CanEdit" />
                         </div>
                     </div>
                 </div>
+                <p class="qa-settings-note">
+                    Note: Recording a Hold quantity on a QA case only blocks stock or WIP movement when the corresponding Production WIP Hold or Warehouse &amp; Shipment Hold gate is enabled. Once a gate has posted QA allocations or active holds, it cannot be disabled to preserve rollback integrity.
+                </p>
             </section>
 
             <section class="qa-settings-group" aria-labelledby="qa-settings-approvals">
-                <h2 id="qa-settings-approvals" class="iv-card__title">Approvals</h2>
-                <p class="qa-settings-group__hint">Controls who can approve or reject an inspection case.</p>
-                <div class="qa-settings-list">
-                    <div class="qa-setting">
-                        <div class="qa-setting__copy">
-                            <label class="qa-setting__title" for="qa-separation">Inspector cannot approve own case</label>
-                            <p class="qa-setting__help">The person who inspected a case cannot approve or reject it. Another user with review rights must do that.</p>
                 <h2 id="qa-settings-approvals" class="iv-card__title">QC Approval Workflow</h2>
-                <p class="qa-settings-group__hint">Choose whether QC inspections finish in 1 click or require a separate QC reviewer to approve. Applies to inspection records only.</p>
+                <p class="qa-settings-group__hint">Choose whether QC inspections finish in 1 click or require a separate QC reviewer to approve.</p>
                 <div class="qa-settings-list">
                     <div class="qa-setting">
                         <div class="qa-setting__copy">

@@ -42,17 +42,51 @@ public sealed class QaPolicyDto
     public bool InspectorApproverSeparation { get; init; } = false;
     public bool IsPublished { get; init; }
     public byte[] RowVersion { get; init; } = [];
+
+    public int ActiveGateCount =>
+        (IncomingInspectionEnabled ? 1 : 0)
+        + (FinalFgInspectionEnabled ? 1 : 0)
+        + (NonGoodEnabled ? 1 : 0)
+        + (LogicalHoldEnabled ? 1 : 0)
+        + (PhysicalHoldEnabled ? 1 : 0);
+
+    public IReadOnlyList<string> ActiveGateLabels()
+    {
+        var labels = new List<string>(5);
+        if (IncomingInspectionEnabled) labels.Add("Incoming Goods Receipt (GRN)");
+        if (FinalFgInspectionEnabled) labels.Add("Finished Good Receipt (FG)");
+        if (NonGoodEnabled) labels.Add("Daily Production (Non-Good)");
+        if (LogicalHoldEnabled) labels.Add("Production WIP Hold");
+        if (PhysicalHoldEnabled) labels.Add("Warehouse & Shipment Hold");
+        return labels;
+    }
+
+    public bool IsControlActiveForSource(string? sourceType)
+    {
+        var normalized = (sourceType ?? string.Empty).Trim().ToUpperInvariant();
+        return normalized switch
+        {
+            QaSourceTypes.IncomingPreGrn => IncomingInspectionEnabled,
+            QaSourceTypes.FgStagingLot => FinalFgInspectionEnabled,
+            QaSourceTypes.ProductionOutputNonGood => NonGoodEnabled,
+            QaSourceTypes.ProductionWipLot => LogicalHoldEnabled,
+            QaSourceTypes.PostedGrn => PhysicalHoldEnabled,
+            QaSourceTypes.InventoryStock => PhysicalHoldEnabled,
+            QaSourceTypes.ProductionOutputGood => false,
+            _ => Enabled
+        };
+    }
 }
 
 public sealed class QaPolicySaveCommand
 {
     public bool InspectorApproverSeparation { get; init; } = false;
     public bool Enabled { get; init; }
-    public bool IncomingInspectionEnabled { get; init; }
-    public bool FinalFgInspectionEnabled { get; init; }
-    public bool LogicalHoldEnabled { get; init; }
-    public bool PhysicalHoldEnabled { get; init; }
-    public bool NonGoodEnabled { get; init; }
+    public bool? IncomingInspectionEnabled { get; init; }
+    public bool? FinalFgInspectionEnabled { get; init; }
+    public bool? LogicalHoldEnabled { get; init; }
+    public bool? PhysicalHoldEnabled { get; init; }
+    public bool? NonGoodEnabled { get; init; }
     public byte[]? RowVersion { get; init; }
 }
 

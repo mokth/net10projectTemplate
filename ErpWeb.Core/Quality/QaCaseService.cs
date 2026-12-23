@@ -571,6 +571,12 @@ public sealed class QaCaseService : IQaCaseService
             }
         }
 
+        // Check target command.CaseDate only (allows rolling a closed-month Draft forward to an open period).
+        if (await EnsureCasePeriodOpenAsync(db, scope.CompanyCode, entity.BranchCode, command.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
         ApplyHeader(entity, command, scope.CompanyCode);
         if (!isNew)
         {
@@ -668,6 +674,11 @@ public sealed class QaCaseService : IQaCaseService
             entity.Status = QaCaseStatuses.Submitted;
         }
 
+        if (await EnsureCasePeriodOpenAsync(db, scope.CompanyCode, entity.BranchCode, command.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
         ApplyHeader(entity, command, scope.CompanyCode);
         ReplaceLines(entity, command.Lines);
         entity.SubmittedBy = user;
@@ -719,6 +730,11 @@ public sealed class QaCaseService : IQaCaseService
         if (Stale(entity, command.RowVersion))
         {
             return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
         }
 
         var applyError = await ApplyInspectionLinesAsync(db, scope, entity, command, cancellationToken);
@@ -775,6 +791,11 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail(QaCaseMessages.ChangedReload);
         }
 
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
         var applyError = await ApplyInspectionLinesAsync(db, scope, entity, command, cancellationToken);
         if (applyError is not null)
         {
@@ -829,17 +850,27 @@ public sealed class QaCaseService : IQaCaseService
             return schemaError;
         }
 
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (_branchLock is not null && !string.IsNullOrWhiteSpace(scope.BranchCode))
+        {
+            await _branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode, cancellationToken);
+        }
+
         var policy = await QaPolicyService.LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
         if (policy?.InspectorApproverSeparation == true)
         {
             return QaResult.Fail("Separate QC approval is required. Submit this inspection for approval instead.");
         }
 
-        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         var entity = await LoadCaseAsync(db, scope, command.CaseNo, cancellationToken);
         if (entity is null)
         {
             return QaResult.Fail("Quality case was not found.");
+        }
+
+        if (Stale(entity, command.RowVersion))
+        {
+            return QaResult.Fail(QaCaseMessages.ChangedReload);
         }
 
         if (!string.Equals(entity.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase)
@@ -848,9 +879,9 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail("Inspection can only be completed on a submitted or in-inspection case.");
         }
 
-        if (Stale(entity, command.RowVersion))
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
         {
-            return QaResult.Fail(QaCaseMessages.ChangedReload);
+            return QaResult.Fail(periodError);
         }
 
         var applyError = await ApplyInspectionLinesAsync(db, scope, entity, command, cancellationToken);
@@ -864,11 +895,6 @@ public sealed class QaCaseService : IQaCaseService
                 || IvQty.Round(x.InspectedQty) != IvQty.Round(x.Qty)))
         {
             return QaResult.Fail(QaCaseMessages.InspectFullQuantity);
-        }
-
-        if (_branchLock is not null && !string.IsNullOrWhiteSpace(scope.BranchCode))
-        {
-            await _branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode, cancellationToken);
         }
 
         var sourceError = await QaSourceResolver.RevalidateCaseAsync(db, entity, cancellationToken);
@@ -896,23 +922,25 @@ public sealed class QaCaseService : IQaCaseService
 
         entity.EligibilityNote = QaEligibilityNotes.ForSource(entity.SourceType);
 
+        string? replanningNotice = null;
         if (!command.RejectCase)
         {
-            var followUp = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
-            if (followUp.CanQueryFollowUp)
+            var sideEffects = await ApplyApprovalSideEffectsAsync(db, scope, entity, policy, cancellationToken);
+            if (sideEffects.Error is not null)
             {
-                QaFollowUp.EnsureApprovedActions(entity, user);
-                if (entity.CorrectiveActions.Any(x => x.Uid == 0))
-                {
-                    AddAudit(entity, QaAuditEvents.ActionCreated, scope.UserId, "Follow-up tasks were created from reject, rework, and hold quantities.");
-                }
+                return QaResult.Fail(sideEffects.Error);
             }
+
+            replanningNotice = sideEffects.InfoMessage;
         }
 
         AddAudit(entity, QaAuditEvents.Inspected, scope.UserId, null);
         AddAudit(entity, QaAuditEvents.ReviewSubmitted, scope.UserId, null);
         AddAudit(entity, command.RejectCase ? QaAuditEvents.Rejected : QaAuditEvents.Approved, scope.UserId, command.ReviewRemarks ?? entity.EligibilityNote);
-        return await CommitCaseAsync(db, entity, cancellationToken, tx);
+        var committed = await CommitCaseAsync(db, entity, cancellationToken, tx);
+        return committed.Succeeded && replanningNotice is not null
+            ? new QaResult { Succeeded = true, Case = committed.Case, InfoMessage = replanningNotice }
+            : committed;
     }
 
     private static async Task<string?> ApplyInspectionLinesAsync(
@@ -1028,6 +1056,11 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail(QaCaseMessages.ChangedReload);
         }
 
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
         if (entity.Lines.Any(x =>
                 x.Inspections.Count == 0
                 || IvQty.Round(x.InspectedQty) != IvQty.Round(x.Qty)))
@@ -1079,6 +1112,11 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail(QaCaseMessages.ChangedReload);
         }
 
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
         entity.Status = QaCaseStatuses.InInspection;
         entity.ModifiedDate = DateTime.UtcNow;
         entity.ModifiedBy = TruncateUser(scope.UserId);
@@ -1127,6 +1165,11 @@ public sealed class QaCaseService : IQaCaseService
         if (Stale(entity, command.RowVersion))
         {
             return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
         }
 
         var policy = await QaPolicyService.LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
@@ -1184,6 +1227,11 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail("Only cases pending review can be approved.");
         }
 
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
         var policy = await QaPolicyService.LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
         if (InspectorMayNotReview(entity, scope.UserId, policy))
         {
@@ -1194,15 +1242,6 @@ public sealed class QaCaseService : IQaCaseService
         if (sourceError is not null)
         {
             return QaResult.Fail(sourceError);
-        }
-
-        var followUp = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
-        if (!followUp.CanQueryFollowUp && entity.Dispositions.Any(x => x.Qty > 0m
-                && (string.Equals(x.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(x.Kind, QaDispositionKinds.Rework, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(x.Kind, QaDispositionKinds.Hold, StringComparison.OrdinalIgnoreCase))))
-        {
-            return QaResult.Fail(QaCaseMessages.FollowUpNotInstalled);
         }
 
         entity.Status = QaCaseStatuses.Approved;
@@ -1218,19 +1257,48 @@ public sealed class QaCaseService : IQaCaseService
         }
 
         entity.EligibilityNote = QaEligibilityNotes.ForSource(entity.SourceType);
+        var sideEffects = await ApplyApprovalSideEffectsAsync(db, scope, entity, policy, cancellationToken);
+        if (sideEffects.Error is not null)
+        {
+            return QaResult.Fail(sideEffects.Error);
+        }
+
+        AddAudit(entity, QaAuditEvents.Approved, scope.UserId, entity.EligibilityNote);
+        var committed = await CommitCaseAsync(db, entity, cancellationToken, tx);
+        return committed.Succeeded && sideEffects.InfoMessage is not null
+            ? new QaResult { Succeeded = true, Case = committed.Case, InfoMessage = sideEffects.InfoMessage }
+            : committed;
+    }
+
+    private async Task<(string? Error, string? InfoMessage)> ApplyApprovalSideEffectsAsync(
+        AppDbContext db,
+        InventoryTenantScope scope,
+        QaCase entity,
+        QaPolicy? policy,
+        CancellationToken cancellationToken)
+    {
+        var followUp = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        if (!followUp.CanQueryFollowUp && entity.Dispositions.Any(x => x.Qty > 0m
+                && (string.Equals(x.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(x.Kind, QaDispositionKinds.Rework, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(x.Kind, QaDispositionKinds.Hold, StringComparison.OrdinalIgnoreCase))))
+        {
+            return (QaCaseMessages.FollowUpNotInstalled, null);
+        }
+
         if (string.Equals(entity.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase)
             && policy?.IncomingInspectionEnabled == true)
         {
             var incomingDecision = followUp.ForFeature(followUp.Incoming);
             if (incomingDecision.Error is not null || incomingDecision.Skip)
             {
-                return QaResult.Fail(incomingDecision.Error ?? QaReadinessMessages.Incomplete);
+                return (incomingDecision.Error ?? QaReadinessMessages.Incomplete, null);
             }
 
             var issued = await IssueIncomingGrantsAsync(db, entity, policy.Version, cancellationToken);
             if (issued.Error is not null)
             {
-                return QaResult.Fail(issued.Error);
+                return (issued.Error, null);
             }
 
             if (issued.Count > 0)
@@ -1245,13 +1313,13 @@ public sealed class QaCaseService : IQaCaseService
             var fgDecision = followUp.ForFeature(followUp.FinalFg);
             if (fgDecision.Error is not null || fgDecision.Skip)
             {
-                return QaResult.Fail(fgDecision.Error ?? QaReadinessMessages.Incomplete);
+                return (fgDecision.Error ?? QaReadinessMessages.Incomplete, null);
             }
 
             var issued = await IssueFgGrantsAsync(db, entity, policy.Version, cancellationToken);
             if (issued.Error is not null)
             {
-                return QaResult.Fail(issued.Error);
+                return (issued.Error, null);
             }
 
             if (issued.Count > 0)
@@ -1266,13 +1334,13 @@ public sealed class QaCaseService : IQaCaseService
             var nonGoodDecision = followUp.ForFeature(followUp.NonGood);
             if (nonGoodDecision.Error is not null || nonGoodDecision.Skip)
             {
-                return QaResult.Fail(nonGoodDecision.Error ?? QaReadinessMessages.Incomplete);
+                return (nonGoodDecision.Error ?? QaReadinessMessages.Incomplete, null);
             }
 
             var issued = await IssueNonGoodGrantsAsync(db, entity, policy.Version, cancellationToken);
             if (issued.Error is not null)
             {
-                return QaResult.Fail(issued.Error);
+                return (issued.Error, null);
             }
 
             if (issued.Count > 0)
@@ -1297,7 +1365,7 @@ public sealed class QaCaseService : IQaCaseService
                 db, scope, entity, policy, cancellationToken);
             if (holdError is not null)
             {
-                return QaResult.Fail(holdError);
+                return (holdError, null);
             }
 
             if (entity.LogicalHolds.Any(x =>
@@ -1314,7 +1382,7 @@ public sealed class QaCaseService : IQaCaseService
                 db, scope, entity, policy, cancellationToken);
             if (physicalError is not null)
             {
-                return QaResult.Fail(physicalError);
+                return (physicalError, null);
             }
 
             if (entity.PhysicalHolds.Any(x =>
@@ -1332,11 +1400,7 @@ public sealed class QaCaseService : IQaCaseService
             }
         }
 
-        AddAudit(entity, QaAuditEvents.Approved, scope.UserId, entity.EligibilityNote);
-        var committed = await CommitCaseAsync(db, entity, cancellationToken, tx);
-        return committed.Succeeded && replanningNotice is not null
-            ? new QaResult { Succeeded = true, Case = committed.Case, InfoMessage = replanningNotice }
-            : committed;
+        return (null, replanningNotice);
     }
 
     public async Task<QaResult> ReleaseHoldAsync(QaReviewCommand command, CancellationToken cancellationToken = default)
@@ -1458,6 +1522,11 @@ public sealed class QaCaseService : IQaCaseService
         if (Stale(entity, command.RowVersion))
         {
             return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
         }
 
         var rejectPolicy = await QaPolicyService.LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
@@ -1635,6 +1704,21 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail(QaCaseMessages.ChangedReload);
         }
 
+        if (await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
+        var hasActiveOrDoneActions = QaFollowUp.HasActiveOrCompletedActions(entity)
+            || await db.QaCorrectiveActions.AsNoTracking().AnyAsync(
+                x => x.CaseId == entity.Uid
+                     && (x.Status == QaActionStatuses.InProgress || x.Status == QaActionStatuses.Done),
+                cancellationToken);
+        if (hasActiveOrDoneActions)
+        {
+            return QaResult.Fail("This case has in-progress or completed follow-up actions and cannot be reinspected. Cancel any in-progress tasks first, or create a new Inventory Stock QA case if another inspection is needed.");
+        }
+
         if (!QaFollowUp.CanReinspect(entity))
         {
             return QaResult.Fail(QaCaseMessages.ReinspectionBlocked);
@@ -1666,7 +1750,7 @@ public sealed class QaCaseService : IQaCaseService
         TransitionAsync(
             command,
             PermissionCodes.Delete,
-            allowedFrom: [QaCaseStatuses.Draft, QaCaseStatuses.Submitted],
+            allowedFrom: [QaCaseStatuses.Draft, QaCaseStatuses.Submitted, QaCaseStatuses.InInspection, QaCaseStatuses.PendingReview],
             toStatus: QaCaseStatuses.Cancelled,
             audit: QaAuditEvents.Cancelled,
             cancellationToken);
@@ -1822,7 +1906,31 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail(QaCaseMessages.ChangedReload);
         }
 
-        if (string.Equals(toStatus, QaCaseStatuses.Closed, StringComparison.OrdinalIgnoreCase))
+        var isClosing = string.Equals(toStatus, QaCaseStatuses.Closed, StringComparison.OrdinalIgnoreCase);
+        var isCancelling = string.Equals(toStatus, QaCaseStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
+
+        if (isCancelling)
+        {
+            var isFinalized = string.Equals(entity.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entity.Status, QaCaseStatuses.Rejected, StringComparison.OrdinalIgnoreCase);
+            if (QaFollowUp.HasActiveHold(entity) || QaFollowUp.HasSealedAllocation(entity))
+            {
+                return QaResult.Fail("This case has posted allocations or active holds and cannot be cancelled.");
+            }
+
+            if (isFinalized
+                && await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } cancelPeriodError)
+            {
+                return QaResult.Fail(cancelPeriodError);
+            }
+        }
+        else if (!isClosing
+                 && await EnsureCasePeriodOpenAsync(db, entity.CompanyCode, entity.BranchCode, entity.CaseDate, cancellationToken) is { } periodError)
+        {
+            return QaResult.Fail(periodError);
+        }
+
+        if (isClosing)
         {
             var logicalActive = entity.LogicalHolds.Any(x =>
                 string.Equals(x.Status, QaLogicalHoldStatuses.Active, StringComparison.OrdinalIgnoreCase));
@@ -2350,6 +2458,14 @@ public sealed class QaCaseService : IQaCaseService
         var error = await QaSchemaReadiness.RequireCaseGraphAsync(db, cancellationToken);
         return error is null ? null : QaResult.Fail(error);
     }
+
+    private static Task<string?> EnsureCasePeriodOpenAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        DateTime caseDate,
+        CancellationToken cancellationToken) =>
+        IvPeriodCloseGuard.EnsureOpenAsync(db, companyCode, branchCode, caseDate, cancellationToken);
 
     private static async Task<QaCase?> LoadCaseAsync(
         AppDbContext db,

@@ -39,11 +39,6 @@
                     <h1 class="mr-title">@PageHeading</h1>
                     <div class="mr-chips">
                         <span class="mr-chip">@ModeChip</span>
-                        <span class="mr-chip">@CaseNoDisplay</span>
-                        <span class="mr-chip">@StatusDisplay</span>
-                        @if (!string.IsNullOrWhiteSpace(PhaseChip))
-                        {
-                            <span class="mr-chip">@PhaseChip</span>
                         <span class="mr-chip code-style">@CaseNoDisplay</span>
                         @if (CurrentOutcome is not null)
                         {
@@ -53,9 +48,9 @@
                         {
                             <span class="mr-chip">@QaLabels.Source(Header.SourceType)</span>
                         }
-                        @if (Header.HeldQty > 0m || Header.PhysicalHeldQty > 0m)
+                        @if (!string.IsNullOrWhiteSpace(PhaseChip))
                         {
-                            <span class="mr-chip">QA reserved</span>
+                            <span class="mr-chip">@PhaseChip</span>
                         }
                     </div>
                 </div>
@@ -80,8 +75,15 @@
                         }
                     </ol>
                     <p class="qa-record-strip mb-0">
-                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                        <span>Inspection record only — does not change stock balances or document posting.</span>
+                        <i class="fa-solid @(QaControlActive ? "fa-shield-halved" : "fa-circle-info")" aria-hidden="true"></i>
+                        @if (QaControlActive)
+                        {
+                            <span>Quality control active — approved cases authorize posting grants and holds; Inventory and Production remain sole owners of stock and costing.</span>
+                        }
+                        else
+                        {
+                            <span>Inspection record only — does not change stock balances or document posting.</span>
+                        }
                     </p>
                 </div>
 
@@ -93,7 +95,7 @@
                     </div>
                 }
 
-                @if (IsCompleted && TotalNonAcceptQty > 0m)
+                @if (IsCompleted && TotalNonAcceptQty > 0m && !QaControlActive)
                 {
                     <div class="qa-callout qa-callout--warn" role="status">
                         <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
@@ -216,7 +218,6 @@
                     <DxFormLayoutItem Caption="PO / Rel" ColSpanMd="3">
                         <Template Context="field">
                             <DxTextBox Text="@PurchaseOrderDisplay"
-                            <DxTextBox Text="@Header.PoNo"
                                        ReadOnly="true"
                                        ValidationEnabled="false"
                                        NullText="Filled from Lookup" />
@@ -346,7 +347,7 @@
                         <h2>@(CanInspect ? "Inspection" : "Lines")</h2>
                         @if (CanInspect)
                         {
-                            <p class="qa-line-sub mb-0">Evaluated Qty must equal line/lot qty; record physical sample size in remarks.</p>
+                            <p class="qa-line-sub mb-0">Enter Good (Accept), Reject, Rework, or Hold qty — total must equal QA Qty. Typing Reject, Rework, or Hold adjusts Good qty automatically.</p>
                         }
                     </div>
                     <div class="qa-line-head__actions">
@@ -383,13 +384,12 @@
                                     <tr>
                                         <th>Line</th>
                                         <th>Item</th>
-                                        <th class="qa-num">Qty</th>
-                                        <th class="qa-num" title="Must equal line/lot qty; record physical sample size in remarks">Evaluated Qty *</th>
-                                        <th>Result *</th>
-                                        <th class="qa-num">Accept</th>
+                                        <th class="qa-num">QA Qty</th>
+                                        <th class="qa-num">Good (Accept) *</th>
                                         <th class="qa-num">Reject</th>
                                         <th class="qa-num">Rework</th>
                                         <th class="qa-num">Hold</th>
+                                        <th>Result</th>
                                         <th>Defect / Remark</th>
                                     </tr>
                                 </thead>
@@ -397,7 +397,6 @@
                                     @foreach (var line in Lines)
                                     {
                                         var lineErr = LineInspectError(line);
-                                        var isConditional = IsConditional(line);
                                         var unallocated = UnallocatedQty(line);
                                         <tr @key="line.LineNo" class="@(string.IsNullOrWhiteSpace(lineErr) ? null : "qa-row-error")">
                                             <td>@line.LineNo</td>
@@ -412,77 +411,55 @@
                                                 {
                                                     <span class="qa-muted">Lot @line.LotNo</span>
                                                 }
-                                                @if (isConditional && unallocated != 0m)
+                                                @if (unallocated > 0m)
                                                 {
-                                                    <span class="qa-unallocated">Unallocated: @unallocated.ToString("0.####")</span>
+                                                    <span class="qa-unallocated">Remaining: @unallocated.ToString("0.####")</span>
                                                 }
-                                                @if (!string.IsNullOrWhiteSpace(lineErr))
+                                                else if (!string.IsNullOrWhiteSpace(lineErr))
                                                 {
                                                     <span class="qa-row-error__msg">@lineErr</span>
                                                 }
                                             </td>
-                                            <td class="qa-num">@line.Qty.ToString("n4") @line.Uom</td>
+                                            <td class="qa-num"><strong>@line.Qty.ToString("n4")</strong> @line.Uom</td>
                                             <td class="qa-num">
-                                                <DxSpinEdit Value="@line.InspectedQty"
-                                                            ValueChanged="@((decimal val) => OnLineInspectedQtyChanged(line, val))"
-                                                            ValueExpression="@(() => line.InspectedQty)"
+                                                <DxSpinEdit Value="@line.AcceptQty"
+                                                            ValueChanged="@((decimal val) => OnLineAcceptQtyChanged(line, val))"
+                                                            ValueExpression="@(() => line.AcceptQty)"
                                                             MinValue="0m"
                                                             MaxValue="@line.Qty"
                                                             DisplayFormat="n4"
                                                             CssClass="qa-spin"
                                                             InputCssClass="required-field" />
                                             </td>
+                                            <td class="qa-num">
+                                                <DxSpinEdit Value="@line.RejectQty"
+                                                            ValueChanged="@((decimal val) => OnLineRejectQtyChanged(line, val))"
+                                                            ValueExpression="@(() => line.RejectQty)"
+                                                            MinValue="0m"
+                                                            MaxValue="@line.Qty"
+                                                            DisplayFormat="n4"
+                                                            CssClass="qa-spin" />
+                                            </td>
+                                            <td class="qa-num">
+                                                <DxSpinEdit Value="@line.ReworkQty"
+                                                            ValueChanged="@((decimal val) => OnLineReworkQtyChanged(line, val))"
+                                                            ValueExpression="@(() => line.ReworkQty)"
+                                                            MinValue="0m"
+                                                            MaxValue="@line.Qty"
+                                                            DisplayFormat="n4"
+                                                            CssClass="qa-spin" />
+                                            </td>
+                                            <td class="qa-num">
+                                                <DxSpinEdit Value="@line.HoldQty"
+                                                            ValueChanged="@((decimal val) => OnLineHoldQtyChanged(line, val))"
+                                                            ValueExpression="@(() => line.HoldQty)"
+                                                            MinValue="0m"
+                                                            MaxValue="@line.Qty"
+                                                            DisplayFormat="n4"
+                                                            CssClass="qa-spin" />
+                                            </td>
                                             <td>
-                                                <DxComboBox Data="@ResultOptions"
-                                                            TData="QaNamedOption"
-                                                            TValue="string"
-                                                            TextFieldName="@nameof(QaNamedOption.Name)"
-                                                            ValueFieldName="@nameof(QaNamedOption.Key)"
-                                                            Value="@line.Result"
-                                                            ValueChanged="@((string val) => OnLineResultChanged(line, val))"
-                                                            ValueExpression="@(() => line.Result)"
-                                                            CssClass="qa-result"
-                                                            InputCssClass="required-field" />
-                                            </td>
-                                            <td class="qa-num">
-                                                @if (isConditional)
-                                                {
-                                                    <DxSpinEdit @bind-Value="@line.AcceptQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
-                                                }
-                                                else
-                                                {
-                                                    <span>@line.AcceptQty.ToString("n4")</span>
-                                                }
-                                            </td>
-                                            <td class="qa-num">
-                                                @if (isConditional)
-                                                {
-                                                    <DxSpinEdit @bind-Value="@line.RejectQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
-                                                }
-                                                else
-                                                {
-                                                    <span>@line.RejectQty.ToString("n4")</span>
-                                                }
-                                            </td>
-                                            <td class="qa-num">
-                                                @if (isConditional)
-                                                {
-                                                    <DxSpinEdit @bind-Value="@line.ReworkQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
-                                                }
-                                                else
-                                                {
-                                                    <span>@line.ReworkQty.ToString("n4")</span>
-                                                }
-                                            </td>
-                                            <td class="qa-num">
-                                                @if (isConditional)
-                                                {
-                                                    <DxSpinEdit @bind-Value="@line.HoldQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
-                                                }
-                                                else
-                                                {
-                                                    <span>@line.HoldQty.ToString("n4")</span>
-                                                }
+                                                <span class="qa-result-pill @LineResultPillCss(line)">@LineResultPillLabel(line)</span>
                                             </td>
                                             <td>
                                                 <DxTextBox @bind-Text="@line.Notes"
@@ -498,82 +475,79 @@
                     <div class="qa-lines-compact">
                         @foreach (var line in Lines)
                         {
-                            var isConditional = IsConditional(line);
                             var unallocated = UnallocatedQty(line);
+                            var lineErr = LineInspectError(line);
                             <div class="qa-line-card qa-inspect-card" @key="line.LineNo">
-                                <div>
-                                    <strong class="code-style">@line.ItemCode</strong>
-                                    <span class="qa-muted"> · Line @line.LineNo · @line.Qty.ToString("n4") @line.Uom</span>
-                                    @if (LinePurchaseOrder(line) is { } poReference)
-                                    {
-                                        <p class="qa-muted mb-0">@poReference</p>
-                                    }
-                                    @if (!string.IsNullOrWhiteSpace(line.LotNo))
-                                    {
-                                        <p class="qa-muted mb-0">Lot @line.LotNo</p>
-                                    }
+                                <div class="qa-inspect-card__head">
+                                    <div>
+                                        <strong class="code-style">@line.ItemCode</strong>
+                                        <span class="qa-muted"> · Line @line.LineNo · QA Qty @line.Qty.ToString("n4") @line.Uom</span>
+                                        @if (LinePurchaseOrder(line) is { } poReference)
+                                        {
+                                            <p class="qa-muted mb-0">@poReference</p>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(line.LotNo))
+                                        {
+                                            <p class="qa-muted mb-0">Lot @line.LotNo</p>
+                                        }
+                                    </div>
+                                    <span class="qa-result-pill @LineResultPillCss(line)">@LineResultPillLabel(line)</span>
                                 </div>
                                 <DxFormLayout SizeMode="SizeMode.Small">
-                                    <DxFormLayoutItem Caption="Evaluated Qty *" ColSpanMd="6">
+                                    <DxFormLayoutItem Caption="Good (Accept) *" ColSpanMd="6">
                                         <Template Context="field">
-                                            <DxSpinEdit Value="@line.InspectedQty"
-                                                        ValueChanged="@((decimal val) => OnLineInspectedQtyChanged(line, val))"
-                                                        ValueExpression="@(() => line.InspectedQty)"
+                                            <DxSpinEdit Value="@line.AcceptQty"
+                                                        ValueChanged="@((decimal val) => OnLineAcceptQtyChanged(line, val))"
+                                                        ValueExpression="@(() => line.AcceptQty)"
                                                         MinValue="0m"
                                                         MaxValue="@line.Qty"
                                                         DisplayFormat="n4"
                                                         InputCssClass="required-field" />
                                         </Template>
                                     </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Result *" ColSpanMd="6">
+                                    <DxFormLayoutItem Caption="Reject" ColSpanMd="6">
                                         <Template Context="field">
-                                            <DxComboBox Data="@ResultOptions"
-                                                        TData="QaNamedOption"
-                                                        TValue="string"
-                                                        TextFieldName="@nameof(QaNamedOption.Name)"
-                                                        ValueFieldName="@nameof(QaNamedOption.Key)"
-                                                        Value="@line.Result"
-                                                        ValueChanged="@((string val) => OnLineResultChanged(line, val))"
-                                                        ValueExpression="@(() => line.Result)"
-                                                        InputCssClass="required-field" />
+                                            <DxSpinEdit Value="@line.RejectQty"
+                                                        ValueChanged="@((decimal val) => OnLineRejectQtyChanged(line, val))"
+                                                        ValueExpression="@(() => line.RejectQty)"
+                                                        MinValue="0m"
+                                                        MaxValue="@line.Qty"
+                                                        DisplayFormat="n4" />
                                         </Template>
                                     </DxFormLayoutItem>
-                                    @if (isConditional)
-                                    {
-                                        <DxFormLayoutItem Caption="Accept" ColSpanMd="6">
-                                            <Template Context="field">
-                                                <DxSpinEdit @bind-Value="@line.AcceptQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
-                                            </Template>
-                                        </DxFormLayoutItem>
-                                        <DxFormLayoutItem Caption="Reject" ColSpanMd="6">
-                                            <Template Context="field">
-                                                <DxSpinEdit @bind-Value="@line.RejectQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
-                                            </Template>
-                                        </DxFormLayoutItem>
-                                        <DxFormLayoutItem Caption="Rework" ColSpanMd="6">
-                                            <Template Context="field">
-                                                <DxSpinEdit @bind-Value="@line.ReworkQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
-                                            </Template>
-                                        </DxFormLayoutItem>
-                                        <DxFormLayoutItem Caption="Hold" ColSpanMd="6">
-                                            <Template Context="field">
-                                                <DxSpinEdit @bind-Value="@line.HoldQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
-                                            </Template>
-                                        </DxFormLayoutItem>
-                                    }
+                                    <DxFormLayoutItem Caption="Rework" ColSpanMd="6">
+                                        <Template Context="field">
+                                            <DxSpinEdit Value="@line.ReworkQty"
+                                                        ValueChanged="@((decimal val) => OnLineReworkQtyChanged(line, val))"
+                                                        ValueExpression="@(() => line.ReworkQty)"
+                                                        MinValue="0m"
+                                                        MaxValue="@line.Qty"
+                                                        DisplayFormat="n4" />
+                                        </Template>
+                                    </DxFormLayoutItem>
+                                    <DxFormLayoutItem Caption="Hold" ColSpanMd="6">
+                                        <Template Context="field">
+                                            <DxSpinEdit Value="@line.HoldQty"
+                                                        ValueChanged="@((decimal val) => OnLineHoldQtyChanged(line, val))"
+                                                        ValueExpression="@(() => line.HoldQty)"
+                                                        MinValue="0m"
+                                                        MaxValue="@line.Qty"
+                                                        DisplayFormat="n4" />
+                                        </Template>
+                                    </DxFormLayoutItem>
                                     <DxFormLayoutItem Caption="Defect / Remark" ColSpanMd="12">
                                         <Template Context="field">
                                             <DxTextBox @bind-Text="@line.Notes" NullText="@LineNotesPlaceholder(line)" />
                                         </Template>
                                     </DxFormLayoutItem>
                                 </DxFormLayout>
-                                @if (isConditional && unallocated != 0m)
+                                @if (unallocated > 0m)
                                 {
-                                    <p class="qa-unallocated mb-0">Unallocated: @unallocated.ToString("0.####")</p>
+                                    <p class="qa-unallocated mb-0">Remaining: @unallocated.ToString("0.####")</p>
                                 }
-                                @if (!string.IsNullOrWhiteSpace(LineInspectError(line)))
+                                else if (!string.IsNullOrWhiteSpace(lineErr))
                                 {
-                                    <p class="qa-row-error__msg">@LineInspectError(line)</p>
+                                    <p class="qa-row-error__msg">@lineErr</p>
                                 }
                             </div>
                         }
@@ -654,7 +628,6 @@
                                     {
                                         <p class="qa-muted mb-0">@poReference</p>
                                     }
-                                    <p class="qa-muted mb-0">@line.Qty.ToString("n4") @line.Uom · Inspected @line.InspectedQty.ToString("n4") · Pending @PendingQty(line).ToString("n4")</p>
                                     <p class="qa-muted mb-0">@line.Qty.ToString("n4") @line.Uom · Evaluated @line.InspectedQty.ToString("n4")</p>
                                     <p class="qa-muted mb-0">@QaLabels.Result(line.Inspection?.Result) · @DispositionSummary(line)</p>
                                     @if (CanEditIncomingQty)
@@ -962,7 +935,7 @@
         <BodyContentTemplate>
             <p class="mr-confirm__copy">@CommitInspectionHeadline</p>
             <div class="qa-confirm-totals">
-                <span>Accept: <strong>@TotalAcceptQty.ToString("0.####")</strong></span>
+                <span>Good (Accept): <strong>@TotalAcceptQty.ToString("0.####")</strong></span>
                 <span>Reject: <strong>@TotalRejectQty.ToString("0.####")</strong></span>
                 <span>Rework: <strong>@TotalReworkQty.ToString("0.####")</strong></span>
                 <span>Hold: <strong>@TotalHoldQty.ToString("0.####")</strong></span>
@@ -971,10 +944,17 @@
             {
                 <p class="qa-confirm-hint">
                     <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                    @BlankNonPassRemarksCount Fail/Conditional line(s) have no defect remark. You can still continue or go back to add notes.
+                    @BlankNonPassRemarksCount line(s) with Reject, Rework, or Hold have no remark. You can still continue or go back to add notes.
                 </p>
             }
-            <p class="qa-muted mb-0">Inspection record only — stock balances and document posting are not changed.</p>
+            @if (QaControlActive)
+            {
+                <p class="qa-muted mb-0">Quality control active — completing/approving issues posting grants and holds. Stock balances are only changed when Inventory or Production posts.</p>
+            }
+            else
+            {
+                <p class="qa-muted mb-0">Inspection record only — stock balances and document posting are not changed.</p>
+            }
         </BodyContentTemplate>
         <FooterContentTemplate>
             <div class="mr-popup-footer__actions">

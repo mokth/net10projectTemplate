@@ -9,6 +9,7 @@ namespace ErpWeb.UI.Quality;
 public partial class QaRequestPopup : ComponentBase
 {
     [Inject] private IQaCaseService Cases { get; set; } = default!;
+    [Inject] private IQaPolicyService Policies { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
     [Inject] private AppNavigation Navigation { get; set; } = default!;
 
@@ -26,12 +27,14 @@ public partial class QaRequestPopup : ComponentBase
     [Parameter] public EventCallback<QaCaseDto> OnCreated { get; set; }
 
     private bool _wasVisible;
-    private bool _submittingInspectNow;
     private bool _canAddAndSubmit;
     private bool _canEdit;
 
     protected bool IsLoading;
     protected bool IsSubmitting;
+    protected bool OpenInspectionAfterCreate;
+    protected QaPolicyDto Policy = QaPolicyService.DefaultPolicy();
+    protected bool QaControlActive => Policy.IsControlActiveForSource(ActiveSourceType);
     protected string? ErrorText;
     protected string ActiveSourceType = string.Empty;
     protected string NoteForQc = string.Empty;
@@ -102,8 +105,14 @@ public partial class QaRequestPopup : ComponentBase
     {
         ErrorText = null;
         NoteForQc = string.Empty;
+        OpenInspectionAfterCreate = false;
         ActiveSourceType = PrimarySourceType;
         SelectedLotId = null;
+
+        var policyResult = await Policies.GetEffectivePolicyAsync();
+        Policy = policyResult.Succeeded && policyResult.Policy is not null
+            ? policyResult.Policy
+            : QaPolicyService.DefaultPolicy();
 
         var canAdd = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Add);
         var canSubmit = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Submit);
@@ -301,7 +310,7 @@ public partial class QaRequestPopup : ComponentBase
         }
     }
 
-    protected async Task SubmitAsync(bool inspectNow)
+    protected async Task SubmitAsync()
     {
         if (IsSubmitting || !CanSubmitRequest)
         {
@@ -318,8 +327,8 @@ public partial class QaRequestPopup : ComponentBase
             return;
         }
 
+        var openInspectionNow = CanInspectNow && OpenInspectionAfterCreate;
         IsSubmitting = true;
-        _submittingInspectNow = inspectNow;
         ErrorText = null;
 
         try
@@ -354,6 +363,8 @@ public partial class QaRequestPopup : ComponentBase
                     LocationCode = row.LocationCode,
                     ItemStatus = row.ItemStatus,
                     SourceLineId = row.SourceLineId,
+                    PoNo = row.PoNo,
+                    PoRelNo = row.PoRelNo,
                     PoLineNo = row.PoLineNo,
                     SourceIdentity = row.DisplayText
                 }).ToList()
@@ -369,7 +380,7 @@ public partial class QaRequestPopup : ComponentBase
             Visible = false;
             _wasVisible = false;
             await VisibleChanged.InvokeAsync(false);
-            if (inspectNow)
+            if (openInspectionNow)
             {
                 var target = $"/quality/cases/view/{result.Case.CaseNo}";
                 if (!string.IsNullOrWhiteSpace(ReturnUrl))
@@ -389,7 +400,6 @@ public partial class QaRequestPopup : ComponentBase
         finally
         {
             IsSubmitting = false;
-            _submittingInspectNow = false;
         }
     }
 
