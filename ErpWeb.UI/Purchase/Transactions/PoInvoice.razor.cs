@@ -9,8 +9,10 @@ using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Purchase.Transactions;
 
-public partial class PoInvoice : CommercialPageBase
+public partial class PoInvoice : CommercialPageBase, IDisposable
 {
+    private const int PoPickerPageSize = 50;
+
     private Task<bool> CheckInvoiceAccessAsync(CancellationToken cancellationToken = default) =>
         CheckInvoicePageAsync(ExtensionPageRoute.PurchaseInvoiceMenu, ExtensionPageRoute.EntryScreenKind, cancellationToken);
 
@@ -30,6 +32,14 @@ public partial class PoInvoice : CommercialPageBase
     private string? _loadedKey;
     private bool _isDirty;
     private bool _openedFromPostSave;
+    private string _committedVendorCode = string.Empty;
+    private int _vendorPickerKey;
+    private bool _revertingVendor;
+    private int _vendorGen;
+    private int _pickerGen;
+    private int _poPickerServerSkip;
+    private bool _disposed;
+    private readonly Dictionary<string, decimal> _pickerDraftQtys = new(StringComparer.OrdinalIgnoreCase);
 
     protected bool IsLoading = true;
     protected bool IsSubmitting;
@@ -37,6 +47,7 @@ public partial class PoInvoice : CommercialPageBase
     protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected string? StatusMessage;
+    protected string? VendorGuardMessage;
     protected PoInvoiceDocument Model { get; set; } = new()
     {
         Type = PoInvoiceTypes.Invoice,
@@ -51,10 +62,14 @@ public partial class PoInvoice : CommercialPageBase
     protected List<IvCodeLookupRow> Departments { get; set; } = [];
     protected List<IvCodeLookupRow> Projects { get; set; } = [];
     protected List<LineEdit> EditLines { get; set; } = [];
-    protected List<PoInvoicePoLinePickerRow> PoPickerRows { get; set; } = [];
-    protected IReadOnlyList<object> SelectedPoLines { get; set; } = [];
+    protected List<PoInvoicePickerRowVm> PoPickerRows { get; set; } = [];
+    protected IReadOnlyList<PoInvoicePickerRowVm> SelectedPoPickerRows =>
+        PoPickerRows.Where(x => x.IsSelected).ToList();
+    protected PoInvoicePickerRowVm? InspectedPoPickerRow { get; set; }
     protected bool PoPickerVisible;
     protected bool PoPickerLoading;
+    protected string? PoPickerError;
+    protected string? PoPickerPagingNotice;
     protected bool LineEditVisible;
     protected LineEdit? EditingLine;
     protected decimal LineEditQty;
@@ -63,7 +78,16 @@ public partial class PoInvoice : CommercialPageBase
     protected string? LineEditError;
     protected string? PoPickerSearchText;
     protected int PoPickerTotalCount;
-    protected bool PoPickerHasMore => PoPickerRows.Count < PoPickerTotalCount;
+    protected bool PoPickerHasMore => _poPickerServerSkip < PoPickerTotalCount;
+    protected bool HasInvalidSelectedDraftQty =>
+        !IsQuantityCorrection
+        && SelectedPoPickerRows.Any(x =>
+            x.HasDraftError || PoInvoicePickerLogic.ValidateDraftQty(x.DraftQty, x.InvoiceableQty) is not null);
+    protected bool CanAddSelectedPoLines =>
+        CanMutateLines
+        && !PoPickerLoading
+        && SelectedPoPickerRows.Count > 0
+        && !HasInvalidSelectedDraftQty;
     protected int ActiveTabIndex;
     protected decimal? PriceToleranceEdit
     {
@@ -184,12 +208,18 @@ public partial class PoInvoice : CommercialPageBase
 
     private async Task LoadAsync()
     {
+        InvalidateVendorWork();
+        InvalidatePoPickerWork();
+        PoPickerVisible = false;
+        LineEditVisible = false;
+        EditingLine = null;
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
         ConfirmDiscardVisible = false;
         _isDirty = false;
         _openedFromPostSave = false;
+        VendorGuardMessage = null;
         _canAddCreditNote = false;
         _canAddDebitNote = false;
 
@@ -223,6 +253,7 @@ public partial class PoInvoice : CommercialPageBase
             }
 
             Model = result.Document;
+            _committedVendorCode = Model.VendorCode ?? string.Empty;
             EditLines = Model.Lines.Select(LineEdit.FromDto).ToList();
             if (IsEdit && (!CanEditPermission || !Model.CanEdit) && !string.IsNullOrWhiteSpace(Model.DocNo))
             {
@@ -249,6 +280,7 @@ public partial class PoInvoice : CommercialPageBase
                 CurrRate = 1m,
                 CanEdit = true
             };
+            _committedVendorCode = string.Empty;
             EditLines = [];
         }
 
@@ -268,6 +300,28 @@ public partial class PoInvoice : CommercialPageBase
         }
 
         IsLoading = false;
+    }
+
+    protected void OnTypeChanged(string? nextType)
+    {
+        if (!IsNew || IsSubmitting)
+        {
+            return;
+        }
+
+        var normalized = string.Equals(nextType, PoInvoiceTypes.CreditNote, StringComparison.OrdinalIgnoreCase)
+            ? PoInvoiceTypes.CreditNote
+            : PoInvoiceTypes.Invoice;
+        if (string.Equals(Model.Type, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        Model.Type = normalized;
+        MarkDirty();
+        PoPickerVisible = false;
+        InvalidatePoPickerWork();
+        VendorGuardMessage = null;
     }
 
     protected void OnCurrencyChanged(string? code)
@@ -295,7 +349,41 @@ public partial class PoInvoice : CommercialPageBase
 
     protected async Task OnVendorChanged(string? vendorCode)
     {
-        Model.VendorCode = vendorCode ?? string.Empty;
+        if (_revertingVendor)
+        {
+            return;
+        }
+
+        var nextVendor = (vendorCode ?? string.Empty).Trim();
+        var currentVendor = _committedVendorCode.Trim();
+        var isDifferentVendor = !string.Equals(nextVendor, currentVendor, StringComparison.OrdinalIgnoreCase);
+
+        if (isDifferentVendor && EditLines.Count > 0)
+        {
+            _revertingVendor = true;
+            try
+            {
+                InvalidateVendorWork();
+                InvalidatePoPickerWork();
+                PoPickerVisible = false;
+                Model.VendorCode = _committedVendorCode;
+                _vendorPickerKey++;
+                VendorGuardMessage = "Remove existing source lines before changing or clearing the vendor.";
+            }
+            finally
+            {
+                _revertingVendor = false;
+            }
+
+            return;
+        }
+
+        VendorGuardMessage = null;
+        InvalidatePoPickerWork();
+        PoPickerVisible = false;
+
+        Model.VendorCode = nextVendor;
+        _committedVendorCode = nextVendor;
         MarkDirty();
         if (!string.IsNullOrWhiteSpace(Model.VendorCode)
             && string.Equals(ErrorMessage, "Select a vendor first.", StringComparison.Ordinal))
@@ -303,14 +391,30 @@ public partial class PoInvoice : CommercialPageBase
             ErrorMessage = null;
         }
 
-        if (!IsEditable || string.IsNullOrWhiteSpace(Model.VendorCode))
+        var vendorGen = Interlocked.Increment(ref _vendorGen);
+        if (!IsEditable || string.IsNullOrWhiteSpace(nextVendor))
         {
             return;
         }
 
+        var loadedKey = _loadedKey;
+        var docType = Model.Type;
+
         if (!await CheckInvoiceAccessAsync()) return;
-        var defaults = await Invoices.GetVendorDefaultsAsync(Model.VendorCode, Model.DocDate);
+        var defaults = await Invoices.GetVendorDefaultsAsync(nextVendor, Model.DocDate);
         if (!await CheckInvoiceAccessAsync()) return;
+
+        if (_disposed
+            || vendorGen != _vendorGen
+            || !IsEditable
+            || !string.Equals(Model.VendorCode, nextVendor, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_committedVendorCode, nextVendor, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_loadedKey, loadedKey, StringComparison.Ordinal)
+            || !string.Equals(Model.Type, docType, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
         if (!defaults.Succeeded || defaults.VendorDefaults is null)
         {
             return;
@@ -336,6 +440,11 @@ public partial class PoInvoice : CommercialPageBase
 
     protected async Task OpenPoPickerAsync()
     {
+        if (!CanMutateLines)
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(Model.VendorCode))
         {
             ErrorMessage = "Select a vendor first.";
@@ -347,10 +456,8 @@ public partial class PoInvoice : CommercialPageBase
             ErrorMessage = null;
         }
 
+        InvalidatePoPickerWork();
         PoPickerSearchText = null;
-        PoPickerRows = [];
-        PoPickerTotalCount = 0;
-        SelectedPoLines = [];
         PoPickerVisible = true;
         await LoadPoPickerPageAsync(append: false);
     }
@@ -359,95 +466,270 @@ public partial class PoInvoice : CommercialPageBase
 
     protected Task LoadMorePoPickerAsync() => LoadPoPickerPageAsync(append: true);
 
-    private async Task LoadPoPickerPageAsync(bool append)
+    protected void OnPoPickerVisibleChanged(bool visible)
     {
-        if (string.IsNullOrWhiteSpace(Model.VendorCode))
+        if (visible)
+        {
+            PoPickerVisible = true;
+            return;
+        }
+
+        ClosePoPicker();
+    }
+
+    protected void ClosePoPicker()
+    {
+        PoPickerVisible = false;
+        InvalidatePoPickerWork();
+    }
+
+    protected void OnTogglePoPickerRow(PoInvoicePickerRowVm row, bool selected)
+    {
+        if (PoPickerLoading || !CanMutateLines)
         {
             return;
         }
 
+        row.IsSelected = selected;
+        if (selected)
+        {
+            row.DraftQty = row.InvoiceableQty;
+            row.DraftQtyError = IsQuantityCorrection
+                ? null
+                : PoInvoicePickerLogic.ValidateDraftQty(row.DraftQty, row.InvoiceableQty);
+            _pickerDraftQtys[row.RowKey] = row.DraftQty;
+        }
+        else
+        {
+            row.DraftQty = 0m;
+            row.DraftQtyError = null;
+            _pickerDraftQtys.Remove(row.RowKey);
+        }
+
+        if (PoPickerError is not null && SelectedPoPickerRows.Count > 0 && !HasInvalidSelectedDraftQty)
+        {
+            PoPickerError = null;
+        }
+    }
+
+    protected void OnPickerDraftQtyChanged(PoInvoicePickerRowVm row, decimal value)
+    {
+        if (PoPickerLoading || !CanMutateLines || !row.IsSelected || IsQuantityCorrection)
+        {
+            return;
+        }
+
+        row.DraftQty = value;
+        row.DraftQtyError = PoInvoicePickerLogic.ValidateDraftQty(value, row.InvoiceableQty);
+        _pickerDraftQtys[row.RowKey] = value;
+
+        if (row.DraftQtyError is null && PoPickerError is not null && !HasInvalidSelectedDraftQty)
+        {
+            PoPickerError = null;
+        }
+    }
+
+    protected void ToggleInspectPoPickerRow(PoInvoicePickerRowVm row)
+    {
+        if (InspectedPoPickerRow is not null
+            && string.Equals(InspectedPoPickerRow.RowKey, row.RowKey, StringComparison.OrdinalIgnoreCase))
+        {
+            InspectedPoPickerRow = null;
+            return;
+        }
+
+        InspectedPoPickerRow = row;
+    }
+
+    private async Task LoadPoPickerPageAsync(bool append)
+    {
+        if (string.IsNullOrWhiteSpace(Model.VendorCode) || !PoPickerVisible || !CanMutateLines || _disposed)
+        {
+            return;
+        }
+
+        var vendorCode = Model.VendorCode.Trim();
+        var loadedKey = _loadedKey;
+        var docType = Model.Type;
+        var gen = Interlocked.Increment(ref _pickerGen);
+        var skip = append ? _poPickerServerSkip : 0;
+        var previousTotalCount = PoPickerTotalCount;
+
+        if (!append)
+        {
+            ClearPoPickerSelectionState();
+            PoPickerRows = [];
+            PoPickerTotalCount = 0;
+            _poPickerServerSkip = 0;
+            PoPickerPagingNotice = null;
+            InspectedPoPickerRow = null;
+        }
+
+        PoPickerError = null;
         PoPickerLoading = true;
         try
         {
             if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.SearchInvoiceablePoLinesAsync(
-                Model.VendorCode,
+                vendorCode,
                 PoPickerSearchText,
-                skip: append ? PoPickerRows.Count : 0,
-                take: 50);
+                skip: skip,
+                take: PoPickerPageSize);
             if (!await CheckInvoiceAccessAsync()) return;
-            if (!result.Succeeded)
+
+            if (!IsPoPickerContextCurrent(gen, vendorCode, loadedKey, docType))
             {
-                ErrorMessage = result.ErrorMessage;
                 return;
             }
 
-            if (append)
+            if (!result.Succeeded)
             {
-                var known = new HashSet<string>(
-                    PoPickerRows.Select(x => x.DisplayText),
-                    StringComparer.OrdinalIgnoreCase);
-                foreach (var row in result.PoLinePickerRows.Where(x => known.Add(x.DisplayText)))
-                {
-                    PoPickerRows.Add(row);
-                }
-
-                PoPickerRows = PoPickerRows.ToList();
-            }
-            else
-            {
-                PoPickerRows = result.PoLinePickerRows.ToList();
-                SelectedPoLines = [];
+                PoPickerError = result.ErrorMessage ?? "Unable to search invoiceable PO lines.";
+                return;
             }
 
+            var existingLineKeys = EditLines
+                .Where(x => !string.IsNullOrWhiteSpace(x.PoNo) && x.PoRelNo.HasValue && x.PoLineNo.HasValue)
+                .Select(x => PoInvoicePickerLogic.BuildRowKey(x.PoNo!, x.PoRelNo!.Value, x.PoLineNo!.Value))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var merge = PoInvoicePickerLogic.MergePickerPage(
+                PoPickerRows,
+                result.PoLinePickerRows,
+                existingLineKeys,
+                append,
+                previousTotalCount,
+                result.PoLinePickerTotalCount);
+
+            PoPickerRows = merge.Rows;
+            _poPickerServerSkip = skip + result.PoLinePickerRows.Count;
             PoPickerTotalCount = result.PoLinePickerTotalCount;
+            if (merge.PagingShifted)
+            {
+                PoPickerPagingNotice = "Available PO lines changed while paging. Refresh the search to view the latest list.";
+            }
+
+            if (PoPickerRows.Count == 0 && !PoPickerHasMore)
+            {
+                PoPickerError = "No remaining invoiceable PO lines match the current search.";
+            }
         }
         finally
         {
-            PoPickerLoading = false;
+            if (gen == _pickerGen)
+            {
+                PoPickerLoading = false;
+            }
         }
     }
 
     protected void AddSelectedPoLines()
     {
-        foreach (var obj in SelectedPoLines)
+        if (!CanMutateLines || PoPickerLoading)
         {
-            if (obj is not PoInvoicePoLinePickerRow row)
-            {
-                continue;
-            }
-
-            if (EditLines.Any(x =>
-                    string.Equals(x.PoNo, row.PoNo, StringComparison.OrdinalIgnoreCase)
-                    && x.PoRelNo == row.PoRelNo
-                    && x.PoLineNo == row.Line))
-            {
-                continue;
-            }
-
-            EditLines.Add(new LineEdit
-            {
-                ClientKey = Guid.NewGuid().ToString("N"),
-                ICode = row.ICode ?? string.Empty,
-                IDesc = row.IDesc,
-                Qty = row.InvoiceableQty,
-                MaxInvoiceableQty = row.InvoiceableQty,
-                UnitPrice = row.PoUnitPrice,
-                SellingUom = row.PurchaseUom,
-                TaxGroup = row.TaxGroup,
-                IsInclusive = row.IsInclusive,
-                OneTime = row.OneTime,
-                PoNo = row.PoNo,
-                PoRelNo = row.PoRelNo,
-                PoLineNo = row.Line,
-                NetAmount = Math.Round(row.InvoiceableQty * row.PoUnitPrice, 2),
-                Amount = Math.Round(row.InvoiceableQty * row.PoUnitPrice, 2)
-            });
+            return;
         }
 
+        var selectedSnapshot = SelectedPoPickerRows.ToList();
+        if (selectedSnapshot.Count == 0)
+        {
+            PoPickerError = "Select at least one invoiceable PO line.";
+            return;
+        }
+
+        if (!IsQuantityCorrection)
+        {
+            foreach (var row in selectedSnapshot)
+            {
+                row.DraftQtyError = PoInvoicePickerLogic.ValidateDraftQty(row.DraftQty, row.InvoiceableQty);
+            }
+
+            if (selectedSnapshot.Any(x => x.HasDraftError))
+            {
+                PoPickerError = "Fix invalid invoice quantities before adding selected lines.";
+                return;
+            }
+        }
+
+        var draftQtys = IsQuantityCorrection
+            ? selectedSnapshot.ToDictionary(x => x.RowKey, x => x.InvoiceableQty, StringComparer.OrdinalIgnoreCase)
+            : selectedSnapshot.ToDictionary(x => x.RowKey, x => x.DraftQty, StringComparer.OrdinalIgnoreCase);
+
+        var stage = PoInvoicePickerLogic.StageSelectedLines(
+            selectedSnapshot,
+            draftQtys,
+            EditLines,
+            allowPartialDraftQty: !IsQuantityCorrection);
+
+        if (!stage.Succeeded)
+        {
+            PoPickerError = stage.ErrorMessage ?? "Unable to stage selected PO lines.";
+            return;
+        }
+
+        if (stage.StagedLines.Count == 0)
+        {
+            PoPickerError = "Selected PO lines are already on this invoice.";
+            return;
+        }
+
+        EditLines.AddRange(stage.StagedLines);
         RecalcTotals();
         MarkDirty();
+        VendorGuardMessage = null;
         PoPickerVisible = false;
+        InvalidatePoPickerWork();
+    }
+
+    private bool IsPoPickerContextCurrent(int gen, string vendorCode, string? loadedKey, string docType) =>
+        !_disposed
+        && gen == _pickerGen
+        && PoPickerVisible
+        && CanMutateLines
+        && string.Equals(Model.VendorCode.Trim(), vendorCode, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(_loadedKey, loadedKey, StringComparison.Ordinal)
+        && string.Equals(Model.Type, docType, StringComparison.OrdinalIgnoreCase);
+
+    private void InvalidateVendorWork()
+    {
+        Interlocked.Increment(ref _vendorGen);
+    }
+
+    private void InvalidatePoPickerWork()
+    {
+        Interlocked.Increment(ref _pickerGen);
+        PoPickerLoading = false;
+        PoPickerRows = [];
+        PoPickerTotalCount = 0;
+        _poPickerServerSkip = 0;
+        PoPickerError = null;
+        PoPickerPagingNotice = null;
+        InspectedPoPickerRow = null;
+        _pickerDraftQtys.Clear();
+    }
+
+    private void ClearPoPickerSelectionState()
+    {
+        foreach (var row in PoPickerRows)
+        {
+            row.IsSelected = false;
+            row.DraftQty = 0m;
+            row.DraftQtyError = null;
+        }
+
+        _pickerDraftQtys.Clear();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        InvalidateVendorWork();
+        InvalidatePoPickerWork();
     }
 
     protected void OpenLineEdit(LineEdit line)
@@ -505,12 +787,7 @@ public partial class PoInvoice : CommercialPageBase
             return;
         }
 
-        EditingLine.Qty = Math.Round(LineEditQty, 4, MidpointRounding.AwayFromZero);
-        EditingLine.UnitPrice = Math.Round(LineEditUnitPrice, 6, MidpointRounding.AwayFromZero);
-        EditingLine.ItemGlCode = trimmedGl;
-        var amount = Math.Round(EditingLine.Qty * EditingLine.UnitPrice, 2, MidpointRounding.AwayFromZero);
-        EditingLine.Amount = amount;
-        EditingLine.NetAmount = amount;
+        PoInvoicePickerLogic.ApplyLineEditValues(EditingLine, LineEditQty, LineEditUnitPrice, trimmedGl);
         RecalcTotals();
         MarkDirty();
         CloseLineEdit();
@@ -524,6 +801,11 @@ public partial class PoInvoice : CommercialPageBase
         }
 
         EditLines.Remove(line);
+        if (EditLines.Count == 0)
+        {
+            VendorGuardMessage = null;
+        }
+
         RecalcTotals();
         MarkDirty();
     }
@@ -546,7 +828,11 @@ public partial class PoInvoice : CommercialPageBase
         }
 
         var src = result.Document;
+        InvalidateVendorWork();
+        InvalidatePoPickerWork();
+        VendorGuardMessage = null;
         Model.VendorCode = src.VendorCode;
+        _committedVendorCode = src.VendorCode ?? string.Empty;
         Model.VendorName = src.VendorName;
         Model.Currency = src.Currency;
         Model.CurrRate = src.CurrRate;
@@ -718,6 +1004,7 @@ public partial class PoInvoice : CommercialPageBase
         if (result.Succeeded && result.Document is not null)
         {
             Model = result.Document;
+            _committedVendorCode = Model.VendorCode ?? string.Empty;
             EditLines = Model.Lines.Select(LineEdit.FromDto).ToList();
             if (IsEdit && (!CanEditPermission || !Model.CanEdit) && !string.IsNullOrWhiteSpace(Model.DocNo))
             {
@@ -837,7 +1124,7 @@ public partial class PoInvoice : CommercialPageBase
     protected void DismissStatus() => StatusMessage = null;
     protected void DismissError() => ErrorMessage = null;
 
-    protected sealed class LineEdit
+    public sealed class LineEdit
     {
         public string ClientKey { get; set; } = Guid.NewGuid().ToString("N");
         public string ICode { get; set; } = string.Empty;
@@ -888,5 +1175,225 @@ public partial class PoInvoice : CommercialPageBase
             PoLineNo = x.PoLineNo,
             ReferencedInvoiceLineNo = x.ReferencedInvoiceLineNo
         };
+    }
+}
+
+public sealed class PoInvoicePickerRowVm
+{
+    public string RowKey { get; init; } = string.Empty;
+    public string PoNo { get; init; } = string.Empty;
+    public short PoRelNo { get; init; }
+    public short Line { get; init; }
+    public string ICode { get; init; } = string.Empty;
+    public string? IDesc { get; init; }
+    public string? PurchaseUom { get; init; }
+    public decimal PoUnitPrice { get; init; }
+    public decimal OrderedQty { get; init; }
+    public decimal RecvQty { get; init; }
+    public decimal ReturnQty { get; init; }
+    public decimal InvoicedQty { get; init; }
+    public decimal InvoiceableQty { get; init; }
+    public decimal NetReceivedQty { get; init; }
+    public bool? OneTime { get; init; }
+    public string? TaxGroup { get; init; }
+    public bool IsInclusive { get; init; }
+
+    public bool IsSelected { get; set; }
+    public decimal DraftQty { get; set; }
+    public string? DraftQtyError { get; set; }
+    public bool HasDraftError => !string.IsNullOrWhiteSpace(DraftQtyError);
+
+    public static PoInvoicePickerRowVm FromDto(PoInvoicePoLinePickerRow row) => new()
+    {
+        RowKey = PoInvoicePickerLogic.BuildRowKey(row.PoNo, row.PoRelNo, row.Line),
+        PoNo = row.PoNo,
+        PoRelNo = row.PoRelNo,
+        Line = row.Line,
+        ICode = row.ICode ?? string.Empty,
+        IDesc = row.IDesc,
+        PurchaseUom = row.PurchaseUom,
+        PoUnitPrice = row.PoUnitPrice,
+        OrderedQty = row.OrderedQty,
+        RecvQty = row.RecvQty,
+        ReturnQty = row.ReturnQty,
+        InvoicedQty = row.InvoicedQty,
+        InvoiceableQty = row.InvoiceableQty,
+        NetReceivedQty = row.NetReceivedQty,
+        OneTime = row.OneTime,
+        TaxGroup = row.TaxGroup,
+        IsInclusive = row.IsInclusive
+    };
+}
+
+public sealed record PoInvoicePickerMergeResult(
+    List<PoInvoicePickerRowVm> Rows,
+    bool PagingShifted);
+
+public sealed record PoInvoicePickerStageResult(
+    bool Succeeded,
+    List<PoInvoice.LineEdit> StagedLines,
+    string? ErrorMessage);
+
+public static class PoInvoicePickerLogic
+{
+    public static string BuildRowKey(string poNo, short poRelNo, short lineNo) =>
+        $"{poNo}|{poRelNo}|{lineNo}";
+
+    public static string? ValidateDraftQty(decimal qty, decimal invoiceableQty)
+    {
+        if (invoiceableQty <= 0m)
+        {
+            return "No invoiceable quantity available.";
+        }
+
+        if (qty <= 0m)
+        {
+            return "Quantity must be greater than zero.";
+        }
+
+        if (PoOrderCalc.RoundQty(qty) != qty)
+        {
+            return "Quantity supports up to 4 decimal places.";
+        }
+
+        if (qty > invoiceableQty)
+        {
+            return $"Cannot exceed invoiceable ({invoiceableQty:n4}).";
+        }
+
+        return null;
+    }
+
+    public static PoInvoicePickerMergeResult MergePickerPage(
+        IReadOnlyList<PoInvoicePickerRowVm> existingVisibleRows,
+        IReadOnlyList<PoInvoicePoLinePickerRow> pageRows,
+        IReadOnlySet<string> existingDocumentLineKeys,
+        bool append,
+        int previousTotalCount,
+        int newTotalCount)
+    {
+        var result = append ? existingVisibleRows.ToList() : new List<PoInvoicePickerRowVm>();
+        var knownKeys = result
+            .Select(x => x.RowKey)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var duplicateEncountered = false;
+        foreach (var dto in pageRows)
+        {
+            var key = BuildRowKey(dto.PoNo, dto.PoRelNo, dto.Line);
+            if (existingDocumentLineKeys.Contains(key))
+            {
+                continue;
+            }
+
+            if (!knownKeys.Add(key))
+            {
+                duplicateEncountered = true;
+                continue;
+            }
+
+            result.Add(PoInvoicePickerRowVm.FromDto(dto));
+        }
+
+        var pagingShifted = append && (duplicateEncountered || newTotalCount != previousTotalCount);
+        return new PoInvoicePickerMergeResult(result, pagingShifted);
+    }
+
+    public static void ApplyLineEditValues(
+        PoInvoice.LineEdit line,
+        decimal qty,
+        decimal unitPrice,
+        string? itemGlCode)
+    {
+        line.Qty = Math.Round(qty, 4, MidpointRounding.AwayFromZero);
+        line.UnitPrice = Math.Round(unitPrice, 6, MidpointRounding.AwayFromZero);
+        line.ItemGlCode = itemGlCode;
+        var amount = Math.Round(line.Qty * line.UnitPrice, 2, MidpointRounding.AwayFromZero);
+        line.Amount = amount;
+        line.NetAmount = amount;
+    }
+
+    /// <summary>
+    /// Creates a draft invoice line from a picker row. Untouched default quantities
+    /// (<c>draftQty == row.InvoiceableQty</c>) preserve the original <c>AddSelectedPoLines</c>
+    /// rounding, while edited quantities (<c>draftQty != row.InvoiceableQty</c>) reuse
+    /// <see cref="ApplyLineEditValues"/> for exact parity with the line edit popup.
+    /// </summary>
+    public static PoInvoice.LineEdit CreateLineEdit(
+        PoInvoicePickerRowVm row,
+        decimal draftQty,
+        bool allowPartialDraftQty)
+    {
+        var effectiveQty = allowPartialDraftQty ? draftQty : row.InvoiceableQty;
+        var line = new PoInvoice.LineEdit
+        {
+            ClientKey = Guid.NewGuid().ToString("N"),
+            ICode = row.ICode,
+            IDesc = row.IDesc,
+            Qty = row.InvoiceableQty,
+            MaxInvoiceableQty = row.InvoiceableQty,
+            UnitPrice = row.PoUnitPrice,
+            SellingUom = row.PurchaseUom,
+            TaxGroup = row.TaxGroup,
+            IsInclusive = row.IsInclusive,
+            OneTime = row.OneTime,
+            PoNo = row.PoNo,
+            PoRelNo = row.PoRelNo,
+            PoLineNo = row.Line
+        };
+
+        if (allowPartialDraftQty && effectiveQty != row.InvoiceableQty)
+        {
+            ApplyLineEditValues(line, effectiveQty, row.PoUnitPrice, itemGlCode: null);
+        }
+        else
+        {
+            var defaultAmount = Math.Round(row.InvoiceableQty * row.PoUnitPrice, 2);
+            line.NetAmount = defaultAmount;
+            line.Amount = defaultAmount;
+        }
+
+        return line;
+    }
+
+    public static PoInvoicePickerStageResult StageSelectedLines(
+        IReadOnlyList<PoInvoicePickerRowVm> selectedRows,
+        IReadOnlyDictionary<string, decimal> draftQtys,
+        IReadOnlyList<PoInvoice.LineEdit> existingLines,
+        bool allowPartialDraftQty)
+    {
+        var existingKeys = existingLines
+            .Where(x => !string.IsNullOrWhiteSpace(x.PoNo) && x.PoRelNo.HasValue && x.PoLineNo.HasValue)
+            .Select(x => BuildRowKey(x.PoNo!, x.PoRelNo!.Value, x.PoLineNo!.Value))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var staged = new List<PoInvoice.LineEdit>();
+        foreach (var row in selectedRows)
+        {
+            if (!existingKeys.Add(row.RowKey))
+            {
+                continue;
+            }
+
+            var qty = allowPartialDraftQty && draftQtys.TryGetValue(row.RowKey, out var configured)
+                ? configured
+                : row.InvoiceableQty;
+
+            if (allowPartialDraftQty)
+            {
+                var error = ValidateDraftQty(qty, row.InvoiceableQty);
+                if (error is not null)
+                {
+                    return new PoInvoicePickerStageResult(
+                        false,
+                        [],
+                        $"PO {row.PoNo}/{row.PoRelNo} line {row.Line} ({row.ICode}): {error}");
+                }
+            }
+
+            staged.Add(CreateLineEdit(row, qty, allowPartialDraftQty));
+        }
+
+        return new PoInvoicePickerStageResult(true, staged, null);
     }
 }

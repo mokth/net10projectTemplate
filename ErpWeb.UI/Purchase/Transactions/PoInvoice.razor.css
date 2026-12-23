@@ -6,3 +6,123 @@
     gap: 8px;
     align-items: center;
 }
+
+.poinvoice-picker-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, #b54708 30%, var(--line, #d7dde5));
+    background: color-mix(in srgb, #b54708 10%, var(--surface, #fff));
+    color: #b54708;
+    font-size: 0.84rem;
+}
+
+.poinvoice-picker-check,
+.poinvoice-picker-info {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.poinvoice-picker-item-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    line-height: 1.25;
+    min-width: 0;
+}
+
+.poinvoice-picker-item-stack__code {
+    font-weight: 600;
+    font-size: 0.86rem;
+    color: var(--text, #1c2430);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.poinvoice-picker-item-stack__desc {
+    font-size: 0.76rem;
+    color: var(--muted, #667085);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.poinvoice-picker-qty-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: flex-end;
+}
+
+.poinvoice-picker-qty-input {
+    width: 124px;
+}
+
+.poinvoice-picker-qty-input--err {
+    border-color: var(--danger, #b42318);
+}
+
+.poinvoice-picker-qty-err {
+    color: var(--danger, #b42318);
+    font-size: 0.72rem;
+    line-height: 1.2;
+    white-space: normal;
+    text-align: right;
+}
+
+.poinvoice-picker-qty-muted {
+    color: var(--muted, #667085);
+    font-size: 0.84rem;
+}
+
+.poinvoice-po-breakdown {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line, #d7dde5);
+    background: color-mix(in srgb, var(--muted, #667085) 6%, var(--surface, #fff));
+}
+
+.poinvoice-po-breakdown__head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 12px;
+    margin-bottom: 8px;
+    font-size: 0.84rem;
+}
+
+.poinvoice-po-breakdown__note {
+    color: var(--muted, #667085);
+    font-size: 0.78rem;
+}
+
+.poinvoice-po-breakdown__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+    gap: 8px;
+    margin: 0;
+}
+
+.poinvoice-po-breakdown__grid div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.poinvoice-po-breakdown__grid dt {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted, #667085);
+    font-weight: 600;
+}
+
+.poinvoice-po-breakdown__grid dd {
+    margin: 0;
+    font-size: 0.9rem;
+}

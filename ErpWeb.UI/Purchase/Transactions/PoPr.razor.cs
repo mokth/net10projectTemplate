@@ -31,6 +31,7 @@ public partial class PoPr : PageBase, IAsyncDisposable
     protected string? StatusMessage;
     protected bool IsLoading = true;
     protected bool IsSubmitting;
+    protected bool OptionalHeaderExpanded;
     protected bool IsUploadingAttachment;
     protected bool PopupVisible;
     protected bool ConfirmDiscardVisible;
@@ -210,6 +211,7 @@ public partial class PoPr : PageBase, IAsyncDisposable
         ValidationErrors.Clear();
         ConfirmDiscardVisible = false;
         ConcurrencyVisible = false;
+        OptionalHeaderExpanded = false;
         _isDirty = false;
         _openedFromPostSave = false;
         PopupVisible = false;
@@ -987,6 +989,14 @@ public partial class PoPr : PageBase, IAsyncDisposable
         Navigation.Resolve(
             $"/purchase/requisitions/attachments/{Uri.EscapeDataString(AttachmentDocId ?? string.Empty)}/file?docName={Uri.EscapeDataString(docName ?? string.Empty)}");
 
+    protected bool HasOptionalHeaderValues =>
+        !string.IsNullOrWhiteSpace(CheckedBy)
+        || !string.IsNullOrWhiteSpace(AuthorisedBy)
+        || !string.IsNullOrWhiteSpace(AuthorisedBy2nd)
+        || !string.IsNullOrWhiteSpace(Remarks);
+
+    protected void ToggleOptionalHeader() => OptionalHeaderExpanded = !OptionalHeaderExpanded;
+
     protected void DismissStatus() => StatusMessage = null;
     protected void DismissError() => ErrorMessage = null;
 
@@ -1047,6 +1057,10 @@ public partial class PoPr : PageBase, IAsyncDisposable
                     x => x.Value,
                     StringComparer.OrdinalIgnoreCase);
                 ErrorMessage = BuildValidationMessage(ValidationErrors, result.ErrorMessage);
+                if (PoPrHeaderCollapseLogic.ShouldAutoExpand(ValidationErrors))
+                {
+                    OptionalHeaderExpanded = true;
+                }
                 break;
             case PoPrErrorKind.Concurrency:
                 ConcurrencyVisible = true;
@@ -1329,5 +1343,63 @@ public sealed class PoPrLineVm
         var clone = FromDto(ToDto());
         clone.UiKey = UiKey;
         return clone;
+    }
+}
+
+public static class PoPrHeaderCollapseLogic
+{
+    private static readonly HashSet<string> VisibleHeaderKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CreateDt",
+        "Requester",
+        "DeptCode",
+        "PrType",
+        "ProjId",
+        "LocationCode",
+        "Currency",
+        "Lines"
+    };
+
+    private static readonly HashSet<string> CollapsibleHeaderKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CheckedBy",
+        "AuthorisedBy",
+        "AuthorisedBy2nd",
+        "Remarks"
+    };
+
+    public static bool ShouldAutoExpand(IReadOnlyDictionary<string, string>? validationErrors)
+    {
+        if (validationErrors is null || validationErrors.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var key in validationErrors.Keys)
+        {
+            var normalized = (key ?? string.Empty).Trim();
+            if (normalized.Length == 0)
+            {
+                return true;
+            }
+
+            if (CollapsibleHeaderKeys.Contains(normalized))
+            {
+                return true;
+            }
+
+            if (normalized.StartsWith("Lines[", StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith("Line", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!VisibleHeaderKeys.Contains(normalized))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

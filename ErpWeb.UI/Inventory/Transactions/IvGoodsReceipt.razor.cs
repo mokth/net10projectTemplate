@@ -11,8 +11,10 @@ using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Inventory.Transactions;
 
-public partial class IvGoodsReceipt : PageBase
+public partial class IvGoodsReceipt : PageBase, IDisposable
 {
+    private const int PoPickerServiceCap = 50;
+
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public int? BatchNo { get; set; }
 
@@ -30,10 +32,14 @@ public partial class IvGoodsReceipt : PageBase
     protected bool LinePopupVisible;
     protected bool PoPickerVisible;
     protected bool PoPickerLoading;
+    protected bool IsImportingPoLines;
     protected bool ConfirmDiscardVisible;
     protected bool ConfirmTrxTypeVisible;
     protected string? LinePopupError;
     protected string? PoPickerError;
+    protected bool PoPickerMayBeIncomplete;
+    protected int PoPickerRawLoadedCount;
+    protected string? SelectedPoGroupKey;
     protected string BatchNoDisplay = "AUTO";
     protected string BatchStatusDisplay = IvBatchStatuses.New;
     protected string TrxTypeDisplay = IvTrxTypes.GoodsReceive;
@@ -52,7 +58,9 @@ public partial class IvGoodsReceipt : PageBase
         && string.Equals(LinePopup.ExpiryControl, IvExpiryControlModes.Required, StringComparison.OrdinalIgnoreCase);
 
     private int _locationLoadVersion;
-    private int _poSearchVersion;
+    private int _poSearchDebounceVersion;
+    private int _poSearchGen;
+    private bool _disposed;
     private string? _pendingDefLocation;
     private string? _pendingTrxType;
     private IvGoodsReceiptLineVm? _editingLine;
@@ -62,12 +70,30 @@ public partial class IvGoodsReceipt : PageBase
     private bool _openedFromPostSave;
     private int? _batchId;
     private string? _loadedQaCaseNo;
+    private readonly Dictionary<string, decimal> _pickerDraftQtys = new(StringComparer.OrdinalIgnoreCase);
 
     protected IvGoodsReceiptHeaderVm Header { get; set; } = CreateHeader();
     protected List<IvGoodsReceiptLineVm> Lines { get; set; } = [];
     protected IvGoodsReceiptLinePopupVm LinePopup { get; set; } = new();
     protected List<IvGoodsReceiptPoPickerRow> PoPickerRows { get; set; } = [];
-    protected IReadOnlyList<IvGoodsReceiptPoPickerRow> SelectedPoPickerRows { get; set; } = [];
+    protected IReadOnlyList<IvGoodsReceiptPoPickerRow> SelectedPoPickerRows =>
+        PoPickerRows.Where(x => x.IsSelected && x.IsEligible).ToList();
+    protected IReadOnlyList<IvGoodsReceiptPoPickerRow> EligiblePoPickerRows =>
+        PoPickerRows.Where(x => x.IsEligible).ToList();
+    protected IReadOnlyList<IvGoodsReceiptPoGroupOption> EligiblePoGroups { get; private set; } = [];
+    protected IvGoodsReceiptPoGroupOption? ActivePoGroup =>
+        EligiblePoGroups.Count == 1
+            ? EligiblePoGroups[0]
+            : EligiblePoGroups.FirstOrDefault(x => string.Equals(x.Key, SelectedPoGroupKey, StringComparison.OrdinalIgnoreCase));
+    protected bool HasInvalidSelectedDraftQty =>
+        SelectedPoPickerRows.Any(x => x.HasDraftError || IvGoodsReceiptPoPickerLogic.ValidateDraftQty(x.DraftRecvQty, x.AvailableQty) is not null);
+    protected bool CanAddSelectedPoLines =>
+        !PoPickerLoading
+        && !IsImportingPoLines
+        && !IsSubmitting
+        && CanEditDocument
+        && SelectedPoPickerRows.Count > 0
+        && !HasInvalidSelectedDraftQty;
     protected string PoPickerSearchText { get; set; } = string.Empty;
     protected IReadOnlyList<IvCodeLookupRow> Warehouses { get; set; } = [];
     protected IReadOnlyList<IvCodeLookupRow> Locations { get; set; } = [];
@@ -135,7 +161,8 @@ public partial class IvGoodsReceipt : PageBase
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : "View";
 
     protected decimal DocumentTotal => Lines.Sum(x => x.Amount);
-    protected bool CanSave => CanEditDocument && !IsSubmitting && (IsNewMode || _isDirty) && Lines.Count > 0;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && !IsImportingPoLines && (IsNewMode || _isDirty) && Lines.Count > 0;
+    protected bool CanMutateLines => CanEditDocument && !IsSubmitting && !IsImportingPoLines;
     protected bool IsEditingLine => _editingLine is not null;
     protected string LinePopupTitle => IsEditingLine ? "Edit receipt line" : "Receipt line";
     protected string LinePopupPrimaryText => IsEditingLine ? "Update line" : "Add line";
@@ -184,11 +211,14 @@ public partial class IvGoodsReceipt : PageBase
 
     private async Task LoadPageAsync()
     {
+        InvalidatePoPickerWork();
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
         LinePopupVisible = false;
         PoPickerVisible = false;
+        PoPickerLoading = false;
+        IsImportingPoLines = false;
         ConfirmDiscardVisible = false;
         ConfirmTrxTypeVisible = false;
         _editingLine = null;
@@ -323,6 +353,12 @@ public partial class IvGoodsReceipt : PageBase
 
     protected async Task OnTrxTypeChangedAsync(string? trxType)
     {
+        if (IsSubmitting || IsImportingPoLines || !CanEditDocument)
+        {
+            TrxTypeDisplay = Header.TrxType;
+            return;
+        }
+
         var next = NormalizeTrxType(trxType);
         if (string.Equals(next, Header.TrxType, StringComparison.OrdinalIgnoreCase))
         {
@@ -338,6 +374,7 @@ public partial class IvGoodsReceipt : PageBase
             return;
         }
 
+        InvalidatePoPickerWork();
         Header.TrxType = next;
         TrxTypeDisplay = next;
         MarkDirty();
@@ -353,7 +390,13 @@ public partial class IvGoodsReceipt : PageBase
 
     protected void ConfirmTrxTypeChange()
     {
+        if (IsSubmitting || IsImportingPoLines)
+        {
+            return;
+        }
+
         ConfirmTrxTypeVisible = false;
+        InvalidatePoPickerWork();
         if (!string.IsNullOrWhiteSpace(_pendingTrxType))
         {
             Header.TrxType = _pendingTrxType;
@@ -369,25 +412,34 @@ public partial class IvGoodsReceipt : PageBase
 
     protected async Task OpenPoPickerAsync()
     {
+        if (!CanMutateLines)
+        {
+            return;
+        }
+
         if (!await CanMaintainLinesAsync())
         {
             return;
         }
 
+        InvalidatePoPickerWork();
         PoPickerError = null;
         PoPickerSearchText = string.Empty;
-        PoPickerRows = [];
-        SelectedPoPickerRows = [];
         PoPickerVisible = true;
         await SearchPoLinesAsync();
     }
 
     protected async Task OnPoPickerSearchChangedAsync(string? text)
     {
+        if (IsImportingPoLines)
+        {
+            return;
+        }
+
         PoPickerSearchText = text ?? string.Empty;
-        var version = Interlocked.Increment(ref _poSearchVersion);
+        var version = Interlocked.Increment(ref _poSearchDebounceVersion);
         await Task.Delay(350);
-        if (version != _poSearchVersion || !PoPickerVisible)
+        if (_disposed || version != _poSearchDebounceVersion || !PoPickerVisible || IsImportingPoLines)
         {
             return;
         }
@@ -400,7 +452,12 @@ public partial class IvGoodsReceipt : PageBase
     /// </summary>
     protected async Task ApplyPoPickerSearchAsync()
     {
-        Interlocked.Increment(ref _poSearchVersion);
+        if (IsImportingPoLines)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _poSearchDebounceVersion);
         if (!PoPickerVisible)
         {
             return;
@@ -411,18 +468,53 @@ public partial class IvGoodsReceipt : PageBase
 
     protected async Task SearchPoLinesAsync()
     {
+        if (IsImportingPoLines || !PoPickerVisible || !CanEditDocument || _disposed)
+        {
+            return;
+        }
+
+        var trxType = Header.TrxType;
+        var trimmedSearch = string.IsNullOrWhiteSpace(PoPickerSearchText) ? null : PoPickerSearchText.Trim();
+        var loadedKey = _loadedKey;
+        var gen = Interlocked.Increment(ref _poSearchGen);
+
+        ClearPickerSelectionState();
         PoPickerLoading = true;
         PoPickerError = null;
+        PoPickerMayBeIncomplete = false;
+        PoPickerRawLoadedCount = 0;
+
         try
         {
-            var result = await GoodsReceipt.SearchPoLinesAsync(
-                Header.TrxType,
-                string.IsNullOrWhiteSpace(PoPickerSearchText) ? null : PoPickerSearchText.Trim());
+            var result = await GoodsReceipt.SearchPoLinesAsync(trxType, trimmedSearch);
+            if (!IsPoPickerContextCurrent(gen, trxType, loadedKey))
+            {
+                return;
+            }
+
+            if (!await HasMaintainLinesPermissionAsync())
+            {
+                if (!IsPoPickerContextCurrent(gen, trxType, loadedKey))
+                {
+                    return;
+                }
+
+                PoPickerError = "Access denied.";
+                PoPickerRows = [];
+                RebuildEligiblePoGroups();
+                return;
+            }
+
+            if (!IsPoPickerContextCurrent(gen, trxType, loadedKey))
+            {
+                return;
+            }
+
             if (!result.Succeeded)
             {
                 PoPickerError = result.ErrorMessage ?? "Unable to search PO lines.";
                 PoPickerRows = [];
-                SelectedPoPickerRows = [];
+                RebuildEligiblePoGroups();
                 return;
             }
 
@@ -430,124 +522,330 @@ public partial class IvGoodsReceipt : PageBase
                 .Select(x => x.LineKey)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+            PoPickerRawLoadedCount = result.PoLines.Count;
+            PoPickerMayBeIncomplete = result.PoLines.Count >= PoPickerServiceCap;
             PoPickerRows = result.PoLines
                 .Where(x => !existingKeys.Contains(IvGoodsReceiptLineVm.BuildLineKey(x.PoNo, x.PoRelNo, x.PoLineNo)))
                 .Select(IvGoodsReceiptPoPickerRow.FromLookup)
                 .ToList();
-            SelectedPoPickerRows = PoPickerRows.ToList();
+            RebuildEligiblePoGroups();
 
             if (PoPickerRows.Count == 0)
             {
                 PoPickerError = "No remaining PO lines match the current search.";
             }
+            else if (EligiblePoPickerRows.Count == 0)
+            {
+                PoPickerError = "All matching PO lines are fully allocated to existing NEW draft receipts.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsPoPickerContextCurrent(gen, trxType, loadedKey))
+            {
+                PoPickerError = string.IsNullOrWhiteSpace(ex.Message)
+                    ? "Unable to search PO lines. Please try again."
+                    : $"Unable to search PO lines: {ex.Message}";
+                PoPickerRows = [];
+                RebuildEligiblePoGroups();
+            }
         }
         finally
         {
-            PoPickerLoading = false;
+            if (gen == _poSearchGen)
+            {
+                PoPickerLoading = false;
+            }
         }
     }
 
-    protected void OnSelectedPoPickerRowsChanged(IReadOnlyList<object> selected)
+    protected void OnTogglePoPickerRow(IvGoodsReceiptPoPickerRow row, bool selected)
     {
-        SelectedPoPickerRows = selected.OfType<IvGoodsReceiptPoPickerRow>().ToList();
+        if (IsImportingPoLines || PoPickerLoading || !row.IsEligible)
+        {
+            row.IsSelected = false;
+            return;
+        }
+
+        row.IsSelected = selected;
+        if (selected)
+        {
+            row.DraftRecvQty = row.AvailableQty;
+            row.DraftQtyError = IvGoodsReceiptPoPickerLogic.ValidateDraftQty(row.DraftRecvQty, row.AvailableQty);
+            _pickerDraftQtys[row.RowKey] = row.DraftRecvQty;
+        }
+        else
+        {
+            row.DraftRecvQty = 0m;
+            row.DraftQtyError = null;
+            _pickerDraftQtys.Remove(row.RowKey);
+        }
+
+        if (PoPickerError is not null && SelectedPoPickerRows.Count > 0 && !HasInvalidSelectedDraftQty)
+        {
+            PoPickerError = null;
+        }
     }
 
-    protected void ClosePoPicker() => PoPickerVisible = false;
+    protected void OnPickerDraftQtyChanged(IvGoodsReceiptPoPickerRow row, decimal value)
+    {
+        if (IsImportingPoLines || PoPickerLoading || !row.IsEligible || !row.IsSelected)
+        {
+            return;
+        }
+
+        row.DraftRecvQty = value;
+        row.DraftQtyError = IvGoodsReceiptPoPickerLogic.ValidateDraftQty(value, row.AvailableQty);
+        _pickerDraftQtys[row.RowKey] = value;
+
+        if (row.DraftQtyError is null && PoPickerError is not null && !HasInvalidSelectedDraftQty)
+        {
+            PoPickerError = null;
+        }
+    }
+
+    protected void OnSelectedPoGroupChanged(string? groupKey)
+    {
+        SelectedPoGroupKey = groupKey;
+    }
+
+    protected void SelectAllForActivePoGroup()
+    {
+        if (IsImportingPoLines || PoPickerLoading || ActivePoGroup is null)
+        {
+            return;
+        }
+
+        IvGoodsReceiptPoPickerLogic.SelectSinglePoGroup(PoPickerRows, ActivePoGroup.Key, _pickerDraftQtys);
+        PoPickerError = null;
+    }
+
+    protected void ClearAllPoPickerSelections()
+    {
+        if (IsImportingPoLines || PoPickerLoading)
+        {
+            return;
+        }
+
+        ClearPickerSelectionState();
+    }
+
+    protected void OnPoPickerVisibleChanged(bool visible)
+    {
+        if (!visible && IsImportingPoLines)
+        {
+            PoPickerVisible = true;
+            return;
+        }
+
+        if (visible)
+        {
+            PoPickerVisible = true;
+            return;
+        }
+
+        ClosePoPicker();
+    }
+
+    protected void ClosePoPicker()
+    {
+        if (IsImportingPoLines)
+        {
+            return;
+        }
+
+        PoPickerVisible = false;
+        InvalidatePoPickerWork();
+    }
 
     protected async Task AddFromPoAsync()
     {
-        if (SelectedPoPickerRows.Count == 0)
+        if (!CanMutateLines || PoPickerLoading)
         {
-            PoPickerError = "Select at least one PO line.";
             return;
         }
 
-        var added = 0;
-        var reservedLotsByItem = Lines
-            .Where(x => x.LotControl && !string.IsNullOrWhiteSpace(x.ToLotNo))
-            .GroupBy(x => x.ICode, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Select(x => x.ToLotNo).ToList(),
-                StringComparer.OrdinalIgnoreCase);
-
-        foreach (var row in SelectedPoPickerRows)
+        var selectedSnapshot = SelectedPoPickerRows.ToList();
+        if (selectedSnapshot.Count == 0)
         {
-            var key = IvGoodsReceiptLineVm.BuildLineKey(row.PoNo, row.PoRelNo, row.PoLineNo);
-            if (Lines.Any(x => string.Equals(x.LineKey, key, StringComparison.OrdinalIgnoreCase)))
-            {
-                continue;
-            }
+            PoPickerError = "Select at least one eligible PO line.";
+            return;
+        }
 
-            var warehouse = string.Empty;
-            var location = string.Empty;
-            var lotNo = string.Empty;
+        foreach (var row in selectedSnapshot)
+        {
+            row.DraftQtyError = IvGoodsReceiptPoPickerLogic.ValidateDraftQty(row.DraftRecvQty, row.AvailableQty);
+        }
 
-            if (IsStockGr)
-            {
-                warehouse = ResolveDefaultWarehouse(row.ToWarehouse, row.DefWarehouse);
-                location = await ResolveDefaultLocationAsync(warehouse, row.DefLocation);
-                if (row.LotControl)
+        if (selectedSnapshot.Any(x => x.HasDraftError))
+        {
+            PoPickerError = "Fix invalid receive quantities before adding selected lines.";
+            return;
+        }
+
+        if (!await CanMaintainLinesAsync())
+        {
+            PoPickerError = "Access denied.";
+            return;
+        }
+
+        var importGen = _poSearchGen;
+        var snapshotTrxType = Header.TrxType;
+        var snapshotLoadedKey = _loadedKey;
+        var draftQtysSnapshot = selectedSnapshot.ToDictionary(
+            x => x.RowKey,
+            x => x.DraftRecvQty,
+            StringComparer.OrdinalIgnoreCase);
+
+        IsImportingPoLines = true;
+        PoPickerError = null;
+
+        try
+        {
+            var stage = await IvGoodsReceiptPoPickerLogic.StageImportAsync(
+                selectedSnapshot,
+                draftQtysSnapshot,
+                Lines,
+                IsStockGr,
+                ResolveDefaultWarehouse,
+                ResolveDefaultLocationAsync,
+                async (iCode, reserved) =>
                 {
-                    reservedLotsByItem.TryGetValue(row.ICode, out var reserved);
-                    reserved ??= [];
                     var allocate = await GoodsReceipt.AllocateLotAsync(
-                        row.ICode,
-                        reserved,
+                        iCode,
+                        reserved.ToList(),
                         IsEditMode ? BatchNo : null);
-                    if (!allocate.Succeeded || string.IsNullOrWhiteSpace(allocate.AllocatedLotNo))
-                    {
-                        PoPickerError = allocate.ErrorMessage ?? $"Unable to allocate lot for item '{row.ICode}'.";
-                        return;
-                    }
+                    return (allocate.Succeeded, allocate.AllocatedLotNo, allocate.ErrorMessage);
+                },
+                DefaultItemStatus,
+                () => IsPoPickerContextCurrent(importGen, snapshotTrxType, snapshotLoadedKey) && CanEditDocument && !IsSubmitting);
 
-                    lotNo = allocate.AllocatedLotNo;
-                    reserved.Add(lotNo);
-                    reservedLotsByItem[row.ICode] = reserved;
-                }
+            if (stage.AbortedStale
+                || !IsPoPickerContextCurrent(importGen, snapshotTrxType, snapshotLoadedKey)
+                || !CanEditDocument
+                || IsSubmitting)
+            {
+                return;
             }
 
-            Lines.Add(new IvGoodsReceiptLineVm
+            if (!await HasMaintainLinesPermissionAsync())
             {
-                LineNo = (short)(Lines.Count + 1),
-                PoNo = row.PoNo,
-                PoRelNo = row.PoRelNo,
-                PoLineNo = row.PoLineNo,
-                ICode = row.ICode,
-                IDesc = row.IDesc ?? string.Empty,
-                FrPurQty = row.AvailableQty,
-                ToRecvQty = row.AvailableQty,
-                Uom = row.PurchaseUom ?? string.Empty,
-                StdUom = row.StdUom,
-                PackSz = row.PackSz,
-                UnitPrice = row.UnitPrice,
-                ToWarehouse = warehouse,
-                ToLocation = location,
-                ToLotNo = lotNo,
-                IStatus = DefaultItemStatus(),
-                LotControl = row.LotControl,
-                ExpiryControl = CanonicalExpiryControl(row.ExpiryControl),
-                DefLocation = row.DefLocation
-            });
-            added++;
+                if (IsPoPickerContextCurrent(importGen, snapshotTrxType, snapshotLoadedKey))
+                {
+                    PoPickerError = "Access denied.";
+                }
+
+                return;
+            }
+
+            if (!IsPoPickerContextCurrent(importGen, snapshotTrxType, snapshotLoadedKey))
+            {
+                return;
+            }
+
+            if (!stage.Succeeded)
+            {
+                PoPickerError = stage.ErrorMessage ?? "Unable to stage selected PO lines.";
+                return;
+            }
+
+            var existingKeys = Lines
+                .Select(x => x.LineKey)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var commitLines = stage.StagedLines
+                .Where(x => !existingKeys.Contains(x.LineKey))
+                .ToList();
+
+            if (commitLines.Count == 0)
+            {
+                PoPickerError = "Selected PO lines are already on this receipt.";
+                return;
+            }
+
+            Lines.AddRange(commitLines);
+            RenumberLines();
+            MarkDirty();
+            StatusMessage = commitLines.Count == 1
+                ? "1 PO line added."
+                : $"{commitLines.Count} PO lines added.";
+            ErrorMessage = null;
+            PoPickerVisible = false;
+            InvalidatePoPickerWork();
+        }
+        catch (Exception ex)
+        {
+            if (IsPoPickerContextCurrent(importGen, snapshotTrxType, snapshotLoadedKey))
+            {
+                PoPickerError = string.IsNullOrWhiteSpace(ex.Message)
+                    ? "Unable to add selected PO lines."
+                    : $"Unable to add selected PO lines: {ex.Message}";
+            }
+        }
+        finally
+        {
+            IsImportingPoLines = false;
+        }
+    }
+
+    private bool IsPoPickerContextCurrent(int gen, string trxType, string? loadedKey) =>
+        !_disposed
+        && gen == _poSearchGen
+        && PoPickerVisible
+        && string.Equals(Header.TrxType, trxType, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(_loadedKey, loadedKey, StringComparison.Ordinal);
+
+    private void InvalidatePoPickerWork()
+    {
+        Interlocked.Increment(ref _poSearchDebounceVersion);
+        Interlocked.Increment(ref _poSearchGen);
+        PoPickerLoading = false;
+        PoPickerMayBeIncomplete = false;
+        PoPickerRawLoadedCount = 0;
+        PoPickerRows = [];
+        EligiblePoGroups = [];
+        SelectedPoGroupKey = null;
+        _pickerDraftQtys.Clear();
+    }
+
+    private void ClearPickerSelectionState()
+    {
+        foreach (var row in PoPickerRows)
+        {
+            row.IsSelected = false;
+            row.DraftRecvQty = 0m;
+            row.DraftQtyError = null;
         }
 
-        if (added == 0)
+        _pickerDraftQtys.Clear();
+    }
+
+    private void RebuildEligiblePoGroups()
+    {
+        EligiblePoGroups = IvGoodsReceiptPoPickerLogic.BuildEligiblePoGroups(PoPickerRows);
+        SelectedPoGroupKey = EligiblePoGroups.Count > 0 ? EligiblePoGroups[0].Key : null;
+    }
+
+    private async Task<bool> HasMaintainLinesPermissionAsync()
+    {
+        var permission = IsNewMode ? PermissionCodes.Add : PermissionCodes.Edit;
+        return await AccessRights.CanAsync(MenuCodes.InventoryGoodsReceipt, permission);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
         {
-            PoPickerError = "Selected PO lines are already on this receipt.";
             return;
         }
 
-        RenumberLines();
-        MarkDirty();
-        StatusMessage = added == 1 ? "1 PO line added." : $"{added} PO lines added.";
-        PoPickerVisible = false;
-        ErrorMessage = null;
+        _disposed = true;
+        Interlocked.Increment(ref _poSearchDebounceVersion);
+        Interlocked.Increment(ref _poSearchGen);
     }
 
     protected async Task EditLineAsync(IvGoodsReceiptLineVm line)
     {
-        if (IsSubmitting || !CanEditDocument)
+        if (!CanMutateLines)
         {
             return;
         }
@@ -593,7 +891,7 @@ public partial class IvGoodsReceipt : PageBase
 
     protected Task OnLineRowDoubleClick(GridRowClickEventArgs args)
     {
-        if (!CanEditDocument)
+        if (!CanMutateLines)
         {
             return Task.CompletedTask;
         }
@@ -715,7 +1013,7 @@ public partial class IvGoodsReceipt : PageBase
 
     protected void RemoveLine(IvGoodsReceiptLineVm line)
     {
-        if (!CanEditDocument)
+        if (!CanMutateLines)
         {
             return;
         }
@@ -732,7 +1030,7 @@ public partial class IvGoodsReceipt : PageBase
 
     protected async Task OnSaveAsync()
     {
-        if (IsSubmitting || !CanEditDocument || (!IsNewMode && !_isDirty))
+        if (IsSubmitting || IsImportingPoLines || !CanEditDocument || (!IsNewMode && !_isDirty))
         {
             return;
         }
@@ -1210,6 +1508,20 @@ public sealed class IvGoodsReceiptPoPickerRow
     public bool LotControl { get; init; }
     public string ExpiryControl { get; init; } = IvExpiryControlModes.None;
 
+    public bool IsEligible => AvailableQty > 0m;
+    public string PoGroupKey => BuildPoGroupKey(PoNo, PoRelNo);
+    public string SupplierDisplay =>
+        string.IsNullOrWhiteSpace(VendName)
+            ? (string.IsNullOrWhiteSpace(VendCode) ? "—" : VendCode)
+            : (string.IsNullOrWhiteSpace(VendCode) ? VendName : $"{VendCode} — {VendName}");
+
+    public bool IsSelected { get; set; }
+    public decimal DraftRecvQty { get; set; }
+    public string? DraftQtyError { get; set; }
+    public bool HasDraftError => !string.IsNullOrWhiteSpace(DraftQtyError);
+
+    public static string BuildPoGroupKey(string poNo, short poRelNo) => $"{poNo}|{poRelNo}";
+
     public static IvGoodsReceiptPoPickerRow FromLookup(IvGoodsReceiptPoLineLookupRow row) =>
         new()
         {
@@ -1234,4 +1546,248 @@ public sealed class IvGoodsReceiptPoPickerRow
             LotControl = row.LotControl,
             ExpiryControl = IvGoodsReceipt.CanonicalExpiryControl(row.ExpiryControl)
         };
+}
+
+public sealed record IvGoodsReceiptPoGroupOption(
+    string Key,
+    string PoNo,
+    short PoRelNo,
+    string? VendCode,
+    string? VendName,
+    int EligibleCount)
+{
+    public string DisplayText
+    {
+        get
+        {
+            var supplier = string.IsNullOrWhiteSpace(VendCode) ? string.Empty : $" · {VendCode}";
+            var lineWord = EligibleCount == 1 ? "line" : "lines";
+            return $"PO {PoNo} rev {PoRelNo}{supplier} ({EligibleCount} eligible {lineWord})";
+        }
+    }
+
+    public string SelectAllButtonText =>
+        EligibleCount == 1
+            ? $"Select 1 eligible line for PO {PoNo} rev {PoRelNo}"
+            : $"Select all {EligibleCount} eligible lines for PO {PoNo} rev {PoRelNo}";
+}
+
+public sealed record IvGoodsReceiptStageResult(
+    bool Succeeded,
+    bool AbortedStale,
+    IReadOnlyList<IvGoodsReceiptLineVm> StagedLines,
+    IReadOnlyDictionary<string, List<string>> StagedReservedLotsByItem,
+    string? ErrorMessage);
+
+public static class IvGoodsReceiptPoPickerLogic
+{
+    public static string? ValidateDraftQty(decimal qty, decimal availableQty)
+    {
+        if (availableQty <= 0m)
+        {
+            return "No quantity available to receive.";
+        }
+
+        if (qty <= 0m)
+        {
+            return "Receive qty must be greater than zero.";
+        }
+
+        if (PoOrderCalc.RoundQty(qty) != qty)
+        {
+            return "Receive qty supports up to 4 decimal places.";
+        }
+
+        if (qty > availableQty)
+        {
+            return $"Cannot exceed available ({availableQty:n4}).";
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<IvGoodsReceiptPoGroupOption> BuildEligiblePoGroups(
+        IEnumerable<IvGoodsReceiptPoPickerRow> rows) =>
+        rows
+            .Where(x => x.IsEligible)
+            .GroupBy(x => x.PoGroupKey, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var first = g.First();
+                return new IvGoodsReceiptPoGroupOption(
+                    first.PoGroupKey,
+                    first.PoNo,
+                    first.PoRelNo,
+                    first.VendCode,
+                    first.VendName,
+                    g.Count());
+            })
+            .ToList();
+
+    public static int SelectSinglePoGroup(
+        IReadOnlyList<IvGoodsReceiptPoPickerRow> rows,
+        string poGroupKey,
+        IDictionary<string, decimal> draftQtys)
+    {
+        var selectedCount = 0;
+        draftQtys.Clear();
+
+        foreach (var row in rows)
+        {
+            var match = row.IsEligible
+                && string.Equals(row.PoGroupKey, poGroupKey, StringComparison.OrdinalIgnoreCase);
+            row.IsSelected = match;
+            if (match)
+            {
+                row.DraftRecvQty = row.AvailableQty;
+                row.DraftQtyError = ValidateDraftQty(row.DraftRecvQty, row.AvailableQty);
+                draftQtys[row.RowKey] = row.DraftRecvQty;
+                selectedCount++;
+            }
+            else
+            {
+                row.DraftRecvQty = 0m;
+                row.DraftQtyError = null;
+            }
+        }
+
+        return selectedCount;
+    }
+
+    public static Dictionary<string, List<string>> CloneReservedLotsByItem(
+        IEnumerable<IvGoodsReceiptLineVm> existingLines) =>
+        existingLines
+            .Where(x => x.LotControl && !string.IsNullOrWhiteSpace(x.ToLotNo))
+            .GroupBy(x => x.ICode, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(x => x.ToLotNo).ToList(),
+                StringComparer.OrdinalIgnoreCase);
+
+    public static async Task<IvGoodsReceiptStageResult> StageImportAsync(
+        IReadOnlyList<IvGoodsReceiptPoPickerRow> selectedRows,
+        IReadOnlyDictionary<string, decimal> draftQtys,
+        IReadOnlyList<IvGoodsReceiptLineVm> existingLines,
+        bool isStockGr,
+        Func<string?, string?, string> resolveWarehouse,
+        Func<string, string?, Task<string>> resolveLocationAsync,
+        Func<string, IReadOnlyList<string>, Task<(bool Succeeded, string? LotNo, string? ErrorMessage)>> allocateLotAsync,
+        Func<string> defaultItemStatus,
+        Func<bool> isStillCurrent)
+    {
+        var stagedReservedLots = CloneReservedLotsByItem(existingLines);
+        var stagedLines = new List<IvGoodsReceiptLineVm>();
+        var seenKeys = existingLines
+            .Select(x => x.LineKey)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var row in selectedRows)
+        {
+            if (!isStillCurrent())
+            {
+                return new IvGoodsReceiptStageResult(false, true, [], stagedReservedLots, null);
+            }
+
+            if (!row.IsEligible)
+            {
+                return new IvGoodsReceiptStageResult(
+                    false,
+                    false,
+                    [],
+                    stagedReservedLots,
+                    $"PO {row.PoNo}/{row.PoRelNo} line {row.PoLineNo} has no available quantity.");
+            }
+
+            if (!seenKeys.Add(row.RowKey))
+            {
+                continue;
+            }
+
+            var draftQty = draftQtys.TryGetValue(row.RowKey, out var configuredQty)
+                ? configuredQty
+                : row.AvailableQty;
+            var qtyError = ValidateDraftQty(draftQty, row.AvailableQty);
+            if (qtyError is not null)
+            {
+                return new IvGoodsReceiptStageResult(
+                    false,
+                    false,
+                    [],
+                    stagedReservedLots,
+                    $"PO {row.PoNo}/{row.PoRelNo} line {row.PoLineNo} ({row.ICode}): {qtyError}");
+            }
+
+            var warehouse = string.Empty;
+            var location = string.Empty;
+            var lotNo = string.Empty;
+
+            if (isStockGr)
+            {
+                warehouse = resolveWarehouse(row.ToWarehouse, row.DefWarehouse);
+                location = await resolveLocationAsync(warehouse, row.DefLocation);
+                if (!isStillCurrent())
+                {
+                    return new IvGoodsReceiptStageResult(false, true, [], stagedReservedLots, null);
+                }
+
+                if (row.LotControl)
+                {
+                    if (!stagedReservedLots.TryGetValue(row.ICode, out var reserved))
+                    {
+                        reserved = [];
+                        stagedReservedLots[row.ICode] = reserved;
+                    }
+
+                    var allocate = await allocateLotAsync(row.ICode, reserved.ToList());
+                    if (!isStillCurrent())
+                    {
+                        return new IvGoodsReceiptStageResult(false, true, [], stagedReservedLots, null);
+                    }
+
+                    if (!allocate.Succeeded || string.IsNullOrWhiteSpace(allocate.LotNo))
+                    {
+                        return new IvGoodsReceiptStageResult(
+                            false,
+                            false,
+                            [],
+                            stagedReservedLots,
+                            allocate.ErrorMessage ?? $"Unable to allocate lot for item '{row.ICode}'.");
+                    }
+
+                    lotNo = allocate.LotNo;
+                    reserved.Add(lotNo);
+                }
+            }
+
+            stagedLines.Add(new IvGoodsReceiptLineVm
+            {
+                LineNo = (short)(existingLines.Count + stagedLines.Count + 1),
+                PoNo = row.PoNo,
+                PoRelNo = row.PoRelNo,
+                PoLineNo = row.PoLineNo,
+                ICode = row.ICode,
+                IDesc = row.IDesc ?? string.Empty,
+                FrPurQty = row.AvailableQty,
+                ToRecvQty = draftQty,
+                Uom = row.PurchaseUom ?? string.Empty,
+                StdUom = row.StdUom,
+                PackSz = row.PackSz,
+                UnitPrice = row.UnitPrice,
+                ToWarehouse = warehouse,
+                ToLocation = location,
+                ToLotNo = lotNo,
+                IStatus = defaultItemStatus(),
+                LotControl = row.LotControl,
+                ExpiryControl = IvGoodsReceipt.CanonicalExpiryControl(row.ExpiryControl),
+                DefLocation = row.DefLocation
+            });
+        }
+
+        if (!isStillCurrent())
+        {
+            return new IvGoodsReceiptStageResult(false, true, [], stagedReservedLots, null);
+        }
+
+        return new IvGoodsReceiptStageResult(true, false, stagedLines, stagedReservedLots, null);
+    }
 }

@@ -144,7 +144,7 @@
 
 <DxPopup HeaderText="Filter approvals"
          CloseOnOutsideClick="false"
-         Width="480px"
+         Width="min(94vw, 480px)"
          CssClass="common-popup"
          @bind-Visible="@FilterPopupVisible">
     <Content>
@@ -171,7 +171,7 @@
 
 <DxPopup HeaderText="Approval"
          CloseOnOutsideClick="false"
-         Width="720px"
+         Width="min(94vw, 720px)"
          CssClass="common-popup"
          @bind-Visible="@PreviewVisible">
     <Content>
@@ -278,7 +278,7 @@
 
 <DxPopup HeaderText="Reassign approver"
          CloseOnOutsideClick="false"
-         Width="520px"
+         Width="min(94vw, 520px)"
          CssClass="common-popup"
          @bind-Visible="@ReassignVisible">
     <Content>
@@ -337,7 +337,7 @@
 
 <DxPopup HeaderText="@ConfirmTitle"
          CloseOnOutsideClick="false"
-         Width="480px"
+         Width="min(94vw, 480px)"
          CssClass="common-popup"
          @bind-Visible="@ConfirmVisible">
     <Content>

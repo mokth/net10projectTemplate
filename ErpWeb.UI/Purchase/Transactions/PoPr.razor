@@ -145,66 +145,88 @@
                         </Items>
                     </DxFormLayoutGroup>
 
-                    <DxFormLayoutGroup ColSpanMd="12">
-                        <HeaderContentTemplate>Authorisation</HeaderContentTemplate>
-                        <Items>
-                            <DxFormLayoutItem Caption="Checked by" ColSpanMd="4">
-                                <Template>
-                                    <DxComboBox Data="@AuthorisedPersons"
-                                                TextFieldName="@nameof(PoPrCodeLookupRow.DisplayText)"
-                                                ValueFieldName="@nameof(PoPrCodeLookupRow.Code)"
-                                                Value="@CheckedBy"
-                                                ValueChanged="@((string? v) => { CheckedBy = v; MarkDirtyOnly(); })"
-                                                SearchMode="ListSearchMode.AutoSearch"
-                                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                                                Enabled="@CanEditDocument"
-                                                NullText="Select"
-                                                CssClass="w-100" ValueExpression="@(() => CheckedBy)" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Authorised by" ColSpanMd="4">
-                                <Template>
-                                    <DxComboBox Data="@AuthorisedPersons"
-                                                TextFieldName="@nameof(PoPrCodeLookupRow.DisplayText)"
-                                                ValueFieldName="@nameof(PoPrCodeLookupRow.Code)"
-                                                Value="@AuthorisedBy"
-                                                ValueChanged="@((string? v) => { AuthorisedBy = v; MarkDirtyOnly(); })"
-                                                SearchMode="ListSearchMode.AutoSearch"
-                                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                                                Enabled="@CanEditDocument"
-                                                NullText="Select"
-                                                CssClass="w-100" ValueExpression="@(() => AuthorisedBy)" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="2nd authoriser" ColSpanMd="4">
-                                <Template>
-                                    <DxComboBox Data="@AuthorisedPersons"
-                                                TextFieldName="@nameof(PoPrCodeLookupRow.DisplayText)"
-                                                ValueFieldName="@nameof(PoPrCodeLookupRow.Code)"
-                                                Value="@AuthorisedBy2nd"
-                                                ValueChanged="@((string? v) => { AuthorisedBy2nd = v; MarkDirtyOnly(); })"
-                                                SearchMode="ListSearchMode.AutoSearch"
-                                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                                                Enabled="@CanEditDocument"
-                                                NullText="Select"
-                                                CssClass="w-100" ValueExpression="@(() => AuthorisedBy2nd)" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Remarks" ColSpanMd="12">
-                                <Template>
-                                    <DxMemo @bind-Text="@Remarks"
-                                            BindValueMode="BindValueMode.OnInput"
-                                            @bind-Text:after="MarkDirtyOnly"
-                                            Rows="2"
-                                            Enabled="@CanEditDocument"
-                                            MaxLength="250"
-                                            CssClass="w-100" />
-                                    @FieldError("Remarks")
-                                </Template>
-                            </DxFormLayoutItem>
-                        </Items>
-                    </DxFormLayoutGroup>
                 </DxFormLayout>
+
+                <div class="popr-collapse-bar">
+                    <button type="button"
+                            class="popr-collapse-toggle"
+                            aria-expanded="@OptionalHeaderExpanded"
+                            aria-controls="popr-optional-header"
+                            @onclick="ToggleOptionalHeader">
+                        <i class="fa-solid @(OptionalHeaderExpanded ? "fa-chevron-up" : "fa-chevron-down")" aria-hidden="true"></i>
+                        <span>@(OptionalHeaderExpanded ? "Hide authorisation & remarks" : "Authorisation & remarks (optional)")</span>
+                        @if (!OptionalHeaderExpanded && HasOptionalHeaderValues)
+                        {
+                            <span class="popr-collapse-badge">Filled</span>
+                        }
+                    </button>
+                </div>
+
+                <div id="popr-optional-header"
+                     hidden="@(!OptionalHeaderExpanded)"
+                     class="@(OptionalHeaderExpanded ? "popr-optional-header" : "popr-optional-header popr-optional-header--collapsed d-none")">
+                    <DxFormLayout SizeMode="SizeMode.Small" CssClass="sdoc-header-form">
+                        <DxFormLayoutGroup ColSpanMd="12">
+                            <HeaderContentTemplate>Authorisation</HeaderContentTemplate>
+                            <Items>
+                                <DxFormLayoutItem Caption="Checked by" ColSpanMd="4">
+                                    <Template>
+                                        <DxComboBox Data="@AuthorisedPersons"
+                                                    TextFieldName="@nameof(PoPrCodeLookupRow.DisplayText)"
+                                                    ValueFieldName="@nameof(PoPrCodeLookupRow.Code)"
+                                                    Value="@CheckedBy"
+                                                    ValueChanged="@((string? v) => { CheckedBy = v; MarkDirtyOnly(); })"
+                                                    SearchMode="ListSearchMode.AutoSearch"
+                                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                    Enabled="@CanEditDocument"
+                                                    NullText="Select"
+                                                    CssClass="w-100" ValueExpression="@(() => CheckedBy)" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Authorised by" ColSpanMd="4">
+                                    <Template>
+                                        <DxComboBox Data="@AuthorisedPersons"
+                                                    TextFieldName="@nameof(PoPrCodeLookupRow.DisplayText)"
+                                                    ValueFieldName="@nameof(PoPrCodeLookupRow.Code)"
+                                                    Value="@AuthorisedBy"
+                                                    ValueChanged="@((string? v) => { AuthorisedBy = v; MarkDirtyOnly(); })"
+                                                    SearchMode="ListSearchMode.AutoSearch"
+                                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                    Enabled="@CanEditDocument"
+                                                    NullText="Select"
+                                                    CssClass="w-100" ValueExpression="@(() => AuthorisedBy)" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="2nd authoriser" ColSpanMd="4">
+                                    <Template>
+                                        <DxComboBox Data="@AuthorisedPersons"
+                                                    TextFieldName="@nameof(PoPrCodeLookupRow.DisplayText)"
+                                                    ValueFieldName="@nameof(PoPrCodeLookupRow.Code)"
+                                                    Value="@AuthorisedBy2nd"
+                                                    ValueChanged="@((string? v) => { AuthorisedBy2nd = v; MarkDirtyOnly(); })"
+                                                    SearchMode="ListSearchMode.AutoSearch"
+                                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                    Enabled="@CanEditDocument"
+                                                    NullText="Select"
+                                                    CssClass="w-100" ValueExpression="@(() => AuthorisedBy2nd)" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Remarks" ColSpanMd="12">
+                                    <Template>
+                                        <DxMemo @bind-Text="@Remarks"
+                                                BindValueMode="BindValueMode.OnInput"
+                                                @bind-Text:after="MarkDirtyOnly"
+                                                Rows="2"
+                                                Enabled="@CanEditDocument"
+                                                MaxLength="250"
+                                                CssClass="w-100" />
+                                        @FieldError("Remarks")
+                                    </Template>
+                                </DxFormLayoutItem>
+                            </Items>
+                        </DxFormLayoutGroup>
+                    </DxFormLayout>
+                </div>
             </section>
 
             <section class="sdoc-items">
