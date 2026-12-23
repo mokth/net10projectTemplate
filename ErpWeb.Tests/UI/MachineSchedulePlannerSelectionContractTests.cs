@@ -109,6 +109,34 @@ public sealed class MachineSchedulePlannerSelectionContractTests
             ReadMethodBody("NextPeriodAsync"), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Multi_slot_drawer_and_pin_guard_ui_contracts_are_wired()
+    {
+        var razor = ReadSource(RazorPath);
+        var codeBehind = ReadSource(CodeBehindPath);
+        var css = ReadSource(CssPath);
+        var drawerRazor = ReadSource("ErpWeb.UI/Planning/WorkOrders/PrMachineMultiSlotDrawer.razor");
+        var drawerCodeBehind = ReadSource("ErpWeb.UI/Planning/WorkOrders/PrMachineMultiSlotDrawer.razor.cs");
+
+        Assert.Contains("Text=\"Plan Slots\"", razor, StringComparison.Ordinal);
+        Assert.Contains("<PrMachineMultiSlotDrawer", razor, StringComparison.Ordinal);
+        Assert.Contains("pr-machine-schedule-pin-badge", razor, StringComparison.Ordinal);
+        Assert.Contains("Pin schema:", razor, StringComparison.Ordinal);
+        Assert.Contains(".pr-machine-schedule-bar--is-pinned", css, StringComparison.Ordinal);
+        Assert.Contains("HasPinnedSlots", ReadMethodBody("OnAppointmentStartDragging"), StringComparison.Ordinal);
+        Assert.Contains("HasPinnedSlots", ReadMethodBody("OnAppointmentUpdating"), StringComparison.Ordinal);
+        Assert.Contains("PINNED", codeBehind, StringComparison.Ordinal);
+
+        // Drawer enforces required-field visual standard, local unsaved state, stable PinSlotKey, and pinned-window disclosure.
+        Assert.DoesNotContain("<style", drawerRazor, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("required-field", drawerRazor, StringComparison.Ordinal);
+        Assert.Contains("Reason *", drawerRazor, StringComparison.Ordinal);
+        Assert.Contains("unused tail minutes remain available", drawerRazor, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Guid.NewGuid()", drawerCodeBehind, StringComparison.Ordinal);
+        Assert.Contains("PreviewMultiSlotAsync", drawerCodeBehind, StringComparison.Ordinal);
+        Assert.Contains("CommitMultiSlotAsync", drawerCodeBehind, StringComparison.Ordinal);
+    }
+
     private static int CountOccurrences(string source, string value)
     {
         var count = 0;

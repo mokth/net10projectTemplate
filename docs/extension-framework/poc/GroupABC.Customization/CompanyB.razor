@@ -1,0 +1,10 @@
+@page "/extension/company-b"
+@page "/extension/company-b/{DocumentKey}"
+@inherits Probe.Contracts.ProbeEntryBase
+@if (Denied) { <p>Denied before data load</p> }
+else {
+    <p class="company-notice">Company B prototype</p>
+    <p data-testid="fixture-data">@Data</p>
+    <p data-testid="fixture-restored">Restored: @Restored</p>
+}
+@code { protected override string Company => "COMPB"; }

@@ -25,18 +25,25 @@ public partial class QaCaseEntry : PageBase
     [SupplyParameterFromQuery(Name = "sourceDocNo")] public string? QuerySourceDocNo { get; set; }
 
     [Inject] private IQaCaseService Cases { get; set; } = default!;
+    [Inject] private IQaPolicyService Policies { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+
+    private bool _permissionsLoaded;
+    private string? _loadedKey;
+    private string _reviewReasonAction = "return";
 
     protected bool IsLoading = true;
     protected bool IsSubmitting;
     protected bool IsDirty;
-    protected bool LinePopupVisible;
     protected bool SourcePopupVisible;
     protected bool ConfirmDiscardVisible;
     protected bool ConfirmCancelCaseVisible;
-    protected bool ConfirmPassAllVisible;
+    protected bool ConfirmCommitInspectionVisible;
+    protected bool ReviewReasonPopupVisible;
     protected bool ConfirmReinspectVisible;
     protected bool HelpVisible;
+    protected bool SeparateApprovalEnabled;
+
     protected bool CanAdd;
     protected bool CanEdit;
     protected bool CanDeletePermission;
@@ -49,41 +56,78 @@ public partial class QaCaseEntry : PageBase
     protected bool CanOpenScrap;
     protected bool CanOpenPurchaseCn;
     protected bool CanOpenDailyProduction;
+
     protected string? StatusMessage;
     protected string? PopupError;
     protected string? SourcePopupError;
+    protected string? ReviewReasonError;
     protected string SourceSearchText = string.Empty;
+    protected string? ReviewRemarks;
     protected byte[] RowVersion = [];
     protected CaseEditor Header { get; set; } = CaseEditor.New();
     protected List<LineEditor> Lines { get; set; } = [];
-    protected LineEditor PopupLine { get; set; } = new();
     protected List<QaSourceRow> SourceRows { get; set; } = [];
-    private bool _editingExistingLine;
 
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
     protected bool CanEditDocument => !IsViewMode && (IsNewMode ? CanAdd : CanEdit) && QaCaseStatuses.CanEdit(Header.Status);
-    protected bool CanSave => CanEditDocument && !IsSubmitting;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0;
+    protected bool CanSaveAndSubmitPermission => CanAdd && CanSubmitPermission;
+    protected bool CanSaveAndSubmit => CanEditDocument && CanSaveAndSubmitPermission && !IsSubmitting && Lines.Count > 0;
     protected bool CanEditFromView => CanEdit && QaCaseStatuses.CanEdit(Header.Status);
+    protected bool CanEditIncomingQty => CanEditDocument && IsIncoming;
+
+    protected bool IsPendingReview =>
+        IsViewMode && string.Equals(Header.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase);
+
+    protected bool IsCompleted =>
+        IsViewMode
+        && (string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Header.Status, QaCaseStatuses.Rejected, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Header.Status, QaCaseStatuses.Closed, StringComparison.OrdinalIgnoreCase));
+
     protected bool CanInspect =>
         IsViewMode
         && CanEdit
         && (string.Equals(Header.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Header.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase));
+
     protected bool CanSubmit => IsViewMode && string.Equals(Header.Status, QaCaseStatuses.Draft, StringComparison.OrdinalIgnoreCase) && CanSubmitPermission;
-    protected bool CanStartInspection => IsViewMode && string.Equals(Header.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase) && CanEdit;
-    protected bool CanSubmitReview => IsViewMode && string.Equals(Header.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase) && CanSubmitPermission;
-    protected bool CanApprove => IsViewMode && string.Equals(Header.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase) && CanApprovePermission;
-    protected bool CanReject =>
-        IsViewMode
-        && CanRejectPermission
-        && (string.Equals(Header.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(Header.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase));
+
+    protected bool CanCompleteDirect =>
+        CanEdit && (CanSubmitPermission || CanApprovePermission || CanRejectPermission);
+
+    protected bool IsCurrentUserInspector
+    {
+        get
+        {
+            var userId = TruncateUser(CurrentUser.UserId);
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return false;
+            }
+
+            return string.Equals(Header.InspectedBy, userId, StringComparison.OrdinalIgnoreCase)
+                || Lines.Any(x => string.Equals(x.Inspection?.Inspector, userId, StringComparison.OrdinalIgnoreCase))
+                || Header.Attempts.Any(x => string.Equals(x.Inspector, userId, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    protected bool IsBlockedBySelfApproval =>
+        IsPendingReview && SeparateApprovalEnabled && IsCurrentUserInspector;
+
+    protected bool CanReviewCase =>
+        IsPendingReview && !IsBlockedBySelfApproval && (CanApprovePermission || CanRejectPermission);
+
+    protected bool CanWithdraw =>
+        IsPendingReview && CanEdit;
+
     protected bool CanCancelCase =>
         IsViewMode
         && CanDeletePermission
         && (string.Equals(Header.Status, QaCaseStatuses.Draft, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Header.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase));
+
     protected bool CanCloseCase =>
         IsViewMode
         && Header.HeldQty <= 0m
@@ -92,6 +136,7 @@ public partial class QaCaseEntry : PageBase
         && (string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Header.Status, QaCaseStatuses.Rejected, StringComparison.OrdinalIgnoreCase))
         && CanEdit;
+
     protected bool CanManageActions =>
         IsViewMode
         && CanEdit
@@ -99,6 +144,7 @@ public partial class QaCaseEntry : PageBase
         && (string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Header.Status, QaCaseStatuses.Rejected, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Header.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase));
+
     protected bool CanReinspect =>
         IsViewMode
         && CanEdit
@@ -107,11 +153,17 @@ public partial class QaCaseEntry : PageBase
         && Header.PhysicalHeldQty <= 0m
         && (string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Header.Status, QaCaseStatuses.Rejected, StringComparison.OrdinalIgnoreCase));
+
     protected bool CanReleaseHold =>
         IsViewMode
         && (Header.HeldQty > 0m || Header.PhysicalHeldQty > 0m)
         && string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
         && CanApprovePermission;
+
+    protected bool ShowFollowUpCard =>
+        !IsNewMode
+        && !QaCaseStatuses.CanEdit(Header.Status)
+        && (TotalNonAcceptQty > 0m || Header.Actions.Count > 0);
 
     protected bool IsIncoming =>
         string.Equals(Header.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase);
@@ -129,12 +181,41 @@ public partial class QaCaseEntry : PageBase
                     : string.Equals(Header.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase)
                         ? "Inspection approved"
                         : string.Empty;
+
+    protected decimal TotalAcceptQty => Lines.Sum(x => x.AcceptQty);
+    protected decimal TotalRejectQty => Lines.Sum(x => x.RejectQty);
+    protected decimal TotalReworkQty => Lines.Sum(x => x.ReworkQty);
+    protected decimal TotalHoldQty => Lines.Sum(x => x.HoldQty);
+    protected decimal TotalNonAcceptQty => TotalRejectQty + TotalReworkQty + TotalHoldQty;
+
+    protected QaOutcomeDisplay? CurrentOutcome => IsNewMode
+        ? null
+        : QaOutcomeDisplayHelper.ForCase(Header.Status, TotalAcceptQty, TotalRejectQty, TotalReworkQty, TotalHoldQty);
+
+    protected QaOutcomeDisplay InspectorSummaryOutcome =>
+        QaOutcomeDisplayHelper.ForCase(QaCaseStatuses.Approved, TotalAcceptQty, TotalRejectQty, TotalReworkQty, TotalHoldQty);
+
+    protected int PassLineCount => Lines.Count(x => string.Equals(x.Result, QaInspectionResults.Pass, StringComparison.OrdinalIgnoreCase));
+    protected int BlankNonPassRemarksCount => Lines.Count(x => IsNonPass(x) && string.IsNullOrWhiteSpace(x.Notes));
+
+    protected string CommitInspectionPopupTitle =>
+        SeparateApprovalEnabled ? "Submit inspection for approval?" : "Complete inspection?";
+
+    protected string CommitInspectionHeadline =>
+        $"Confirm inspection? {PassLineCount} of {Lines.Count} line(s) Pass.";
+
+    protected string ReviewReasonPopupTitle =>
+        _reviewReasonAction == "reject" ? "Reject quality case?" : "Return to inspector?";
+
+    protected string ReviewReasonPopupCopy =>
+        _reviewReasonAction == "reject"
+            ? "Rejecting marks this QA case as Rejected. Stock is not changed. Enter a reason."
+            : "This sends the QA case back to the inspector for edits. Enter a reason.";
+
     protected string PageHeading => IsNewMode ? "New quality case" : $"Quality case {CaseNoDisplay}";
     protected string ModeChip => IsNewMode ? "New" : IsViewMode ? "View" : "Edit";
     protected string CaseNoDisplay => string.IsNullOrWhiteSpace(Header.CaseNo) ? "New" : Header.CaseNo;
     protected string StatusDisplay => QaLabels.Status(Header.Status);
-    protected string NextActionHint => QaLabels.NextAction(Header.Status);
-    protected string WorkflowStep => QaLabels.WorkflowStep(Header.Status);
     protected string LineCountLabel => Lines.Count == 1 ? "1 line" : $"{Lines.Count} lines";
     protected IReadOnlyList<QaNamedOption> SourceTypeOptions => QaLabels.SourceOptions;
     protected IReadOnlyList<QaNamedOption> ResultOptions => QaLabels.ResultOptions;
@@ -173,6 +254,52 @@ public partial class QaCaseEntry : PageBase
     }
     protected string LinePopupTitle => CanInspect && !CanEditDocument ? "Inspect line" : "Case line";
 
+    protected string BackButtonText
+    {
+        get
+        {
+            var url = SafeReturnUrl();
+            if (url.StartsWith("/inventory/goods-receipts/view/", StringComparison.OrdinalIgnoreCase))
+            {
+                var suffix = url["/inventory/goods-receipts/view/".Length..].Trim('/');
+                return string.IsNullOrWhiteSpace(suffix) ? "Back to Goods Receipt" : $"Back to GRN #{suffix}";
+            }
+
+            if (url.StartsWith("/inventory/goods-receipts", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Back to Goods Receipt";
+            }
+
+            if (url.StartsWith("/inventory/misc-receipt/view/", StringComparison.OrdinalIgnoreCase))
+            {
+                var suffix = url["/inventory/misc-receipt/view/".Length..].Trim('/');
+                return string.IsNullOrWhiteSpace(suffix) ? "Back to Misc Receipt" : $"Back to Misc Receipt #{suffix}";
+            }
+
+            if (url.StartsWith("/inventory/misc-receipt", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Back to Misc Receipt";
+            }
+
+            if (url.StartsWith("/planning/daily-production", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Back to Daily Production";
+            }
+
+            if (url.StartsWith("/planning/finished-good-receipts", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Back to FG Receipt";
+            }
+
+            return "Back to Quality Workbench";
+        }
+    }
+
+    protected string FooterHintText =>
+        CanInspect
+            ? $"{LineCountLabel} · Accept {TotalAcceptQty:0.####} · Reject {TotalRejectQty:0.####} · Rework {TotalReworkQty:0.####} · Hold {TotalHoldQty:0.####}"
+            : $"{LineCountLabel} · {StatusDisplay}";
+
     protected bool CanOpenDestination(QaDestinationDto destination)
     {
         if (!destination.CanNavigate || string.IsNullOrWhiteSpace(destination.Href))
@@ -201,47 +328,87 @@ public partial class QaCaseEntry : PageBase
 
     protected bool CanEditDeliveryNote => CanEditDocument && IsIncoming;
 
-    protected override async Task OnPageInitializedAsync()
+    protected override Task OnPageInitializedAsync() => Task.CompletedTask;
+
+    protected override async Task OnParametersSetAsync()
     {
-        CanAdd = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Add);
-        CanEdit = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Edit);
-        CanDeletePermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Delete);
-        CanSubmitPermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Submit);
-        CanApprovePermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Approve);
-        CanRejectPermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Reject);
-        CanOpenGrn = await AccessRights.CanAsync(MenuCodes.InventoryGoodsReceipt, PermissionCodes.Access);
-        CanOpenFg = await AccessRights.CanAsync(MenuCodes.PlanningFinishedGoodReceipt, PermissionCodes.Access);
-        CanOpenVendorReturn = await AccessRights.CanAsync(MenuCodes.InventoryVendorReturn, PermissionCodes.Access);
-        CanOpenScrap = await AccessRights.CanAsync(MenuCodes.InventoryScrap, PermissionCodes.Access);
-        CanOpenPurchaseCn = await AccessRights.CanAsync(MenuCodes.PurchaseCreditNote, PermissionCodes.Access);
-        CanOpenDailyProduction = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Access);
+        await base.OnParametersSetAsync();
 
-        if (IsNewMode)
+        if (!_permissionsLoaded)
         {
-            Header = CaseEditor.New();
-            ApplyQueryPrefill();
-            await TryLoadSourceLinesAsync();
-            IsLoading = false;
+            CanAdd = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Add);
+            CanEdit = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Edit);
+            CanDeletePermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Delete);
+            CanSubmitPermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Submit);
+            CanApprovePermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Approve);
+            CanRejectPermission = await AccessRights.CanAsync(MenuCodes.QualityWorkbench, PermissionCodes.Reject);
+            CanOpenGrn = await AccessRights.CanAsync(MenuCodes.InventoryGoodsReceipt, PermissionCodes.Access);
+            CanOpenFg = await AccessRights.CanAsync(MenuCodes.PlanningFinishedGoodReceipt, PermissionCodes.Access);
+            CanOpenVendorReturn = await AccessRights.CanAsync(MenuCodes.InventoryVendorReturn, PermissionCodes.Access);
+            CanOpenScrap = await AccessRights.CanAsync(MenuCodes.InventoryScrap, PermissionCodes.Access);
+            CanOpenPurchaseCn = await AccessRights.CanAsync(MenuCodes.PurchaseCreditNote, PermissionCodes.Access);
+            CanOpenDailyProduction = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Access);
+
+            var policyResult = await Policies.GetAsync();
+            SeparateApprovalEnabled = policyResult.Succeeded && policyResult.Policy?.InspectorApproverSeparation == true;
+            _permissionsLoaded = true;
+        }
+
+        var key = $"{Mode}|{CaseNo}|{QuerySource}|{QuerySourceHeaderId}|{QueryLotId}|{QueryOutputId}|{QueryPoNo}|{QueryPoRelNo}|{QueryReturnUrl}";
+        if (string.Equals(key, _loadedKey, StringComparison.Ordinal))
+        {
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(CaseNo))
-        {
-            ErrorMessage = "Quality case was not found.";
-            IsLoading = false;
-            return;
-        }
+        _loadedKey = key;
+        await LoadRouteAsync();
+    }
 
-        var result = await Cases.GetAsync(CaseNo);
-        if (!result.Succeeded || result.Case is null)
-        {
-            ErrorMessage = result.ErrorMessage ?? "Quality case was not found.";
-            IsLoading = false;
-            return;
-        }
+    private async Task LoadRouteAsync()
+    {
+        IsLoading = true;
+        ErrorMessage = null;
+        StatusMessage = null;
+        ReviewRemarks = null;
+        ReviewReasonError = null;
+        ConfirmDiscardVisible = false;
+        ConfirmCancelCaseVisible = false;
+        ConfirmCommitInspectionVisible = false;
+        ReviewReasonPopupVisible = false;
+        ConfirmReinspectVisible = false;
+        IsDirty = false;
 
-        LoadCase(result.Case);
-        IsLoading = false;
+        try
+        {
+            if (IsNewMode)
+            {
+                Header = CaseEditor.New();
+                Lines = [];
+                RowVersion = [];
+                ApplyQueryPrefill();
+                await TryLoadSourceLinesAsync();
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(CaseNo))
+            {
+                ErrorMessage = "Quality case was not found.";
+                return;
+            }
+
+            var result = await Cases.GetAsync(CaseNo);
+            if (!result.Succeeded || result.Case is null)
+            {
+                ErrorMessage = result.ErrorMessage ?? "Quality case was not found.";
+                return;
+            }
+
+            LoadCase(result.Case);
+        }
+        finally
+        {
+            IsLoading = false;
+        }
     }
 
     protected async Task OnSaveAsync()
@@ -252,6 +419,7 @@ public partial class QaCaseEntry : PageBase
         }
 
         IsSubmitting = true;
+        ErrorMessage = null;
         var result = await Cases.SaveDraftAsync(BuildSaveCommand());
         IsSubmitting = false;
         if (!result.Succeeded || result.Case is null)
@@ -262,20 +430,218 @@ public partial class QaCaseEntry : PageBase
 
         LoadCase(result.Case);
         IsDirty = false;
-        Navigation.NavigateTo($"/quality/cases/view/{result.Case.CaseNo}");
+        Navigation.NavigateTo(BuildCaseUrl("view", result.Case.CaseNo));
+    }
+
+    protected async Task OnSaveAndSubmitAsync()
+    {
+        if (!CanSaveAndSubmit)
+        {
+            return;
+        }
+
+        IsSubmitting = true;
+        ErrorMessage = null;
+        var result = await Cases.CreateAndSubmitAsync(BuildSaveCommand());
+        IsSubmitting = false;
+        if (!result.Succeeded || result.Case is null)
+        {
+            ErrorMessage = result.ErrorMessage;
+            return;
+        }
+
+        LoadCase(result.Case);
+        IsDirty = false;
+        Navigation.NavigateTo(BuildCaseUrl("view", result.Case.CaseNo));
     }
 
     protected async Task OnSubmitAsync() => await RunReviewAsync(Cases.SubmitAsync);
-    protected async Task OnStartInspectionAsync() => await RunReviewAsync(Cases.StartInspectionAsync);
-    protected async Task OnSubmitReviewAsync() => await RunReviewAsync(Cases.SubmitForReviewAsync);
-    protected async Task OnApproveAsync() => await RunReviewAsync(Cases.ApproveAsync);
-    protected async Task OnRejectAsync() => await RunReviewAsync(Cases.RejectAsync);
+
+    protected async Task OnWithdrawAsync()
+    {
+        if (IsSubmitting || !CanWithdraw)
+        {
+            return;
+        }
+
+        IsSubmitting = true;
+        ErrorMessage = null;
+        var result = await Cases.WithdrawForInspectionAsync(new QaReviewCommand
+        {
+            CaseNo = Header.CaseNo,
+            RowVersion = RowVersion
+        });
+        IsSubmitting = false;
+        if (!result.Succeeded || result.Case is null)
+        {
+            ErrorMessage = result.ErrorMessage;
+            return;
+        }
+
+        LoadCase(result.Case);
+        StatusMessage = "Case withdrawn for inspection edits.";
+    }
+
+    protected async Task OnApproveAsync()
+    {
+        if (IsSubmitting || !CanReviewCase || !CanApprovePermission)
+        {
+            return;
+        }
+
+        IsSubmitting = true;
+        ErrorMessage = null;
+        var result = await Cases.ApproveAsync(new QaReviewCommand
+        {
+            CaseNo = Header.CaseNo,
+            RowVersion = RowVersion,
+            Remarks = ReviewRemarks
+        });
+        IsSubmitting = false;
+        if (!result.Succeeded || result.Case is null)
+        {
+            ErrorMessage = result.ErrorMessage;
+            return;
+        }
+
+        LoadCase(result.Case);
+        ReviewRemarks = null;
+        StatusMessage = "Inspection result approved. Stock was not changed.";
+    }
+
+    protected async Task BeginReturnToInspectorAsync()
+    {
+        if (IsSubmitting || !CanReviewCase)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(ReviewRemarks))
+        {
+            _reviewReasonAction = "return";
+            ReviewReasonError = null;
+            ReviewReasonPopupVisible = true;
+            return;
+        }
+
+        await ExecuteReturnToInspectorAsync();
+    }
+
+    protected async Task BeginRejectCaseAsync()
+    {
+        if (IsSubmitting || !CanReviewCase || !CanRejectPermission)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(ReviewRemarks))
+        {
+            _reviewReasonAction = "reject";
+            ReviewReasonError = null;
+            ReviewReasonPopupVisible = true;
+            return;
+        }
+
+        await ExecuteRejectCaseAsync();
+    }
+
+    protected async Task ConfirmReviewReasonAsync()
+    {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(ReviewRemarks))
+        {
+            ReviewReasonError = "Reason is required.";
+            return;
+        }
+
+        ReviewReasonError = null;
+        if (_reviewReasonAction == "reject")
+        {
+            await ExecuteRejectCaseAsync();
+        }
+        else
+        {
+            await ExecuteReturnToInspectorAsync();
+        }
+    }
+
+    private async Task ExecuteReturnToInspectorAsync()
+    {
+        IsSubmitting = true;
+        ErrorMessage = null;
+        var result = await Cases.ReturnToInspectorAsync(new QaReviewCommand
+        {
+            CaseNo = Header.CaseNo,
+            RowVersion = RowVersion,
+            Remarks = ReviewRemarks
+        });
+        IsSubmitting = false;
+        if (!result.Succeeded || result.Case is null)
+        {
+            if (ReviewReasonPopupVisible)
+            {
+                ReviewReasonError = result.ErrorMessage;
+            }
+            else
+            {
+                ErrorMessage = result.ErrorMessage;
+            }
+
+            return;
+        }
+
+        ReviewReasonPopupVisible = false;
+        LoadCase(result.Case);
+        ReviewRemarks = null;
+        StatusMessage = "Case returned to inspector for edits.";
+    }
+
+    private async Task ExecuteRejectCaseAsync()
+    {
+        IsSubmitting = true;
+        ErrorMessage = null;
+        var result = await Cases.RejectAsync(new QaReviewCommand
+        {
+            CaseNo = Header.CaseNo,
+            RowVersion = RowVersion,
+            Remarks = ReviewRemarks
+        });
+        IsSubmitting = false;
+        if (!result.Succeeded || result.Case is null)
+        {
+            if (ReviewReasonPopupVisible)
+            {
+                ReviewReasonError = result.ErrorMessage;
+            }
+            else
+            {
+                ErrorMessage = result.ErrorMessage;
+            }
+
+            return;
+        }
+
+        ReviewReasonPopupVisible = false;
+        LoadCase(result.Case);
+        ReviewRemarks = null;
+        StatusMessage = "Case marked Rejected. Stock was not changed.";
+    }
+
     protected async Task OnCloseCaseAsync() => await RunReviewAsync(Cases.CloseAsync);
     protected async Task OnReleaseHoldAsync() => await RunReviewAsync(Cases.ReleaseHoldAsync);
     protected void OnReinspect() => ConfirmReinspectVisible = true;
 
     protected async Task ConfirmReinspectAsync()
     {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
         IsSubmitting = true;
         var result = await Cases.ReinspectAsync(new QaReviewCommand
         {
@@ -298,6 +664,11 @@ public partial class QaCaseEntry : PageBase
 
     protected async Task SaveFollowUpAsync()
     {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
         IsSubmitting = true;
         var result = await Cases.SaveActionAsync(new QaActionSaveCommand
         {
@@ -323,26 +694,25 @@ public partial class QaCaseEntry : PageBase
         StatusMessage = "Follow-up task saved. This is not a stock posting.";
     }
 
-    protected async Task CompleteFollowUpAsync(QaActionDto action)
-    {
+    protected async Task CompleteFollowUpAsync(QaActionDto action) =>
         await MutateFollowUpAsync(action, Cases.CompleteActionAsync);
-    }
 
-    protected async Task StartFollowUpAsync(QaActionDto action)
-    {
+    protected async Task StartFollowUpAsync(QaActionDto action) =>
         await MutateFollowUpAsync(action, Cases.StartActionAsync);
-    }
 
-    protected async Task CancelFollowUpAsync(QaActionDto action)
-    {
+    protected async Task CancelFollowUpAsync(QaActionDto action) =>
         await MutateFollowUpAsync(action, Cases.CancelActionAsync, "Cancelled from the quality case.");
-    }
 
     private async Task MutateFollowUpAsync(
         QaActionDto action,
         Func<QaActionUpdateCommand, CancellationToken, Task<QaResult>> mutate,
         string? reason = null)
     {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
         IsSubmitting = true;
         var result = await mutate(new QaActionUpdateCommand
         {
@@ -371,21 +741,97 @@ public partial class QaCaseEntry : PageBase
         await RunReviewAsync(Cases.CancelAsync);
     }
 
-    protected string StepClass(string step)
+    protected string SimpleStepClass(string step)
     {
-        var current = WorkflowStep;
+        var current = Header.Status.ToUpperInvariant() switch
+        {
+            QaCaseStatuses.PendingReview => "approval",
+            QaCaseStatuses.Approved or QaCaseStatuses.Rejected or QaCaseStatuses.Closed or QaCaseStatuses.Cancelled => "done",
+            _ => "inspect"
+        };
+
         if (string.Equals(step, current, StringComparison.OrdinalIgnoreCase))
         {
             return "qa-steps__item is-current";
         }
 
-        var order = new[] { "source", "inspect", "review", "followup" };
+        var order = new[] { "inspect", "approval", "done" };
         var stepIndex = Array.IndexOf(order, step);
         var currentIndex = Array.IndexOf(order, current);
         return stepIndex >= 0 && currentIndex > stepIndex ? "qa-steps__item is-done" : "qa-steps__item";
     }
 
-    protected static decimal PendingQty(LineEditor line) => Math.Max(0m, line.Qty - line.InspectedQty);
+    protected static bool IsPass(LineEditor line) =>
+        string.Equals(line.Result, QaInspectionResults.Pass, StringComparison.OrdinalIgnoreCase);
+
+    protected static bool IsFail(LineEditor line) =>
+        string.Equals(line.Result, QaInspectionResults.Fail, StringComparison.OrdinalIgnoreCase);
+
+    protected static bool IsConditional(LineEditor line) =>
+        string.Equals(line.Result, QaInspectionResults.Conditional, StringComparison.OrdinalIgnoreCase);
+
+    protected static bool IsNonPass(LineEditor line) => !IsPass(line);
+
+    protected static string LineNotesPlaceholder(LineEditor line) =>
+        IsFail(line)
+            ? "Reason for failure (recommended)"
+            : IsConditional(line)
+                ? "Conditional note (recommended)"
+                : "Optional";
+
+    protected static decimal UnallocatedQty(LineEditor line) =>
+        line.InspectedQty - (line.AcceptQty + line.RejectQty + line.ReworkQty + line.HoldQty);
+
+    protected void OnLineResultChanged(LineEditor line, string value)
+    {
+        line.Result = value;
+        if (IsPass(line))
+        {
+            line.AcceptQty = line.InspectedQty;
+            line.RejectQty = 0m;
+            line.ReworkQty = 0m;
+            line.HoldQty = 0m;
+        }
+        else if (IsFail(line))
+        {
+            line.AcceptQty = 0m;
+            line.RejectQty = line.InspectedQty;
+            line.ReworkQty = 0m;
+            line.HoldQty = 0m;
+        }
+        else if (IsConditional(line) && UnallocatedQty(line) != 0m)
+        {
+            line.AcceptQty = line.InspectedQty;
+            line.RejectQty = 0m;
+            line.ReworkQty = 0m;
+            line.HoldQty = 0m;
+        }
+    }
+
+    protected void OnLineInspectedQtyChanged(LineEditor line, decimal value)
+    {
+        line.InspectedQty = value;
+        if (IsPass(line))
+        {
+            line.AcceptQty = value;
+            line.RejectQty = 0m;
+            line.ReworkQty = 0m;
+            line.HoldQty = 0m;
+        }
+        else if (IsFail(line))
+        {
+            line.AcceptQty = 0m;
+            line.RejectQty = value;
+            line.ReworkQty = 0m;
+            line.HoldQty = 0m;
+        }
+    }
+
+    protected void OnDraftLineQtyChanged(LineEditor line, decimal value)
+    {
+        line.Qty = value;
+        IsDirty = true;
+    }
 
     protected static string? LineInspectError(LineEditor line)
     {
@@ -396,16 +842,32 @@ public partial class QaCaseEntry : PageBase
 
         if (line.InspectedQty > line.Qty)
         {
-            return "Inspected qty cannot exceed case qty.";
+            return "Evaluated qty cannot exceed line qty.";
         }
 
         var sum = line.AcceptQty + line.RejectQty + line.ReworkQty + line.HoldQty;
         return sum == line.InspectedQty
             ? null
-            : "Accept + reject + rework + hold must equal inspected qty.";
+            : "Accept + reject + rework + hold must equal evaluated qty.";
     }
 
-    protected void BeginPassAll()
+    protected void ApplyPassAll()
+    {
+        foreach (var line in Lines)
+        {
+            line.InspectedQty = line.Qty;
+            line.Result = QaInspectionResults.Pass;
+            line.AcceptQty = line.Qty;
+            line.RejectQty = 0m;
+            line.ReworkQty = 0m;
+            line.HoldQty = 0m;
+        }
+
+        ErrorMessage = null;
+        StatusMessage = "All lines set to Pass. Review and click " + (SeparateApprovalEnabled ? "Submit for Approval." : "Complete Inspection.");
+    }
+
+    protected void BeginCommitInspection()
     {
         if (Lines.Count == 0)
         {
@@ -413,32 +875,61 @@ public partial class QaCaseEntry : PageBase
             return;
         }
 
-        ConfirmPassAllVisible = true;
-    }
-
-    protected async Task ConfirmPassAllAsync()
-    {
-        ConfirmPassAllVisible = false;
         foreach (var line in Lines)
         {
-            PassFullAmount(line);
+            if (line.InspectedQty != line.Qty)
+            {
+                ErrorMessage = $"Line {line.LineNo}: Evaluated qty must equal full line qty ({line.Qty:n4}) before finishing.";
+                return;
+            }
+
+            var err = LineInspectError(line);
+            if (!string.IsNullOrWhiteSpace(err))
+            {
+                ErrorMessage = $"Line {line.LineNo}: {err}";
+                return;
+            }
         }
 
-        await SaveAllInspectionsAsync();
+        ErrorMessage = null;
+        ConfirmCommitInspectionVisible = true;
     }
 
-    protected static void PassFullAmount(LineEditor line)
+    protected async Task ConfirmCommitInspectionAsync()
     {
-        line.InspectedQty = line.Qty;
-        line.AcceptQty = line.Qty;
-        line.RejectQty = 0m;
-        line.ReworkQty = 0m;
-        line.HoldQty = 0m;
-        line.Result = QaInspectionResults.Pass;
+        if (IsSubmitting)
+        {
+            return;
+        }
+
+        IsSubmitting = true;
+        ErrorMessage = null;
+        var command = BuildInspectionCommand(Lines);
+        var result = SeparateApprovalEnabled
+            ? await Cases.SaveInspectionAndSubmitForReviewAsync(command)
+            : await Cases.CompleteInspectionAsync(command);
+        IsSubmitting = false;
+        ConfirmCommitInspectionVisible = false;
+
+        if (!result.Succeeded || result.Case is null)
+        {
+            ErrorMessage = result.ErrorMessage;
+            return;
+        }
+
+        LoadCase(result.Case);
+        StatusMessage = SeparateApprovalEnabled
+            ? "Inspection submitted for QC approval."
+            : "Inspection completed. Stock was not changed.";
     }
 
     protected async Task SaveAllInspectionsAsync()
     {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
         var lines = Lines.Where(x => x.InspectedQty > 0m).ToList();
         if (lines.Count == 0)
         {
@@ -454,19 +945,8 @@ public partial class QaCaseEntry : PageBase
         }
 
         IsSubmitting = true;
-        var result = await Cases.SaveInspectionAsync(new QaInspectionSaveCommand
-        {
-            CaseNo = Header.CaseNo,
-            RowVersion = RowVersion,
-            Lines = lines.Select(x => new QaInspectionLineCommand
-            {
-                LineNo = x.LineNo,
-                Result = x.Result,
-                InspectedQty = x.InspectedQty,
-                Notes = x.Notes,
-                Dispositions = x.ToDispositions()
-            }).ToList()
-        });
+        ErrorMessage = null;
+        var result = await Cases.SaveInspectionAsync(BuildInspectionCommand(lines));
         IsSubmitting = false;
         if (!result.Succeeded || result.Case is null)
         {
@@ -475,8 +955,22 @@ public partial class QaCaseEntry : PageBase
         }
 
         LoadCase(result.Case);
-        StatusMessage = "Inspection saved. Stock was not changed.";
+        StatusMessage = "Inspection progress saved. Stock was not changed.";
     }
+
+    private QaInspectionSaveCommand BuildInspectionCommand(IReadOnlyList<LineEditor> lines) => new()
+    {
+        CaseNo = Header.CaseNo,
+        RowVersion = RowVersion,
+        Lines = lines.Select(x => new QaInspectionLineCommand
+        {
+            LineNo = x.LineNo,
+            Result = x.Result,
+            InspectedQty = x.InspectedQty,
+            Notes = x.Notes,
+            Dispositions = x.ToDispositions()
+        }).ToList()
+    };
 
     protected Task OnCloseAsync()
     {
@@ -484,7 +978,7 @@ public partial class QaCaseEntry : PageBase
         return Task.CompletedTask;
     }
 
-    protected void OnEditFromView() => Navigation.NavigateTo($"/quality/cases/edit/{Header.CaseNo}");
+    protected void OnEditFromView() => Navigation.NavigateTo(BuildCaseUrl("edit", Header.CaseNo));
 
     protected Task OnCancelAsync()
     {
@@ -504,6 +998,17 @@ public partial class QaCaseEntry : PageBase
         return Task.CompletedTask;
     }
 
+    private string BuildCaseUrl(string mode, string caseNo)
+    {
+        var url = $"/quality/cases/{mode}/{caseNo}";
+        if (!string.IsNullOrWhiteSpace(QueryReturnUrl))
+        {
+            url += $"?returnUrl={Uri.EscapeDataString(QueryReturnUrl)}";
+        }
+
+        return url;
+    }
+
     private string SafeReturnUrl()
     {
         var url = (QueryReturnUrl ?? Header.SourceHref ?? string.Empty).Trim();
@@ -520,62 +1025,10 @@ public partial class QaCaseEntry : PageBase
 
     protected Task OpenNewLine() => OpenSourceLookupAsync();
 
-    protected void OpenEditLine(LineEditor line)
-    {
-        _editingExistingLine = true;
-        PopupLine = line.Clone();
-        PopupError = null;
-        LinePopupVisible = true;
-    }
-
-    protected void OpenInspectLine(LineEditor line)
-    {
-        _editingExistingLine = true;
-        PopupLine = line.Clone();
-        if (PopupLine.InspectedQty <= 0m)
-        {
-            PopupLine.InspectedQty = PopupLine.Qty;
-        }
-
-        PopupError = null;
-        LinePopupVisible = true;
-    }
-
     protected void RemoveLine(LineEditor line)
     {
         Lines.Remove(line);
         IsDirty = true;
-    }
-
-    protected async Task CommitLineAsync()
-    {
-        if (CanInspect && !CanEditDocument)
-        {
-            await SaveInspectionLineAsync();
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(PopupLine.ItemCode) || string.IsNullOrWhiteSpace(PopupLine.Uom) || PopupLine.Qty <= 0m)
-        {
-            PopupError = "Item, UOM and quantity are required.";
-            return;
-        }
-
-        if (_editingExistingLine)
-        {
-            var target = Lines.FirstOrDefault(x => x.LineNo == PopupLine.LineNo);
-            if (target is not null)
-            {
-                CopyLine(PopupLine, target);
-            }
-        }
-        else
-        {
-            Lines.Add(PopupLine.Clone());
-        }
-
-        IsDirty = true;
-        LinePopupVisible = false;
     }
 
     protected async Task OpenSourceLookupAsync()
@@ -714,6 +1167,10 @@ public partial class QaCaseEntry : PageBase
         if (string.IsNullOrWhiteSpace(po)) return null;
         var release = string.IsNullOrWhiteSpace(line.PoNo) ? Header.PoRelNo : line.PoRelNo;
         return $"PO {po} / {release ?? 0} · Line {line.PoLineNo}";
+    private static string TruncateUser(string? userId)
+    {
+        var value = (userId ?? string.Empty).Trim();
+        return value.Length <= 20 ? value : value[..20];
     }
 
     private QaSourcePrefillQuery PrefillQuery() => new()
@@ -799,7 +1256,13 @@ public partial class QaCaseEntry : PageBase
 
     private async Task RunReviewAsync(Func<QaReviewCommand, CancellationToken, Task<QaResult>> action)
     {
+        if (IsSubmitting)
+        {
+            return;
+        }
+
         IsSubmitting = true;
+        ErrorMessage = null;
         var result = await action(new QaReviewCommand { CaseNo = Header.CaseNo, RowVersion = RowVersion }, CancellationToken.None);
         IsSubmitting = false;
         if (!result.Succeeded || result.Case is null)
@@ -809,36 +1272,7 @@ public partial class QaCaseEntry : PageBase
         }
 
         LoadCase(result.Case);
-        StatusMessage = $"Case is now {QaLabels.Status(result.Case.Status)}. Inspection record only — stock was not changed.";
-    }
-
-    private async Task SaveInspectionLineAsync()
-    {
-        var result = await Cases.SaveInspectionAsync(new QaInspectionSaveCommand
-        {
-            CaseNo = Header.CaseNo,
-            RowVersion = RowVersion,
-            Lines =
-            [
-                new QaInspectionLineCommand
-                {
-                    LineNo = PopupLine.LineNo,
-                    Result = PopupLine.Result,
-                    InspectedQty = PopupLine.InspectedQty,
-                    Notes = PopupLine.Notes,
-                    Dispositions = PopupLine.ToDispositions()
-                }
-            ]
-        });
-        if (!result.Succeeded || result.Case is null)
-        {
-            PopupError = result.ErrorMessage;
-            return;
-        }
-
-        LoadCase(result.Case);
-        LinePopupVisible = false;
-        StatusMessage = "Inspection saved. Stock was not changed.";
+        StatusMessage = $"Case is now {QaLabels.Status(result.Case.Status)}. Stock was not changed.";
     }
 
     private QaCaseSaveCommand BuildSaveCommand() => new()
@@ -942,24 +1376,16 @@ public partial class QaCaseEntry : PageBase
     {
         Header = CaseEditor.From(value);
         RowVersion = value.RowVersion;
-        Lines = value.Lines.Select(LineEditor.From).ToList();
+        var canPreFill = IsViewMode
+            && CanEdit
+            && (string.Equals(value.Status, QaCaseStatuses.Submitted, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value.Status, QaCaseStatuses.InInspection, StringComparison.OrdinalIgnoreCase));
+
+        Lines = value.Lines.Select(l => LineEditor.From(l, preFillUninspected: canPreFill)).ToList();
         if (Lines.Count > 0 && Lines.All(x => x.LineNo != DraftActionLineNo))
         {
             DraftActionLineNo = Lines[0].LineNo;
         }
-    }
-
-    private static void CopyLine(LineEditor from, LineEditor to)
-    {
-        to.ItemCode = from.ItemCode;
-        to.ItemName = from.ItemName;
-        to.Uom = from.Uom;
-        to.Qty = from.Qty;
-        to.LotNo = from.LotNo;
-        to.WarehouseCode = from.WarehouseCode;
-        to.LocationCode = from.LocationCode;
-        to.ItemStatus = from.ItemStatus;
-        to.Remarks = from.Remarks;
     }
 
     protected sealed class CaseEditor
@@ -982,6 +1408,11 @@ public partial class QaCaseEntry : PageBase
         public string? SourceHref { get; set; }
         public string EligibilityNote { get; set; } = QaEligibilityNotes.RecordOnly;
         public string? Remarks { get; set; }
+        public string? InspectedBy { get; set; }
+        public DateTime? InspectedAtUtc { get; set; }
+        public string? ReviewedBy { get; set; }
+        public DateTime? ReviewedAtUtc { get; set; }
+        public string? ReviewRemarks { get; set; }
         public decimal DeliveredQty { get; set; }
         public decimal AcceptedQty { get; set; }
         public decimal RejectedQty { get; set; }
@@ -1020,6 +1451,11 @@ public partial class QaCaseEntry : PageBase
             SourceHref = value.SourceHref,
             EligibilityNote = value.EligibilityNote,
             Remarks = value.Remarks,
+            InspectedBy = value.InspectedBy,
+            InspectedAtUtc = value.InspectedAtUtc,
+            ReviewedBy = value.ReviewedBy,
+            ReviewedAtUtc = value.ReviewedAtUtc,
+            ReviewRemarks = value.ReviewRemarks,
             DeliveredQty = value.DeliveredQty,
             AcceptedQty = value.AcceptedQty,
             RejectedQty = value.RejectedQty,
@@ -1064,8 +1500,6 @@ public partial class QaCaseEntry : PageBase
         public decimal HoldQty { get; set; }
         public QaInspectionDto? Inspection { get; set; }
 
-        public LineEditor Clone() => FromSave(this);
-
         public QaCaseLineSaveCommand ToSave() => new()
         {
             LineNo = LineNo,
@@ -1093,7 +1527,7 @@ public partial class QaCaseEntry : PageBase
             new() { Kind = QaDispositionKinds.Hold, Qty = HoldQty }
         ];
 
-        public static LineEditor From(QaCaseLineDto line)
+        public static LineEditor From(QaCaseLineDto line, bool preFillUninspected)
         {
             var editor = new LineEditor
             {
@@ -1126,6 +1560,16 @@ public partial class QaCaseEntry : PageBase
                     case QaDispositionKinds.Rework: editor.ReworkQty = d.Qty; break;
                     case QaDispositionKinds.Hold: editor.HoldQty = d.Qty; break;
                 }
+            }
+
+            if (preFillUninspected && line.Inspection is null && line.InspectedQty <= 0m)
+            {
+                editor.Result = QaInspectionResults.Pass;
+                editor.InspectedQty = line.Qty;
+                editor.AcceptQty = line.Qty;
+                editor.RejectQty = 0m;
+                editor.ReworkQty = 0m;
+                editor.HoldQty = 0m;
             }
 
             return editor;

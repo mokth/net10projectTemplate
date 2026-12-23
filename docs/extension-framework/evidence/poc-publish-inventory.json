@@ -1,0 +1,55 @@
+{
+  "standard": [
+    "Probe.Contracts.dll",
+    "Probe.Contracts.pdb",
+    "Probe.Host.deps.json",
+    "Probe.Host.dll",
+    "Probe.Host.exe",
+    "Probe.Host.pdb",
+    "Probe.Host.runtimeconfig.json",
+    "Probe.Host.staticwebassets.endpoints.json",
+    "web.config",
+    "wwwroot\\_framework\\blazor.server.js",
+    "wwwroot\\_framework\\blazor.server.js.br",
+    "wwwroot\\_framework\\blazor.server.js.gz",
+    "wwwroot\\_framework\\blazor.web.js",
+    "wwwroot\\_framework\\blazor.web.js.br",
+    "wwwroot\\_framework\\blazor.web.js.gz"
+  ],
+  "group": [
+    "GroupABC.Customization.dll",
+    "GroupABC.Customization.pdb",
+    "Probe.Contracts.dll",
+    "Probe.Contracts.pdb",
+    "Probe.Host.deps.json",
+    "Probe.Host.dll",
+    "Probe.Host.exe",
+    "Probe.Host.pdb",
+    "Probe.Host.runtimeconfig.json",
+    "Probe.Host.staticwebassets.endpoints.json",
+    "web.config",
+    "wwwroot\\Probe.Host.styles.css",
+    "wwwroot\\Probe.Host.styles.css.br",
+    "wwwroot\\Probe.Host.styles.css.gz",
+    "wwwroot\\_framework\\blazor.server.js",
+    "wwwroot\\_framework\\blazor.server.js.br",
+    "wwwroot\\_framework\\blazor.server.js.gz",
+    "wwwroot\\_framework\\blazor.web.js",
+    "wwwroot\\_framework\\blazor.web.js.br",
+    "wwwroot\\_framework\\blazor.web.js.gz",
+    "wwwroot\\_content\\GroupABC.Customization\\GroupABC.Customization.bm4mfgcsnk.bundle.scp.css",
+    "wwwroot\\_content\\GroupABC.Customization\\GroupABC.Customization.bm4mfgcsnk.bundle.scp.css.br",
+    "wwwroot\\_content\\GroupABC.Customization\\GroupABC.Customization.bm4mfgcsnk.bundle.scp.css.gz",
+    "wwwroot\\_content\\GroupABC.Customization\\notice.css",
+    "wwwroot\\_content\\GroupABC.Customization\\notice.css.br",
+    "wwwroot\\_content\\GroupABC.Customization\\notice.css.gz"
+  ],
+  "manifest": [
+    {
+      "AssemblyName": "GroupABC.Customization",
+      "Version": "1.0.0.0",
+      "Sha256": "95d86291eb7e6bb4e17530ffbb2b941738803b59d0b898238afa57bcb4ece0f7",
+      "HostContractVersion": 1
+    }
+  ]
+}

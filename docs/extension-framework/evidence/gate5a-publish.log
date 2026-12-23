@@ -1,0 +1,58 @@
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\ErpWeb\ErpWeb.csproj (in 1.23 sec).
+  Restored C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\ErpWeb.Extensions.Abstractions.csproj (in 21 ms).
+  Restored C:\wincom\net10projects\ErpWeb.Extensions.Host\ErpWeb.Extensions.Host.csproj (in 43 ms).
+  Restored C:\wincom\net10projects\ErpWeb.EInvoiceLib\ErpWeb.EInvoiceLib.csproj (in 89 ms).
+  Restored C:\wincom\net10projects\ErpWeb.Report\ErpWeb.Report.csproj (in 233 ms).
+  Restored C:\wincom\net10projects\ErpWeb.Core\ErpWeb.Core.csproj (in 33 ms).
+  Restored C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj (in 35 ms).
+  Restored C:\wincom\net10projects\ErpWeb.Library\ErpWeb.Library.csproj (in 9 ms).
+  Restored C:\wincom\net10projects\ErpWeb.Model\ErpWeb.Model.csproj (in 16 ms).
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+  ErpWeb -> C:\wincom\net10projects\artifacts\extension-gate5a-20261218-152751\standard\
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\ErpWeb\ErpWeb.csproj (in 1.22 sec).
+  Restored C:\wincom\net10projects\GroupABC.Customization\GroupABC.Customization.csproj (in 12 ms).
+  8 of 10 projects are up-to-date for restore.
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  GroupABC.Customization -> C:\wincom\net10projects\GroupABC.Customization\bin\Release\net10.0\GroupABC.Customization.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+  ErpWeb -> C:\wincom\net10projects\artifacts\extension-gate5a-20261218-152751\group\
+PASS - GroupABC publish isolation and shared assembly identity.
+Release manifest written: C:\wincom\net10projects\artifacts\extension-gate5a-20261218-152751\manifest-proof.json
+Release manifest written: C:\wincom\net10projects\artifacts\extension-gate5a-20261218-152751\fixture-manifest-proof.json
+PASS: field test fixture excluded from both host graphs; schema-2 manifest digest verified.
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\ErpWeb\ErpWeb.csproj (in 745 ms).
+  8 of 9 projects are up-to-date for restore.
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:15.85
+PASS: default Standard host restored.

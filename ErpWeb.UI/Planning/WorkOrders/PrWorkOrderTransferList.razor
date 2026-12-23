@@ -55,7 +55,10 @@
                                       ShowToolbarText="true" ShowResetLayoutButton="true" UseBuiltInExport="false"
                                       ShowSearchBox="false" ShowFilterRow="false" ShowGroupPanel="false" allowSelect="true"
                                       OnGridInstance="@OnGridInstance" OnSelectionsEventHandle="@OnSelections"
-                                      OnButtonEventHandle="@OnButton" OnActionEventHandle="@OnAction" />
+                                      OnButtonEventHandle="@OnButton" OnActionEventHandle="@OnAction"
+                        PrintMenuCode="@MenuCodes.PlanningWorkOrderTransfer"
+                        PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Production, ReportDocTypes.WorkOrderTransfer, MenuCodes.PlanningWorkOrderTransfer, row.TransferNo, row.TransferNo, RecordId: row.Id))"
+                        OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
                 <div class="iv-list-compact">
                     @if (CompactRows.Count == 0)

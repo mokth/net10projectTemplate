@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-18",
+  "scope": "Gate 4B coding-only, customer activation and SQL/browser/IIS acceptance held",
+  "branch": "main",
+  "head": "16db112ae47efe305ce2c35a16d787751e35ccad",
+  "releaseBuild": {
+    "errors": 0,
+    "log": "gate4b-build-lookup-final.log",
+    "warnings": 155
+  },
+  "preCodingInvoice": {
+    "trx": "gate4b-baseline-tests/invoice-baseline.trx",
+    "passed": 637,
+    "failed": 0,
+    "total": 728,
+    "skipped": 91
+  },
+  "postCodingInvoice": {
+    "failed": 0,
+    "trx": "gate4b-post-coding-tests/invoice-post-coding.trx",
+    "total": 728,
+    "passed": 637,
+    "skipped": 91,
+    "note": "Before final invoice-only lookup continuation; invoice domain source unchanged"
+  },
+  "finalExpanded": {
+    "failed": 0,
+    "trx": "gate4b-final-tests/gate4b-final.trx",
+    "total": 138,
+    "passed": 134,
+    "skipped": 4,
+    "note": "Overlaps prior filters"
+  },
+  "newInvoiceWrappers": 8,
+  "totalGroupWrappers": 20,
+  "localPublishPassed": true,
+  "publishedSharedAssemblyIdentity": true,
+  "layout": "gate4b-publish-layout-final.json",
+  "defaultStandardGraphRestored": true,
+  "finalStandardBuildErrors": 0,
+  "protectedSelectedSourceDiffExit": 0,
+  "sqlAcceptance": "NOT RUN",
+  "browserIis": "NOT RUN",
+  "customerActivation": "NOT PERFORMED",
+  "pairedSqlHarness": "NOT COMPLETE",
+  "next": "Independent evidence review; separate design scope approval before Gate 5"
+}

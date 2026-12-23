@@ -4,14 +4,16 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Services;
 using ErpWeb.UI.Inventory.Lookups;
+using ErpWeb.UI.Sales.Lookups;
 using ErpWeb.UI.Components.Pages;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.AspNetCore.Components.Web;
 
 namespace ErpWeb.UI.Sales.Transactions;
 
-public partial class SaSo : PageBase, IDisposable
+public partial class SaSo : CommercialPageBase, IDisposable
 {
     [Parameter] public string Mode { get; set; } = string.Empty;
     [Parameter] public string? SoNo { get; set; }
@@ -25,6 +27,7 @@ public partial class SaSo : PageBase, IDisposable
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
+    protected bool LoadFailed;
     protected bool IsSubmitting;
     protected bool PopupVisible;
     protected bool ConfirmDiscardVisible;
@@ -84,9 +87,12 @@ public partial class SaSo : PageBase, IDisposable
     protected Dictionary<string, string> ValidationErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     private SaSoLineVm? _editingLine;
+    private SaCustomerPicker? _customerPicker;
     private IvStockMasterPicker? _quickAddItemPicker;
     private DxSpinEdit<decimal>? _quickAddQtyEditor;
+    private string? _pendingNavigationUrl;
     private bool _quickAddActive;
+    private bool _linePopupOpen;
     private bool _popupAdvancedExpanded;
     private string? _loadedKey;
     private bool _isDirty;
@@ -154,8 +160,9 @@ public partial class SaSo : PageBase, IDisposable
     protected bool IsClosedStatus => string.Equals(StatusDisplay, SaSoStatuses.Closed, StringComparison.OrdinalIgnoreCase);
     protected bool IsSupersededStatus => string.Equals(StatusDisplay, SaSoStatuses.Superseded, StringComparison.OrdinalIgnoreCase);
     protected bool IsHistoricalRevision => !IsCurrentDocument || IsSupersededStatus;
-    protected bool IsReadOnlyPresentation => IsViewMode || IsClosedStatus;
-    protected bool CanEditDocument => (IsNewMode || IsEditMode || IsReviseMode) && !IsViewMode && !IsClosedStatus && !IsHistoricalRevision;
+    protected bool IsReadOnlyPresentation => IsViewMode || IsClosedStatus || LoadFailed;
+    protected bool CanEditDocument => !LoadFailed && (IsNewMode || IsEditMode || IsReviseMode) && !IsViewMode && !IsClosedStatus && !IsHistoricalRevision;
+    protected bool HasUnsavedChanges => _isDirty && CanEditDocument && !IsSubmitting;
 
     /// <summary>
     /// Phase 4: may this user move a line price away from the price the engine resolved? Without it the
@@ -169,13 +176,15 @@ public partial class SaSo : PageBase, IDisposable
     protected bool CanEditProject => CanEditDocument && !HasActiveDeliveryRequest;
     protected bool CanEditAddresses => CanEditDocument && !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanEditFromView =>
-        IsViewMode
+        !LoadFailed
+        && IsViewMode
         && CanEditPermission
         && !IsClosedStatus
         && !IsHistoricalRevision
         && !string.IsNullOrWhiteSpace(SoNo);
     protected bool CanShowCreateDoAction =>
-        !string.IsNullOrWhiteSpace(SoNo)
+        !LoadFailed
+        && !string.IsNullOrWhiteSpace(SoNo)
         && IsCurrentDocument
         && !IsHistoricalRevision
         && (string.Equals(StatusDisplay, SaSoStatuses.New, StringComparison.OrdinalIgnoreCase)
@@ -188,6 +197,8 @@ public partial class SaSo : PageBase, IDisposable
     protected string PageHeading => IsNewMode ? "New sales order" : IsEditMode ? "Edit sales order" : IsReviseMode ? "Revise sales order" : "View sales order";
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : IsReviseMode ? "Revise" : "View";
     protected string LineCountLabel => Lines.Count == 1 ? "1 line" : $"{Lines.Count} lines";
+    protected string FooterHint => BuildFooterHint();
+    protected bool ShowRevisionReason => IsReviseMode || !string.IsNullOrWhiteSpace(RevisionReason);
     protected bool HasCustomer => !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanMutateLines => CanEditDocument && HasCustomer && CurrRateValid && !IsSubmitting;
     protected bool CanQuickAdd =>
@@ -196,7 +207,6 @@ public partial class SaSo : PageBase, IDisposable
         && _editingLine is null
         && !string.IsNullOrWhiteSpace(Popup.ICode)
         && Popup.OrderQty > 0m
-        && Popup.DeliveryDate is not null
         && !QuickAddNeedsFullEditor;
     protected bool QuickAddNeedsFullEditor =>
         !string.IsNullOrWhiteSpace(_priceBlockMessage)
@@ -255,6 +265,7 @@ public partial class SaSo : PageBase, IDisposable
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         await base.OnParametersSetAsync();
         var key = $"{Mode}:{SoNo}:{CustRel}";
         if (string.Equals(_loadedKey, key, StringComparison.Ordinal))
@@ -280,18 +291,23 @@ public partial class SaSo : PageBase, IDisposable
 
     private async Task LoadAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         IsLoading = true;
+        LoadFailed = false;
         ErrorMessage = null;
         StatusMessage = null;
         ValidationErrors.Clear();
+        ResetSoFields();
         ConfirmDiscardVisible = false;
         ConfirmCustChangeVisible = false;
         ConcurrencyVisible = false;
         _isDirty = false;
         _pendingCustCode = null;
+        _pendingNavigationUrl = null;
         PopupVisible = false;
 
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesOrder, PermissionCodes.Edit);
+        _canAddSoFields = await AccessRights.CanAsync(MenuCodes.SalesOrder, PermissionCodes.Add);
         CanCreateDoPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Add);
         // Phase 4: without this the price control is read-only. The SERVER enforces the same rule, so
         // this only governs what the operator can attempt, not what is accepted.
@@ -325,6 +341,7 @@ public partial class SaSo : PageBase, IDisposable
         if (IsNewMode)
         {
             ResetNewDocument();
+            if (lookups.Succeeded && _canAddSoFields) LoadNewSoFields(lookups.SoFieldDefinitions);
             IsLoading = false;
             return;
         }
@@ -345,8 +362,12 @@ public partial class SaSo : PageBase, IDisposable
             if (result.ErrorKind == SaSoErrorKind.NotFound)
             {
                 Navigation.NavigateTo("/sales/sales-orders");
+                IsLoading = false;
+                return;
             }
 
+            LoadFailed = true;
+            SoNoDisplay = string.IsNullOrWhiteSpace(SoNo) ? "AUTO" : SoNo;
             IsLoading = false;
             return;
         }
@@ -437,6 +458,7 @@ public partial class SaSo : PageBase, IDisposable
 
     private void ApplyDocument(SaSoDocument doc)
     {
+        LoadSoFields(doc);
         SoNo = doc.SoNo;
         SoNoDisplay = doc.SoNo;
         CustRelDisplay = doc.CustRel;
@@ -498,6 +520,7 @@ public partial class SaSo : PageBase, IDisposable
 
     private async Task ApplyCustomerDefaultsAsync(string? custCode, bool addressApply, int seq)
     {
+        if (!await CheckCommercialPageAsync()) return;
         var code = NormCustCode(custCode);
         if (string.IsNullOrEmpty(code))
         {
@@ -607,6 +630,7 @@ public partial class SaSo : PageBase, IDisposable
     {
         ConfirmCustChangeVisible = false;
         _pendingCustCode = null;
+        _customerPicker?.ResetToCommitted();
     }
 
     private async Task ApplyCustomerAsync(string? custCode)
@@ -737,6 +761,7 @@ public partial class SaSo : PageBase, IDisposable
 
     private async Task RefreshFxAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (string.IsNullOrWhiteSpace(Currency))
         {
             CurrRateValid = false;
@@ -789,6 +814,7 @@ public partial class SaSo : PageBase, IDisposable
 
         ResetQuickAddDraft();
         _quickAddActive = false;
+        _linePopupOpen = true;
         PopupVisible = true;
     }
 
@@ -826,6 +852,7 @@ public partial class SaSo : PageBase, IDisposable
         {
             _popupAdvancedExpanded = true;
             PopupError = QuickAddReviewMessage;
+            _linePopupOpen = true;
             PopupVisible = true;
             return;
         }
@@ -870,7 +897,8 @@ public partial class SaSo : PageBase, IDisposable
                 ? QuickAddReviewMessage
                 : Popup.OrderQty <= 0m
                     ? "Order quantity must be greater than zero."
-                    : "Select a delivery date before adding this line.";
+                    : "Review this line before adding it.";
+            _linePopupOpen = true;
             PopupVisible = true;
             return;
         }
@@ -905,7 +933,27 @@ public partial class SaSo : PageBase, IDisposable
         // a pricing input actually changes, so editing an unrelated field can never silently move the
         // line to today's price. The stored slots become the baseline for that later comparison.
         _autoDiscountSlots = (Popup.ItemDiscount, Popup.ItemDiscount2, Popup.ItemDiscAmount, Popup.ItemDiscAmount1);
+        _linePopupOpen = true;
         PopupVisible = true;
+    }
+
+    protected void CloseLinePopup()
+    {
+        _linePopupOpen = false;
+        PopupVisible = false;
+        ResetQuickAddDraft();
+    }
+
+    protected void OnLinePopupClosed()
+    {
+        if (!_linePopupOpen)
+        {
+            return;
+        }
+
+        _linePopupOpen = false;
+        PopupVisible = false;
+        ResetQuickAddDraft();
     }
 
     protected void RemoveLine(SaSoLineVm line)
@@ -983,6 +1031,7 @@ public partial class SaSo : PageBase, IDisposable
 
     protected async Task OnPopupItemSelectedAsync(IvStockMasterLookupRow item)
     {
+        if (!await CheckCommercialPageAsync()) return;
         ArgumentNullException.ThrowIfNull(item);
 
         // A new item is a new pricing attempt. Do not carry a previous item's block/error into it.
@@ -1049,10 +1098,10 @@ public partial class SaSo : PageBase, IDisposable
     {
         return line.ProductionDemandState switch
         {
-            SaProductionDemandRules.AutoProduction => "🏭 Manufactured item — eligible for production planning.",
-            SaProductionDemandRules.SetupRequired => "⚠ Manufacturing setup incomplete — no ACTIVE Product Definition.",
+            SaProductionDemandRules.AutoProduction => "Manufactured item — eligible for production planning.",
+            SaProductionDemandRules.SetupRequired => "Manufacturing setup incomplete — no ACTIVE Product Definition.",
             SaProductionDemandRules.InternalPhantom => "Internal / phantom item — not direct customer production demand.",
-            _ => "📦 Stock / purchased item"
+            _ => "Stock / purchased item"
         };
     }
 
@@ -1150,6 +1199,7 @@ public partial class SaSo : PageBase, IDisposable
     /// </summary>
     private async Task ResolvePopupPriceAsync(bool assignDiscountSlots)
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (string.IsNullOrWhiteSpace(Popup.ICode) || string.IsNullOrWhiteSpace(CustCode))
         {
             ClearPopupPriceBlock();
@@ -1279,12 +1329,14 @@ public partial class SaSo : PageBase, IDisposable
         {
             if (quickAdd)
             {
+                _linePopupOpen = true;
                 PopupVisible = true;
             }
 
             return;
         }
 
+        _linePopupOpen = false;
         PopupVisible = false;
         ResetQuickAddDraft();
         if (!quickAdd)
@@ -1393,6 +1445,7 @@ public partial class SaSo : PageBase, IDisposable
 
     protected async Task OnSaveAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (!CanSave)
         {
             return;
@@ -1476,12 +1529,32 @@ public partial class SaSo : PageBase, IDisposable
     {
         if (_isDirty && CanEditDocument)
         {
+            _pendingNavigationUrl = null;
             ConfirmDiscardVisible = true;
             return Task.CompletedTask;
         }
 
         Navigation.NavigateTo("/sales/sales-orders");
         return Task.CompletedTask;
+    }
+
+    protected void OnBeforeInternalNavigation(LocationChangingContext context)
+    {
+        if (!HasUnsavedChanges)
+        {
+            return;
+        }
+
+        context.PreventNavigation();
+        _pendingNavigationUrl = context.TargetLocation;
+        ConfirmDiscardVisible = true;
+        StateHasChanged();
+    }
+
+    protected void KeepEditing()
+    {
+        ConfirmDiscardVisible = false;
+        _pendingNavigationUrl = null;
     }
 
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/sales/sales-orders");
@@ -1498,11 +1571,66 @@ public partial class SaSo : PageBase, IDisposable
     {
         ConfirmDiscardVisible = false;
         _isDirty = false;
+        var target = _pendingNavigationUrl;
+        _pendingNavigationUrl = null;
+        if (!string.IsNullOrWhiteSpace(target))
+        {
+            Navigation.NavigateTo(target);
+            return;
+        }
+
         Navigation.NavigateTo("/sales/sales-orders");
+    }
+
+    private string BuildFooterHint()
+    {
+        var baseText = IsReadOnlyPresentation
+            ? LineCountLabel
+            : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
+
+        if (!CanEditDocument || IsSubmitting || CanSave)
+        {
+            return baseText;
+        }
+
+        var missing = new List<string>(5);
+        if (!HasCustomer)
+        {
+            missing.Add("Customer");
+        }
+        else if (!CurrRateValid)
+        {
+            missing.Add("valid FX rate");
+        }
+
+        if (string.IsNullOrWhiteSpace(PayCode))
+        {
+            missing.Add("Payment term");
+        }
+
+        if (TaxGroupRequired && string.IsNullOrWhiteSpace(TaxGrCode))
+        {
+            missing.Add("Tax group");
+        }
+
+        if (string.IsNullOrWhiteSpace(CustPo))
+        {
+            missing.Add("Cust PO");
+        }
+
+        if (Lines.Count == 0)
+        {
+            missing.Add("at least 1 line");
+        }
+
+        return missing.Count == 0
+            ? baseText
+            : $"{baseText} · Required to save: {string.Join(", ", missing)}";
     }
 
     protected async Task ReloadLatestAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         ConcurrencyVisible = false;
         if (IsNewMode || string.IsNullOrWhiteSpace(SoNo))
         {
@@ -1613,6 +1741,8 @@ public partial class SaSo : PageBase, IDisposable
             InvTel = InvTel,
             InvFax = InvFax,
             RevisionReason = IsReviseMode ? RevisionReason : null,
+            SoFieldPatches = BuildSoFieldPatches(),
+            CustRel = IsNewMode || !SoFieldDrafts.Any(d => d.Changed) ? null : _soFieldSourceRevision,
             RowVersion = IsNewMode ? null : _rowVersion,
             // New docs: send Line=0 so create does not treat display row numbers as existing PKs.
             // Edit docs: keep persisted Line values for update matching.

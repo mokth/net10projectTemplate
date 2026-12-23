@@ -66,7 +66,7 @@ public class QaFoundationTests : IAsyncLifetime
         Assert.False(result.Policy.LogicalHoldEnabled);
         Assert.False(result.Policy.PhysicalHoldEnabled);
         Assert.False(result.Policy.NonGoodEnabled);
-        Assert.True(result.Policy.InspectorApproverSeparation);
+        Assert.False(result.Policy.InspectorApproverSeparation);
     }
 
     [Fact]

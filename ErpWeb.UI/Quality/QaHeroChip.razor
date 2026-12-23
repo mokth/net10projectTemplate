@@ -1,0 +1,10 @@
+@using ErpWeb.Core.Quality
+
+@if (Outcome is not null)
+{
+    <span class="qa-hero-chip @Outcome.BadgeCss">@Outcome.Label</span>
+}
+
+@code {
+    [Parameter] public QaOutcomeDisplay? Outcome { get; set; }
+}

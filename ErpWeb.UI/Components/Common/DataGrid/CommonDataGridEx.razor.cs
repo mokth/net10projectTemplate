@@ -1,6 +1,8 @@
 ﻿using System.Text;
 using DevExpress.Blazor;
 using DevExpress.Export;
+using ErpWeb.Core.Menus;
+using ErpWeb.UI.Components.Reporting;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -11,7 +13,25 @@ public class CommonDataGridExBase<T> : ComponentBase
 {
     [Inject] protected IJSRuntime JSRuntime { get; set; } = default!;
     [Inject] protected IGridLayoutStorage LayoutStorage { get; set; } = default!;
+    [Inject] protected IAccessRightService AccessRights { get; set; } = default!;
     [Inject] protected ILogger<CommonDataGridExBase<T>> Logger { get; set; } = default!;
+
+    /// <summary>
+    /// Optional menu code that enables the standardized RBAC-gated PRINT toolbar button
+    /// alongside the grid's action buttons. Requires <see cref="PrintRequestSelector"/>.
+    /// </summary>
+    [Parameter] public string? PrintMenuCode { get; set; }
+
+    /// <summary>
+    /// Maps the currently selected row to a <see cref="ReportPrintRequest"/> for the Print Selection Dialog.
+    /// </summary>
+    [Parameter] public Func<T, ReportPrintRequest>? PrintRequestSelector { get; set; }
+
+    /// <summary>
+    /// Optional callback for print validation/empty-template messages. When unset, CommonDataGridEx
+    /// displays a dismissible inline notification banner above the grid.
+    /// </summary>
+    [Parameter] public EventCallback<string> OnPrintNotification { get; set; }
 
     [Parameter] public string KeyName { get; set; } = "Id";
     [Parameter] public string? GridKey { get; set; }
@@ -56,6 +76,15 @@ public class CommonDataGridExBase<T> : ComponentBase
 
     public T? SelectedRow { get; set; }
     public object? SelectedDataItem { get; set; }
+    protected List<T> SelectedRows { get; private set; } = [];
+    protected ReportPrintDialog? PrintDialog { get; set; }
+    protected bool CanPrint { get; private set; }
+    protected string? PrintNoticeMessage { get; set; }
+    protected bool ShowPrintButton =>
+        !string.IsNullOrWhiteSpace(PrintMenuCode)
+        && PrintRequestSelector is not null
+        && CanPrint;
+    private string? _checkedPrintMenuCode;
     protected bool PreRendered { get; set; }
     protected bool IsLoading { get; set; }
     protected GridSelectionMode SelectionMode { get; set; }
@@ -84,6 +113,79 @@ public class CommonDataGridExBase<T> : ComponentBase
             Title = Title.ToUpperInvariant();
         }
     }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await base.OnParametersSetAsync();
+
+        if (string.IsNullOrWhiteSpace(PrintMenuCode) || PrintRequestSelector is null)
+        {
+            CanPrint = false;
+            _checkedPrintMenuCode = null;
+            return;
+        }
+
+        if (!string.Equals(_checkedPrintMenuCode, PrintMenuCode, StringComparison.OrdinalIgnoreCase))
+        {
+            _checkedPrintMenuCode = PrintMenuCode;
+            CanPrint = await AccessRights.CanAccessAsync(PrintMenuCode)
+                && await AccessRights.CanAsync(PrintMenuCode, PermissionCodes.Print);
+        }
+    }
+
+    protected async Task OnPrintToolbarClickAsync()
+    {
+        PrintNoticeMessage = null;
+
+        if (!ShowPrintButton || PrintRequestSelector is null)
+        {
+            return;
+        }
+
+        T? targetRow;
+        if (SelectedRows.Count == 1)
+        {
+            targetRow = SelectedRows[0];
+        }
+        else if (SelectedRows.Count > 1)
+        {
+            await HandlePrintNotificationAsync("Please select a single record to print.");
+            return;
+        }
+        else if (SelectedRow is not null)
+        {
+            targetRow = SelectedRow;
+        }
+        else
+        {
+            await HandlePrintNotificationAsync("Please select a record to print.");
+            return;
+        }
+
+        if (PrintDialog is null)
+        {
+            await HandlePrintNotificationAsync("Print dialog is not ready. Please try again.");
+            return;
+        }
+
+        var request = PrintRequestSelector(targetRow);
+        await PrintDialog.OpenAsync(request);
+    }
+
+    protected async Task HandlePrintNotificationAsync(string message)
+    {
+        if (OnPrintNotification.HasDelegate)
+        {
+            await OnPrintNotification.InvokeAsync(message);
+        }
+        else
+        {
+            PrintNoticeMessage = message;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    protected void DismissPrintNotice() => PrintNoticeMessage = null;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -270,6 +372,9 @@ public class CommonDataGridExBase<T> : ComponentBase
             .Where(row => row is not null)
             .Cast<T>()
             .ToList();
+
+        SelectedRows = list;
+        SelectedRow = list.Count == 1 ? list[0] : default;
 
         if (OnSelectionsEventHandle.HasDelegate)
         {

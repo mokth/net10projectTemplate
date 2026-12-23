@@ -13,7 +13,7 @@ using Microsoft.JSInterop;
 
 namespace ErpWeb.UI.Purchase.Transactions;
 
-public partial class PoOrder : PageBase, IAsyncDisposable
+public partial class PoOrder : CommercialPageBase, IAsyncDisposable
 {
     [Parameter] public string Mode { get; set; } = string.Empty;
     [Parameter] public string? PoNo { get; set; }
@@ -52,6 +52,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
         !IsNewMode
         && !IsCopyMode
         && !IsCancelledStatus
+        && !string.Equals(StatusDisplay, PoOrderStatuses.Closed, StringComparison.OrdinalIgnoreCase)
         && !string.IsNullOrWhiteSpace(PoNo)
         && !ApprovalLocksEdits
         && CanSubmitPermission;
@@ -215,6 +216,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         await base.OnParametersSetAsync();
         var key = $"{Mode}:{PoNo}:{PoRelNo}";
         if (string.Equals(_loadedKey, key, StringComparison.Ordinal))
@@ -252,10 +254,12 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     private async Task LoadAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
         ValidationErrors.Clear();
+        ResetPoFields();
         ConfirmDiscardVisible = false;
         ConfirmSupplierChangeVisible = false;
         ConcurrencyVisible = false;
@@ -267,6 +271,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
         AttachmentRows = [];
 
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Edit);
+        _canAddPoFields = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Add);
         CanSubmitPermission = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Submit);
         var lookups = await Orders.GetLookupsAsync(_cts.Token);
         if (_disposed)
@@ -288,6 +293,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
         if (IsNewMode)
         {
             await InitializeNewAsync();
+            if (_canAddPoFields && ErrorMessage is null) LoadNewPoFields(lookups.Lookups?.PoFieldDefinitions ?? []);
             IsLoading = false;
             return;
         }
@@ -295,6 +301,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
         if (IsCopyMode)
         {
             await InitializeCopyAsync();
+            if (_canAddPoFields && ErrorMessage is null) LoadNewPoFields(lookups.Lookups?.PoFieldDefinitions ?? []);
             IsLoading = false;
             return;
         }
@@ -330,6 +337,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     private async Task InitializeNewAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         var temp = await Orders.CreateTempDocIdAsync(_cts.Token);
         if (_disposed)
         {
@@ -368,6 +376,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     private async Task InitializeCopyAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         var copy = await Orders.CopyAsync(PoNo ?? string.Empty, _cts.Token);
         if (_disposed)
         {
@@ -472,6 +481,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
         Taxes = doc.Taxes;
         Total = doc.Total;
         _rowVersion = doc.RowVersion ?? [];
+        LoadPoFields(doc);
         Lines = doc.Lines.Select(PoOrderLineVm.FromDto).ToList();
         Revisions = doc.Revisions.ToList();
         _shipToLine = null;
@@ -535,6 +545,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     private async Task ApplySupplierAsync(string? vendCode)
     {
+        if (!await CheckCommercialPageAsync()) return;
         VendCode = vendCode;
         if (string.IsNullOrWhiteSpace(vendCode))
         {
@@ -827,6 +838,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task SearchPrAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         PrPickerError = null;
         var result = await Orders.SearchPrForPoAsync(VendCode, PrSearchText, _cts.Token);
         if (_disposed)
@@ -846,6 +858,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task LoadPrLinesAsync(string prNo)
     {
+        if (!await CheckCommercialPageAsync()) return;
         PrPickerError = null;
         var result = await Orders.GetPrRemainingLinesAsync(prNo, VendCode, _cts.Token);
         if (_disposed)
@@ -898,6 +911,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task OnSaveAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (!CanSave)
         {
             return;
@@ -952,6 +966,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     private async Task LoadApprovalAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         ApprovalInstance = null;
         if (string.IsNullOrWhiteSpace(PoNo))
         {
@@ -967,6 +982,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task OnSubmitApprovalAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (!CanSubmitApproval || string.IsNullOrWhiteSpace(PoNo))
         {
             return;
@@ -999,6 +1015,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task OnWithdrawApprovalAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (ApprovalInstance is null)
         {
             return;
@@ -1041,6 +1058,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task ReloadLatestAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         ConcurrencyVisible = false;
         if (IsNewMode || IsCopyMode || string.IsNullOrWhiteSpace(PoNo))
         {
@@ -1086,6 +1104,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task OnUploadAttachmentAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (AttachmentUploadDisabled || string.IsNullOrWhiteSpace(AttachmentDocId))
         {
             return;
@@ -1128,6 +1147,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     protected async Task OnDeleteAttachmentAsync(PoOrderAttachmentRow row)
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (!CanManageAttachments || string.IsNullOrWhiteSpace(AttachmentDocId))
         {
             return;
@@ -1156,6 +1176,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     private async Task LoadAttachmentsAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (string.IsNullOrWhiteSpace(AttachmentDocId))
         {
             AttachmentRows = [];
@@ -1175,6 +1196,7 @@ public partial class PoOrder : PageBase, IAsyncDisposable
 
     private async Task DiscardDraftIfNeededAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (string.IsNullOrWhiteSpace(TempDocId))
         {
             return;
@@ -1287,6 +1309,8 @@ public partial class PoOrder : PageBase, IAsyncDisposable
             TempDocId = TempDocId,
             PoRelNo = IsReviseMode ? PoRelNoDisplay : null,
             RowVersion = isCreate ? null : _rowVersion,
+            PoFieldPatches = BuildPoFieldPatches(),
+            PoFieldSourceRevision = isCreate ? null : _poFieldSourceRevision,
             Lines = Lines.Select(x =>
             {
                 var dto = x.ToDto();

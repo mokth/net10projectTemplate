@@ -495,6 +495,11 @@ public partial class PoApprovalSettings : PageBase
             ClientIssues = [];
             StatusMessage = "Approval settings saved.";
         }
+        catch (Exception)
+        {
+            ErrorMessage = "Unable to save approval settings. Please review the rules and try again.";
+            ClientIssues = [new ClientIssue(-1, ErrorMessage)];
+        }
         finally
         {
             IsSubmitting = false;

@@ -1,8 +1,14 @@
 @page "/sales/delivery-orders"
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>Sales Delivery Order</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.SalesDeliveryOrder">
     <div class="iv-page">
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -101,7 +107,10 @@
                                       OnGridInstance="@OnGridInstance"
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.SalesDeliveryOrder"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Sales, ReportDocTypes.DeliveryOrder, MenuCodes.SalesDeliveryOrder, row.DoNo, row.DoNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">
@@ -134,6 +143,7 @@
     <DxPopup HeaderText="Filter delivery orders"
              CloseOnOutsideClick="false"
              Width="480px"
+             MaxWidth="94vw"
              CssClass="common-popup"
              @bind-Visible="@FilterPopupVisible">
         <Content>
@@ -171,9 +181,10 @@
         </Content>
     </DxPopup>
 
-    <DxPopup HeaderText="Confirm"
+    <DxPopup HeaderText="@ConfirmHeaderText"
              CloseOnOutsideClick="false"
              Width="480px"
+             MaxWidth="94vw"
              CssClass="common-popup"
              @bind-Visible="@ConfirmVisible">
         <Content>
@@ -185,7 +196,7 @@
                               Click="@(() => ConfirmVisible = false)"
                               Enabled="@(!IsSubmitting)" />
                     <DxButton RenderStyle="@ConfirmButtonStyle"
-                              Text="@ConfirmButtonText"
+                              Text="@ConfirmActionButtonText"
                               Click="@ConfirmActionAsync"
                               Enabled="@(!IsSubmitting)" />
                 </div>
@@ -193,3 +204,4 @@
         </Content>
     </DxPopup>
 </MenuAuthorize>
+}

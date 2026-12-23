@@ -1,0 +1,19 @@
+Test run for C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:11.87]     ErpWeb.Tests.Sales.Transaction.SaQtServiceTests.ExtensionGate3Sql_quotation_rejection_preserves_accepted_offer_and_success_keeps_frozen_money [SKIP]
+[xUnit.net 00:00:11.88]     ErpWeb.Tests.Extensions.ExtensionGate4SqlTests.ExtensionGate4Sql_real_DDL_idempotence_menu_sync_ownership_and_retirement [SKIP]
+[xUnit.net 00:00:11.88]     ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY [SKIP]
+[xUnit.net 00:00:11.88]     ErpWeb.Tests.Extensions.ExtensionGate3SqlMetadataTests.ExtensionGate3Sql_actual_ddl_binding_concurrency_audit_atomicity_and_revocation [SKIP]
+[xUnit.net 00:00:11.88]     ErpWeb.Tests.Extensions.ExtensionSqlServerProofTests.Actual_SQL_metadata_DDL_idempotence_rowversion_serialization_atomic_rollback_and_immutable_audit [SKIP]
+  Skipped ErpWeb.Tests.Extensions.ExtensionGate4SqlTests.ExtensionGate4Sql_real_DDL_idempotence_menu_sync_ownership_and_retirement [1 ms]
+  Skipped ErpWeb.Tests.Extensions.ExtensionGate3SqlMetadataTests.ExtensionGate3Sql_actual_ddl_binding_concurrency_audit_atomicity_and_revocation [1 ms]
+  Skipped ErpWeb.Tests.Extensions.ExtensionSqlServerProofTests.Actual_SQL_metadata_DDL_idempotence_rowversion_serialization_atomic_rollback_and_immutable_audit [1 ms]
+  Skipped ErpWeb.Tests.Sales.Transaction.SaQtServiceTests.ExtensionGate3Sql_quotation_rejection_preserves_accepted_offer_and_success_keeps_frozen_money [1 ms]
+  Skipped ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY [1 ms]
+[xUnit.net 00:00:28.74]     ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.ExtensionGate3Sql_PO_real_numbering_PR_rejection_sourcing_revision_and_physical_attachments [SKIP]
+  Skipped ErpWeb.Tests.Procurement.Transaction.PoOrderServiceTests.ExtensionGate3Sql_PO_real_numbering_PR_rejection_sourcing_revision_and_physical_attachments [1 ms]
+[xUnit.net 00:00:36.05]     ErpWeb.Tests.Sales.Transaction.SaSoServiceTests.ExtensionGate3Sql_SO_real_numbering_create_edit_revise_and_forced_rollback [SKIP]
+  Skipped ErpWeb.Tests.Sales.Transaction.SaSoServiceTests.ExtensionGate3Sql_SO_real_numbering_create_edit_revise_and_forced_rollback [1 ms]
+Results File: C:\wincom\net10projects\docs\extension-framework\evidence\test-results\do-custom-resume-final.trx
+
+Passed!  - Failed:     0, Passed:   291, Skipped:     7, Total:   298, Duration: 1 m 37 s - ErpWeb.Tests.dll (net10.0)

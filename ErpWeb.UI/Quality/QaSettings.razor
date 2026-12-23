@@ -86,9 +86,19 @@
                         <div class="qa-setting__copy">
                             <label class="qa-setting__title" for="qa-separation">Inspector cannot approve own case</label>
                             <p class="qa-setting__help">The person who inspected a case cannot approve or reject it. Another user with review rights must do that.</p>
+                <h2 id="qa-settings-approvals" class="iv-card__title">QC Approval Workflow</h2>
+                <p class="qa-settings-group__hint">Choose whether QC inspections finish in 1 click or require a separate QC reviewer to approve. Applies to inspection records only.</p>
+                <div class="qa-settings-list">
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-separation">Require separate QC approval</label>
+                            <p class="qa-setting__help">
+                                <strong>OFF (Default):</strong> Any QC inspector with Edit + Submit permission can complete an inspection in 1 click.<br />
+                                <strong>ON (Dual Control):</strong> Inspector submits for approval; a different user with Approve / Reject permission must approve, return, or reject it.
+                            </p>
                         </div>
                         <div class="qa-setting__control">
-                            <span class="qa-setting__state @(InspectorApproverSeparation ? "is-on" : "is-off")">@(InspectorApproverSeparation ? "On" : "Off")</span>
+                            <span class="qa-setting__state @(InspectorApproverSeparation ? "is-on" : "is-off")">@(InspectorApproverSeparation ? "Currently ON" : "Currently OFF")</span>
                             <DxCheckBox InputId="qa-separation"
                                         @bind-Checked="@InspectorApproverSeparation"
                                         AllowIndeterminateState="false"

@@ -1,0 +1,13 @@
+Test run for C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:17.94]     ErpWeb.Tests.Extensions.ExtensionGate4SqlTests.ExtensionGate4Sql_real_DDL_idempotence_menu_sync_ownership_and_retirement [SKIP]
+[xUnit.net 00:00:17.95]     ErpWeb.Tests.Extensions.ExtensionSqlServerProofTests.Actual_SQL_metadata_DDL_idempotence_rowversion_serialization_atomic_rollback_and_immutable_audit [SKIP]
+[xUnit.net 00:00:17.95]     ErpWeb.Tests.Extensions.ExtensionGate3SqlMetadataTests.ExtensionGate3Sql_actual_ddl_binding_concurrency_audit_atomicity_and_revocation [SKIP]
+[xUnit.net 00:00:17.95]     ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY [SKIP]
+  Skipped ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY [1 ms]
+  Skipped ErpWeb.Tests.Extensions.ExtensionGate3SqlMetadataTests.ExtensionGate3Sql_actual_ddl_binding_concurrency_audit_atomicity_and_revocation [1 ms]
+  Skipped ErpWeb.Tests.Extensions.ExtensionSqlServerProofTests.Actual_SQL_metadata_DDL_idempotence_rowversion_serialization_atomic_rollback_and_immutable_audit [1 ms]
+  Skipped ErpWeb.Tests.Extensions.ExtensionGate4SqlTests.ExtensionGate4Sql_real_DDL_idempotence_menu_sync_ownership_and_retirement [1 ms]
+Results File: C:\wincom\net10projects\docs\extension-framework\evidence\gate4b-final-tests\gate4b-final.trx
+
+Passed!  - Failed:     0, Passed:   134, Skipped:     4, Total:   138, Duration: 17 s - ErpWeb.Tests.dll (net10.0)

@@ -5,13 +5,18 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Services;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.Extensions.Abstractions;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 
 namespace ErpWeb.UI.Sales.Transactions;
 
-public partial class SaInvoice : PageBase, IDisposable
+public partial class SaInvoice : CommercialPageBase, IDisposable
 {
+    private Task<bool> CheckInvoiceAccessAsync(CancellationToken cancellationToken = default) =>
+        CheckInvoicePageAsync(ExtensionPageRoute.SalesInvoiceMenu, ExtensionPageRoute.EntryScreenKind, cancellationToken);
+
     [Parameter] public string Mode { get; set; } = string.Empty;
     [Parameter] public string? InvNo { get; set; }
     [SupplyParameterFromQuery(Name = "sourceDo")]
@@ -52,6 +57,7 @@ public partial class SaInvoice : PageBase, IDisposable
     protected string? SourceLookupError;
     protected string SourceLookupSearchText = string.Empty;
     protected string? SourceBootstrapMessage;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanPostPermission;
     protected string InvNoDisplay = "AUTO";
@@ -186,7 +192,13 @@ public partial class SaInvoice : PageBase, IDisposable
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode && !EInvoiceLocked;
+    protected bool CanEditDocument =>
+        (IsNewMode || IsEditMode)
+        && !IsViewMode
+        && !EInvoiceLocked
+        && string.Equals(StatusDisplay, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && (IsNewMode ? CanAddPermission : CanEditPermission);
+    protected bool IsReadOnlyPresentation => IsViewMode || !CanEditDocument;
 
     /// <summary>
     /// Phase 4: may this user move a line price away from the price the engine resolved? Without it the
@@ -271,6 +283,8 @@ public partial class SaInvoice : PageBase, IDisposable
     protected bool CanPostInvoice =>
         !string.IsNullOrWhiteSpace(InvNo)
         && string.Equals(StatusDisplay, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && Lines.Count > 0
+        && PostWarnings.Count == 0
         && !_isDirty
         && !IsSubmitting
         && CanPostPermission
@@ -279,8 +293,8 @@ public partial class SaInvoice : PageBase, IDisposable
         || CanPostInvoice
         || (!string.IsNullOrWhiteSpace(InvNo)
             && string.Equals(StatusDisplay, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase)
-            && _isDirty
-            && CanPostPermission);
+            && CanPostPermission
+            && (_isDirty || Lines.Count == 0 || PostWarnings.Count > 0));
     protected string InvoiceNextActionText => NeedsInvoiceStockAllocation
         ? (_hasShipment ? "REVIEW / REBUILD STOCK ALLOCATION" : "ALLOCATE STOCK")
         : "POST INVOICE";
@@ -288,15 +302,19 @@ public partial class SaInvoice : PageBase, IDisposable
         ? "Allocate stock for direct stock lines before posting. Delivery Order lines are already fulfilled."
         : _isDirty
             ? "Save changes before posting the Invoice."
-            : "Post the invoice transaction; MyInvois submission remains separate.";
+            : Lines.Count == 0
+                ? "Add at least one line before posting the Invoice."
+                : PostWarnings.Count > 0
+                    ? "Resolve the posting blockers listed above before posting the Invoice."
+                    : "Post the invoice transaction; MyInvois submission remains separate.";
     protected bool InvoiceNextActionEnabled => NeedsInvoiceStockAllocation || CanPostInvoice;
     protected bool TaxGroupRequired => _taxable == true;
     protected bool HasContact =>
         !string.IsNullOrWhiteSpace(InvTel) || !string.IsNullOrWhiteSpace(InvEmail);
-    protected bool HasBuyerId =>
-        !string.IsNullOrWhiteSpace(BuyerTin) || !string.IsNullOrWhiteSpace(BuyerBrn);
-    protected string ContactRequiredCss => HasContact ? string.Empty : "required-field";
-    protected string BuyerIdRequiredCss => HasBuyerId ? string.Empty : "required-field";
+    protected bool TelRequired => string.IsNullOrWhiteSpace(InvEmail);
+    protected bool EmailRequired => string.IsNullOrWhiteSpace(InvTel);
+    protected string TelRequiredCss => TelRequired ? "required-field" : string.Empty;
+    protected string EmailRequiredCss => EmailRequired ? "required-field" : string.Empty;
     /// <summary>
     /// Local UX only. Must not gate on master-derived AR GL / selling GL / tax GL / classification.
     /// </summary>
@@ -320,7 +338,7 @@ public partial class SaInvoice : PageBase, IDisposable
     {
         get
         {
-            if (IsViewMode || CanSave)
+            if (IsReadOnlyPresentation || CanSave)
             {
                 return $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
             }
@@ -398,6 +416,7 @@ public partial class SaInvoice : PageBase, IDisposable
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         await base.OnParametersSetAsync();
         var key = $"{Mode}:{InvNo}:{SourceDoNo}:{SourceSoNo}";
         if (string.Equals(_loadedKey, key, StringComparison.Ordinal))
@@ -441,11 +460,19 @@ public partial class SaInvoice : PageBase, IDisposable
         ResetSoPicker();
         ResetDoPicker();
 
+        if (!await CheckInvoiceAccessAsync()) return;
+        CanAddPermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Add);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Edit);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanPostPermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Post);
+        if (!await CheckInvoiceAccessAsync()) return;
         // Phase 4: governs what the operator can ATTEMPT; the server enforces what is accepted.
+        if (!await CheckInvoiceAccessAsync()) return;
         CanOverridePrice = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.PriceOverride);
+        if (!await CheckInvoiceAccessAsync()) return;
         var lookups = await Invoices.GetLookupsAsync(_cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -461,9 +488,13 @@ public partial class SaInvoice : PageBase, IDisposable
             Projects = lookups.Projects.ToList();
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         Countries = await Lookups.ListCountriesForAssignmentAsync(_cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         States = await Lookups.ListStatesForAssignmentAsync(_cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         var classifications = await InventoryLookups.ListClassificationsAsync(_cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         Classifications = classifications.Succeeded ? classifications.Rows : [];
         if (_disposed)
         {
@@ -486,7 +517,9 @@ public partial class SaInvoice : PageBase, IDisposable
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.GetAsync(InvNo ?? string.Empty, _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -505,6 +538,14 @@ public partial class SaInvoice : PageBase, IDisposable
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !string.Equals(result.Document.Status, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
+        {
+            ErrorMessage = $"Invoice {result.Document.InvNo} is {result.Document.Status} and cannot be edited. Showing read-only view.";
+        }
+        else if (IsEditMode && !CanEditPermission)
+        {
+            ErrorMessage = "You do not have permission to edit invoices. Showing read-only view.";
+        }
         PostWarnings = result.PostWarnings.ToList();
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
@@ -584,11 +625,24 @@ public partial class SaInvoice : PageBase, IDisposable
 
     protected async Task OnSourceLookupSearchTextChanged(string? value)
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         SourceLookupSearchText = value ?? string.Empty;
         await LoadSourceHeadersAsync(debounce: true);
     }
 
     protected Task SearchSourceHeadersAsync() => LoadSourceHeadersAsync(debounce: false);
+
+    protected async Task OnSourceLookupSearchKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !SourceLookupLoading && !string.IsNullOrWhiteSpace(SourceLookupSearchText))
+        {
+            await SearchSourceHeadersAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            CloseSourceLookup();
+        }
+    }
 
     protected Task ChooseSourceHeaderAsync(string documentNo)
     {
@@ -617,7 +671,9 @@ public partial class SaInvoice : PageBase, IDisposable
         ErrorMessage = null;
         StatusMessage = null;
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var sourceResult = await Sos.GetAsync(requestedSoNo, _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -694,7 +750,9 @@ public partial class SaInvoice : PageBase, IDisposable
         ErrorMessage = null;
         StatusMessage = null;
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var sourceResult = await Dos.GetAsync(requestedDoNo, _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -785,6 +843,7 @@ public partial class SaInvoice : PageBase, IDisposable
             var found = new Dictionary<string, SaDocSourceHeaderOption>(StringComparer.OrdinalIgnoreCase);
             if (SourceLookupForDo)
             {
+                if (!await CheckInvoiceAccessAsync(requestCts.Token)) return;
                 var result = await Dos.SearchAsync(new SaDoListQuery
                 {
                     SearchText = searchText,
@@ -793,6 +852,7 @@ public partial class SaInvoice : PageBase, IDisposable
                     Take = 20,
                     SortDescending = true
                 }, requestCts.Token);
+                if (!await CheckInvoiceAccessAsync(requestCts.Token)) return;
 
                 if (_disposed || requestCts.IsCancellationRequested || sequence != _sourceLookupSearchSequence)
                 {
@@ -816,6 +876,7 @@ public partial class SaInvoice : PageBase, IDisposable
             {
                 foreach (var status in new[] { SaSoStatuses.New, SaSoStatuses.Shipped })
                 {
+                    if (!await CheckInvoiceAccessAsync(requestCts.Token)) return;
                     var result = await Sos.SearchAsync(new SaSoListQuery
                     {
                         SearchText = searchText,
@@ -824,6 +885,7 @@ public partial class SaInvoice : PageBase, IDisposable
                         Take = 20,
                         SortDescending = true
                     }, requestCts.Token);
+                    if (!await CheckInvoiceAccessAsync(requestCts.Token)) return;
 
                     if (_disposed || requestCts.IsCancellationRequested || sequence != _sourceLookupSearchSequence)
                     {
@@ -929,7 +991,6 @@ public partial class SaInvoice : PageBase, IDisposable
     {
         InvNo = doc.InvNo;
         InvNoDisplay = doc.InvNo;
-        DoNoDisplay = string.IsNullOrWhiteSpace(doc.DoNo) ? doc.InvNo : doc.DoNo;
         InvDate = doc.InvDate;
         StatusDisplay = doc.Status;
         CustCode = doc.CustCode;
@@ -977,7 +1038,18 @@ public partial class SaInvoice : PageBase, IDisposable
         _hasShipment = doc.SpBatchNo is not null || doc.Shipment.Count > 0;
         _rowVersion = doc.RowVersion ?? [];
         Lines = doc.Lines.Select(SaInvoiceLineVm.FromDto).ToList();
+        SyncDoNoDisplay();
         // Pack/UOM/stock-control/classification come from the persisted line — do not reload the full item master.
+    }
+
+    private void SyncDoNoDisplay()
+    {
+        var linkedDos = Lines
+            .Select(x => (x.DoNo ?? string.Empty).Trim())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        DoNoDisplay = linkedDos.Count > 0 ? string.Join(", ", linkedDos) : string.Empty;
     }
 
     private async Task ApplyCustomerDefaultsAsync(string? custCode, bool addressApply, int seq)
@@ -997,7 +1069,9 @@ public partial class SaInvoice : PageBase, IDisposable
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.GetCustomerDefaultsAsync(code, InvDate, _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         // Stale check BEFORE any stamp
         if (seq != _customerApplySeq || _disposed)
         {
@@ -1248,7 +1322,9 @@ public partial class SaInvoice : PageBase, IDisposable
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.ResolveCurrencyRateAsync(Currency, InvDate, _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -1336,7 +1412,9 @@ public partial class SaInvoice : PageBase, IDisposable
         SoPickerLoading = true;
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Sos.GetBillableLinesAsync(requestedSoNo, _cts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1452,6 +1530,18 @@ public partial class SaInvoice : PageBase, IDisposable
 
     protected Task SearchDoPickerAsync() => LoadDoPickerPageAsync(append: false);
 
+    protected async Task OnDoPickerSearchKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !DoPickerLoading)
+        {
+            await SearchDoPickerAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            CloseDoPicker();
+        }
+    }
+
     protected Task LoadMoreDoPickerAsync() => LoadDoPickerPageAsync(append: true);
 
     private async Task LoadDoPickerPageAsync(bool append)
@@ -1465,6 +1555,7 @@ public partial class SaInvoice : PageBase, IDisposable
         DoPickerError = null;
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Dos.SearchBillableLinesAsync(
                 new SaDoBillableLinesQuery
                 {
@@ -1475,6 +1566,7 @@ public partial class SaInvoice : PageBase, IDisposable
                     Take = 50
                 },
                 _cts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1743,6 +1835,7 @@ public partial class SaInvoice : PageBase, IDisposable
 
         var seq = Interlocked.Increment(ref _priceApplySeq);
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await SalesRefService.ResolveLinePricingAsync(
             new SaLinePricingRequest
             {
@@ -1758,6 +1851,7 @@ public partial class SaInvoice : PageBase, IDisposable
                 DiscountMethod = _discountMethod
             },
             _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
 
         if (seq != _priceApplySeq || _disposed)
         {
@@ -1919,9 +2013,11 @@ public partial class SaInvoice : PageBase, IDisposable
         try
         {
             var request = ToRequest();
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = IsNewMode
                 ? await Invoices.SaveNewAsync(request, _cts.Token)
                 : await Invoices.UpdateAsync(InvNo!, request, _cts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1963,6 +2059,7 @@ public partial class SaInvoice : PageBase, IDisposable
 
     protected async Task OnInvoiceNextAction()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         if (NeedsInvoiceStockAllocation)
         {
             await OnAddShipmentAsync();
@@ -1994,7 +2091,9 @@ public partial class SaInvoice : PageBase, IDisposable
         StatusMessage = null;
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.PostAsync([InvNo], _cts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -2034,7 +2133,9 @@ public partial class SaInvoice : PageBase, IDisposable
         {
             if (_isDirty)
             {
+                if (!await CheckInvoiceAccessAsync()) return;
                 var saved = await Invoices.UpdateAsync(InvNo, ToRequest(), _cts.Token);
+                if (!await CheckInvoiceAccessAsync()) return;
                 if (_disposed)
                 {
                     return;
@@ -2049,7 +2150,9 @@ public partial class SaInvoice : PageBase, IDisposable
                 _isDirty = false;
             }
 
+            if (!await CheckInvoiceAccessAsync()) return;
             var ship = await Invoices.AddShipmentAsync(InvNo, overwriteExisting: false, _rowVersion, _cts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -2069,6 +2172,7 @@ public partial class SaInvoice : PageBase, IDisposable
             }
 
             ApplyDocument(ship.Document);
+            PostWarnings = ship.PostWarnings.ToList();
             DateShipmentWarning = false;
             if (ship.Document.ShipmentComplete)
             {
@@ -2100,7 +2204,9 @@ public partial class SaInvoice : PageBase, IDisposable
         try
         {
             var token = _shipConfirmToken ?? _rowVersion;
+            if (!await CheckInvoiceAccessAsync()) return;
             var ship = await Invoices.AddShipmentAsync(InvNo, overwriteExisting: true, token, _cts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -2112,6 +2218,7 @@ public partial class SaInvoice : PageBase, IDisposable
             }
 
             ApplyDocument(ship.Document);
+            PostWarnings = ship.PostWarnings.ToList();
             DateShipmentWarning = false;
             StatusMessage = "Shipment rebuilt.";
         }
@@ -2145,13 +2252,19 @@ public partial class SaInvoice : PageBase, IDisposable
         _shipEditLine = null;
     }
 
-    protected Task OnShipmentAppliedAsync(SaInvoiceDocument document)
+    protected async Task OnShipmentAccessDeniedAsync()
     {
+        await CheckInvoiceAccessAsync();
+        CloseShipmentEditor();
+    }
+
+    protected async Task OnShipmentAppliedAsync(SaInvoiceDocument document)
+    {
+        if (!await CheckInvoiceAccessAsync()) return;
         ApplyDocument(document);
         ShipEditorVisible = false;
         _shipEditLine = null;
         StatusMessage = "Shipment line updated.";
-        return Task.CompletedTask;
     }
 
     protected void OnShipmentApplyFailed((string Message, SaInvoiceDocument? Document) args)
@@ -2191,7 +2304,9 @@ public partial class SaInvoice : PageBase, IDisposable
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.GetAsync(InvNo, _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -2204,6 +2319,15 @@ public partial class SaInvoice : PageBase, IDisposable
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !string.Equals(result.Document.Status, SaInvoiceStatuses.New, StringComparison.OrdinalIgnoreCase))
+        {
+            ErrorMessage = $"Invoice {result.Document.InvNo} is {result.Document.Status} and cannot be edited. Showing read-only view.";
+        }
+        else if (IsEditMode && !CanEditPermission)
+        {
+            ErrorMessage = "You do not have permission to edit invoices. Showing read-only view.";
+        }
+        PostWarnings = result.PostWarnings.ToList();
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
         _isDirty = false;
@@ -2301,6 +2425,7 @@ public partial class SaInvoice : PageBase, IDisposable
 
     private void RecalcDocument()
     {
+        SyncDoNoDisplay();
         if (Lines.Count == 0)
         {
             GrossAmnt = Taxes = TotAmnt = 0m;
@@ -2448,6 +2573,7 @@ public partial class SaInvoice : PageBase, IDisposable
         SelectedSoPickerLines = [];
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Sos.SearchAsync(new SaSoListQuery
             {
                 SearchText = CustCode,
@@ -2455,6 +2581,7 @@ public partial class SaInvoice : PageBase, IDisposable
                 Take = 50,
                 SortDescending = true
             }, _cts.Token);
+            if (!await CheckInvoiceAccessAsync()) return;
 
             if (_disposed)
             {
@@ -2516,7 +2643,9 @@ public partial class SaInvoice : PageBase, IDisposable
             return line;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return line;
         var result = await InventoryLookups.ResolveItemAsync(line.ICode, _cts.Token);
+        if (!await CheckInvoiceAccessAsync()) return line;
         if (result.Succeeded && result.Item is not null && !string.IsNullOrWhiteSpace(result.Item.Classification))
         {
             line.Classification = result.Item.Classification;

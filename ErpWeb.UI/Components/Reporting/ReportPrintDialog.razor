@@ -1,0 +1,82 @@
+@using ErpWeb.Core.Reporting
+
+<DxPopup HeaderText="@PopupTitle"
+         CloseOnOutsideClick="false"
+         ShowCloseButton="true"
+         ShowFooter="true"
+         Width="540px"
+         CssClass="common-popup rpt-print-popup"
+         @bind-Visible="@Visible">
+    <BodyContentTemplate>
+        <div class="rpt-print-body">
+            @if (!string.IsNullOrWhiteSpace(DocumentSummary))
+            {
+                <div class="rpt-print-context">
+                    <span class="rpt-print-context__label">Document</span>
+                    <strong class="rpt-print-context__value">@DocumentSummary</strong>
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(DialogError))
+            {
+                <div class="rpt-print-error" role="alert">@DialogError</div>
+            }
+
+            @if (IsLoading)
+            {
+                <div class="rpt-print-loading" aria-busy="true">Loading available reports…</div>
+            }
+            else if (AvailableReports.Count == 0)
+            {
+                <p class="rpt-print-empty">No report template configured for this transaction.</p>
+            }
+            else
+            {
+                <p class="rpt-print-hint">Select a report format to preview or download:</p>
+                <div class="rpt-print-list" role="radiogroup" aria-label="Available report templates">
+                    @foreach (var option in AvailableReports)
+                    {
+                        var isSelected = IsSelected(option);
+                        <button type="button"
+                                role="radio"
+                                aria-checked="@isSelected.ToString().ToLowerInvariant()"
+                                class="rpt-print-item @(isSelected ? "rpt-print-item--selected" : null)"
+                                @onclick="@(() => SelectOption(option))">
+                            <span class="rpt-print-item__radio" aria-hidden="true">
+                                <i class="@(isSelected ? "fa-solid fa-circle-dot" : "fa-regular fa-circle")"></i>
+                            </span>
+                            <span class="rpt-print-item__content">
+                                <span class="rpt-print-item__name">@option.DisplayName</span>
+                                <span class="rpt-print-item__scope @(option.IsCompanySpecific ? "rpt-print-item__scope--company" : "rpt-print-item__scope--standard")">
+                                    @option.ScopeLabel
+                                </span>
+                            </span>
+                        </button>
+                    }
+                </div>
+            }
+        </div>
+    </BodyContentTemplate>
+
+    <FooterContentTemplate>
+        <div class="rpt-print-footer">
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                      Text="Cancel"
+                      Enabled="@(!IsSubmitting)"
+                      Click="@Close" />
+            @if (AvailableReports.Count > 0)
+            {
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="Download PDF"
+                          IconCssClass="fa-solid fa-file-pdf"
+                          Enabled="@CanExecutePrint"
+                          Click="@DownloadPdfAsync" />
+                <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                          Text="Print / Preview"
+                          IconCssClass="fa-solid fa-print"
+                          Enabled="@CanExecutePrint"
+                          Click="@PrintPreviewAsync" />
+            }
+        </div>
+    </FooterContentTemplate>
+</DxPopup>

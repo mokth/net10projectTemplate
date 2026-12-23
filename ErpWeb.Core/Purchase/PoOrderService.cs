@@ -1,3 +1,4 @@
+using ErpWeb.Extensions.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -24,7 +25,7 @@ using Microsoft.Extensions.Options;
 
 namespace ErpWeb.Core.Purchase;
 
-public sealed class PoOrderService : IPoOrderService
+public sealed partial class PoOrderService : IPoOrderService
 {
 	private sealed class PrepareOutcome
 	{
@@ -179,6 +180,7 @@ public sealed class PoOrderService : IPoOrderService
 
 	public const string TempDocIdPrefix = "POTMP-";
 
+	private readonly ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher _extensions;
 	private readonly IDbContextFactory<AppDbContext> _dbFactory;
 
 	private readonly IInventoryTenantContext _tenant;
@@ -201,9 +203,10 @@ public sealed class PoOrderService : IPoOrderService
 
 	private readonly IPurchaseSourcingFeatureGuard? _sourcingGuard;
 
-	public PoOrderService(IDbContextFactory<AppDbContext> dbFactory, IInventoryTenantContext tenant, IAccessRightService accessRights, IDocumentNumberingService documentNumbers, ICurrentDateService dates, IPoOrderRepository repository, IOptions<PoOrderOptions> options, IPoOrderAttachmentService attachments, ILogger<PoOrderService> logger, IProcurementApprovalGuard approval, IPurchaseSourcingFeatureGuard? sourcingGuard = null)
+	public PoOrderService(ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher extensions, IDbContextFactory<AppDbContext> dbFactory, IInventoryTenantContext tenant, IAccessRightService accessRights, IDocumentNumberingService documentNumbers, ICurrentDateService dates, IPoOrderRepository repository, IOptions<PoOrderOptions> options, IPoOrderAttachmentService attachments, ILogger<PoOrderService> logger, IProcurementApprovalGuard approval, IPurchaseSourcingFeatureGuard? sourcingGuard = null, IPoExtensionFieldAuthority? poFieldAuthority = null)
 	{
 		_dbFactory = dbFactory;
+		_extensions = extensions ?? throw new ArgumentNullException(nameof(extensions));
 		_tenant = tenant;
 		_accessRights = accessRights;
 		_documentNumbers = documentNumbers;
@@ -213,6 +216,7 @@ public sealed class PoOrderService : IPoOrderService
 		_attachments = attachments;
 		_logger = logger;
 		_approval = approval ?? throw new ArgumentNullException(nameof(approval));
+        _poFieldAuthority = poFieldAuthority;
 		_sourcingGuard = sourcingGuard;
 	}
 
@@ -329,7 +333,8 @@ public sealed class PoOrderService : IPoOrderService
 				Projects = projects,
 				DefaultInclusive = _options.PurchaseItemTaxInclusive,
 				UseWeight = _options.UseWeight,
-				CanViewCost = await CanAsync("VIEW_COST", cancellationToken)
+				CanViewCost = await CanAsync("VIEW_COST", cancellationToken),
+                PoFieldDefinitions = await CanAsync("ADD", cancellationToken) ? await ReadFieldAuthorityAsync(context, cancellationToken, strict: false) : []
 			};
 			result = PoOrderOperationResult.OkLookups(poOrderLookups);
 		}
@@ -619,6 +624,25 @@ public sealed class PoOrderService : IPoOrderService
 			return PoOrderOperationResult.Fail("Not authorized.", PoOrderErrorKind.Authorization);
 		}
 		string tempDocId = NormalizeTempDocId(request.TempDocId);
+		var extensionPin = await ErpWeb.Core.Extensions.ExtensionSaveValidation.PinAsync(_extensions,
+		    new(context.CompanyCode!, context.BranchCode!, context.UserId!, sourcingHook is null ? ExtensionSaveOperation.PurchaseOrderCreate : ExtensionSaveOperation.PurchaseOrderSourcing), _logger, cancellationToken);
+		if (extensionPin.Message is not null)
+		{
+		    await DiscardDraftSafeAsync(tempDocId, CancellationToken.None);
+		    return PoOrderOperationResult.FailValidation(extensionPin.Message, extensionPin.Errors);
+		}
+
+        if (sourcingHook is not null && request.PoFieldPatches is { Count: > 0 })
+        {
+            await DiscardDraftSafeAsync(tempDocId, CancellationToken.None);
+            return PoOrderOperationResult.FailValidation("Sourcing conversion does not accept custom field patches.");
+        }
+        var fieldPin = await PinPoFieldAuthorityAsync(request, context, cancellationToken);
+        if (fieldPin.Error is not null)
+        {
+            await DiscardDraftSafeAsync(tempDocId, CancellationToken.None);
+            return fieldPin.Error;
+        }
 		PoOrderOperationResult result;
 		await using (AppDbContext db = await _dbFactory.CreateDbContextAsync(cancellationToken))
 		{
@@ -627,6 +651,8 @@ public sealed class PoOrderService : IPoOrderService
 			{
 				try
 				{
+                    await CheckNewFieldSchemaAsync(db, context, cancellationToken);
+                    var fieldChanges = ValidateFieldChanges(request, context, null, [], fieldPin.Specs);
 					if (sourcingHook is not null)
 					{
 						var beforeLockError = await sourcingHook.BeforeDocumentLocksAsync(
@@ -681,6 +707,9 @@ public sealed class PoOrderService : IPoOrderService
 							}
 							else
 							{
+								var extensionHeader = CaptureExtensionHeader(request.SiRemark);
+								await ValidateExtensionAsync(extensionPin.Snapshot!, extensionHeader, prepared.Lines!, cancellationToken);
+
 								DateTime poDate = request.PoDate?.Date ?? _dates.Today.Date;
 								string supplierPrefix = await ResolveSupplierPrefixAsync(db, context.CompanyCode, context.BranchCode, request.VendCode, cancellationToken);
 								DocumentNumberResult issued;
@@ -688,7 +717,13 @@ public sealed class PoOrderService : IPoOrderService
 								{
 									issued = await _documentNumbers.NextAsync(db, "PO", supplierPrefix ?? string.Empty, poDate, DocumentNumberRequestMode.New, "AUTO", cancellationToken);
 								}
-								catch (DocumentNumberingNotConfiguredException)
+								catch (ErpWeb.Core.Extensions.ExtensionSaveRejectedException ex)
+				{
+					await tx.RollbackAsync(CancellationToken.None);
+					await DiscardDraftSafeAsync(tempDocId, CancellationToken.None);
+					return PoOrderOperationResult.FailValidation(ex.Message, ex.Errors);
+				}
+				catch (DocumentNumberingNotConfiguredException)
 								{
 									await tx.RollbackAsync(cancellationToken);
 									await DiscardDraftSafeAsync(tempDocId, cancellationToken);
@@ -730,7 +765,7 @@ public sealed class PoOrderService : IPoOrderService
 									Prefix = TruncateOptional(issued.PrefixUsed ?? supplierPrefix, 20),
 									PrintCounter = 0
 								};
-								ApplyHeaderRequest(header, request, poDate);
+								ApplyHeaderRequest(header, request, poDate, extensionHeader);
 								short lineNo = 1;
 								foreach (PreparedLine line in prepared.Lines)
 								{
@@ -742,6 +777,7 @@ public sealed class PoOrderService : IPoOrderService
 								}
 								TouchRowVersion(db, header);
 								db.PoOrders.Add(header);
+                                ApplyFieldChanges(db, header, [], fieldChanges, context.UserId!, DateTime.UtcNow);
 								// Persist PO lines first so LivePoConsumedForPrAsync (and PR stamps) see this document.
 								await db.SaveChangesAsync(cancellationToken);
 								await StampPrConsumptionAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), header.PoNo, cancellationToken);
@@ -773,7 +809,13 @@ public sealed class PoOrderService : IPoOrderService
 					}
 					end_IL_05b5:;
 				}
-				catch (SqlException ex5) when (ex5.Number == 1205)
+				catch (ErpWeb.Core.Extensions.ExtensionSaveRejectedException ex)
+                {
+                    await tx.RollbackAsync(CancellationToken.None);
+                    await DiscardDraftSafeAsync(tempDocId, CancellationToken.None);
+                    return PoOrderOperationResult.FailValidation(ex.Message, ex.Errors);
+                }
+                catch (SqlException ex5) when (ex5.Number == 1205)
 				{
 					_logger.LogWarning(ex5, "PO save deadlock.");
 					await tx.RollbackAsync(cancellationToken);
@@ -1028,7 +1070,11 @@ public sealed class PoOrderService : IPoOrderService
 								actorUserId: context.UserId ?? string.Empty,
 								nowUtc: DateTime.UtcNow,
 								cancellationToken: cancellationToken);
-							db.PoOrders.Remove(header);
+							await AuditDeletedFieldsAsync(db, header, context.UserId!, cancellationToken);
+                            db.PoOrders.Remove(header);
+							// Flush deletion inside the same transaction so LivePoConsumedForPrAsync
+							// does not still count the deleted PO's lines when recalculating PR status.
+							await db.SaveChangesAsync(cancellationToken);
 							await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, prKeys, cancellationToken);
 							await db.SaveChangesAsync(cancellationToken);
 							await tx.CommitAsync(cancellationToken);
@@ -1117,6 +1163,15 @@ public sealed class PoOrderService : IPoOrderService
 			return PoOrderOperationResult.Fail("This Purchase Order was changed by another user. Reload before saving.", PoOrderErrorKind.Concurrency);
 		}
 		string tempDocId = NormalizeTempDocId(request.TempDocId);
+		var extensionPin = await ErpWeb.Core.Extensions.ExtensionSaveValidation.PinAsync(_extensions,
+		    new(context.CompanyCode!, context.BranchCode!, context.UserId!, revise ? ExtensionSaveOperation.PurchaseOrderRevise : ExtensionSaveOperation.PurchaseOrderEdit), _logger, cancellationToken);
+		if (extensionPin.Message is not null)
+		{
+		    return PoOrderOperationResult.FailValidation(extensionPin.Message, extensionPin.Errors);
+		}
+
+        var fieldPin = await PinPoFieldAuthorityAsync(request, context, cancellationToken);
+        if (fieldPin.Error is not null) return fieldPin.Error;
 		PoOrderOperationResult result;
 		await using (AppDbContext db = await _dbFactory.CreateDbContextAsync(cancellationToken))
 		{
@@ -1211,6 +1266,10 @@ public sealed class PoOrderService : IPoOrderService
 					}
 					goto end_IL_0604;
 					IL_0d7e:
+                    var existingFields = await LoadFieldRowsAsync(db, header, true, cancellationToken);
+                    if (request.PoFieldPatches is { Count: > 0 })
+                        await AssertPoFieldApprovalEditableAsync(db, header, cancellationToken);
+                    var fieldChanges = ValidateFieldChanges(request, context, header.PoRelNo, existingFields, fieldPin.Specs);
 					if (!string.Equals(header.VendCode?.Trim(), request.VendCode?.Trim(), StringComparison.OrdinalIgnoreCase) && header.Details.Count > 0 && !request.ClearLinesOnSupplierChange)
 					{
 						await tx.RollbackAsync(cancellationToken);
@@ -1270,6 +1329,9 @@ public sealed class PoOrderService : IPoOrderService
 								}
 								else
 								{
+									var extensionHeader = CaptureExtensionHeader(request.SiRemark);
+									await ValidateExtensionAsync(extensionPin.Snapshot!, extensionHeader, prepared.Lines!, cancellationToken);
+
 									IReadOnlyList<(string PrNo, short Line)> oldPrKeys = CollectPrKeys(header.Details);
 									if (revise)
 									{
@@ -1286,7 +1348,7 @@ public sealed class PoOrderService : IPoOrderService
 											Prefix = header.Prefix,
 											PrintCounter = 0
 										};
-										ApplyHeaderRequest(newHeader, request, request.PoDate?.Date ?? header.PoDate ?? _dates.Today.Date);
+										ApplyHeaderRequest(newHeader, request, request.PoDate?.Date ?? header.PoDate ?? _dates.Today.Date, extensionHeader);
 										short lineNo = 1;
 										foreach (PreparedLine line in prepared.Lines)
 										{
@@ -1362,6 +1424,7 @@ public sealed class PoOrderService : IPoOrderService
 										TouchRowVersion(db, header);
 										TouchRowVersion(db, newHeader);
 										db.PoOrders.Add(newHeader);
+                                        CopyRevisionFields(db, newHeader, existingFields, fieldChanges, context.UserId!, DateTime.UtcNow);
 										await StampAttachRevNoAsync(db, context.CompanyCode, context.BranchCode, newHeader.PoNo, newHeader.PoRelNo, cancellationToken);
 										// Persist cancelled prior rev + new rev so LivePoConsumed sees CANCELLED exclude correctly.
 										await db.SaveChangesAsync(cancellationToken);
@@ -1381,7 +1444,7 @@ public sealed class PoOrderService : IPoOrderService
 										}
 										else
 										{
-											ApplyHeaderRequest(header, request, request.PoDate?.Date ?? header.PoDate ?? _dates.Today.Date);
+											ApplyHeaderRequest(header, request, request.PoDate?.Date ?? header.PoDate ?? _dates.Today.Date, extensionHeader);
 											var sourcingRemapsEdit = prepared.Lines
 												.OrderBy(x => x.RequestOrder)
 												.Select(x => new PoSourcingLineRemap(
@@ -1441,6 +1504,12 @@ public sealed class PoOrderService : IPoOrderService
 												await StampAttachDocIdsInDbAsync(db, context.CompanyCode, context.BranchCode, tempDocId, header.PoNo, header.PoRelNo, Truncate(context.UserId, 20), cancellationToken);
 											}
 											TouchRowVersion(db, header);
+                                            if (fieldChanges.Count > 0)
+                                            {
+                                                // SQL rowversion must advance even if a descriptive-only edit occurs at the same clock tick.
+                                                db.Entry(header).Property(x => x.ModifiedDate).IsModified = true;
+                                                ApplyFieldChanges(db, header, existingFields, fieldChanges, context.UserId!, DateTime.UtcNow);
+                                            }
 											await db.SaveChangesAsync(cancellationToken);
 											await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, oldPrKeys.Concat(CollectPrKeys(header.Details)).ToList(), cancellationToken);
 											await StampPrConsumptionAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), header.PoNo, cancellationToken);
@@ -1459,6 +1528,11 @@ public sealed class PoOrderService : IPoOrderService
 					}
 					}
 					end_IL_0604:;
+				}
+				catch (ErpWeb.Core.Extensions.ExtensionSaveRejectedException ex)
+				{
+					await tx.RollbackAsync(CancellationToken.None);
+					return PoOrderOperationResult.FailValidation(ex.Message, ex.Errors);
 				}
 				catch (DbUpdateConcurrencyException)
 				{
@@ -1677,7 +1751,7 @@ public sealed class PoOrderService : IPoOrderService
 			else
 			{
 				var approvalReadOnly = false;
-				if (_options.SelfViewEdit && !string.Equals(header.CreatedBy, Truncate(context.UserId, 20), StringComparison.OrdinalIgnoreCase))
+				if (PoOrderReadPolicy.RequiresApprovalReader(_options.SelfViewEdit, header.CreatedBy, context.UserId))
 				{
 					approvalReadOnly = _approval is not null
 						&& await _approval.CanReadDocumentAsync(
@@ -1700,7 +1774,13 @@ public sealed class PoOrderService : IPoOrderService
 				short? maxRel = await _repository.GetMaxRelNoAsync(db, context.CompanyCode, context.BranchCode, header.PoNo, cancellationToken);
 				IReadOnlyList<PoOrder> revisions = await _repository.ListRevisionsAsync(db, context.CompanyCode, context.BranchCode, header.PoNo, cancellationToken);
 				var canWrite = !approvalReadOnly;
-				result = PoOrderOperationResult.OkDocument(MapDocument(header, itemTypes, maxRel == header.PoRelNo, revisions, canWrite && await CanAsync("EDIT", cancellationToken), canWrite && await CanAsync("DELETE", cancellationToken), canWrite && await CanAsync("CANCEL", cancellationToken), canWrite && await CanAsync("EDIT", cancellationToken), canWrite && await CanAsync("CLOSE", cancellationToken), canWrite && await CanAsync("REOPEN", cancellationToken)));
+				var canEdit = canWrite && await CanAsync("EDIT", cancellationToken);
+                var fieldRead = await ReadPoFieldViewsAsync(db, context, header, maxRel == header.PoRelNo,
+                    canEdit && !IsForceClosed(header, itemTypes) && header.Status is ("NEW" or "OPEN" or "RECEIVED"), cancellationToken);
+                result = fieldRead.Error ?? PoOrderOperationResult.OkDocument(MapDocument(header, itemTypes,
+                    maxRel == header.PoRelNo, revisions, canEdit, canWrite && await CanAsync("DELETE", cancellationToken),
+                    canWrite && await CanAsync("CANCEL", cancellationToken), canEdit, canWrite && await CanAsync("CLOSE", cancellationToken),
+                    canWrite && await CanAsync("REOPEN", cancellationToken), fieldRead.Views));
 			}
 			end_get:;
 		}
@@ -2372,7 +2452,7 @@ public sealed class PoOrderService : IPoOrderService
 		};
 	}
 
-	private static void ApplyHeaderRequest(PoOrder header, PoOrderSaveRequest request, DateTime poDate)
+	private static void ApplyHeaderRequest(PoOrder header, PoOrderSaveRequest request, DateTime poDate, CanonicalExtensionHeader? canonical = null)
 	{
 		header.PoDate = poDate;
 		header.Buyer = TruncateOptional(request.Buyer, 20);
@@ -2407,7 +2487,7 @@ public sealed class PoOrderService : IPoOrderService
 		header.ShipFax = TruncateOptional(request.ShipFax, 50);
 		header.TaxGrpCode = TruncateOptional(request.TaxGrpCode, 20);
 		header.Discount = request.Discount;
-		header.SiRemark = TruncateOptional(request.SiRemark, 500);
+		header.SiRemark = (canonical ?? CaptureExtensionHeader(request.SiRemark)).SiRemark;
 		header.RegNo = TruncateOptional(request.RegNo, 50);
 		header.DeptCode = TruncateOptional(request.DeptCode, 20);
 		header.BuyingTerm = TruncateOptional(request.BuyingTerm, 20);
@@ -2524,7 +2604,7 @@ public sealed class PoOrderService : IPoOrderService
 		};
 	}
 
-	private PoOrderDocument MapDocument(PoOrder header, IReadOnlyDictionary<string, string?> itemTypes, bool isLatest, IReadOnlyList<PoOrder> revisions, bool canEdit, bool canDelete, bool canCancel, bool canRevise, bool canClose, bool canReopen)
+	private PoOrderDocument MapDocument(PoOrder header, IReadOnlyDictionary<string, string?> itemTypes, bool isLatest, IReadOnlyList<PoOrder> revisions, bool canEdit, bool canDelete, bool canCancel, bool canRevise, bool canClose, bool canReopen, IReadOnlyList<PoExtensionFieldView> fields)
 	{
 		(decimal, decimal, decimal) tuple = PoOrderCalc.SumTotals(header.Details.Select((PoOrderDetail x) => (NetAmount: x.NetAmount, TaxAmount: x.TaxAmount)));
 		bool flag = IsForceClosed(header, itemTypes);
@@ -2533,6 +2613,8 @@ public sealed class PoOrderService : IPoOrderService
 		return new PoOrderDocument
 		{
 			PoNo = header.PoNo,
+            PoFields = fields,
+            PoFieldSourceRevision = header.PoRelNo,
 			PoRelNo = header.PoRelNo,
 			IsLatest = isLatest,
 			PoDate = header.PoDate,
@@ -2778,7 +2860,9 @@ public sealed class PoOrderService : IPoOrderService
 			Total = tuple.Item3,
 			CreatedBy = text,
 			CreatedDate = _dates.Now,
-			RowVersion = Array.Empty<byte>(),
+			RowVersion = resetPrAndReceive ? Array.Empty<byte>() : source.RowVersion,
+            PoFieldSourceRevision = resetPrAndReceive ? null : source.PoRelNo,
+            PoFields = resetPrAndReceive ? [] : source.PoFields,
 			CanEdit = true,
 			Lines = list
 		};

@@ -46,7 +46,10 @@
                     KeyName="@nameof(ProductionStockReturnSummary.Id)" GridKey="pln-stock-returns" Title="Production Stock Return"
                     CustomDataSource="@DataSource" ShowToolbarText="true" ShowResetLayoutButton="true" UseBuiltInExport="false"
                     ShowSearchBox="false" ShowFilterRow="false" ShowGroupPanel="false" allowSelect="true" OnGridInstance="@OnGridInstance"
-                    OnSelectionsEventHandle="@OnSelections" OnButtonEventHandle="@OnButton" OnActionEventHandle="@OnAction" /></div>
+                    OnSelectionsEventHandle="@OnSelections" OnButtonEventHandle="@OnButton" OnActionEventHandle="@OnAction"
+                    PrintMenuCode="@MenuCodes.PlanningStockReturn"
+                    PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Production, ReportDocTypes.ProductionStockReturn, MenuCodes.PlanningStockReturn, row.BatchNo.ToString(), $"Batch #{row.BatchNo}", RecordId: row.Id))"
+                    OnPrintNotification="@(msg => ErrorMessage = msg)" /></div>
                 <div class="iv-list-compact">
                     @if (CompactRows.Count == 0) { <p class="text-muted mb-0">No Production Stock Returns match the search.</p> }
                     @foreach (var row in CompactRows) { <button type="button" class="iv-compact-row" @onclick="@(() => OpenView(row.Id))"><div class="iv-compact-row__title"><span class="code-style">PRTN @row.BatchNo</span><span>@row.WorkOrderNo · @row.ItemSummary</span></div><div class="iv-compact-row__meta"><span>@row.QtySummary</span><span>@row.Status</span><span>@row.EffectiveDate.ToString("dd MMM yyyy")</span></div></button> }

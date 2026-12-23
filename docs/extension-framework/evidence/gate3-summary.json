@@ -1,0 +1,22 @@
+{
+  "focused_tests": {
+    "Passed": 319,
+    "NotExecuted": 1
+  },
+  "startup_checks": 5,
+  "startup_passed": true,
+  "publish_isolation_passed": true,
+  "protected_source_and_methods_unchanged": true,
+  "release_manifest_sha256": "efd078f01d078c8c251d04b6cecb659cf3b2f03f5ca4bc84a234a8fdcd8f6a34",
+  "release_compatibility": "PASS - identical accepted; changed hash at same behavior rejected without owner review",
+  "ERPWeb_schema_applied": false,
+  "customer_rule_bindings_enabled": false,
+  "sql_server_commercial_acceptance": "NOT RUN; existing metadata SQL proof skipped",
+  "browser": "DEFERRED by owner",
+  "full_suite": "NOT RUN; focused tests only",
+  "limits": [
+    "Pre-existing CJ nonzero consumption block remains empty and unchanged",
+    "Synchronous CPU rules cannot hard-preempt non-cooperative trusted code",
+    "SQL metadata absence requires sufficient definition visibility"
+  ]
+}

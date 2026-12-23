@@ -1,0 +1,5 @@
+{
+  "unchangedManifestPassed": true,
+  "changedPageSameVersionRejected": true,
+  "scope": "Release artifact compatibility script only"
+}

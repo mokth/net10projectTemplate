@@ -78,7 +78,7 @@ public static class PrProductDefCentreProjection
                     WorkCentreCode = g.Key.WorkCentreCode,
                     WorkCentreDescription = first.WorkCentreDescription,
                     OutputItemCode = g.Key.OutputItemCode,
-                    OutputItemDescription = null,
+                    OutputItemDescription = first.OutputItemDescription,
                     CentralSequence = sequences.Min(),
                     OutputBaseQty = first.OutputBaseQty,
                     OutputUom = first.OutputUom,
@@ -169,6 +169,10 @@ public static class PrProductDefCentreProjection
             if (!string.IsNullOrWhiteSpace(edited.WorkCentreDescription))
             {
                 op.WorkCentreDescription = edited.WorkCentreDescription;
+            }
+            if (!string.IsNullOrWhiteSpace(edited.OutputItemDescription))
+            {
+                op.OutputItemDescription = edited.OutputItemDescription;
             }
         }
 

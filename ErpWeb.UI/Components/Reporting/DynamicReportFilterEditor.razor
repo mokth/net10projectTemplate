@@ -1,0 +1,270 @@
+@namespace ErpWeb.UI.Components.Reporting
+@using DevExpress.Blazor
+@using ErpWeb.Core.Reporting
+
+<div class="dr-filter-field">
+    <div class="dr-filter-field__header">
+        <label class="dr-filter-field__label" for="@PrimaryInputId">@Descriptor.Label</label>
+
+        @if (ShowOperatorPicker)
+        {
+            <div class="dr-filter-field__op">
+                <DxComboBox Data="@OperatorChoices"
+                            Value="@Model.Operator"
+                            ValueChanged="@((DynamicReportFilterOperator op) => OnOperatorChangedAsync(op))"
+                            ValueExpression="@(() => Model.Operator)"
+                            ValueFieldName="Value"
+                            TextFieldName="Text"
+                            CssClass="dr-op-combo"
+                            Enabled="@(!Disabled)" />
+            </div>
+        }
+        else if (Descriptor.IsNullable)
+        {
+            <label class="dr-blank-toggle">
+                <DxCheckBox Checked="@Model.IsBlank"
+                            CheckedChanged="@((bool v) => OnIsBlankChangedAsync(v))"
+                            CheckedExpression="@(() => Model.IsBlank)"
+                            Enabled="@(!Disabled)">
+                    Is Blank
+                </DxCheckBox>
+            </label>
+        }
+    </div>
+
+    @if (Model.IsBlank || Model.Operator == DynamicReportFilterOperator.IsBlank)
+    {
+        <div class="dr-filter-field__blank-note">Matches rows where @Descriptor.Label is empty (NULL).</div>
+    }
+    else if (Descriptor.EditorKind == DynamicReportEditorKind.DateRange)
+    {
+        <div class="dr-range-row">
+            <DxDateEdit InputId="@PrimaryInputId"
+                        Date="@Model.DateFrom"
+                        DateChanged="@((DateTime? d) => OnDateFromChangedAsync(d))"
+                        DateExpression="@(() => Model.DateFrom)"
+                        DisplayFormat="dd/MM/yyyy"
+                        NullText="From date"
+                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                        Enabled="@(!Disabled)"
+                        CssClass="w-100" />
+            <span class="dr-range-sep" aria-hidden="true">to</span>
+            <DxDateEdit Date="@Model.DateTo"
+                        DateChanged="@((DateTime? d) => OnDateToChangedAsync(d))"
+                        DateExpression="@(() => Model.DateTo)"
+                        DisplayFormat="dd/MM/yyyy"
+                        NullText="To date"
+                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                        Enabled="@(!Disabled)"
+                        CssClass="w-100" />
+        </div>
+    }
+    else if (Descriptor.EditorKind == DynamicReportEditorKind.NumberRange)
+    {
+        <div class="dr-range-row">
+            <DxTextBox InputId="@PrimaryInputId"
+                       Text="@Model.NumberFromText"
+                       TextChanged="@((string v) => OnNumberFromChangedAsync(v))"
+                       TextExpression="@(() => Model.NumberFromText)"
+                       BindValueMode="BindValueMode.OnInput"
+                       NullText="Min"
+                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                       Enabled="@(!Disabled)"
+                       CssClass="w-100" />
+            <span class="dr-range-sep" aria-hidden="true">to</span>
+            <DxTextBox Text="@Model.NumberToText"
+                       TextChanged="@((string v) => OnNumberToChangedAsync(v))"
+                       TextExpression="@(() => Model.NumberToText)"
+                       BindValueMode="BindValueMode.OnInput"
+                       NullText="Max"
+                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                       Enabled="@(!Disabled)"
+                       CssClass="w-100" />
+        </div>
+    }
+    else if (Descriptor.EditorKind == DynamicReportEditorKind.Boolean)
+    {
+        <DxComboBox InputId="@PrimaryInputId"
+                    Data="@BooleanChoices"
+                    Value="@Model.BooleanChoice"
+                    ValueChanged="@((string? v) => OnBooleanChangedAsync(v))"
+                    ValueExpression="@(() => Model.BooleanChoice)"
+                    ValueFieldName="Value"
+                    TextFieldName="Text"
+                    Enabled="@(!Disabled)"
+                    CssClass="w-100" />
+    }
+    else if (Descriptor.EditorKind == DynamicReportEditorKind.DropdownList)
+    {
+        <div class="dr-combo-free-row">
+            <DxTextBox InputId="@PrimaryInputId"
+                       Text="@Model.TextValue"
+                       TextChanged="@((string v) => OnTextChangedAsync(v))"
+                       TextExpression="@(() => Model.TextValue)"
+                       BindValueMode="BindValueMode.OnInput"
+                       NullText="Enter or select code"
+                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                       Enabled="@(!Disabled)"
+                       CssClass="dr-combo-free-row__input" />
+            <DxComboBox Data="@Descriptor.Options"
+                        Value="@SelectedStaticOptionValue"
+                        ValueChanged="@((string? v) => OnStaticOptionSelectedAsync(v))"
+                        ValueExpression="@(() => SelectedStaticOptionValue)"
+                        ValueFieldName="Value"
+                        TextFieldName="Label"
+                        NullText="Pick…"
+                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                        Enabled="@(!Disabled)"
+                        CssClass="dr-combo-free-row__select" />
+        </div>
+    }
+    else if (Descriptor.EditorKind is DynamicReportEditorKind.LookupSearch or DynamicReportEditorKind.SuggestionText)
+    {
+        <div class="dr-lookup-row">
+            <div class="dr-lookup-row__editor">
+                <DxTextBox InputId="@PrimaryInputId"
+                           Text="@Model.TextValue"
+                           TextChanged="@((string v) => OnSuggestiveTextChangedAsync(v))"
+                           TextExpression="@(() => Model.TextValue)"
+                           BindValueMode="BindValueMode.OnInput"
+                           NullText="@FreeTextPlaceholder"
+                           ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                           Enabled="@(!Disabled)"
+                           CssClass="w-100" />
+            </div>
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                      IconCssClass="fa-solid fa-magnifying-glass"
+                      CssClass="smart-lookup__search"
+                      Enabled="@(!Disabled)"
+                      Click="@OpenLookupPopupAsync"
+                      aria-label="@($"Search {Descriptor.Label}")"
+                      title="@($"Search {Descriptor.Label}")" />
+        </div>
+
+        @if (_inlineSuggestions.Count > 0)
+        {
+            <div class="dr-suggest-strip" role="listbox" aria-label="@($"{Descriptor.Label} suggestions")">
+                @foreach (var opt in _inlineSuggestions.Take(6))
+                {
+                    <button type="button"
+                            class="dr-suggest-pill"
+                            @onclick="@(() => PickSuggestionAsync(opt.Value))">
+                        @opt.Label
+                    </button>
+                }
+                @if (_inlineHasMore)
+                {
+                    <span class="dr-suggest-more">More matches exist — refine or click search.</span>
+                }
+            </div>
+        }
+    }
+    else
+    {
+        <DxTextBox InputId="@PrimaryInputId"
+                   Text="@Model.TextValue"
+                   TextChanged="@((string v) => OnTextChangedAsync(v))"
+                   TextExpression="@(() => Model.TextValue)"
+                   BindValueMode="BindValueMode.OnInput"
+                   NullText="@FreeTextPlaceholder"
+                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                   Enabled="@(!Disabled)"
+                   CssClass="w-100" />
+    }
+
+    @if (!string.IsNullOrWhiteSpace(Model.ValidationError))
+    {
+        <div class="dr-filter-field__error" role="alert">@Model.ValidationError</div>
+    }
+</div>
+
+<DxPopup HeaderText="@($"Search {Descriptor.Label}")"
+         @bind-Visible="_popupVisible"
+         CloseOnOutsideClick="false"
+         ShowCloseButton="true"
+         ShowFooter="true"
+         Width="640px"
+         CssClass="common-popup dr-lookup-popup">
+    <BodyContentTemplate>
+        <div class="dr-lookup-popup__body">
+            <div class="erp-inline-search erp-inline-search--popup">
+                <label class="erp-inline-search__caption" for="@PopupSearchInputId">Search</label>
+                <div class="erp-inline-search__editor">
+                    <DxTextBox InputId="@PopupSearchInputId"
+                               Text="@_popupSearchText"
+                               TextChanged="@((string v) => OnPopupSearchTextChangedAsync(v))"
+                               TextExpression="@(() => _popupSearchText)"
+                               BindValueMode="BindValueMode.OnInput"
+                               NullText="@($"Filter {Descriptor.Label} values…")"
+                               ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                               CssClass="w-100" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          IconCssClass="fa-solid fa-magnifying-glass"
+                          CssClass="erp-inline-search__button"
+                          Click="@ExecutePopupSearchAsync"
+                          aria-label="@($"Search {Descriptor.Label}")"
+                          title="@($"Search {Descriptor.Label}")" />
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(_popupError))
+            {
+                <div class="iv-toast iv-toast--err" role="alert">@_popupError</div>
+            }
+
+            @if (_popupLoading)
+            {
+                <div class="dr-lookup-popup__status" role="status" aria-busy="true">Searching…</div>
+            }
+            else if (_popupOptions.Count == 0)
+            {
+                <div class="dr-lookup-popup__status">No matching values found. You may still enter any valid code manually.</div>
+            }
+            else
+            {
+                @if (_popupHasMore)
+                {
+                    <div class="dr-lookup-popup__more" role="status">
+                        Showing first @_popupOptions.Count matches. Type a more specific value to narrow the list.
+                    </div>
+                }
+
+                <DxGrid Data="@_popupOptions"
+                        PageSize="15"
+                        PagerVisible="true"
+                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                        TextWrapEnabled="false"
+                        CssClass="dr-lookup-grid">
+                    <Columns>
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportLookupOption.Value)"
+                                          Caption="Code"
+                                          Width="160px"
+                                          MinWidth="120" />
+                        <DxGridDataColumn FieldName="@nameof(DynamicReportLookupOption.Label)"
+                                          Caption="Description"
+                                          Width="340px"
+                                          MinWidth="200" />
+                        <DxGridCommandColumn Width="90px" MinWidth="80" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var option = (DynamicReportLookupOption)cell.DataItem;
+                                }
+                                <DxButton Text="Select"
+                                          RenderStyle="ButtonRenderStyle.Primary"
+                                          RenderStyleMode="ButtonRenderStyleMode.Text"
+                                          Click="@(() => SelectFromPopupAsync(option.Value))" />
+                            </CellDisplayTemplate>
+                        </DxGridCommandColumn>
+                    </Columns>
+                </DxGrid>
+            }
+        </div>
+    </BodyContentTemplate>
+    <FooterContentTemplate>
+        <div class="dr-lookup-popup__footer">
+            <DxButton Text="Close"
+                      RenderStyle="ButtonRenderStyle.Secondary"
+                      Click="@CloseLookupPopup" />
+        </div>
+    </FooterContentTemplate>
+</DxPopup>

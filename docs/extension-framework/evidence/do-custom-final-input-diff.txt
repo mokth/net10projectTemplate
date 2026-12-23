@@ -1,0 +1,4 @@
+CHANGED ErpWeb.UI/Components/Common/DataGrid/CommonDataGridEx.razor
+CHANGED ErpWeb.UI/Components/Common/Lookups/SmartLookupState.cs
+CHANGED ErpWeb.UI/Sales/Transactions/SaPriceInfoDialog.razor
+CHANGED ErpWeb.UI/Sales/Transactions/SaSo.razor

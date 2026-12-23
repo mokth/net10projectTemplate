@@ -26,6 +26,18 @@ public sealed class ProductionMachineScheduleSegmentConfiguration
             table.HasCheckConstraint(
                 "CK_PrMachineScheduleSegment_Status",
                 "[SegmentStatus] IN ('PLANNED','EXECUTION_LOCKED','SUPERSEDED')");
+            table.HasCheckConstraint(
+                "CK_PrMachineScheduleSegment_PinPolicy",
+                "[PinPolicy] IN ('AUTO','USER_WINDOW')");
+            table.HasCheckConstraint(
+                "CK_PrMachineScheduleSegment_PinConsistency",
+                "([PinPolicy] = 'AUTO' AND [PinSlotKey] IS NULL AND [RequestedWindowStartDateTime] IS NULL AND [RequestedWindowEndDateTime] IS NULL) "
+                + "OR ([PinPolicy] = 'USER_WINDOW' AND [SegmentSetID] IS NOT NULL AND [PinSlotKey] IS NOT NULL "
+                + "AND [PinSlotKey] <> '00000000-0000-0000-0000-000000000000' "
+                + "AND [RequestedWindowStartDateTime] IS NOT NULL AND [RequestedWindowEndDateTime] IS NOT NULL "
+                + "AND [RequestedWindowStartDateTime] < [RequestedWindowEndDateTime] "
+                + "AND [PlannedStartDateTime] >= [RequestedWindowStartDateTime] "
+                + "AND [PlannedCompletionDateTime] <= [RequestedWindowEndDateTime])");
         });
 
         builder.HasKey(x => x.Uid);
@@ -40,6 +52,11 @@ public sealed class ProductionMachineScheduleSegmentConfiguration
         builder.Property(x => x.SegmentKind).HasMaxLength(30).IsRequired();
         builder.Property(x => x.SegmentStatus).HasMaxLength(20).IsRequired();
         builder.Property(x => x.SourceSegmentId).HasColumnName("SourceSegmentID");
+        builder.Property(x => x.PinPolicy).HasMaxLength(20).IsRequired()
+            .HasDefaultValue(ProductionMachineSchedulePinPolicies.Auto);
+        builder.Property(x => x.PinSlotKey);
+        builder.Property(x => x.RequestedWindowStartDateTime).HasColumnType("datetime2");
+        builder.Property(x => x.RequestedWindowEndDateTime).HasColumnType("datetime2");
         builder.Property(x => x.PlannedOutputQty).HasPrecision(18, 4);
         builder.Property(x => x.OutputUom).HasColumnName("OutputUOM").HasMaxLength(10);
         builder.Property(x => x.PlannedCycleCount).HasPrecision(18, 4);
@@ -74,6 +91,10 @@ public sealed class ProductionMachineScheduleSegmentConfiguration
             .HasDatabaseName("IX_PrMachineScheduleSegment_Machine_Revision_Sequence");
         builder.HasIndex(x => x.SegmentSetId)
             .HasDatabaseName("IX_PrMachineScheduleSegment_Set");
+        builder.HasIndex(x => new { x.SegmentSetId, x.PinSlotKey })
+            .IsUnique()
+            .HasFilter("[PinPolicy] = 'USER_WINDOW' AND [SegmentSetID] IS NOT NULL AND [PinSlotKey] IS NOT NULL")
+            .HasDatabaseName("UX_PrMachineScheduleSegment_Set_PinSlotKey");
     }
 }
 

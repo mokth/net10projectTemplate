@@ -1,0 +1,7 @@
+CHANGED ErpWeb.UI/Components/Common/DataGrid/CommonDataGridEx.razor
+CHANGED ErpWeb.UI/Sales/Transactions/SaDocPage.razor.css
+CHANGED ErpWeb.UI/Sales/Transactions/SaPriceInfoDialog.razor
+CHANGED ErpWeb.UI/Sales/Transactions/SaSo.razor
+CHANGED ErpWeb.UI/Sales/Transactions/SaSo.razor.cs
+CHANGED ErpWeb.UI/Sales/Transactions/SaSo.razor.css
+CHANGED ErpWeb/wwwroot/css/inventory-chrome.css

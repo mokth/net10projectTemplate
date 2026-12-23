@@ -1,0 +1,8 @@
+Test run for C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:30.90]     ErpWeb.Tests.Extensions.ExtensionSqlServerProofTests.Actual_SQL_metadata_DDL_idempotence_rowversion_serialization_atomic_rollback_and_immutable_audit [SKIP]
+  Skipped ErpWeb.Tests.Extensions.ExtensionSqlServerProofTests.Actual_SQL_metadata_DDL_idempotence_rowversion_serialization_atomic_rollback_and_immutable_audit [1 ms]
+WARNING: Overwriting results file: C:\wincom\net10projects\docs\extension-framework\evidence\gate2-tests\extensions.trx
+Results File: C:\wincom\net10projects\docs\extension-framework\evidence\gate2-tests\extensions.trx
+
+Passed!  - Failed:     0, Passed:    49, Skipped:     1, Total:    50, Duration: 15 s - ErpWeb.Tests.dll (net10.0)

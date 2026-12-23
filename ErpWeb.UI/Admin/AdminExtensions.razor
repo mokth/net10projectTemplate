@@ -1,0 +1,305 @@
+@page "/admin/extensions"
+@inherits PageBase
+@using ErpWeb.Extensions.Abstractions
+
+<PageTitle>Extension Management</PageTitle>
+
+<div class="iv-page extension-admin" aria-busy="@IsSubmitting">
+    <header class="iv-hero">
+        <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-puzzle-piece"></i></div>
+        <div class="iv-hero__copy">
+            <p class="iv-eyebrow">Administration</p>
+            <h1 class="iv-title">Extension Management</h1>
+            <p>Review installed packages, company activation and branch overrides.</p>
+            @if (View is not null)
+            {
+                <div class="iv-chips">
+                    <span class="iv-chip">Company @View.Policy.CompanyCode</span>
+                    <span class="iv-chip">Branch @View.Policy.BranchCode</span>
+                    <span class="iv-chip">Policy revision @View.Policy.CompanyVersion</span>
+                    <span class="iv-chip">Approval revision @View.Policy.GlobalVersion</span>
+                </div>
+            }
+        </div>
+    </header>
+    @if (!string.IsNullOrWhiteSpace(ErrorMessage)) { <div class="iv-toast iv-toast--err" role="alert">@ErrorMessage</div> }
+    @if (!string.IsNullOrWhiteSpace(StatusMessage)) { <div class="iv-toast iv-toast--ok" role="status">@StatusMessage</div> }
+    @if (Loading)
+    {
+        <section class="iv-card" role="status">Loading extension access and package state...</section>
+    }
+    else if (!Access.Allowed)
+    {
+        <section class="iv-card" role="status">Extension administration requires an explicit deployment grant for your account and company. Ordinary administrator access does not grant this permission.</section>
+    }
+    else
+    {
+        <div class="extension-admin__actions">
+            <DxButton Text="Refresh" Click="@ReloadAsync" Enabled="@(!IsSubmitting)" RenderStyle="ButtonRenderStyle.Secondary" />
+        </div>
+        <section class="iv-card extension-admin__package">
+            <h2 class="iv-card__title">Extension health</h2>
+            <div class="extension-admin__actions">
+                <DxButton Text="@(HealthLoading ? "Checking..." : "Run health check")" Click="@CheckHealthAsync"
+                          Enabled="@(!IsSubmitting)" RenderStyle="ButtonRenderStyle.Secondary" />
+            </div>
+            @if (HealthError is not null) { <p role="alert">@HealthError</p> }
+            @if (Health is { } report)
+            {
+                <p role="status"><strong>@(report.Issues.Any(x => x.Severity == ExtensionHealthSeverity.Blocked) ? "Action required" : report.Issues.IsEmpty ? "No issues observed" : "Review required")</strong> — read-only diagnostics, not release or transaction approval.</p>
+                <dl class="extension-admin__summary">
+                    <div><dt>Company / branch</dt><dd>@report.CompanyCode / @report.BranchCode</dd></div>
+                    <div><dt>Checked UTC</dt><dd>@report.CheckedUtc.ToString("yyyy-MM-dd HH:mm:ss")</dd></div>
+                    <div><dt>Check reference</dt><dd>@report.CheckId</dd></div>
+                    <div><dt>Provider</dt><dd>@report.Provider</dd></div>
+                    <div><dt>Policy revisions (global / company)</dt><dd>@(report.PolicySnapshotStable ? $"{report.GlobalVersion} / {report.CompanyVersion}" : "Not verified")</dd></div>
+                </dl>
+                @if (!report.Issues.IsEmpty)
+                {
+                    <h3>Findings</h3>
+                    <ul class="extension-admin__health-list">
+                        @foreach (var issue in report.Issues)
+                        {
+                            <li><strong>@issue.Severity — @issue.Code</strong> @issue.Subject<br />@issue.Message</li>
+                        }
+                    </ul>
+                }
+                <details>
+                    <summary>Metadata queryability (@report.SchemaChecks.Count(x => x.Queryable) / @report.SchemaChecks.Length)</summary>
+                    <dl class="extension-admin__summary">
+                        @foreach (var table in report.SchemaChecks)
+                        {
+                            <div><dt>@table.ObjectName</dt><dd>@(table.Queryable ? "Queryable" : "Unavailable")</dd></div>
+                        }
+                    </dl>
+                </details>
+                <h3>Installed packages</h3>
+                @if (report.Packages.IsEmpty) { <p>Standard host: no extension package installed.</p> }
+                @foreach (var package in report.Packages)
+                {
+                    <details @key="package.ExtensionId">
+                        <summary>@package.ExtensionId @package.PackageVersion — @package.ActivationStatus</summary>
+                        <dl class="extension-admin__summary">
+                            <div><dt>Assembly</dt><dd>@package.AssemblyName @package.AssemblyVersion</dd></div>
+                            <div><dt>Host contract</dt><dd>@package.HostContractVersion</dd></div>
+                            <div><dt>Approval</dt><dd>@package.ApprovalStatus / @(package.ApprovalIdentityMatches ? "Identity matched" : "Identity not verified")</dd></div>
+                            <div><dt>SO fields</dt><dd>@package.SoFields</dd></div>
+                            <div><dt>PO fields</dt><dd>@package.PoFields</dd></div>
+                            <div><dt>Assembly SHA-256</dt><dd>@package.AssemblySha256</dd></div>
+                            @if (package.SoCatalogueSha256 is not null) { <div><dt>SO catalogue SHA-256</dt><dd>@package.SoCatalogueSha256</dd></div> }
+                            @if (package.PoCatalogueSha256 is not null) { <div><dt>PO catalogue SHA-256</dt><dd>@package.PoCatalogueSha256</dd></div> }
+                        </dl>
+                        @if (!package.Behaviors.IsEmpty)
+                        {
+                            <ul class="extension-admin__health-list">
+                                @foreach (var item in package.Behaviors) { <li>@item.Kind: @item.Id — behavior @item.BehaviorVersion</li> }
+                            </ul>
+                        }
+                    </details>
+                }
+            }
+        </section>
+        @if (View is not null)
+        {
+            @if (View.Policy.Packages.IsEmpty)
+            {
+                <section class="iv-card">No extension package is included in this host release. Company customizations cannot be enabled until an approved package is deployed.</section>
+            }
+            @foreach (var package in View.Policy.Packages)
+            {
+                <section class="iv-card extension-admin__package" @key="package.Installed.ExtensionId">
+                    <h2 class="iv-card__title">@package.Installed.ExtensionId</h2>
+                    <dl class="extension-admin__summary">
+                        <div><dt>Installed version</dt><dd>@package.Installed.PackageVersion</dd></div>
+                        <div><dt>Package approval</dt><dd>@package.PackageStatus</dd></div>
+                        <div><dt>Company activation</dt><dd>@(package.Company?.IsEnabled == true ? "Enabled" : "Disabled")</dd></div>
+                        <div><dt>Branch override</dt><dd>@(package.Branch is null ? "Uses company policy" : package.Branch.IsEnabled ? "Enabled" : "Denied")</dd></div>
+                        <div><dt>Effective branch status</dt><dd>@package.Status</dd></div>
+                    </dl>
+                    <div class="extension-admin__actions">
+                        @if (Access.CanApprovePackages)
+                        {
+                            <DxButton Text="@(package.PackageStatus == "APPROVED" ? "Disable package" : "Approve package")"
+                                      Click="@(() => ConfirmPackage(package))" Enabled="@(!IsSubmitting)" />
+                        }
+                        @if (Access.CanManageCompany)
+                        {
+                            <DxButton Text="@(package.Company?.IsEnabled == true ? "Disable for company" : "Enable for company")"
+                                      Click="@(() => ConfirmActivation(package, ExtensionPolicyScope.Company))"
+                                      Enabled="@(!IsSubmitting && package.PackageRowVersion is not null && (package.PackageStatus == "APPROVED" || package.Company?.IsEnabled == true))" />
+                            <DxButton Text="@(package.Branch?.IsEnabled == true ? "Deny this branch" : "Enable this branch")"
+                                      Click="@(() => ConfirmActivation(package, ExtensionPolicyScope.CurrentBranch))"
+                                      Enabled="@(!IsSubmitting && package.PackageRowVersion is not null && (package.PackageStatus == "APPROVED" || package.Branch?.IsEnabled == true))" />
+                            <DxButton Text="Use company activation" Click="@(() => ConfirmInheritance(package))"
+                                      Enabled="@(!IsSubmitting && package.Branch is not null)" RenderStyle="ButtonRenderStyle.Secondary" />
+                        }
+                    </div>
+                    <h3>Server validation rules</h3>
+                    <p>Enabled rules validate SO/PO saves on the server. Missing approval, activation or a compatible rule blocks affected saves.</p>
+                    @foreach (var rule in package.Installed.Rules)
+                    {
+                        <div class="extension-admin__setting" @key="rule.RuleId">
+                            <div><strong>@rule.Label</strong><p>Behavior version @rule.BehaviorVersion · @RuleStatus(package, rule)</p></div>
+                            <DxButton Text="Configure rule" Click="@(() => OpenRule(package, rule))"
+                                      Enabled="@(!IsSubmitting && Access.CanManageCompany && package.PackageRowVersion is not null)" RenderStyle="ButtonRenderStyle.Secondary" />
+                        </div>
+                    }
+                    @if (package.Installed.Rules.IsEmpty) { <p>No server rules are declared for this package.</p> }
+                    @if (package.Installed.Pages.Any(x => ExtensionPageRoute.IsCommercialScreen(x.ScreenKind)))
+                    {
+                        <h3>Company page bindings</h3>
+                        <div class="extension-admin__actions">
+                            <label for="page-scope">Apply to</label>
+                            <select id="page-scope" class="form-select form-select-sm w-auto" @bind="PageScope" disabled="@IsSubmitting">
+                                <option value="@ExtensionPolicyScope.CurrentBranch">Current branch</option>
+                                <option value="@ExtensionPolicyScope.Company">All branches in this company</option>
+                            </select>
+                        </div>
+                        @if (PageBindingError is not null) { <p role="alert">@PageBindingError</p> }
+                        @foreach (var group in package.Installed.Pages.Where(x => ExtensionPageRoute.IsCommercialScreen(x.ScreenKind))
+                            .GroupBy(x => (x.MenuCode, x.ScreenKind)))
+                        {
+                            <div class="extension-admin__setting" @key="group.Key">
+                                <div>
+                                    <strong>@CommercialMenuLabel(group.Key.MenuCode) @group.Key.ScreenKind.ToLowerInvariant()</strong>
+                                    <p>@BindingLabel(group.Key.MenuCode, group.Key.ScreenKind)</p>
+                                </div>
+                                <div class="extension-admin__actions">
+                                    <select aria-label="@($"{group.Key.MenuCode} {group.Key.ScreenKind} page")" class="form-select form-select-sm w-auto"
+                                            value="@SelectedPage(group.Key.MenuCode, group.Key.ScreenKind)"
+                                            @onchange="args => SelectPage(package, group.Key.MenuCode, group.Key.ScreenKind, args)"
+                                            disabled="@(IsSubmitting || !Access.CanManageCompany || package.PackageRowVersion is null || PageBindingError is not null)">
+                                        <option value="STANDARD">Standard page</option>
+                                        @foreach (var page in group)
+                                        {
+                                            <option value="@(page.PageId)">@(page.Label)</option>
+                                        }
+                                        @if (SelectedPage(group.Key.MenuCode, group.Key.ScreenKind) is var selected && selected != "STANDARD" && !group.Any(x => x.PageId == selected))
+                                        {
+                                            <option value="@selected" disabled>Unavailable binding</option>
+                                        }
+                                    </select>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(!CanResetPage(package, group.Key.MenuCode, group.Key.ScreenKind))"
+                                            @onclick="() => ResetPage(package, group.Key.MenuCode, group.Key.ScreenKind)">Reset</button>
+                                </div>
+                            </div>
+                        }
+                    }
+                    <h3>Settings</h3>
+                    @if (package.Settings.IsEmpty) { <p>No settings are registered for this package.</p> }
+                    @foreach (var setting in package.Settings)
+                    {
+                        <div class="extension-admin__setting" @key="setting.Definition.Key">
+                            <div>
+                                <strong>@setting.Definition.Label</strong>
+                                <p>@DisplayValue(setting) <span class="iv-chip">@setting.Source</span></p>
+                                @if (setting.Error is not null) { <p role="alert">@setting.Error</p> }
+                            </div>
+                            <DxButton Text="Edit" Click="@(() => OpenSetting(package, setting))"
+                                      Enabled="@(!IsSubmitting && Access.CanManageCompany && package.PackageRowVersion is not null)" RenderStyle="ButtonRenderStyle.Secondary" />
+                        </div>
+                    }
+                </section>
+            }
+            <section class="iv-card">
+                <h2 class="iv-card__title">Recent administration history</h2>
+                <p>Latest 100 events for this company and shared package approval. Times are UTC.</p>
+                <DxGrid Data="@View.History" KeyFieldName="Id" PageSize="10" TextWrapEnabled="false"
+                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer">
+                    <Columns>
+                        <DxGridDataColumn FieldName="OccurredUtc" Caption="Time (UTC)" DisplayFormat="yyyy-MM-dd HH:mm:ss" Width="180px" MinWidth="150" />
+                        <DxGridDataColumn FieldName="ActionLabel" Caption="Action" Width="220px" MinWidth="180" />
+                        <DxGridDataColumn FieldName="Actor" Caption="Changed by" Width="180px" MinWidth="140" />
+                        <DxGridDataColumn FieldName="Branch" Caption="Branch (* = company)" Width="160px" MinWidth="120" />
+                        <DxGridDataColumn FieldName="ExtensionId" Caption="Package" Width="220px" MinWidth="160" />
+                        <DxGridDataColumn FieldName="Outcome" Caption="Result" Width="110px" MinWidth="90" />
+                    </Columns>
+                </DxGrid>
+            </section>
+        }
+    }
+</div>
+
+<DxPopup HeaderText="Confirm extension change" CssClass="common-popup" Width="min(560px, 94vw)"
+         CloseOnOutsideClick="false" @bind-Visible="ConfirmationVisible">
+    <Content>
+        <p>@ConfirmationMessage</p>
+        <p>New protected policy reads use the updated state. An operation already running may finish under its pinned snapshot.</p>
+        <div class="extension-admin__actions">
+            <DxButton Text="Cancel" Click="@CancelConfirmation" Enabled="@(!IsSubmitting)" RenderStyle="ButtonRenderStyle.Secondary" />
+            <DxButton Text="@(IsSubmitting ? "Saving..." : "Confirm")" Click="@ApplyConfirmationAsync" Enabled="@(!IsSubmitting)" />
+        </div>
+    </Content>
+</DxPopup>
+
+<DxPopup HeaderText="Server rule binding" CssClass="common-popup" Width="min(600px, 94vw)"
+         CloseOnOutsideClick="false" @bind-Visible="RuleVisible">
+    <Content>
+        @if (EditingRule is not null)
+        {
+            <EditForm Model="@RuleEditor" OnValidSubmit="@SaveRuleAsync" Context="ruleForm">
+                <h3>@EditingRule.Label</h3>
+                <p>Behavior version @EditingRule.BehaviorVersion. Validation failures and unexpected faults block the save for every enabled rule.</p>
+                @if (RuleError is not null) { <p role="alert">@RuleError</p> }
+                <DxFormLayout>
+                    <DxFormLayoutItem Caption="Apply to *" ColSpanMd="12">
+                        <DxComboBox TData="ScopeOption" TValue="ExtensionPolicyScope" Data="@ScopeOptions" TextFieldName="Text" ValueFieldName="Value"
+                                    Value="@RuleEditor.Scope" ValueChanged="@ChangeRuleScope" ValueExpression="@(() => RuleEditor.Scope)"
+                                    ReadOnly="@IsSubmitting" InputCssClass="required-field" />
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Enabled" ColSpanMd="6"><DxCheckBox @bind-Checked="RuleEditor.Enabled" ReadOnly="@IsSubmitting" /></DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Mandatory" ColSpanMd="6"><DxCheckBox @bind-Checked="RuleEditor.Mandatory" ReadOnly="@IsSubmitting" /></DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Priority override" ColSpanMd="12">
+                        <DxSpinEdit @bind-Value="RuleEditor.Priority" MinValue="-10000" MaxValue="10000" ReadOnly="@IsSubmitting" />
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+                <p>Review the company/branch target before saving. Reset removes this scope's override and restores inheritance.</p>
+                <div class="extension-admin__actions">
+                    <DxButton Text="Cancel" Click="@CloseRule" Enabled="@(!IsSubmitting)" RenderStyle="ButtonRenderStyle.Secondary" />
+                    <DxButton Text="Reset binding" Click="@ResetRuleAsync" Enabled="@(!IsSubmitting && RuleEditor.RowVersion is not null)" RenderStyle="ButtonRenderStyle.Secondary" />
+                    <DxButton Text="Save binding" SubmitFormOnClick="true" Enabled="@(!IsSubmitting)" />
+                </div>
+            </EditForm>
+        }
+    </Content>
+</DxPopup>
+
+<DxPopup HeaderText="Extension setting" CssClass="common-popup" Width="min(600px, 94vw)"
+         CloseOnOutsideClick="false" @bind-Visible="SettingVisible">
+    <Content>
+        @if (EditingSetting is not null)
+        {
+            <EditForm Model="@Editor" OnValidSubmit="@SaveSettingAsync" Context="settingForm">
+                @if (EditorError is not null) { <p role="alert">@EditorError</p> }
+                <DxFormLayout>
+                    <DxFormLayoutItem Caption="Apply to *" ColSpanMd="12">
+                        <DxComboBox TData="ScopeOption" TValue="ExtensionPolicyScope" Data="@ScopeOptions"
+                                    TextFieldName="Text" ValueFieldName="Value" Value="@Editor.Scope"
+                                    ValueChanged="@ChangeEditorScope" ValueExpression="@(() => Editor.Scope)"
+                                    ReadOnly="@IsSubmitting" InputCssClass="required-field" />
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="@EditingSetting.Definition.Label" ColSpanMd="12">
+                        @if (EditingSetting.Definition.Kind == ExtensionSettingKind.Boolean)
+                        {
+                            <DxCheckBox @bind-Checked="Editor.Flag" ReadOnly="@IsSubmitting">Yes</DxCheckBox>
+                        }
+                        else if (EditingSetting.Definition.Kind == ExtensionSettingKind.Choice)
+                        {
+                            <DxComboBox Data="@EditingSetting.Definition.Choices" @bind-Value="Editor.Text" ReadOnly="@IsSubmitting" />
+                        }
+                        else
+                        {
+                            <DxTextBox @bind-Text="Editor.Text" maxlength="@EditingSetting.Definition.MaxLength" ReadOnly="@IsSubmitting" />
+                        }
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+                <p>Save stores an explicit override at the selected scope. Reset removes that override and restores inheritance.</p>
+                <div class="extension-admin__actions">
+                    <DxButton Text="Cancel" Click="@CloseSetting" Enabled="@(!IsSubmitting)" RenderStyle="ButtonRenderStyle.Secondary" />
+                    <DxButton Text="Reset to inherited value" Click="@ResetSettingAsync" Enabled="@(!IsSubmitting && Editor.RowVersion is not null)" RenderStyle="ButtonRenderStyle.Secondary" />
+                    <DxButton Text="@(IsSubmitting ? "Saving..." : "Save override")" SubmitFormOnClick="true" Enabled="@(!IsSubmitting)" />
+                </div>
+            </EditForm>
+        }
+    </Content>
+</DxPopup>

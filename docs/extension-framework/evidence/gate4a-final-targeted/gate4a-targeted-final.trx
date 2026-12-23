@@ -1,0 +1,107 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="8aa39ac4-27c2-4327-8e07-a33f7343dbd2" name="Mokth@MOKTH 2026-12-18 09:54:59" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-18T09:54:59.8845572+08:00" queuing="2026-12-18T09:54:59.8845582+08:00" start="2026-12-18T09:54:40.5733323+08:00" finish="2026-12-18T09:55:41.2723406+08:00" />
+  <TestSettings name="default" id="042e36d3-f961-4a45-9640-e6e3de748b1f">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-18_09_54_59" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="6238916b-82fa-414f-bbb0-bd937e91bdba" testId="9893db53-b9a8-d9ea-2fad-688b9ade4621" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Route_mapping_preserves_escaped_document_revision_and_query(original: &quot;sales/sales-orders/view/SO%20001/3?x=1&quot;, suffix: &quot;/view/SO%20001/3?x=1&quot;)" computerName="MOKTH" duration="00:00:01.3419391" startTime="2026-12-18T09:54:58.2944533+08:00" endTime="2026-12-18T09:55:13.2709612+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6238916b-82fa-414f-bbb0-bd937e91bdba" />
+    <UnitTestResult executionId="2684295b-28df-4316-aff0-b66f672b3107" testId="00c4a029-849e-b535-da2d-a820c02311be" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Compiled_release_has_twelve_non_routed_wrappers_no_forbidden_dependencies" computerName="MOKTH" duration="00:00:00.0404064" startTime="2026-12-18T09:55:39.5032274+08:00" endTime="2026-12-18T09:55:40.1736272+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2684295b-28df-4316-aff0-b66f672b3107" />
+    <UnitTestResult executionId="595a8e7c-0525-49d0-b4dd-ece331cc5e4c" testId="1c85fa1c-fcc9-7331-c569-bc4abeea5f8e" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.All_A_B_C_variants_share_one_release_and_unbound_fourth_company_remains_standard" computerName="MOKTH" duration="00:00:01.4381634" startTime="2026-12-18T09:55:33.5682185+08:00" endTime="2026-12-18T09:55:38.4863306+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="595a8e7c-0525-49d0-b4dd-ece331cc5e4c" />
+    <UnitTestResult executionId="6e2c8d6c-ba6f-4056-b502-bcf6433bc3c7" testId="efaebb8c-64b4-180f-a25d-d69cc9f164f2" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Standard_install_without_page_schema_works_but_custom_package_without_schema_denies" computerName="MOKTH" duration="00:00:00.0860046" startTime="2026-12-18T09:55:31.5644764+08:00" endTime="2026-12-18T09:55:33.5671412+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6e2c8d6c-ba6f-4056-b502-bcf6433bc3c7" />
+    <UnitTestResult executionId="563b6070-fd09-4d11-94db-3dfc9380ae3e" testId="aa6793dd-7498-b15d-4c84-8db8c5b6d4bf" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Route_mapping_preserves_escaped_document_revision_and_query(original: &quot;sales/sales-orders/revise/SO1&quot;, suffix: &quot;/revise/SO1&quot;)" computerName="MOKTH" duration="00:00:00.0221804" startTime="2026-12-18T09:55:17.2984529+08:00" endTime="2026-12-18T09:55:21.2754028+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="563b6070-fd09-4d11-94db-3dfc9380ae3e" />
+    <UnitTestResult executionId="28906ba3-e62a-4574-976b-44fccd3201cc" testId="883380a1-d0b8-3fc4-1abb-2f53f8322c6e" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Route_mapping_preserves_escaped_document_revision_and_query(original: &quot;sales/sales-orders/new?returnUrl=%2Fsales%2Finquir&quot;···, suffix: &quot;/new?returnUrl=%2Fsales%2Finquiry%2Fso&quot;)" computerName="MOKTH" duration="00:00:00.0466938" startTime="2026-12-18T09:55:13.2946008+08:00" endTime="2026-12-18T09:55:17.2960327+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="28906ba3-e62a-4574-976b-44fccd3201cc" />
+    <UnitTestResult executionId="ecefde44-1230-446e-94b3-b2cf7cd71fe7" testId="d8de0615-9fe0-97db-acca-01ac6af7741a" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Removed_release_wrong_version_RBAC_and_scope_switch_never_fall_back_to_standard" computerName="MOKTH" duration="00:00:00.1254010" startTime="2026-12-18T09:55:40.1740024+08:00" endTime="2026-12-18T09:55:41.0191928+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ecefde44-1230-446e-94b3-b2cf7cd71fe7" />
+    <UnitTestResult executionId="8f290f4c-42e8-48e9-8eab-c3f6fc067554" testId="2931287c-6e04-a1bc-cf5c-1231cf3b0f8a" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Wrong_company_direct_custom_url_constructs_no_commercial_child" computerName="MOKTH" duration="00:00:04.5696990" startTime="2026-12-18T09:55:21.2780158+08:00" endTime="2026-12-18T09:55:28.1176127+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8f290f4c-42e8-48e9-8eab-c3f6fc067554" />
+    <UnitTestResult executionId="b47be525-0976-419b-8c88-3a76de3cecc5" testId="5ca082f0-3683-d988-9fd1-60525103dd6d" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Branch_override_explicit_standard_reset_rowversion_and_package_revocation_fail_closed" computerName="MOKTH" duration="00:00:00.7886800" startTime="2026-12-18T09:55:28.1199619+08:00" endTime="2026-12-18T09:55:31.5620204+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b47be525-0976-419b-8c88-3a76de3cecc5" />
+    <UnitTestResult executionId="bc125614-35a5-4c99-94d2-324b05e779ad" testId="479aaf8a-a801-b18b-ea22-5d69ef4301cc" testName="ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY" computerName="MOKTH" duration="00:00:00.0010000" startTime="2026-12-18T09:54:58.2993004+08:00" endTime="2026-12-18T09:54:58.3007028+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bc125614-35a5-4c99-94d2-324b05e779ad">
+      <Output>
+        <ErrorInfo>
+          <Message>Opt-in local SQL scratch proof; ERP_EXTENSION_SQL_PROOF_CONNECTION is not supplied. No SQL pass is claimed.</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="390f68b8-000d-4a4d-9ebb-8de5aa7413f8" testId="3accb504-d016-bc8e-28d5-4cb4a4a5c542" testName="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Sidebar_projects_tenant_route_without_modifying_global_menu_and_denies_admin" computerName="MOKTH" duration="00:00:00.2173621" startTime="2026-12-18T09:55:38.4888471+08:00" endTime="2026-12-18T09:55:39.5026223+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="390f68b8-000d-4a4d-9ebb-8de5aa7413f8" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Sidebar_projects_tenant_route_without_modifying_global_menu_and_denies_admin" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="3accb504-d016-bc8e-28d5-4cb4a4a5c542">
+      <Execution id="390f68b8-000d-4a4d-9ebb-8de5aa7413f8" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Sidebar_projects_tenant_route_without_modifying_global_menu_and_denies_admin" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.All_A_B_C_variants_share_one_release_and_unbound_fourth_company_remains_standard" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="1c85fa1c-fcc9-7331-c569-bc4abeea5f8e">
+      <Execution id="595a8e7c-0525-49d0-b4dd-ece331cc5e4c" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="All_A_B_C_variants_share_one_release_and_unbound_fourth_company_remains_standard" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Branch_override_explicit_standard_reset_rowversion_and_package_revocation_fail_closed" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="5ca082f0-3683-d988-9fd1-60525103dd6d">
+      <Execution id="b47be525-0976-419b-8c88-3a76de3cecc5" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Branch_override_explicit_standard_reset_rowversion_and_package_revocation_fail_closed" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Wrong_company_direct_custom_url_constructs_no_commercial_child" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="2931287c-6e04-a1bc-cf5c-1231cf3b0f8a">
+      <Execution id="8f290f4c-42e8-48e9-8eab-c3f6fc067554" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Wrong_company_direct_custom_url_constructs_no_commercial_child" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Compiled_release_has_twelve_non_routed_wrappers_no_forbidden_dependencies" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="00c4a029-849e-b535-da2d-a820c02311be">
+      <Execution id="2684295b-28df-4316-aff0-b66f672b3107" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Compiled_release_has_twelve_non_routed_wrappers_no_forbidden_dependencies" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Route_mapping_preserves_escaped_document_revision_and_query(original: &quot;sales/sales-orders/view/SO%20001/3?x=1&quot;, suffix: &quot;/view/SO%20001/3?x=1&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="9893db53-b9a8-d9ea-2fad-688b9ade4621">
+      <Execution id="6238916b-82fa-414f-bbb0-bd937e91bdba" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Route_mapping_preserves_escaped_document_revision_and_query" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Removed_release_wrong_version_RBAC_and_scope_switch_never_fall_back_to_standard" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="d8de0615-9fe0-97db-acca-01ac6af7741a">
+      <Execution id="ecefde44-1230-446e-94b3-b2cf7cd71fe7" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Removed_release_wrong_version_RBAC_and_scope_switch_never_fall_back_to_standard" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="479aaf8a-a801-b18b-ea22-5d69ef4301cc">
+      <Execution id="bc125614-35a5-4c99-94d2-324b05e779ad" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests" name="ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Route_mapping_preserves_escaped_document_revision_and_query(original: &quot;sales/sales-orders/new?returnUrl=%2Fsales%2Finquir&quot;···, suffix: &quot;/new?returnUrl=%2Fsales%2Finquiry%2Fso&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="883380a1-d0b8-3fc4-1abb-2f53f8322c6e">
+      <Execution id="28906ba3-e62a-4574-976b-44fccd3201cc" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Route_mapping_preserves_escaped_document_revision_and_query" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Standard_install_without_page_schema_works_but_custom_package_without_schema_denies" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="efaebb8c-64b4-180f-a25d-d69cc9f164f2">
+      <Execution id="6e2c8d6c-ba6f-4056-b502-bcf6433bc3c7" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Standard_install_without_page_schema_works_but_custom_package_without_schema_denies" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests.Route_mapping_preserves_escaped_document_revision_and_query(original: &quot;sales/sales-orders/revise/SO1&quot;, suffix: &quot;/revise/SO1&quot;)" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="aa6793dd-7498-b15d-4c84-8db8c5b6d4bf">
+      <Execution id="563b6070-fd09-4d11-94db-3dfc9380ae3e" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Extensions.ExtensionGate4ACommercialTests" name="Route_mapping_preserves_escaped_document_revision_and_query" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="9893db53-b9a8-d9ea-2fad-688b9ade4621" executionId="6238916b-82fa-414f-bbb0-bd937e91bdba" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="00c4a029-849e-b535-da2d-a820c02311be" executionId="2684295b-28df-4316-aff0-b66f672b3107" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1c85fa1c-fcc9-7331-c569-bc4abeea5f8e" executionId="595a8e7c-0525-49d0-b4dd-ece331cc5e4c" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="efaebb8c-64b4-180f-a25d-d69cc9f164f2" executionId="6e2c8d6c-ba6f-4056-b502-bcf6433bc3c7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="aa6793dd-7498-b15d-4c84-8db8c5b6d4bf" executionId="563b6070-fd09-4d11-94db-3dfc9380ae3e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="883380a1-d0b8-3fc4-1abb-2f53f8322c6e" executionId="28906ba3-e62a-4574-976b-44fccd3201cc" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d8de0615-9fe0-97db-acca-01ac6af7741a" executionId="ecefde44-1230-446e-94b3-b2cf7cd71fe7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2931287c-6e04-a1bc-cf5c-1231cf3b0f8a" executionId="8f290f4c-42e8-48e9-8eab-c3f6fc067554" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="5ca082f0-3683-d988-9fd1-60525103dd6d" executionId="b47be525-0976-419b-8c88-3a76de3cecc5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="479aaf8a-a801-b18b-ea22-5d69ef4301cc" executionId="bc125614-35a5-4c99-94d2-324b05e779ad" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3accb504-d016-bc8e-28d5-4cb4a4a5c542" executionId="390f68b8-000d-4a4d-9ebb-8de5aa7413f8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="11" executed="10" passed="10" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:12.28]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:16.38]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:16.52]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:16.66]       Opt-in local SQL scratch proof; ERP_EXTENSION_SQL_PROOF_CONNECTION is not supplied. No SQL pass is claimed.&#xD;
+Test 'ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY' was skipped in the test run.&#xD;
+[xUnit.net 00:00:59.38]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="MOKTH" outcome="Warning" timestamp="2026-12-18T09:54:58.3372459+08:00">
+        <Text>[xUnit.net 00:00:16.66]     ErpWeb.Tests.Extensions.ExtensionGate4ASqlTests.ExtensionGate4ASql_real_additive_upgrade_preserves_PAGE_and_enables_LIST_ENTRY [SKIP]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

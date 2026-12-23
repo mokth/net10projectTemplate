@@ -128,6 +128,8 @@ public class ServiceRegistrationTests
         // WebApplicationBuilder exposes the root configuration as IConfiguration; the e-Invoice
         // adapter resolves it directly, so the test host has to register it too.
         services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher>(
+            ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance);
         services.AddErpWebCore(configuration);
 
         return services;

@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-15",
+  "owner_instruction": "use local development",
+  "selected_target": "isolated local .NET 10 development host at root and /erpweb",
+  "iis": "NOT RUN - separate deployment verification",
+  "browser": "PENDING normal-Windows fixture launch",
+  "remote_main": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "remote_productionv2": "2dc524d49dbf5ce7b782bfd1f81c220ac35ee2c9"
+}

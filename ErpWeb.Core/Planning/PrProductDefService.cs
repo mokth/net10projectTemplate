@@ -270,6 +270,10 @@ public sealed class PrProductDefService : IPrProductDefService
 
         var workCentreCodes = operations.Select(x => x.WorkCentreCode).Distinct().ToList();
         var operationCodes = operations.Select(x => x.OperationCode).Distinct().ToList();
+        var outputItemCodes = operations.Select(x => x.OutputItemCode)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var wcDescriptions = await db.PrWorkCentres.AsNoTracking()
             .Where(x => x.CompCode == company && workCentreCodes.Contains(x.WrkCtrCd))
             .ToDictionaryAsync(x => x.WrkCtrCd, x => x.WrkCtrDes, StringComparer.OrdinalIgnoreCase, cancellationToken);
@@ -277,9 +281,14 @@ public sealed class PrProductDefService : IPrProductDefService
             .Where(x => x.CompCode == company && operationCodes.Contains(x.ProcessCd))
             .GroupBy(x => x.ProcessCd)
             .ToDictionaryAsync(x => x.Key, x => x.First().ProcessDes, StringComparer.OrdinalIgnoreCase, cancellationToken);
+        var outputItemDescriptions = outputItemCodes.Count == 0
+            ? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            : await db.IvStockMasters.AsNoTracking()
+                .Where(x => x.CompanyCode == company && outputItemCodes.Contains(x.ICode))
+                .ToDictionaryAsync(x => x.ICode, x => x.IDesc, StringComparer.OrdinalIgnoreCase, cancellationToken);
 
         var result = MapEdit(header, product, lines, mfgByCode, operations,
-            routeStepKeyById, wcDescriptions, operationDescriptions);
+            routeStepKeyById, wcDescriptions, operationDescriptions, outputItemDescriptions);
         result.OriginalStructureFingerprint = await StructureFingerprintAsync(
             db, header.Uid, lines, operations, routeSteps, cancellationToken);
         return IvMasterOperationResult<PrProductDefEditVm>.Ok(result);
@@ -597,10 +606,11 @@ public sealed class PrProductDefService : IPrProductDefService
             : await db.PrBomRouteSteps.AsNoTracking()
                 .Where(x => x.BomHdrId == existingHeader.Uid)
                 .ToListAsync(cancellationToken);
-        var availableStepOutputs = KnownRouteStepOutputItems(persistedRouteSteps);
         var existingStepKeys = persistedRouteSteps
             .GroupBy(x => (x.WorkCentreCode, x.OutputItemCode, x.StageSequence))
             .ToDictionary(g => g.Key, g => g.First().RouteStepKey);
+        var resolvedStepKeys = ResolveRouteStepKeys(normalizedOperations, existingStepKeys, errors);
+        var availableStepOutputs = KnownRouteStepOutputItems(normalizedOperations, resolvedStepKeys);
         if (operationKeys.Contains(Guid.Empty) || operationKeys.Count != normalizedOperations.Count)
             errors["Operations"] = "Each process must have a unique, non-empty identity.";
 
@@ -1013,7 +1023,7 @@ public sealed class PrProductDefService : IPrProductDefService
             }
 
             var (operationsByKey, routeStepsByKey) = AddRoute(
-                db, header, company, normalizedOperations, existingStepKeys, now, user);
+                db, header, company, normalizedOperations, resolvedStepKeys, now, user);
 
             foreach (var line in normalized.OrderBy(x => x.SeqNo))
             {
@@ -2227,14 +2237,10 @@ public sealed class PrProductDefService : IPrProductDefService
 
             if (publishing)
             {
-                if (requiresMachine)
+                if (requiresMachine && machines.Count == 0)
                 {
-                    if (machines.Count == 0)
-                        errors[$"{prefix}.Machines"] =
-                            $"Route {i + 1}: process {operation} requires at least one machine before activation.";
-                    else if (machines.All(m => m.Labours.Count == 0))
-                        errors[$"{prefix}.Machines"] =
-                            $"Route {i + 1}: process {operation} requires a labour/operator on a machine option before activation.";
+                    errors[$"{prefix}.Machines"] =
+                        $"Route {i + 1}: process {operation} requires at least one machine before activation.";
                 }
 
                 if (requiresMachine && machines.Count > 0)
@@ -2275,7 +2281,8 @@ public sealed class PrProductDefService : IPrProductDefService
                 MoneyRate(source.OtherCostPerOutputUnit),
                 source.IsFinalOperation,
                 Truncate(source.Remark, 500),
-                machines));
+                machines,
+                source.RouteStepKey is { } rk && rk != Guid.Empty ? rk : null));
         }
 
         if (publishing)
@@ -2725,13 +2732,75 @@ public sealed class PrProductDefService : IPrProductDefService
     }
 
     /// <summary>
-    /// Route step keys a client may reference as a material producer during this save. Only
-    /// persisted steps are known: a brand-new definition has none until it is saved once.
+    /// Resolves route-step keys for the current save: preserves persisted keys for existing
+    /// (work centre, output item, stage) groups and accepts valid client-generated keys for
+    /// brand-new stages so multi-stage INTERNAL_ROUTE_WIP can be linked in a single save.
     /// </summary>
-    private static Dictionary<Guid, string> KnownRouteStepOutputItems(IReadOnlyList<PrBomRouteStep> persistedSteps) =>
-        persistedSteps
-            .GroupBy(x => x.RouteStepKey)
-            .ToDictionary(x => x.Key, x => x.First().OutputItemCode, EqualityComparer<Guid>.Default);
+    private static Dictionary<(string WorkCentreCode, string OutputItemCode, int StageSequence), Guid>
+        ResolveRouteStepKeys(
+            IReadOnlyList<NormalizedOperation> operations,
+            IReadOnlyDictionary<(string WorkCentreCode, string OutputItemCode, int StageSequence), Guid> persistedKeys,
+            IDictionary<string, string> errors)
+    {
+        var resolved = new Dictionary<(string WorkCentreCode, string OutputItemCode, int StageSequence), Guid>(persistedKeys);
+        var usedKeys = new HashSet<Guid>(persistedKeys.Values.Where(k => k != Guid.Empty));
+
+        foreach (var group in operations.GroupBy(x => (x.WorkCentreCode, x.OutputItemCode, x.CentralSequence)))
+        {
+            if (resolved.ContainsKey(group.Key))
+            {
+                continue;
+            }
+
+            var clientKeys = group
+                .Where(x => x.RouteStepKey is { } key && key != Guid.Empty)
+                .Select(x => x.RouteStepKey!.Value)
+                .Distinct()
+                .ToList();
+            if (clientKeys.Count > 1)
+            {
+                errors[nameof(PrProductDefEditVm.Operations)] =
+                    $"Stage {group.Key.CentralSequence} ({group.Key.WorkCentreCode} / {group.Key.OutputItemCode}) has conflicting route step keys.";
+                continue;
+            }
+
+            if (clientKeys.Count == 1)
+            {
+                var candidate = clientKeys[0];
+                if (!usedKeys.Add(candidate))
+                {
+                    errors[nameof(PrProductDefEditVm.Operations)] =
+                        $"Stage {group.Key.CentralSequence} ({group.Key.WorkCentreCode} / {group.Key.OutputItemCode}) duplicates another stage's route step key.";
+                    continue;
+                }
+
+                resolved[group.Key] = candidate;
+            }
+        }
+
+        return resolved;
+    }
+
+    /// <summary>
+    /// Route step keys a client may reference as a material producer during this save.
+    /// Includes only stages present in the current save (persisted keys preserved, or valid
+    /// client-generated keys for brand-new stages) so dangling references to deleted stages fail closed.
+    /// </summary>
+    private static Dictionary<Guid, string> KnownRouteStepOutputItems(
+        IReadOnlyList<NormalizedOperation> operations,
+        IReadOnlyDictionary<(string WorkCentreCode, string OutputItemCode, int StageSequence), Guid> resolvedStepKeys)
+    {
+        var known = new Dictionary<Guid, string>(EqualityComparer<Guid>.Default);
+        foreach (var group in operations.GroupBy(x => (x.WorkCentreCode, x.OutputItemCode, x.CentralSequence)))
+        {
+            if (resolvedStepKeys.TryGetValue(group.Key, out var key) && key != Guid.Empty)
+            {
+                known[key] = group.Key.OutputItemCode;
+            }
+        }
+
+        return known;
+    }
 
     private sealed record NormalizedOperation(
         Guid OperationKey,
@@ -2750,7 +2819,8 @@ public sealed class PrProductDefService : IPrProductDefService
         decimal OtherCostPerOutputUnit,
         bool IsFinalOperation,
         string? Remark,
-        IReadOnlyList<NormalizedMachine> Machines);
+        IReadOnlyList<NormalizedMachine> Machines,
+        Guid? RouteStepKey = null);
 
     private sealed record NormalizedMachine(
         string MachineCode,
@@ -2780,7 +2850,8 @@ public sealed class PrProductDefService : IPrProductDefService
         List<PrBomOperation> operations,
         Dictionary<long, Guid> routeStepKeyById,
         Dictionary<string, string?> workCentreDescriptions,
-        Dictionary<string, string?> operationDescriptions) =>
+        Dictionary<string, string?> operationDescriptions,
+        Dictionary<string, string?> outputItemDescriptions) =>
         new()
         {
             ProdCode = header.ProdCode,
@@ -2829,6 +2900,7 @@ public sealed class PrProductDefService : IPrProductDefService
                 WorkCentreCode = x.WorkCentreCode,
                 WorkCentreDescription = workCentreDescriptions.GetValueOrDefault(x.WorkCentreCode),
                 OutputItemCode = x.OutputItemCode,
+                OutputItemDescription = outputItemDescriptions.GetValueOrDefault(x.OutputItemCode),
                 CentralSequence = x.CentralSequence,
                 OutputBaseQty = x.OutputBaseQty,
                 OutputUom = x.OutputUom,

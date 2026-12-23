@@ -1,0 +1,16 @@
+{
+  "date": "2026-12-15",
+  "target": "isolated local development fixture",
+  "observations": [
+    {
+      "browser": "ChatGPT in-app browser",
+      "result": "No browser route available for session"
+    },
+    {
+      "browser": "connected Chrome",
+      "url": "http://127.0.0.1:53287/extension/company-a",
+      "result": "net::ERR_CONNECTION_TIMED_OUT"
+    }
+  ],
+  "scope": "Fixture CLI HTTP checks succeed inside agent; real browser cannot reach these agent-launched loopback servers. Browser lifecycle acceptance NOT RUN. A normal Windows launcher is required."
+}

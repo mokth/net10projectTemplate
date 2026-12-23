@@ -4,6 +4,12 @@ public interface IQaCaseService
 {
     Task<QaResult> SearchAsync(QaListQuery query, CancellationToken cancellationToken = default);
 
+    Task<QaResult> ListBySourceAsync(string sourceType, long sourceHeaderId, CancellationToken cancellationToken = default);
+
+    Task<QaResult> ListBySourcesAsync(IReadOnlyCollection<string> sourceTypes, long sourceHeaderId, CancellationToken cancellationToken = default);
+
+    Task<QaResult> ListByLotsAsync(string sourceType, IReadOnlyCollection<long> lotIds, CancellationToken cancellationToken = default);
+
     Task<QaResult> GetInquiryAsync(QaInquiryQuery query, CancellationToken cancellationToken = default);
 
     Task<QaResult> GetWorkloadAsync(CancellationToken cancellationToken = default);
@@ -14,13 +20,23 @@ public interface IQaCaseService
 
     Task<QaResult> SaveDraftAsync(QaCaseSaveCommand command, CancellationToken cancellationToken = default);
 
+    Task<QaResult> CreateAndSubmitAsync(QaCaseSaveCommand command, CancellationToken cancellationToken = default);
+
     Task<QaResult> SubmitAsync(QaReviewCommand command, CancellationToken cancellationToken = default);
 
     Task<QaResult> StartInspectionAsync(QaReviewCommand command, CancellationToken cancellationToken = default);
 
     Task<QaResult> SaveInspectionAsync(QaInspectionSaveCommand command, CancellationToken cancellationToken = default);
 
+    Task<QaResult> SaveInspectionAndSubmitForReviewAsync(QaInspectionSaveCommand command, CancellationToken cancellationToken = default);
+
+    Task<QaResult> CompleteInspectionAsync(QaInspectionSaveCommand command, CancellationToken cancellationToken = default);
+
     Task<QaResult> SubmitForReviewAsync(QaReviewCommand command, CancellationToken cancellationToken = default);
+
+    Task<QaResult> WithdrawForInspectionAsync(QaReviewCommand command, CancellationToken cancellationToken = default);
+
+    Task<QaResult> ReturnToInspectorAsync(QaReviewCommand command, CancellationToken cancellationToken = default);
 
     Task<QaResult> ApproveAsync(QaReviewCommand command, CancellationToken cancellationToken = default);
 

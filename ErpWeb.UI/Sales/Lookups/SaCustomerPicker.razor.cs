@@ -1,3 +1,4 @@
+using ErpWeb.UI.Components.Pages;
 using ErpWeb.Core.Lookups;
 using ErpWeb.Core.Sales;
 using ErpWeb.UI.Components.Common.Lookups;
@@ -13,6 +14,7 @@ public partial class SaCustomerPicker
     private string? _secondaryText;
     private string? _lastResolvedCode;
 
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private ISaCustLookupService Lookups { get; set; } = default!;
 
     [Parameter] public string? CustCode { get; set; }
@@ -24,7 +26,16 @@ public partial class SaCustomerPicker
     [Parameter] public string? SecondaryName { get; set; }
     [Parameter] public bool Enabled { get; set; } = true;
     [Parameter] public string? InputCssClass { get; set; }
+    [Parameter] public string? InputId { get; set; }
     [Parameter] public string? NullText { get; set; }
+
+    public void ResetToCommitted()
+    {
+        _secondaryText = null;
+        _lastResolvedCode = CustCode?.Trim();
+        _smartLookup?.SyncFromParent(CustCode, CustCode, SecondaryName);
+        StateHasChanged();
+    }
 
     private string? EffectiveSecondaryText => _secondaryText ?? SecondaryName;
 
@@ -38,16 +49,20 @@ public partial class SaCustomerPicker
         }
     }
 
-    private Task<LargeLookupResolveResult<SaCustomerLookupRow>> ResolveCustomerAsync(
+    private async Task<LargeLookupResolveResult<SaCustomerLookupRow>> ResolveCustomerAsync(
         string text,
-        CancellationToken cancellationToken) =>
-        Lookups.ResolveCustomerAsync(text, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync(cancellationToken)) return LargeLookupResolveResult<SaCustomerLookupRow>.Fail("Page access changed. Reopen the document.");
+        var result = await Lookups.ResolveCustomerAsync(text, cancellationToken);
+        if (CommercialAccess is not null && !await CommercialAccess.CheckInvoiceContinuationAsync(cancellationToken)) return LargeLookupResolveResult<SaCustomerLookupRow>.Fail("Page access changed. Reopen the document.");
+        return result;
+    }
 
     private async Task CommitSelectionAsync(SaCustomerLookupRow row)
     {
         ArgumentNullException.ThrowIfNull(row);
 
-        CustCode = row.CustCode;
         _secondaryText = row.CustName;
         _lastResolvedCode = row.CustCode;
 
@@ -64,7 +79,6 @@ public partial class SaCustomerPicker
 
     private async Task OnClearedAsync()
     {
-        CustCode = null;
         _secondaryText = null;
         _lastResolvedCode = null;
 

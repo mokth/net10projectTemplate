@@ -1,0 +1,7 @@
+[09:35:34 INF] Creating key {0d2dd559-4643-4bfd-b2a6-fce80130484d} with creation date 2026-12-15 01:35:34Z, activation date 2026-12-15 01:35:34Z, and expiration date 2027-03-15 01:35:34Z.
+[09:35:34 WRN] No XML encryptor configured. Key {0d2dd559-4643-4bfd-b2a6-fce80130484d} may be persisted to storage in unencrypted form.
+[09:35:34 INF] Writing data to file 'C:\wincom\net10projects\docs\extension-framework\poc\artifacts\foundation-startup-03790e51b561494da21699e0493e236b\sample-trusted\keys\key-0d2dd559-4643-4bfd-b2a6-fce80130484d.xml'.
+[09:35:35 INF] Now listening on: http://127.0.0.1:64842
+[09:35:35 INF] Application started. Press Ctrl+C to shut down.
+[09:35:35 INF] Hosting environment: Development
+[09:35:35 INF] Content root path: C:\wincom\net10projects\docs\extension-framework\poc\artifacts\foundation-sample

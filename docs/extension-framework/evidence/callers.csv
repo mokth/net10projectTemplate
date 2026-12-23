@@ -1,0 +1,42 @@
+path,line,source
+ErpWeb.Core/CoreServiceCollectionExtensions.cs,376,services.AddScoped<PoOrderService>();
+ErpWeb.Core/CoreServiceCollectionExtensions.cs,377,services.AddScoped<IPoOrderService>(sp => sp.GetRequiredService<PoOrderService>());
+ErpWeb.Core/CoreServiceCollectionExtensions.cs,403,services.AddScoped<SaSoService>();
+ErpWeb.Core/CoreServiceCollectionExtensions.cs,404,services.AddScoped<ISaSoService>(sp => sp.GetRequiredService<SaSoService>());
+ErpWeb.Core/Purchase/PoOrderService.cs,27,public sealed class PoOrderService : IPoOrderService
+ErpWeb.Core/Purchase/PoOrderService.cs,591,"return SaveNewCoreAsync(request, sourcingHook: null, cancellationToken);"
+ErpWeb.Core/Purchase/PoOrderService.cs,594,internal Task<PoOrderOperationResult> SaveNewFromSourcingAsync(
+ErpWeb.Core/Purchase/PoOrderService.cs,600,"return SaveNewCoreAsync(request, sourcingHook, cancellationToken);"
+ErpWeb.Core/Purchase/PoOrderService.cs,603,private async Task<PoOrderOperationResult> SaveNewCoreAsync(
+ErpWeb.Core/Purchase/PoOrderService.cs,632,var beforeLockError = await sourcingHook.BeforeDocumentLocksAsync(
+ErpWeb.Core/Purchase/PoOrderService.cs,750,var beforeCommitError = await sourcingHook.BeforeCommitAsync(
+ErpWeb.Core/Purchase/PoOrderService.cs,804,"return SaveExistingAsync(poNo, request, revise: false, cancellationToken);"
+ErpWeb.Core/Purchase/PoOrderService.cs,828,"return SaveExistingAsync(poNo, request, revise: true, cancellationToken);"
+ErpWeb.Core/Purchase/PoOrderService.cs,1095,"private async Task<PoOrderOperationResult> SaveExistingAsync(string poNo, PoOrderSaveRequest? request, bool revise, CancellationToken cancellationToken)"
+ErpWeb.Core/Purchase/PoPrService.cs,362,"SaveNewCoreAsync(request, sourcingHook: null, cancellationToken);"
+ErpWeb.Core/Purchase/PoPrService.cs,364,internal Task<PoPrOperationResult> SaveNewFromSourcingAsync(
+ErpWeb.Core/Purchase/PoPrService.cs,368,"SaveNewCoreAsync(request, sourcingHook ?? throw new ArgumentNullException(nameof(sourcingHook)), cancellationToken);"
+ErpWeb.Core/Purchase/PoPrService.cs,370,private async Task<PoPrOperationResult> SaveNewCoreAsync(
+ErpWeb.Core/Purchase/PoPrService.cs,399,"var preLockError = await sourcingHook.BeforeDocumentLocksAsync(db, cancellationToken);"
+ErpWeb.Core/Purchase/PoPrService.cs,528,var postHookError = await sourcingHook.BeforeCommitAsync(
+ErpWeb.Core/Purchase/PoSourcingService.Conversions.cs,479,"var prResult = await _prService.SaveNewFromSourcingAsync(prSaveRequest, hook, cancellationToken);"
+ErpWeb.Core/Purchase/PoSourcingService.Conversions.cs,791,"var poResult = await _poService.SaveNewFromSourcingAsync(poSaveRequest, hook, cancellationToken);"
+ErpWeb.Core/Purchase/PoSourcingService.Conversions.cs,874,return new PoSourcingPoSaveHook
+ErpWeb.Core/Purchase/PoSourcingTargetLifecycleSync.cs,25,internal sealed class PoSourcingPoSaveHook
+ErpWeb.Core/Sales/SaQtService.cs,1504,var import = await _salesOrders.ImportQuotationSnapshotAsync(
+ErpWeb.Core/Sales/SaSoService.cs,20,public sealed class SaSoService : ISaSoService
+ErpWeb.Core/Sales/SaSoService.cs,2108,public async Task<SaSoSnapshotImportResult> ImportQuotationSnapshotAsync(
+ErpWeb.Tests/Inventory/Transaction/IvGoodsReceiptServiceTests.cs,15467,return new PoOrderService(
+ErpWeb.Tests/Procurement/Sourcing/PoSourcingTests.cs,780,var poService = new PoOrderService(
+ErpWeb.Tests/Procurement/Transaction/GoodsReceiptPoRevisionSqlServerConcurrencyTests.cs,275,return new PoOrderService(
+ErpWeb.Tests/Procurement/Transaction/PoInvoiceServiceTests.cs,3247,return new PoOrderService(
+ErpWeb.Tests/Procurement/Transaction/PoOrderServiceTests.cs,51,public class PoOrderServiceTests : IAsyncLifetime
+ErpWeb.Tests/Procurement/Transaction/PoOrderServiceTests.cs,899,return new PoOrderService(
+ErpWeb.Tests/Procurement/Transaction/PoOrderSqlServerConcurrencyTests.cs,390,return new PoOrderService(
+ErpWeb.Tests/Procurement/Transaction/ProcurementApprovalServiceTests.cs,895,return new PoOrderService(
+ErpWeb.Tests/Procurement/Transaction/ProcurementApprovalSqlServerConcurrencyTests.cs,530,return new PoOrderService(
+ErpWeb.Tests/Sales/Transaction/SaQtSqlServerConcurrencyTests.cs,288,new SaSoService(
+ErpWeb.Tests/Sales/Transaction/SaSoLineReserveSqlServerConcurrencyTests.cs,631,return new SaSoService(
+ErpWeb.Tests/Sales/Transaction/SaSoRevisionSqlServerConcurrencyTests.cs,266,return new SaSoService(
+ErpWeb.Tests/Sales/Transaction/SaSoServiceTests.cs,61,public class SaSoServiceTests : IAsyncLifetime
+ErpWeb.Tests/Sales/Transaction/SaSoServiceTests.cs,2377,return new SaSoService(

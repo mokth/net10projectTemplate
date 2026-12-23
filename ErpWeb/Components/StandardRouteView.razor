@@ -1,0 +1,17 @@
+@inject NavigationManager NavigationManager
+            <AuthorizeRouteView RouteData="RouteData" DefaultLayout="typeof(MainLayout)">
+                <NotAuthorized>
+                    @if (context.User.Identity?.IsAuthenticated != true)
+                    {
+                        <RedirectToLogin />
+                    }
+                    else
+                    {
+                        <LayoutView Layout="typeof(MainLayout)">
+                            <p>You are not authorized to access this resource.</p>
+                            <a href="@($"{NavigationManager.BaseUri}unauthorized")">Details</a>
+                        </LayoutView>
+                    }
+                </NotAuthorized>
+            </AuthorizeRouteView>
+@code { [Parameter, EditorRequired] public RouteData RouteData { get; set; } = default!; }

@@ -718,7 +718,8 @@ public sealed class ProductionMachineCapacityService : IProductionMachineCapacit
         var segmentStamp = segments.Count == 0
             ? "none"
             : string.Join(",", segments.Select(x =>
-                $"{x.Uid}:{x.SegmentSequence}:{x.SegmentKind}:{x.SegmentStatus}:{x.MachineScheduleRevision}:"
+                $"{x.Uid}:{x.SegmentSequence}:{x.SegmentKind}:{x.SegmentStatus}:{x.PinPolicy}:{x.PinSlotKey}:"
+                + $"{x.RequestedWindowStartDateTime:O}:{x.RequestedWindowEndDateTime:O}:{x.MachineScheduleRevision}:"
                 + $"{x.PlannedStartDateTime:O}:{x.PlannedCompletionDateTime:O}:{x.PlannedOutputQty}:{x.SegmentScheduleSourceHash}"));
         var setStamp = currentSet is null
             ? "none"

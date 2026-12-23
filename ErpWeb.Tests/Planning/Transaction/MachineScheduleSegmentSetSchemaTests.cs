@@ -46,6 +46,41 @@ public sealed class MachineScheduleSegmentSetSchemaTests
     }
 
     [Fact]
+    public void SqlServer_model_enforces_pin_policy_constraints_and_filtered_unique_pin_slot_key()
+    {
+        using var db = CreateModelContext();
+        var model = db.GetService<IDesignTimeModel>().Model;
+        var segment = model.FindEntityType(typeof(ProductionMachineScheduleSegment))!;
+
+        var pinPolicy = segment.FindProperty(nameof(ProductionMachineScheduleSegment.PinPolicy));
+        var pinSlotKey = segment.FindProperty(nameof(ProductionMachineScheduleSegment.PinSlotKey));
+        var reqStart = segment.FindProperty(nameof(ProductionMachineScheduleSegment.RequestedWindowStartDateTime));
+        var reqEnd = segment.FindProperty(nameof(ProductionMachineScheduleSegment.RequestedWindowEndDateTime));
+
+        Assert.NotNull(pinPolicy);
+        Assert.False(pinPolicy!.IsNullable);
+        Assert.Equal(ProductionMachineSchedulePinPolicies.Auto, pinPolicy.GetDefaultValue());
+        Assert.NotNull(pinSlotKey);
+        Assert.True(pinSlotKey!.IsNullable);
+        Assert.NotNull(reqStart);
+        Assert.True(reqStart!.IsNullable);
+        Assert.NotNull(reqEnd);
+        Assert.True(reqEnd!.IsNullable);
+
+        var uniquePinIndex = Assert.Single(segment.GetIndexes(),
+            x => x.GetDatabaseName() == "UX_PrMachineScheduleSegment_Set_PinSlotKey");
+        Assert.True(uniquePinIndex.IsUnique);
+        Assert.Equal(
+            [nameof(ProductionMachineScheduleSegment.SegmentSetId), nameof(ProductionMachineScheduleSegment.PinSlotKey)],
+            uniquePinIndex.Properties.Select(p => p.Name).ToArray());
+        Assert.Contains("USER_WINDOW", uniquePinIndex.GetFilter(), StringComparison.Ordinal);
+
+        var checks = segment.GetCheckConstraints().Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("CK_PrMachineScheduleSegment_PinPolicy", checks);
+        Assert.Contains("CK_PrMachineScheduleSegment_PinConsistency", checks);
+    }
+
+    [Fact]
     public void Original_segment_uses_canonical_machine_cycles_after_uom_conversion()
     {
         using var db = CreateModelContext();

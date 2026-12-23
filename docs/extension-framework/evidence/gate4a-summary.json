@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-18",
+  "scope": "Gate 4A presentation/routing coding only; SQL/browser/IIS/activation hold",
+  "branch": "main",
+  "head": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "solutionBuildErrors": 0,
+  "solutionBuildWarnings": 375,
+  "focused": {
+    "passed": 277,
+    "failed": 0,
+    "skipped": 6,
+    "total": 283
+  },
+  "finalTargeted": {
+    "passed": 10,
+    "failed": 0,
+    "skipped": 1,
+    "total": 11
+  },
+  "finalStandardBuildErrors": 0,
+  "finalStandardBuildWarnings": 140,
+  "standardIncludesGroupABC": false,
+  "standardIncludesSampleGroup": false,
+  "publishedSharedAssemblyIdentity": true,
+  "startupChecksPassed": 6,
+  "staticHttpChecksPassed": 2,
+  "releaseScreenKindChangeRejected": true,
+  "newGate4ASqlProof": "SKIPPED",
+  "acceptance": "HOLD",
+  "nextGate": "4B NOT STARTED; separate invoice parity approval required",
+  "templates": "12 composed standard screens. Bespoke field requirements and separate MENU_VISIBILITY not implemented."
+}

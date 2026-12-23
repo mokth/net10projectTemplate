@@ -28,7 +28,7 @@
         {
             <header class="sdoc-titlebar">
                 <h1 class="sdoc-titlebar__title" title="@($"{PageHeading} · {DocNoDisplay}")">@PageHeading · @DocNoDisplay</h1>
-                <span class="sdoc-titlebar__status" title="@StatusDisplay">@StatusDisplay</span>
+                <span class="sdoc-titlebar__status" title="@StatusBadgeText">@StatusBadgeText</span>
                 <div class="sdoc-titlebar__kpi">
                     <span>Total incl. tax</span>
                     <strong>@TotAmnt.ToString("n2")</strong>
@@ -56,7 +56,7 @@
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Status" ColSpanMd="12">
                                 <Template>
-                                    <DxTextBox Text="@StatusDisplay" ReadOnly="true" ValidationEnabled="false" />
+                                    <DxTextBox Text="@StatusBadgeText" ReadOnly="true" ValidationEnabled="false" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Prefix" ColSpanMd="12">
@@ -107,7 +107,7 @@
                                     @FieldError("PayCode")
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Tax group" ColSpanMd="12">
+                            <DxFormLayoutItem Caption="@(TaxGroupRequired ? "Tax group *" : "Tax group")" ColSpanMd="12">
                                 <Template>
                                     <DxComboBox Data="@TaxGroups"
                                                 TextFieldName="@nameof(SaCdnTaxGroupLookupRow.DisplayText)"
@@ -118,7 +118,9 @@
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                                 Enabled="@CanEditDocument"
                                                 NullText="Select tax group"
-                                                CssClass="w-100" ValueExpression="@(() => TaxGrCode)" />
+                                                CssClass="w-100"
+                                                InputCssClass="@(TaxGroupRequired ? "required-field" : null)"
+                                                ValueExpression="@(() => TaxGrCode)" />
                                     @FieldError("TaxGrCode")
                                 </Template>
                             </DxFormLayoutItem>
@@ -137,7 +139,7 @@
                             {
                                 <DxFormLayoutItem Caption="Return stock" ColSpanMd="12">
                                     <Template>
-                                        <DxCheckBox @bind-Checked="@ReturnStock" Enabled="@(CanEditDocument && Lines.Count == 0)" />
+                                        <DxCheckBox @bind-Checked="@ReturnStock" @bind-Checked:after="MarkDirtyOnly" Enabled="@(CanEditDocument && Lines.Count == 0)" />
                                         @if (Lines.Count > 0 && CanEditDocument)
                                         {
                                             <small class="text-muted">Clear lines to change</small>
@@ -213,7 +215,7 @@
                                 <DxFormLayout SizeMode="SizeMode.Small">
                                     <DxFormLayoutItem Caption="Bill name" ColSpanMd="6">
                                         <Template>
-                                            <DxTextBox @bind-Text="@InvName" @bind-Text:after="MarkDirtyOnly" Enabled="@CanEditAddresses" />
+                                            <DxTextBox Text="@InvName" ReadOnly="true" ValidationEnabled="false" />
                                             @FieldError("InvName")
                                         </Template>
                                     </DxFormLayoutItem>
@@ -304,6 +306,7 @@
                         ShowGroupPanel="false"
                         ShowSearchBox="false"
                         TextWrapEnabled="false"
+                        HorizontalScrollBarMode="ScrollBarMode.Auto"
                         PageSize="20"
                         CssClass="sdoc-line-grid">
                     <Columns>
@@ -316,9 +319,11 @@
                                     }
                                     <div class="sdoc-row-actions">
                                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" RenderStyleMode="ButtonRenderStyleMode.Text"
-                                                  IconCssClass="fa-solid fa-pen" Click="@(() => EditLine(line))" Enabled="@CanMutateLines" />
+                                                  IconCssClass="fa-solid fa-pen" Click="@(() => EditLine(line))" Enabled="@CanMutateLines"
+                                                  title="Edit line" aria-label="Edit line" />
                                         <DxButton RenderStyle="ButtonRenderStyle.Danger" RenderStyleMode="ButtonRenderStyleMode.Text"
-                                                  IconCssClass="fa-solid fa-trash" Click="@(() => RemoveLine(line))" Enabled="@CanMutateLines" />
+                                                  IconCssClass="fa-solid fa-trash" Click="@(() => RemoveLine(line))" Enabled="@CanMutateLines"
+                                                  title="Remove line" aria-label="Remove line" />
                                     </div>
                                 </CellDisplayTemplate>
                             </DxGridCommandColumn>
@@ -351,9 +356,9 @@
                                 </SaPriceInfoTrigger>
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
-                        <DxGridDataColumn FieldName="@nameof(SaCdnLineVm.NetAmount)" Caption="Net Amt" Width="110px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(SaCdnLineVm.TaxAmt)" Caption="Tax" Width="100px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
-                        <DxGridDataColumn FieldName="@nameof(SaCdnLineVm.Amount)" Caption="Amount" Width="110px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaCdnLineVm.NetAmount)" Caption="Net Amt" Width="110px" MinWidth="100" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaCdnLineVm.TaxAmt)" Caption="Tax" Width="100px" MinWidth="90" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(SaCdnLineVm.Amount)" Caption="Total" Width="110px" MinWidth="100" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn Caption="Issues" Width="220px" MinWidth="210">
                             <CellDisplayTemplate>
                                 @{
@@ -400,9 +405,9 @@
                              OnStateChanged="@OnEInvoiceStateChangedAsync" />
 
             <footer class="sdoc-footer">
-                <p class="sdoc-footer__hint">@(_isDirty ? "Unsaved changes" : "Ready") · @LineCountLabel</p>
+                <p class="sdoc-footer__hint">@FooterHint</p>
                 <div class="sdoc-footer__actions">
-                    @if (IsViewMode)
+                    @if (!CanEditDocument)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" IconCssClass="fa-solid fa-xmark" Click="@OnClose" />
                         @if (CanEditFromView)
@@ -412,7 +417,7 @@
                     }
                     else
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" IconCssClass="fa-solid fa-xmark" Click="@OnCancelAsync" Enabled="@(!IsSubmitting)" />
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="@(IsSubmitting ? "Saving…" : "Save")"
                                   IconCssClass="fa-solid fa-floppy-disk"
@@ -545,9 +550,11 @@
                                                 ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Status" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="@(Popup.StockControl ? "Status *" : "Status")" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox @bind-Text="@Popup.IStatus" Enabled="@CanEditDocument" />
+                                    <DxTextBox @bind-Text="@Popup.IStatus"
+                                               Enabled="@CanEditDocument"
+                                               InputCssClass="@(Popup.StockControl ? "required-field" : null)" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Location" ColSpanMd="4">
@@ -569,7 +576,7 @@
                     <div class="sdoc-popup-calc">
                         <span>Net: @calc.NetAmount.ToString("n2")</span>
                         <span>Tax: @calc.TaxAmt.ToString("n2")</span>
-                        <span>Amount: @calc.Amount.ToString("n2")</span>
+                        <span>Total: @((calc.NetAmount + calc.TaxAmt).ToString("n2"))</span>
                     </div>
                 </div>
                 <div class="sdoc-popup-footer">
@@ -646,6 +653,7 @@
                                 TextWrapEnabled="false"
                                 KeyFieldName="@nameof(SaCdnInvoicePickerRow.InvNo)"
                                 FocusedRowEnabled="true"
+                                FocusedRowChanged="@OnInvoiceFocusedRowChanged"
                                 RowDoubleClick="@OnInvoiceRowDoubleClick"
                                 ShowFilterRow="false"
                                 ShowGroupPanel="false"
@@ -653,13 +661,13 @@
                                 PageSize="10"
                                 CssClass="sdoc-line-grid">
                             <Columns>
-                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvNo)" Caption="Invoice No." Width="140px" />
-                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvDate)" Caption="Date" Width="110px" DisplayFormat="dd/MM/yyyy" />
-                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.TotAmnt)" Caption="Amount" Width="120px" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvNo)" Caption="Invoice No." Width="140px" MinWidth="120" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvDate)" Caption="Date" Width="110px" MinWidth="100" DisplayFormat="dd/MM/yyyy" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.TotAmnt)" Caption="Amount" Width="120px" MinWidth="100" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                             </Columns>
                         </DxGrid>
                     }
-                    else
+                    else if (string.IsNullOrWhiteSpace(InvoicePickerError))
                     {
                         <p class="text-muted mb-0">No posted invoices found for this customer.</p>
                     }
@@ -667,6 +675,14 @@
                 <div class="sdoc-popup-footer">
                     <div class="sdoc-popup-footer__actions">
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => InvoicePickerVisible = false)" />
+                        @if (InvoicePickerRows.Count > 0)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                      Text="Copy invoice"
+                                      IconCssClass="fa-solid fa-copy"
+                                      Click="@CopySelectedInvoiceAsync"
+                                      Enabled="@(SelectedInvoiceRow is not null && !InvoicePickerLoading)" />
+                        }
                     </div>
                 </div>
             </Content>

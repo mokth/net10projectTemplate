@@ -1,0 +1,11 @@
+Test run for C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:02.59]     ErpWeb.Tests.Procurement.Transaction.GoodsReceiptPoRevisionSqlServerConcurrencyTests.SqlServer_gr_post_after_po_revise_does_not_write_RecvQty_or_stock [SKIP]
+[xUnit.net 00:00:02.60]     ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds [SKIP]
+[xUnit.net 00:00:02.61]     ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_SaveNew_distinct_PoNo [SKIP]
+  Skipped ErpWeb.Tests.Procurement.Transaction.GoodsReceiptPoRevisionSqlServerConcurrencyTests.SqlServer_gr_post_after_po_revise_does_not_write_RecvQty_or_stock [1 ms]
+  Skipped ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_PR_remaining_4_two_requests_of_3_at_most_one_succeeds [1 ms]
+  Skipped ErpWeb.Tests.Procurement.Transaction.PoOrderSqlServerConcurrencyTests.SqlServer_concurrent_SaveNew_distinct_PoNo [1 ms]
+Results File: C:\wincom\net10projects\docs\extension-framework\evidence\test-results\gate5b-sourcing-and-concurrency.trx
+
+Passed!  - Failed:     0, Passed:     6, Skipped:     3, Total:     9, Duration: 18 s - ErpWeb.Tests.dll (net10.0)

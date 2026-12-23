@@ -1,9 +1,15 @@
 @page "/purchase/invoices/{Mode:regex(^(new|edit|view)$)}"
 @page "/purchase/invoices/{Mode:regex(^(new|edit|view)$)}/{DocNo}"
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>@PageHeading</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.PurchaseInvoice">
     <SaDocPage>
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -286,6 +292,32 @@
                         PageSize="20"
                         CssClass="sdoc-line-grid">
                     <Columns>
+                        @if (IsEditable)
+                        {
+                            <DxGridDataColumn Caption="Actions" Width="88px" MinWidth="88" AllowSort="false" FixedPosition="GridColumnFixedPosition.Left">
+                                <CellDisplayTemplate>
+                                    @{
+                                        var rowLine = (LineEdit)context.DataItem;
+                                    }
+                                    <div class="d-flex gap-1">
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                  IconCssClass="fa-solid fa-pen"
+                                                  Click="@(() => OpenLineEdit(rowLine))"
+                                                  Enabled="@CanMutateLines"
+                                                  title="Edit line"
+                                                  aria-label="Edit line" />
+                                        <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                  IconCssClass="fa-regular fa-trash-can"
+                                                  Click="@(() => RemoveLine(rowLine))"
+                                                  Enabled="@CanMutateLines"
+                                                  title="Remove line"
+                                                  aria-label="Remove line" />
+                                    </div>
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                        }
                         <DxGridDataColumn FieldName="@nameof(LineEdit.PoNo)" Caption="PO" Width="120px" MinWidth="110" />
                         <DxGridDataColumn FieldName="@nameof(LineEdit.PoRelNo)" Caption="Rev" Width="60px" />
                         <DxGridDataColumn FieldName="@nameof(LineEdit.PoLineNo)" Caption="Line" Width="60px" />
@@ -457,5 +489,65 @@
                 </div>
             </Content>
         </DxPopup>
+
+        <DxPopup HeaderText="Edit invoice line"
+                 CloseOnOutsideClick="false"
+                 Width="520px"
+                 CssClass="sdoc-popup common-popup"
+                 @bind-Visible="LineEditVisible">
+            <Content>
+                <div class="sdoc-popup-body">
+                    @if (!string.IsNullOrWhiteSpace(LineEditError))
+                    {
+                        <div class="alert alert-danger py-2 mb-3" role="alert">@LineEditError</div>
+                    }
+                    @if (EditingLine is not null)
+                    {
+                        <p class="sdoc-popup-hint mb-3">
+                            <strong>@EditingLine.ICode</strong>
+                            @if (!string.IsNullOrWhiteSpace(EditingLine.PoNo))
+                            {
+                                <span> · PO @EditingLine.PoNo / Line @EditingLine.PoLineNo</span>
+                            }
+                            @if (EditingLine.MaxInvoiceableQty.HasValue)
+                            {
+                                <span> · Max invoiceable: @EditingLine.MaxInvoiceableQty.Value.ToString("n4")</span>
+                            }
+                        </p>
+                        <DxFormLayout>
+                            <DxFormLayoutItem Caption="Quantity *" ColSpanMd="6">
+                                <Template>
+                                    <DxSpinEdit @bind-Value="LineEditQty"
+                                                DisplayFormat="n4"
+                                                Increment="1m"
+                                                InputCssClass="required-field" />
+                                </Template>
+                            </DxFormLayoutItem>
+                            <DxFormLayoutItem Caption="Unit price" ColSpanMd="6">
+                                <Template>
+                                    <DxSpinEdit @bind-Value="LineEditUnitPrice"
+                                                DisplayFormat="n6"
+                                                Increment="0.01m" />
+                                </Template>
+                            </DxFormLayoutItem>
+                            <DxFormLayoutItem Caption="Item GL code" ColSpanMd="12">
+                                <Template>
+                                    <DxTextBox @bind-Text="LineEditGlCode"
+                                               MaxLength="20"
+                                               NullText="Uses item Purchase GL if blank" />
+                                </Template>
+                            </DxFormLayoutItem>
+                        </DxFormLayout>
+                    }
+                </div>
+                <div class="sdoc-popup-footer">
+                    <div class="sdoc-popup-footer__actions">
+                        <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@CloseLineEdit" />
+                        <DxButton Text="Update line" RenderStyle="ButtonRenderStyle.Primary" Click="@ApplyLineEdit" Enabled="@CanMutateLines" />
+                    </div>
+                </div>
+            </Content>
+        </DxPopup>
     </SaDocPage>
 </MenuAuthorize>
+}

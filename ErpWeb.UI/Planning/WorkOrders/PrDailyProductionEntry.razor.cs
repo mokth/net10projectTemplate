@@ -32,6 +32,12 @@ public partial class PrDailyProductionEntry : PageBase
     protected string? StatusMessage;
     protected string? SharedWipSourceError;
     protected ProductionSharedWipSourceInquiry? SharedWipSourceInquiry;
+    protected QaOutcomeDisplay? QaOutcome;
+    protected static readonly IReadOnlyList<string> DailyProductionQaSourceTypes =
+    [
+        QaSourceTypes.ProductionOutputGood,
+        QaSourceTypes.ProductionOutputNonGood
+    ];
 
     /// <summary>Operator-language view of the current failed post/rollback, or null when the failure
     /// carried no structured error (then the existing message is shown unchanged).</summary>
@@ -105,9 +111,25 @@ public partial class PrDailyProductionEntry : PageBase
     protected bool CanPost => CurrentOutputId is > 0
         && HeaderStatus == ProductionOutputStatuses.New
         && CanAccessPost;
-    protected bool CanRequestQa => !string.IsNullOrWhiteSpace(WorkOrderNo);
-    protected bool CanRequestQaNonGood => CurrentOutputId is > 0
-        && ScrapQty + RejectQty + HoldQty > 0m;
+    protected bool IsPostedOutput => string.Equals(HeaderStatus, ProductionOutputStatuses.Posted, StringComparison.OrdinalIgnoreCase);
+    protected bool HasGoodQty => GoodQty > 0m;
+    protected bool HasNonGoodQty => ScrapQty + RejectQty + HoldQty > 0m;
+    protected bool CanRequestQa => IsViewMode
+        && CurrentOutputId is > 0
+        && IsPostedOutput
+        && (HasGoodQty || HasNonGoodQty);
+    protected string QaPrimarySourceType => HasGoodQty
+        ? QaSourceTypes.ProductionOutputGood
+        : QaSourceTypes.ProductionOutputNonGood;
+    protected string? QaSecondarySourceType => HasGoodQty && HasNonGoodQty
+        ? QaSourceTypes.ProductionOutputNonGood
+        : null;
+    protected string? QaIneligibleHint => IsViewMode && CurrentOutputId is > 0 && !IsPostedOutput
+        ? "Post this Daily Production output to request QA."
+        : null;
+    protected string QaReturnUrl => CurrentOutputId is > 0
+        ? $"/planning/daily-production/view/{CurrentOutputId.Value}"
+        : "/planning/daily-production";
     protected bool CanRollback => CurrentOutputId is > 0
         && HeaderStatus == ProductionOutputStatuses.Posted
         && CanAccessRollback;
@@ -157,6 +179,7 @@ public partial class PrDailyProductionEntry : PageBase
         IsLoadingSharedWipSources = false;
         SharedWipSourceError = null;
         SharedWipSourceInquiry = null;
+        QaOutcome = null;
 
         CanAccessAdd = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Add);
         CanAccessEdit = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Edit);
@@ -390,6 +413,7 @@ public partial class PrDailyProductionEntry : PageBase
         SharedWipSourceVisible = true;
         SharedWipSourceError = null;
         SharedWipSourceInquiry = null;
+        QaOutcome = null;
         try
         {
             var result = await Outputs.GetSharedWipSourceInquiryAsync(new ProductionSharedWipSourceInquiryRequest
@@ -625,31 +649,9 @@ public partial class PrDailyProductionEntry : PageBase
         await SearchEligibleAsync();
     }
 
-    protected void OnRequestQa()
-    {
-        var returnUrl = CurrentOutputId is > 0
-            ? $"/planning/daily-production/{(IsViewMode ? "view" : IsEditMode ? "edit" : "view")}/{CurrentOutputId.Value}"
-            : "/planning/daily-production/new";
-        var href =
-            $"/quality/cases/new?source={Uri.EscapeDataString(QaSourceTypes.ProductionOutputGood)}"
-            + $"&workOrderNo={Uri.EscapeDataString(WorkOrderNo ?? string.Empty)}"
-            + (CurrentOutputId is > 0 ? $"&outputId={CurrentOutputId.Value}" : string.Empty)
-            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
-        Navigation.NavigateTo(href);
-    }
+    protected void OnQaOutcomeChanged(QaOutcomeDisplay? outcome) => QaOutcome = outcome;
 
-    protected void OnRequestQaNonGood()
-    {
-        var returnUrl = CurrentOutputId is > 0
-            ? $"/planning/daily-production/{(IsViewMode ? "view" : IsEditMode ? "edit" : "view")}/{CurrentOutputId.Value}"
-            : "/planning/daily-production/new";
-        var href =
-            $"/quality/cases/new?source={Uri.EscapeDataString(QaSourceTypes.ProductionOutputNonGood)}"
-            + $"&workOrderNo={Uri.EscapeDataString(WorkOrderNo ?? string.Empty)}"
-            + $"&outputId={CurrentOutputId}"
-            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
-        Navigation.NavigateTo(href);
-    }
+    protected void OnQaStatusMessage(string message) => StatusMessage = message;
 
     protected void BackToList() => DocumentReturnNavigation.NavigateBack(Navigation, "/planning/daily-production");
     protected void OpenEdit() => Navigation.NavigateTo(

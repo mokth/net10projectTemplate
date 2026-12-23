@@ -27,6 +27,9 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
     private readonly IProductionMachineCapacityService _capacity;
     private readonly IUomConversionService _uom;
 
+    /// <summary>Optional test hook invoked between staged saves inside an open transaction.</summary>
+    internal Func<string, Task>? OnPersistStageAsync { get; set; }
+
     public MachineScheduleAdvancedPlanningService(
         IDbContextFactory<AppDbContext> dbFactory,
         IInventoryTenantContext tenant,
@@ -480,6 +483,10 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
                 {
                     x.Uid,
                     x.SegmentStatus,
+                    x.PinPolicy,
+                    x.PinSlotKey,
+                    x.RequestedWindowStartDateTime,
+                    x.RequestedWindowEndDateTime,
                     x.MachineScheduleRevision,
                     x.PlannedStartDateTime,
                     x.PlannedCompletionDateTime,

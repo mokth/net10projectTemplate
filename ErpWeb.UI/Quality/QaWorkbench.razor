@@ -30,7 +30,7 @@
                 <h1 class="iv-title">Quality Workbench</h1>
                 <div class="iv-chips">
                     <span class="iv-chip">Open @Workload.OpenCaseCount.ToString("N0")</span>
-                    <span class="iv-chip">Pending inspection @Workload.PendingInspectionCount.ToString("N0")</span>
+                    <span class="iv-chip">To inspect @Workload.PendingInspectionCount.ToString("N0")</span>
                     @if (PendingReviewCount > 0)
                     {
                         <span class="iv-chip qa-badge qa-badge--pending">@PendingReviewLabel</span>
@@ -53,7 +53,45 @@
         </header>
 
         <section class="iv-card">
-            <QaRecordOnlyBanner />
+            <div class="qa-queue-tabs" role="tablist" aria-label="Quality case queues">
+                <button type="button"
+                        role="tab"
+                        aria-selected="@(ActiveQueueTab == "to-inspect")"
+                        class="qa-queue-tab @(ActiveQueueTab == "to-inspect" ? "is-active" : null)"
+                        @onclick="@(() => SelectQueueTabAsync("to-inspect"))">
+                    <span>To Inspect</span>
+                    @if (Workload.PendingInspectionCount > 0)
+                    {
+                        <span class="qa-queue-tab__count">@Workload.PendingInspectionCount.ToString("N0")</span>
+                    }
+                </button>
+                <button type="button"
+                        role="tab"
+                        aria-selected="@(ActiveQueueTab == "pending-approval")"
+                        class="qa-queue-tab @(ActiveQueueTab == "pending-approval" ? "is-active" : null)"
+                        @onclick="@(() => SelectQueueTabAsync("pending-approval"))">
+                    <span>Pending Approval</span>
+                    @if (PendingReviewCount > 0)
+                    {
+                        <span class="qa-queue-tab__count qa-queue-tab__count--warn">@PendingReviewCount.ToString("N0")</span>
+                    }
+                </button>
+                <button type="button"
+                        role="tab"
+                        aria-selected="@(ActiveQueueTab == "completed")"
+                        class="qa-queue-tab @(ActiveQueueTab == "completed" ? "is-active" : null)"
+                        @onclick="@(() => SelectQueueTabAsync("completed"))">
+                    <span>Completed</span>
+                </button>
+                <button type="button"
+                        role="tab"
+                        aria-selected="@(ActiveQueueTab == "all")"
+                        class="qa-queue-tab @(ActiveQueueTab == "all" ? "is-active" : null)"
+                        @onclick="@(() => SelectQueueTabAsync("all"))">
+                    <span>All</span>
+                </button>
+            </div>
+
             <div class="iv-toolbar-row">
                 <div class="iv-toolbar-row__search erp-inline-search">
                     <label class="erp-inline-search__caption" for="qa-workbench-search">Search</label>
@@ -61,7 +99,7 @@
                         <DxTextBox InputId="qa-workbench-search"
                                    Text="@SearchText"
                                    TextChanged="OnSearchTextChanged"
-                                   NullText="Search case no, source, supplier, work order…"
+                                   NullText="Search case no, source, supplier, work order, note…"
                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                    CssClass="w-100"
                                    TextExpression="@(() => SearchText)"
@@ -95,13 +133,9 @@
             else if (TotalCount == 0)
             {
                 <div class="qa-empty">
-                    <h3>@(HasActiveFilters ? "No quality cases match the current filters." : "No quality cases yet.")</h3>
-                    <p>
-                        @(HasActiveFilters
-                            ? "Clear the filters or search for a different case, source, supplier, or work order."
-                            : "Start a case from Request QA on a source document, or create one here and look up the live source.")
-                    </p>
-                    @if (CanAdd && !HasActiveFilters)
+                    <h3>@EmptyHeading</h3>
+                    <p>@EmptyDescription</p>
+                    @if (CanAdd && ActiveQueueTab == "all" && !HasActiveFilters)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                   Text="New QA"
@@ -131,12 +165,16 @@
                                       OnGridInstance="@OnGridInstance"
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.QualityWorkbench"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Qa, ReportDocTypes.QualityCase, MenuCodes.QualityWorkbench, row.CaseNo, row.CaseNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">
                     @foreach (var row in CompactRows)
                     {
+                        var outcome = QaOutcomeDisplayHelper.ForCase(row);
                         <button type="button"
                                 class="iv-list-compact__item"
                                 @onclick="() => NavigateView(row.CaseNo)">
@@ -145,9 +183,16 @@
                                 @row.SourceTypeLabel
                                 · @row.CaseDate.ToString("dd/MM/yyyy")
                             </span>
+                            @if (!string.IsNullOrWhiteSpace(row.Remarks))
+                            {
+                                <span class="qa-compact-note" title="@row.Remarks">Note: @row.Remarks</span>
+                            }
                             <div class="iv-list-compact__meta">
-                                <span class="iv-status @(row.IsPendingReview ? "qa-badge qa-badge--pending" : null)">@row.StatusLabel</span>
-                                <span class="iv-chip">@row.NextAction</span>
+                                <QaHeroChip Outcome="@outcome" />
+                                @if (IsWaitingForAnotherReviewer(row))
+                                {
+                                    <span class="iv-chip qa-badge qa-badge--pending">Waiting for another reviewer</span>
+                                }
                                 <span class="iv-chip">@row.LineCount line(s)</span>
                             </div>
                         </button>

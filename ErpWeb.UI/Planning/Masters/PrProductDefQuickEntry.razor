@@ -1,0 +1,1231 @@
+@page "/planning/product-definitions-quick/{Mode:regex(^(new|edit|view)$)}"
+@page "/planning/product-definitions-quick/{Mode:regex(^(new|edit|view)$)}/{ProdCode}"
+@page "/planning/product-definitions-quick/{Mode:regex(^(new|edit|view)$)}/{ProdCode}/{DefinitionCode}"
+@inherits PageBase
+@using ErpWeb.Core.Planning
+@using ErpWeb.Model.Entities.Planning
+@using ErpWeb.UI.Inventory.Lookups
+
+<PageTitle>@PageHeading</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PlanningProductDef">
+    <div class="iv-page pdq-page">
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="iv-toast iv-toast--ok" role="status">
+                <span>@StatusMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ProductionSetupText.ValidationMessage(ErrorMessage)</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero iv-hero--compact pdq-hero">
+            <div class="iv-hero__mark" aria-hidden="true">
+                <i class="fa-solid fa-bolt"></i>
+            </div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Planning · Production Setup (Quick)</p>
+                <div class="pdq-hero__title-row">
+                    <h1 class="iv-title">@PageHeading</h1>
+                    <div class="iv-chips">
+                        <span class="iv-chip">@ModeChip</span>
+                        @if (!string.IsNullOrWhiteSpace(Model.ProdCode))
+                        {
+                            <span class="iv-chip code-style">@Model.ProdCode</span>
+                        }
+                        @if (!IsNewMode && !string.IsNullOrWhiteSpace(Model.ProdCode))
+                        {
+                            <span class="iv-chip">V@(Model.Version)</span>
+                            <span class="iv-chip">@ProductionSetupText.Status(Model.Status)</span>
+                            @if (Model.IsDefaultDefinition)
+                            {
+                                <span class="iv-chip">Usual setup</span>
+                            }
+                        }
+                    </div>
+                </div>
+            </div>
+            @if (CanEditForm && IsNewMode && Model.BomHdrId == 0)
+            {
+                <div class="pdq-hero__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Copy from existing…"
+                              IconCssClass="fa-regular fa-copy"
+                              Click="@OpenCopyFromPopup"
+                              Enabled="@(!IsSubmitting)" />
+                </div>
+            }
+            else if (IsViewMode && Model.BomHdrId > 0)
+            {
+                <div class="pdq-hero__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="BOM list"
+                              IconCssClass="fa-solid fa-sitemap"
+                              Click="@GoExplodeAsync" />
+                    @if (CanAdd)
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Copy to product"
+                                  IconCssClass="fa-regular fa-copy"
+                                  Click="@OpenCopyToPopup" />
+                    }
+                </div>
+            }
+        </header>
+
+        @if (IsLoading)
+        {
+            <section class="iv-card">
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            </section>
+        }
+        else if (NeedsDefinitionChoice)
+        {
+            <section class="iv-card">
+                <h2 class="iv-card__title">Choose a production setup</h2>
+                <p class="text-muted">Product <span class="code-style">@ProdCode</span> has more than one production setup.</p>
+                <div class="pdq-actions">
+                    @foreach (var row in DefinitionChoices)
+                    {
+                        <DxButton RenderStyle="@(row.IsDefaultDefinition ? ButtonRenderStyle.Primary : ButtonRenderStyle.Secondary)"
+                                  Text="@(ProductionSetupText.CodeAndName(row.DefinitionCode, row.DefinitionName) + (row.IsDefaultDefinition ? " · Usual setup" : string.Empty))"
+                                  Click="@(() => ChooseDefinition(row.DefinitionCode))" />
+                    }
+                </div>
+            </section>
+        }
+        else
+        {
+            <div class="pdq-form">
+                <section class="iv-card pdq-header-card">
+                    @if (IsReadOnlyStatus && !IsViewMode)
+                    {
+                        <div class="pdq-banner pdq-banner--info" role="status">
+                            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                            <div class="pdq-banner__copy">
+                                <strong>Version @Model.Version is @ProductionSetupText.Status(Model.Status) (read-only).</strong>
+                                <span>Create a new draft version to make changes.</span>
+                            </div>
+                            @if (CanAdd)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          Text="Create new version"
+                                          IconCssClass="fa-solid fa-copy"
+                                          Click="@CreateNewVersionAsync"
+                                          Enabled="@(!IsSubmitting)" />
+                            }
+                        </div>
+                    }
+                    @if (ExistingSetupsForSelectedProduct.Count > 0 && IsNewMode && Model.BomHdrId == 0)
+                    {
+                        <div class="pdq-banner pdq-banner--warn" role="status">
+                            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            <div class="pdq-banner__copy">
+                                <strong>@Model.ProdCode already has @(ExistingSetupsForSelectedProduct.Count == 1 ? "a production setup" : $"{ExistingSetupsForSelectedProduct.Count} production setups")</strong>
+                                <span>(@string.Join(", ", ExistingSetupsForSelectedProduct.Select(x => x.DefinitionCode))). Open an existing one or expand Setup options below to enter a different setup code.</span>
+                            </div>
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="@($"Open {ExistingSetupsForSelectedProduct[0].DefinitionCode}")"
+                                      Click="@(() => OpenExistingDefinition(ExistingSetupsForSelectedProduct[0]))" />
+                        </div>
+                    }
+                    @if (ShowsBuyMakeNotice)
+                    {
+                        <div class="pdq-banner pdq-banner--subtle" role="status">
+                            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            <span>Saving this setup will mark <strong class="code-style">@Model.ProdCode</strong> as made in-house (MAKE) in Stock Master.</span>
+                        </div>
+                    }
+
+                    <div class="pdq-header-grid">
+                        <div class="iv-field">
+                            <label class="iv-field__label">@(CanEditProductCode ? "Product code *" : "Product code")</label>
+                            @if (CanEditProductCode)
+                            {
+                                <IvStockMasterPicker ICode="@Model.ProdCode"
+                                                     ICodeChanged="OnProdCodeChanged"
+                                                     Selected="OnProductSelectedAsync"
+                                                     InputCssClass="required-field code-style" />
+                            }
+                            else
+                            {
+                                <DxTextBox Text="@Model.ProdCode" ReadOnly="true" ValidationEnabled="false" InputCssClass="code-style" />
+                            }
+                            @FieldError("ProdCode")
+                        </div>
+                        <div class="iv-field">
+                            <label class="iv-field__label" for="pdq-prod-name">Product name</label>
+                            <DxTextBox InputId="pdq-prod-name" Text="@(Model.ProdDesc ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" NullText="Shown after selecting a product" />
+                        </div>
+                        <div class="iv-field">
+                            <label class="iv-field__label" for="pdq-base-qty">@(CanEditForm ? "Quantity to make *" : "Quantity to make")</label>
+                            @if (CanEditForm)
+                            {
+                                <DxSpinEdit InputId="pdq-base-qty"
+                                            Value="@Model.BaseQty"
+                                            ValueChanged="@((decimal v) => OnBaseQtyChanged(v))"
+                                            ValueExpression="@(() => Model.BaseQty)"
+                                            MinValue="0.0001m"
+                                            DisplayFormat="n4"
+                                            ShowSpinButtons="false"
+                                            InputCssClass="required-field" />
+                                @FieldError("BaseQty")
+                            }
+                            else
+                            {
+                                <DxTextBox InputId="pdq-base-qty" Text="@Model.BaseQty.ToString("n4")" ReadOnly="true" ValidationEnabled="false" />
+                            }
+                        </div>
+                        <div class="iv-field">
+                            <label class="iv-field__label" for="pdq-base-uom">Unit</label>
+                            @if (CanEditForm)
+                            {
+                                <DxTextBox InputId="pdq-base-uom"
+                                           Text="@(Model.BaseUom ?? string.Empty)"
+                                           TextChanged="@((string v) => OnBaseUomChanged(v))"
+                                           TextExpression="@(() => Model.BaseUom)"
+                                           NullText="From stock item"
+                                           InputCssClass="code-style" />
+                                @FieldError("BaseUom")
+                            }
+                            else
+                            {
+                                <DxTextBox InputId="pdq-base-uom" Text="@(Model.BaseUom ?? Model.StdUom ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" InputCssClass="code-style" />
+                            }
+                        </div>
+                    </div>
+
+                    <details class="pdq-details" open="@HasSetupDetailsErrors">
+                        <summary>
+                            Setup options (code, name, work order prefix &amp; notes)
+                            <span class="code-style">@Model.DefinitionCode</span>
+                        </summary>
+                        <div class="pdq-options-grid">
+                            <div class="iv-field">
+                                <label class="iv-field__label" for="pdq-def-code">@(CanEditDefinitionCode ? "Setup code *" : "Setup code")</label>
+                                <DxTextBox InputId="pdq-def-code"
+                                           @bind-Text="@Model.DefinitionCode"
+                                           ReadOnly="@(!CanEditDefinitionCode)"
+                                           NullText="STANDARD"
+                                           InputCssClass="@(CanEditDefinitionCode ? "required-field code-style" : "code-style")" />
+                                @FieldError("DefinitionCode")
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label" for="pdq-def-name">Setup name</label>
+                                <DxTextBox InputId="pdq-def-name"
+                                           @bind-Text="@Model.DefinitionName"
+                                           ReadOnly="@(!CanEditForm)"
+                                           NullText="e.g. Standard or Line B" />
+                                @FieldError("DefinitionName")
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Usual setup</label>
+                                <DxCheckBox @bind-Checked="@Model.IsDefaultDefinition" Enabled="@CanEditForm">
+                                    Default for work orders
+                                </DxCheckBox>
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label" for="pdq-prefix">Work order prefix</label>
+                                @if (CanEditForm)
+                                {
+                                    <DxComboBox InputId="pdq-prefix"
+                                                Data="@WorkPrefixes"
+                                                @bind-Value="@Model.Prefix"
+                                                TextFieldName="@nameof(PrWorkPefix.Prefix)"
+                                                ValueFieldName="@nameof(PrWorkPefix.Prefix)"
+                                                SearchMode="ListSearchMode.AutoSearch"
+                                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                NullText="Optional"
+                                                InputCssClass="code-style" />
+                                }
+                                else
+                                {
+                                    <DxTextBox InputId="pdq-prefix" Text="@(Model.Prefix ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" InputCssClass="code-style" />
+                                }
+                            </div>
+                            <div class="iv-field">
+                                <label class="iv-field__label">Stock unit</label>
+                                <DxTextBox Text="@(Model.StdUom ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" NullText="From stock item" InputCssClass="code-style" />
+                            </div>
+                            <div class="iv-field pdq-span-all">
+                                <label class="iv-field__label" for="pdq-remark">Notes</label>
+                                @if (CanEditForm)
+                                {
+                                    <DxMemo InputId="pdq-remark" @bind-Text="@RemarkText" Rows="2" />
+                                }
+                                else
+                                {
+                                    <DxMemo InputId="pdq-remark" Text="@(Model.Remark ?? string.Empty)" Rows="2" ReadOnly="true" ValidationEnabled="false" />
+                                }
+                            </div>
+                        </div>
+                    </details>
+                </section>
+
+                <section class="iv-card pdq-workspace-card">
+                    <DxTabs ActiveTabIndex="@ActiveTabIndex"
+                            ActiveTabIndexChanged="OnActiveTabIndexChanged"
+                            CssClass="pdq-tabs"
+                            RenderMode="TabsRenderMode.OnDemand">
+                        <DxTabPage Text="@($"1 · Routing & Resources ({Stages.Count} {(Stages.Count == 1 ? "stage" : "stages")}, {Model.Operations.Count} {(Model.Operations.Count == 1 ? "step" : "steps")})")">
+                            <div class="pdq-tab-body">
+                                <div class="pdq-stage-bar">
+                                    <span class="pdq-stage-bar__label">Stages</span>
+                                    <div class="pdq-stage-pills">
+                                        @foreach (var stage in Stages.OrderBy(x => x.StageSequence).ThenBy(x => x.WorkCentreCode))
+                                        {
+                                            var opCount = OperationsForStage(stage).Count;
+                                            var isSelected = SelectedStage?.RouteStepKey == stage.RouteStepKey;
+                                            <button type="button"
+                                                    class="pdq-stage-pill @(isSelected ? "is-selected" : null)"
+                                                    @onclick="() => SelectStageAsync(stage)">
+                                                <span class="pdq-stage-pill__seq">@stage.StageSequence</span>
+                                                <span class="pdq-stage-pill__text">
+                                                    <strong>@(string.IsNullOrWhiteSpace(stage.WorkCentreCode) ? "Choose work centre" : ProductionSetupText.CodeAndName(stage.WorkCentreCode, stage.WorkCentreDescription))</strong>
+                                                    <small>@(string.IsNullOrWhiteSpace(stage.OutputItemCode) ? "No output item" : stage.OutputItemCode) · @opCount @(opCount == 1 ? "step" : "steps")</small>
+                                                </span>
+                                            </button>
+                                        }
+                                        @if (CanEditForm)
+                                        {
+                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                      Text="Add stage"
+                                                      IconCssClass="fa-solid fa-plus"
+                                                      Click="@AddStageAsync"
+                                                      Enabled="@(!IsSubmitting)" />
+                                        }
+                                    </div>
+                                </div>
+
+                                @if (SelectedStage is null)
+                                {
+                                    <p class="pdq-empty">Select a product above or click <strong>Add stage</strong> to start defining production routing.</p>
+                                }
+                                else
+                                {
+                                    <div class="pdq-stage-config">
+                                        <div class="pdq-stage-config__head">
+                                            <h3>Stage @SelectedStage.StageSequence settings</h3>
+                                            @if (CanEditForm && Stages.Count > 1)
+                                            {
+                                                <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                                          Text="Remove stage"
+                                                          IconCssClass="fa-solid fa-trash"
+                                                          Click="@(() => RemoveStageAsync(SelectedStage))"
+                                                          Enabled="@(!IsSubmitting)" />
+                                            }
+                                        </div>
+                                        <div class="pdq-stage-grid">
+                                            <div class="iv-field">
+                                                <label class="iv-field__label" for="pdq-stage-wc">@(CanEditForm ? "Production area (work centre) *" : "Production area (work centre)")</label>
+                                                @if (CanEditForm)
+                                                {
+                                                    <DxComboBox InputId="pdq-stage-wc"
+                                                                Data="@WorkCentreOptions"
+                                                                Value="@SelectedStage.WorkCentreCode"
+                                                                ValueChanged="@((string? v) => OnStageWorkCentreChanged(v))"
+                                                                ValueExpression="@(() => SelectedStage.WorkCentreCode)"
+                                                                TextFieldName="@nameof(Option.Text)"
+                                                                ValueFieldName="@nameof(Option.Value)"
+                                                                SearchMode="ListSearchMode.AutoSearch"
+                                                                SearchFilterCondition="ListSearchFilterCondition.Contains"
+                                                                NullText="Choose a work centre"
+                                                                InputCssClass="required-field" />
+                                                }
+                                                else
+                                                {
+                                                    <DxTextBox InputId="pdq-stage-wc"
+                                                               Text="@ProductionSetupText.CodeAndName(SelectedStage.WorkCentreCode, SelectedStage.WorkCentreDescription)"
+                                                               ReadOnly="true"
+                                                               ValidationEnabled="false" />
+                                                }
+                                            </div>
+                                            <div class="iv-field">
+                                                <label class="iv-field__label" for="pdq-stage-seq">@(CanEditForm ? "Stage order *" : "Stage order")</label>
+                                                @if (CanEditForm)
+                                                {
+                                                    <DxSpinEdit InputId="pdq-stage-seq"
+                                                                Value="@SelectedStage.StageSequence"
+                                                                ValueChanged="@((int v) => OnStageSequenceChanged(v))"
+                                                                ValueExpression="@(() => SelectedStage.StageSequence)"
+                                                                MinValue="1"
+                                                                ShowSpinButtons="false"
+                                                                InputCssClass="required-field" />
+                                                }
+                                                else
+                                                {
+                                                    <DxTextBox InputId="pdq-stage-seq" Text="@SelectedStage.StageSequence.ToString()" ReadOnly="true" ValidationEnabled="false" />
+                                                }
+                                            </div>
+                                            <div class="iv-field">
+                                                <label class="iv-field__label">@(CanEditForm ? "Item made at this stage *" : "Item made at this stage")</label>
+                                                @if (CanEditForm)
+                                                {
+                                                    <IvStockMasterPicker ICode="@SelectedStage.OutputItemCode"
+                                                                         ICodeChanged="OnStageOutputCodeChanged"
+                                                                         Selected="OnStageOutputSelectedAsync"
+                                                                         InputCssClass="required-field code-style" />
+                                                }
+                                                else
+                                                {
+                                                    <DxTextBox Text="@SelectedStage.OutputItemCode" ReadOnly="true" ValidationEnabled="false" InputCssClass="code-style" />
+                                                }
+                                            </div>
+                                            <div class="iv-field">
+                                                <label class="iv-field__label">Item name</label>
+                                                <DxTextBox Text="@(SelectedStage.OutputItemDescription ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" NullText="—" />
+                                            </div>
+                                            <div class="iv-field">
+                                                <label class="iv-field__label" for="pdq-stage-qty">@(CanEditForm ? "Stage output qty *" : "Stage output qty")</label>
+                                                @if (CanEditForm)
+                                                {
+                                                    <DxSpinEdit InputId="pdq-stage-qty"
+                                                                Value="@SelectedStage.OutputBaseQty"
+                                                                ValueChanged="@((decimal v) => OnStageOutputQtyChanged(v))"
+                                                                ValueExpression="@(() => SelectedStage.OutputBaseQty)"
+                                                                MinValue="0.0001m"
+                                                                DisplayFormat="n4"
+                                                                ShowSpinButtons="false"
+                                                                InputCssClass="required-field" />
+                                                }
+                                                else
+                                                {
+                                                    <DxTextBox InputId="pdq-stage-qty" Text="@SelectedStage.OutputBaseQty.ToString("n4")" ReadOnly="true" ValidationEnabled="false" />
+                                                }
+                                            </div>
+                                            <div class="iv-field">
+                                                <label class="iv-field__label" for="pdq-stage-uom">Output unit</label>
+                                                @if (CanEditForm)
+                                                {
+                                                    <DxTextBox InputId="pdq-stage-uom"
+                                                               Text="@(SelectedStage.OutputUom ?? string.Empty)"
+                                                               TextChanged="@((string v) => OnStageOutputUomChanged(v))"
+                                                               TextExpression="@(() => SelectedStage.OutputUom)"
+                                                               InputCssClass="code-style" />
+                                                }
+                                                else
+                                                {
+                                                    <DxTextBox InputId="pdq-stage-uom" Text="@(SelectedStage.OutputUom ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" InputCssClass="code-style" />
+                                                }
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="pdq-steps-section">
+                                        <div class="pdq-subhead">
+                                            <h3>Work steps at @(string.IsNullOrWhiteSpace(SelectedStage.WorkCentreCode) ? "this stage" : SelectedStage.WorkCentreCode)</h3>
+                                            <span class="pdq-muted">Machine and optional operator are configured directly on each step.</span>
+                                        </div>
+
+                                        @if (SelectedStageOperations.Count > 0)
+                                        {
+                                            <div class="pdq-grid-wrap">
+                                                <DxGrid Data="@SelectedStageOperations"
+                                                        KeyFieldName="@nameof(PrProductDefOperationVm.OperationKey)"
+                                                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                                        TextWrapEnabled="false"
+                                                        CssClass="w-100">
+                                                    <Columns>
+                                                        @if (CanEditForm)
+                                                        {
+                                                            <DxGridCommandColumn Width="104px" MinWidth="104" Caption="Actions" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                                                <CellDisplayTemplate Context="cell">
+                                                                    @{
+                                                                        var op = (PrProductDefOperationVm)cell.DataItem;
+                                                                    }
+                                                                    <div class="pdq-row-actions">
+                                                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                                                  RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                                                  IconCssClass="far fa-edit"
+                                                                                  title="Edit work step"
+                                                                                  aria-label="Edit work step"
+                                                                                  Click="@(() => BeginEditStepAsync(op))" />
+                                                                        <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                                                                  RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                                                  IconCssClass="fa-solid fa-trash"
+                                                                                  title="Remove work step"
+                                                                                  aria-label="Remove work step"
+                                                                                  Click="@(() => RemoveStepAsync(op))" />
+                                                                    </div>
+                                                                </CellDisplayTemplate>
+                                                            </DxGridCommandColumn>
+                                                        }
+                                                        <DxGridDataColumn FieldName="@nameof(PrProductDefOperationVm.ProcessSequence)" Caption="Order" Width="76px" MinWidth="68" />
+                                                        <DxGridDataColumn FieldName="@nameof(PrProductDefOperationVm.OperationCode)" Caption="Work step" Width="190px" MinWidth="140">
+                                                            <CellDisplayTemplate Context="cell">
+                                                                @{
+                                                                    var op = (PrProductDefOperationVm)cell.DataItem;
+                                                                }
+                                                                <span>@ProductionSetupText.CodeAndName(op.OperationCode, op.OperationDescription)</span>
+                                                            </CellDisplayTemplate>
+                                                        </DxGridDataColumn>
+                                                        <DxGridDataColumn FieldName="@nameof(PrProductDefOperationVm.ProcessType)" Caption="Type" Width="135px" MinWidth="110">
+                                                            <CellDisplayTemplate Context="cell">
+                                                                @{
+                                                                    var op = (PrProductDefOperationVm)cell.DataItem;
+                                                                }
+                                                                <span>@ProductionSetupText.ProcessType(op.ProcessType)</span>
+                                                            </CellDisplayTemplate>
+                                                        </DxGridDataColumn>
+                                                        <DxGridDataColumn FieldName="@nameof(PrProductDefOperationVm.StandardDurationMinutes)" Caption="Machine / Timing" MinWidth="210">
+                                                            <CellDisplayTemplate Context="cell">
+                                                                @{
+                                                                    var op = (PrProductDefOperationVm)cell.DataItem;
+                                                                }
+                                                                <span>@FormatStepResourceSummary(op)</span>
+                                                            </CellDisplayTemplate>
+                                                        </DxGridDataColumn>
+                                                        <DxGridDataColumn FieldName="@nameof(PrProductDefOperationVm.Remark)" Caption="Operator (opt.)" Width="165px" MinWidth="120">
+                                                            <CellDisplayTemplate Context="cell">
+                                                                @{
+                                                                    var op = (PrProductDefOperationVm)cell.DataItem;
+                                                                }
+                                                                <span>@FormatStepOperatorSummary(op)</span>
+                                                            </CellDisplayTemplate>
+                                                        </DxGridDataColumn>
+                                                        <DxGridDataColumn FieldName="@nameof(PrProductDefOperationVm.IsFinalOperation)" Caption="Last?" Width="76px" MinWidth="68">
+                                                            <CellDisplayTemplate Context="cell">
+                                                                @{
+                                                                    var op = (PrProductDefOperationVm)cell.DataItem;
+                                                                }
+                                                                <span>@(op.IsFinalOperation ? "Yes" : "No")</span>
+                                                            </CellDisplayTemplate>
+                                                        </DxGridDataColumn>
+                                                        <DxGridDataColumn FieldName="@nameof(PrProductDefOperationVm.OperationKey)" Caption="Materials" Width="115px" MinWidth="95">
+                                                            <CellDisplayTemplate Context="cell">
+                                                                @{
+                                                                    var op = (PrProductDefOperationVm)cell.DataItem;
+                                                                    var matCount = Model.Lines.Count(x => x.OperationKey == op.OperationKey);
+                                                                }
+                                                                @if (matCount == 0 && !CanEditForm)
+                                                                {
+                                                                    <span class="pdq-muted">—</span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <button type="button" class="pdq-link-btn" @onclick="() => JumpToStepMaterialsAsync(op)">
+                                                                        @(matCount == 0 ? "Add…" : $"{matCount} {(matCount == 1 ? "item" : "items")}")
+                                                                    </button>
+                                                                }
+                                                            </CellDisplayTemplate>
+                                                        </DxGridDataColumn>
+                                                    </Columns>
+                                                </DxGrid>
+                                            </div>
+                                        }
+
+                                        @if (CanEditForm)
+                                        {
+                                            <div class="pdq-editor-panel">
+                                                <div class="pdq-editor-panel__head">
+                                                    <h4>@(IsEditingExistingStep ? "Edit work step" : "Add work step")</h4>
+                                                    @if (IsEditingExistingStep)
+                                                    {
+                                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                                  Text="Cancel edit"
+                                                                  Click="@ResetStepEditor" />
+                                                    }
+                                                </div>
+
+                                                <div class="pdq-step-grid">
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label" for="pdq-step-proc">Work step (process) *</label>
+                                                        <DxComboBox InputId="pdq-step-proc"
+                                                                    Data="@ProcessOptionsForSelectedStage"
+                                                                    Value="@StepEdit.OperationCode"
+                                                                    ValueChanged="@((string? v) => OnStepProcessChanged(v))"
+                                                                    ValueExpression="@(() => StepEdit.OperationCode)"
+                                                                    TextFieldName="@nameof(Option.Text)"
+                                                                    ValueFieldName="@nameof(Option.Value)"
+                                                                    SearchMode="ListSearchMode.AutoSearch"
+                                                                    SearchFilterCondition="ListSearchFilterCondition.Contains"
+                                                                    NullText="@(string.IsNullOrWhiteSpace(SelectedStage.WorkCentreCode) ? "Choose a work centre above first" : "Choose a process")"
+                                                                    InputCssClass="required-field" />
+                                                    </div>
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label" for="pdq-step-seq">Step order *</label>
+                                                        <DxSpinEdit InputId="pdq-step-seq"
+                                                                    @bind-Value="@StepEdit.ProcessSequence"
+                                                                    MinValue="1"
+                                                                    ShowSpinButtons="false"
+                                                                    InputCssClass="required-field" />
+                                                    </div>
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label" for="pdq-step-type">Type of work *</label>
+                                                        <DxComboBox InputId="pdq-step-type"
+                                                                    Data="@ProcessTypeOptions"
+                                                                    Value="@StepEdit.ProcessType"
+                                                                    ValueChanged="@((string? v) => OnStepProcessTypeChanged(v))"
+                                                                    ValueExpression="@(() => StepEdit.ProcessType)"
+                                                                    TextFieldName="@nameof(Option.Text)"
+                                                                    ValueFieldName="@nameof(Option.Value)"
+                                                                    SearchMode="ListSearchMode.AutoSearch"
+                                                                    InputCssClass="required-field" />
+                                                    </div>
+                                                    <div class="iv-field pdq-check-field">
+                                                        <label class="iv-field__label">Stage completion</label>
+                                                        <DxCheckBox @bind-Checked="@StepEdit.IsFinalOperation" AllowIndeterminateState="false">
+                                                            Last work step in this stage
+                                                        </DxCheckBox>
+                                                    </div>
+
+                                                    @if (StepSupportsMachine)
+                                                    {
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label" for="pdq-step-machine">@(StepRequiresMachine ? "Machine *" : "Machine (optional for packing)")</label>
+                                                            <DxComboBox InputId="pdq-step-machine"
+                                                                        Data="@MachineOptionsForStep"
+                                                                        Value="@StepMachineCode"
+                                                                        ValueChanged="@((string? v) => OnStepMachineCodeChanged(v))"
+                                                                        ValueExpression="@(() => StepMachineCode)"
+                                                                        TextFieldName="@nameof(Option.Text)"
+                                                                        ValueFieldName="@nameof(Option.Value)"
+                                                                        SearchMode="ListSearchMode.AutoSearch"
+                                                                        SearchFilterCondition="ListSearchFilterCondition.Contains"
+                                                                        ClearButtonDisplayMode="@(StepRequiresMachine ? DataEditorClearButtonDisplayMode.Never : DataEditorClearButtonDisplayMode.Auto)"
+                                                                        NullText="@(AvailableMachinesForStep.Count == 0 ? "No machine for this process" : "Choose a machine")"
+                                                                        InputCssClass="@(StepRequiresMachine ? "required-field" : null)" />
+                                                        </div>
+                                                    }
+
+                                                    @if (StepHasMachineInputs)
+                                                    {
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label" for="pdq-step-opc">Output / cycle *</label>
+                                                            <DxSpinEdit InputId="pdq-step-opc"
+                                                                        @bind-Value="@StepOutputPerCycle"
+                                                                        MinValue="0.0001m"
+                                                                        DisplayFormat="n4"
+                                                                        ShowSpinButtons="false"
+                                                                        InputCssClass="required-field" />
+                                                        </div>
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label" for="pdq-step-cycle">@(StepCycleTimeRequired ? "Cycle time (sec) *" : "Cycle time (sec)")</label>
+                                                            <DxSpinEdit InputId="pdq-step-cycle"
+                                                                        @bind-Value="@StepCycleSeconds"
+                                                                        MinValue="0m"
+                                                                        DisplayFormat="n4"
+                                                                        ShowSpinButtons="false"
+                                                                        InputCssClass="@(StepCycleTimeRequired ? "required-field" : null)" />
+                                                        </div>
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label" for="pdq-step-op">Operator (optional)</label>
+                                                            <DxComboBox InputId="pdq-step-op"
+                                                                        Data="@OperatorOptions"
+                                                                        @bind-Value="@StepOperatorCode"
+                                                                        TextFieldName="@nameof(Option.Text)"
+                                                                        ValueFieldName="@nameof(Option.Value)"
+                                                                        SearchMode="ListSearchMode.AutoSearch"
+                                                                        SearchFilterCondition="ListSearchFilterCondition.Contains"
+                                                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                                        NullText="Optional" />
+                                                        </div>
+                                                        @if (!string.IsNullOrWhiteSpace(StepOperatorCode))
+                                                        {
+                                                            <div class="iv-field">
+                                                                <label class="iv-field__label" for="pdq-step-labcost">Labour cost / unit</label>
+                                                                <DxSpinEdit InputId="pdq-step-labcost"
+                                                                            @bind-Value="@StepLabourCostPerOutputUnit"
+                                                                            MinValue="0m"
+                                                                            DisplayFormat="n6"
+                                                                            ShowSpinButtons="false" />
+                                                            </div>
+                                                        }
+                                                    }
+
+                                                    @if (StepShowsStandardDuration)
+                                                    {
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label" for="pdq-step-dur">Time needed (minutes) *</label>
+                                                            <DxSpinEdit InputId="pdq-step-dur"
+                                                                        @bind-Value="@StepEdit.StandardDurationMinutes"
+                                                                        MinValue="0m"
+                                                                        DisplayFormat="n4"
+                                                                        ShowSpinButtons="false"
+                                                                        InputCssClass="required-field" />
+                                                        </div>
+                                                    }
+                                                </div>
+
+                                                <details class="pdq-details">
+                                                    <summary>Optional: instructions, losses, extra machine timing &amp; overhead costs</summary>
+                                                    <div class="pdq-options-grid">
+                                                        <div class="iv-field pdq-span-all">
+                                                            <label class="iv-field__label" for="pdq-step-remark">Work instructions</label>
+                                                            <DxTextBox InputId="pdq-step-remark" @bind-Text="@StepEdit.Remark" />
+                                                        </div>
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label">Setup loss qty</label>
+                                                            <DxSpinEdit @bind-Value="@StepEdit.SetupLossQty" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                                        </div>
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label">Operation loss qty</label>
+                                                            <DxSpinEdit @bind-Value="@StepEdit.OperationLossQty" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                                        </div>
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label">Utilities &amp; overhead / unit</label>
+                                                            <DxSpinEdit @bind-Value="@StepEdit.UtilitiesOverheadCostPerOutputUnit" MinValue="0m" DisplayFormat="n6" ShowSpinButtons="false" />
+                                                        </div>
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label">Other cost / unit</label>
+                                                            <DxSpinEdit @bind-Value="@StepEdit.OtherCostPerOutputUnit" MinValue="0m" DisplayFormat="n6" ShowSpinButtons="false" />
+                                                        </div>
+                                                        @if (StepHasMachineInputs)
+                                                        {
+                                                            <div class="iv-field">
+                                                                <label class="iv-field__label">Machine cost / hour</label>
+                                                                <DxSpinEdit @bind-Value="@StepMachineRatePerHour" MinValue="0m" DisplayFormat="n6" ShowSpinButtons="false" />
+                                                            </div>
+                                                            <div class="iv-field">
+                                                                <label class="iv-field__label">Setup time (sec)</label>
+                                                                <DxSpinEdit @bind-Value="@StepSetupSeconds" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                                            </div>
+                                                            <div class="iv-field">
+                                                                <label class="iv-field__label">Conversion time (sec)</label>
+                                                                <DxSpinEdit @bind-Value="@StepConversionSeconds" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                                            </div>
+                                                            <div class="iv-field">
+                                                                <label class="iv-field__label">Queue time (sec)</label>
+                                                                <DxSpinEdit @bind-Value="@StepQueueSeconds" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                                            </div>
+                                                            <div class="iv-field">
+                                                                <label class="iv-field__label">Parallel machines</label>
+                                                                <DxSpinEdit @bind-Value="@StepParallelMachineCount" MinValue="1" ShowSpinButtons="false" />
+                                                            </div>
+                                                        }
+                                                    </div>
+                                                </details>
+
+                                                <div class="pdq-editor-actions">
+                                                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                                              Text="@(IsEditingExistingStep ? "Update work step" : "Add work step")"
+                                                              IconCssClass="fa-solid fa-check"
+                                                              Click="@SaveStepAsync"
+                                                              Enabled="@(!IsSubmitting)" />
+                                                    @if (Model.Operations.Count > 0)
+                                                    {
+                                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                                  Text="Next: Materials →"
+                                                                  Click="@(() => OnActiveTabIndexChanged(1))"
+                                                                  Enabled="@(!IsSubmitting)" />
+                                                    }
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="@($"2 · Materials ({Model.Lines.Count})")">
+                            <div class="pdq-tab-body">
+                                @if (Model.Operations.Count == 0)
+                                {
+                                    <div class="pdq-banner pdq-banner--info">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                        <span>Add at least one work step in <strong>1 · Routing &amp; Resources</strong> first, then assign materials here.</span>
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Go to Routing" Click="@(() => OnActiveTabIndexChanged(0))" />
+                                    </div>
+                                }
+                                else
+                                {
+                                    @if (Model.Lines.Any(x => x.OperationKey is null))
+                                    {
+                                        <div class="pdq-banner pdq-banner--warn">
+                                            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                                            <div class="pdq-banner__copy">
+                                                <strong>Unassigned materials found</strong>
+                                                <span>Choose a work step below, then assign each unassigned material to it.</span>
+                                            </div>
+                                        </div>
+                                        <div class="pdq-unassigned-list">
+                                            @foreach (var line in Model.Lines.Where(x => x.OperationKey is null).ToList())
+                                            {
+                                                <div class="pdq-unassigned-row">
+                                                    <span><strong class="code-style">@line.ICode</strong> · @line.StdQty.ToString("n4") @line.StdUom</span>
+                                                    @if (CanEditForm && LineOperationKey is not null)
+                                                    {
+                                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                                  Text="@($"Assign to {FormatOperationShort(LineOperationKey.Value)}")"
+                                                                  Click="@(() => AssignUnassignedLine(line))" />
+                                                    }
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+
+                                    @if (CanEditForm)
+                                    {
+                                        <div class="pdq-editor-panel pdq-mat-editor">
+                                            <div class="pdq-editor-panel__head">
+                                                <h4>@(IsEditingLine ? "Edit material" : $"Add material (quantities for {QuantityContext})")</h4>
+                                                @if (IsEditingLine)
+                                                {
+                                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel edit" Click="@ResetLineEditor" />
+                                                }
+                                            </div>
+                                            <div class="pdq-mat-quick-grid">
+                                                <div class="iv-field">
+                                                    <label class="iv-field__label" for="pdq-mat-step">Work step *</label>
+                                                    <DxComboBox InputId="pdq-mat-step"
+                                                                Data="@AllOperationOptions"
+                                                                @bind-Value="@LineOperationKey"
+                                                                TextFieldName="@nameof(OperationOption.Text)"
+                                                                ValueFieldName="@nameof(OperationOption.Value)"
+                                                                SearchMode="ListSearchMode.AutoSearch"
+                                                                NullText="Choose work step"
+                                                                InputCssClass="required-field" />
+                                                </div>
+                                                <div class="iv-field">
+                                                    <label class="iv-field__label">Material code *</label>
+                                                    <IvStockMasterPicker ICode="@LineItem"
+                                                                         ICodeChanged="OnLineItemCodeChanged"
+                                                                         Selected="OnLineItemSelectedAsync"
+                                                                         InputCssClass="required-field code-style" />
+                                                </div>
+                                                <div class="iv-field">
+                                                    <label class="iv-field__label">Material name</label>
+                                                    <DxTextBox Text="@(LineItemDesc ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" NullText="From stock item" />
+                                                </div>
+                                                <div class="iv-field">
+                                                    <label class="iv-field__label" for="pdq-mat-qty">Qty needed *</label>
+                                                    <DxSpinEdit InputId="pdq-mat-qty"
+                                                                @bind-Value="@LineStdQty"
+                                                                MinValue="0.0001m"
+                                                                DisplayFormat="n4"
+                                                                ShowSpinButtons="false"
+                                                                InputCssClass="required-field" />
+                                                </div>
+                                                <div class="iv-field">
+                                                    <label class="iv-field__label">Unit</label>
+                                                    <DxTextBox Text="@(LineUom ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" InputCssClass="code-style" NullText="—" />
+                                                </div>
+                                                <div class="iv-field">
+                                                    <label class="iv-field__label">Warehouse *</label>
+                                                    <IvCodeComboBox Data="@Warehouses"
+                                                                    @bind-Value="@LineWarehouse"
+                                                                    NullText="Select warehouse"
+                                                                    InputCssClass="required-field" />
+                                                </div>
+                                            </div>
+
+                                            <details class="pdq-details" open="@ShowMaterialAdvanced">
+                                                <summary>
+                                                    Supply source, waste %, substitutes &amp; issue method
+                                                    <span>@ProductionSetupText.SupplySource(LineSupplySource)</span>
+                                                </summary>
+                                                <div class="pdq-options-grid">
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label">Supply source</label>
+                                                        <DxComboBox Data="@SupplySourceOptions"
+                                                                    Value="@LineSupplySource"
+                                                                    ValueChanged="@((string? v) => OnLineSupplySourceChanged(v))"
+                                                                    ValueExpression="@(() => LineSupplySource)"
+                                                                    TextFieldName="@nameof(Option.Text)"
+                                                                    ValueFieldName="@nameof(Option.Value)"
+                                                                    SearchMode="ListSearchMode.AutoSearch" />
+                                                    </div>
+                                                    @if (string.Equals(LineSupplySource, PrMaterialSupplySources.InternalRouteWip, StringComparison.Ordinal))
+                                                    {
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label">Stage that makes this material *</label>
+                                                            <DxComboBox Data="@ProducerOptionsForLine"
+                                                                        @bind-Value="@LineProducingRouteStepKey"
+                                                                        TextFieldName="@nameof(ProducerOption.Text)"
+                                                                        ValueFieldName="@nameof(ProducerOption.Value)"
+                                                                        SearchMode="ListSearchMode.AutoSearch"
+                                                                        NullText="@(ProducerOptionsForLine.Count == 0 ? "No earlier stage outputs this item" : "Choose producing stage")"
+                                                                        InputCssClass="required-field" />
+                                                        </div>
+                                                    }
+                                                    @if (string.Equals(LineSupplySource, PrMaterialSupplySources.SeparateProductDefinition, StringComparison.Ordinal))
+                                                    {
+                                                        <div class="iv-field">
+                                                            <label class="iv-field__label">Material's production setup *</label>
+                                                            <DxComboBox Data="@ComponentDefinitionOptions"
+                                                                        Value="@LineComponentDefinitionCode"
+                                                                        ValueChanged="@((string? v) => LineComponentDefinitionCode = v)"
+                                                                        ValueExpression="@(() => LineComponentDefinitionCode)"
+                                                                        TextFieldName="@nameof(Option.Text)"
+                                                                        ValueFieldName="@nameof(Option.Value)"
+                                                                        SearchMode="ListSearchMode.AutoSearch"
+                                                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                                                        NullText="@(ComponentDefinitionOptions.Count == 0 ? "No setup found for this item" : "Choose setup")"
+                                                                        InputCssClass="required-field" />
+                                                        </div>
+                                                    }
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label">Waste allowance (%)</label>
+                                                        <DxSpinEdit @bind-Value="@LineScrapPercent" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                                    </div>
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label">Issue method</label>
+                                                        <DxComboBox Data="@IssueMethodOptions"
+                                                                    @bind-Value="@LineIssueMethod"
+                                                                    TextFieldName="@nameof(Option.Text)"
+                                                                    ValueFieldName="@nameof(Option.Value)"
+                                                                    SearchMode="ListSearchMode.AutoSearch" />
+                                                    </div>
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label">Substitute group</label>
+                                                        <DxTextBox @bind-Text="@LineAlternateGroupCode" NullText="Material code if blank" InputCssClass="code-style" />
+                                                    </div>
+                                                    <div class="iv-field">
+                                                        <label class="iv-field__label">Material tolerance</label>
+                                                        <DxSpinEdit @bind-Value="@LineTolerance" MinValue="0m" DisplayFormat="n4" ShowSpinButtons="false" />
+                                                    </div>
+                                                    <div class="iv-field pdq-check-field">
+                                                        <label class="iv-field__label">Usual material</label>
+                                                        <DxCheckBox @bind-Checked="@LineBomDefault" AllowIndeterminateState="false">
+                                                            Default in substitute group
+                                                        </DxCheckBox>
+                                                    </div>
+                                                </div>
+                                            </details>
+
+                                            <div class="pdq-editor-actions">
+                                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                                          Text="@(IsEditingLine ? "Update material" : "Add material")"
+                                                          IconCssClass="fa-solid fa-plus"
+                                                          Click="@AddOrUpdateLineAsync"
+                                                          Enabled="@(!IsSubmitting)" />
+                                            </div>
+                                        </div>
+                                    }
+
+                                    <div class="pdq-mat-filter-bar">
+                                        <button type="button"
+                                                class="pdq-filter-chip @(MaterialFilterOperationKey is null ? "is-selected" : null)"
+                                                @onclick="() => MaterialFilterOperationKey = null">
+                                            All work steps (@Model.Lines.Count)
+                                        </button>
+                                        @foreach (var op in OrderedOperations)
+                                        {
+                                            var count = Model.Lines.Count(x => x.OperationKey == op.OperationKey);
+                                            <button type="button"
+                                                    class="pdq-filter-chip @(MaterialFilterOperationKey == op.OperationKey ? "is-selected" : null)"
+                                                    @onclick="() => SelectMaterialFilter(op.OperationKey)">
+                                                @op.WorkCentreCode · @op.OperationCode (@count)
+                                            </button>
+                                        }
+                                    </div>
+
+                                    @if (FilteredMaterialLines.Count == 0)
+                                    {
+                                        <p class="pdq-empty">No materials added yet for this selection.</p>
+                                    }
+                                    else
+                                    {
+                                        <div class="pdq-grid-wrap">
+                                            <DxGrid Data="@FilteredMaterialLines"
+                                                    ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                                    TextWrapEnabled="false"
+                                                    CssClass="w-100">
+                                                <Columns>
+                                                    @if (CanEditForm)
+                                                    {
+                                                        <DxGridCommandColumn Width="104px" MinWidth="104" Caption="Actions" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                                            <CellDisplayTemplate Context="cell">
+                                                                @{
+                                                                    var line = (PrProductDefLineVm)cell.DataItem;
+                                                                }
+                                                                <div class="pdq-row-actions">
+                                                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                                              RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                                              IconCssClass="far fa-edit"
+                                                                              title="Edit material"
+                                                                              aria-label="Edit material"
+                                                                              Click="@(() => BeginEditLine(line))" />
+                                                                    <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                                                              RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                                              IconCssClass="fa-solid fa-trash"
+                                                                              title="Remove material"
+                                                                              aria-label="Remove material"
+                                                                              Click="@(() => RemoveLine(line))" />
+                                                                </div>
+                                                            </CellDisplayTemplate>
+                                                        </DxGridCommandColumn>
+                                                    }
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.ICode)" Caption="Material code" Width="135px" MinWidth="115" />
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.IName)" Caption="Material name" Width="200px" MinWidth="160" />
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.StdQty)" Caption="Qty needed" DisplayFormat="n4" Width="115px" MinWidth="95" TextAlignment="GridTextAlignment.Right" />
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.StdUom)" Caption="Unit" Width="75px" MinWidth="65" />
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.Warehouse)" Caption="Warehouse" Width="120px" MinWidth="105" />
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.OperationKey)" Caption="Work step" Width="170px" MinWidth="130">
+                                                        <CellDisplayTemplate Context="cell">
+                                                            @{
+                                                                var line = (PrProductDefLineVm)cell.DataItem;
+                                                            }
+                                                            <span>@(line.OperationKey is { } ok ? FormatOperationShort(ok) : "Unassigned")</span>
+                                                        </CellDisplayTemplate>
+                                                    </DxGridDataColumn>
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.SupplySource)" Caption="Supply source" Width="165px" MinWidth="130">
+                                                        <CellDisplayTemplate Context="cell">
+                                                            @{
+                                                                var line = (PrProductDefLineVm)cell.DataItem;
+                                                            }
+                                                            <span>@ProductionSetupText.SupplySource(line.SupplySource)</span>
+                                                        </CellDisplayTemplate>
+                                                    </DxGridDataColumn>
+                                                    <DxGridDataColumn FieldName="@nameof(PrProductDefLineVm.ScrapPercent)" Caption="Waste %" DisplayFormat="n4" Width="90px" MinWidth="80" TextAlignment="GridTextAlignment.Right" />
+                                                </Columns>
+                                            </DxGrid>
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        </DxTabPage>
+                    </DxTabs>
+                </section>
+
+                @if (CanEditForm)
+                {
+                    <section class="iv-card pdq-readiness-card @(LiveReadinessIssues.Count == 0 ? "is-ready" : "is-attention")">
+                        <div class="pdq-readiness-head">
+                            <i class="fa-solid @(LiveReadinessIssues.Count == 0 ? "fa-circle-check" : "fa-circle-exclamation")" aria-hidden="true"></i>
+                            <strong>
+                                @(LiveReadinessIssues.Count == 0
+                                    ? "Ready to activate for work orders"
+                                    : $"{LiveReadinessIssues.Count} {(LiveReadinessIssues.Count == 1 ? "item" : "items")} to check before activating")
+                            </strong>
+                            <span class="pdq-readiness-counts">
+                                @Stages.Count @(Stages.Count == 1 ? "stage" : "stages") · @Model.Operations.Count @(Model.Operations.Count == 1 ? "step" : "steps") · @Model.Lines.Count @(Model.Lines.Count == 1 ? "material" : "materials")
+                            </span>
+                        </div>
+                        @if (LiveReadinessIssues.Count > 0)
+                        {
+                            <div class="pdq-readiness-chips">
+                                @foreach (var issue in LiveReadinessIssues)
+                                {
+                                    <button type="button" class="pdq-issue-chip" @onclick="() => JumpToReadinessIssueAsync(issue)">
+                                        @issue.Message
+                                    </button>
+                                }
+                            </div>
+                        }
+                    </section>
+                }
+
+                @if (ValidationErrors.Count > 0)
+                {
+                    <section class="iv-card pdq-validation-card">
+                        <h3 class="pdq-validation-title"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Server validation checks</h3>
+                        <ul class="iv-validation-list">
+                            @foreach (var pair in ValidationErrors)
+                            {
+                                <li><strong>@ProductionSetupText.ValidationLabel(pair.Key, Model)</strong>: @ProductionSetupText.ValidationMessage(pair.Value)</li>
+                            }
+                        </ul>
+                    </section>
+                }
+
+                <footer class="iv-footer pdq-footer">
+                    <p class="iv-footer__hint">
+                        @if (IsViewMode)
+                        {
+                            <text>@Stages.Count @(Stages.Count == 1 ? "stage" : "stages") · @Model.Operations.Count @(Model.Operations.Count == 1 ? "step" : "steps") · @Model.Lines.Count @(Model.Lines.Count == 1 ? "material" : "materials")</text>
+                        }
+                        else
+                        {
+                            <text>@(HasUnsavedWork ? "Unsaved changes" : "All changes saved") · @Model.Operations.Count @(Model.Operations.Count == 1 ? "step" : "steps") · @Model.Lines.Count @(Model.Lines.Count == 1 ? "material" : "materials")</text>
+                        }
+                    </p>
+                    <div class="iv-footer__actions">
+                        @if (IsViewMode)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="Close"
+                                      IconCssClass="fa-solid fa-xmark"
+                                      Click="@CancelAsync" />
+                            @if (CanAdd && Model.BomHdrId > 0)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          Text="New version"
+                                          IconCssClass="fa-solid fa-code-branch"
+                                          Click="@CreateNewVersionAsync"
+                                          Enabled="@(!IsSubmitting)" />
+                            }
+                            @if (CanEdit && !IsReadOnlyStatus)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                          Text="Edit"
+                                          IconCssClass="fa-solid fa-pen"
+                                          Click="@GoEditAsync" />
+                            }
+                        }
+                        else
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="Cancel"
+                                      IconCssClass="fa-solid fa-xmark"
+                                      Click="@CancelAsync"
+                                      Enabled="@(!IsSubmitting)" />
+                            @if (!IsReadOnlyStatus)
+                            {
+                                <PermissionAuthorize MenuCode="@MenuCodes.PlanningProductDef" Permission="@(IsNewMode || Model.BomHdrId == 0 ? PermissionCodes.Add : PermissionCodes.Edit)">
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                              Text="@(IsSubmitting ? "Saving…" : "Save draft")"
+                                              Click="@(() => SaveAsync(false))"
+                                              Enabled="@(!IsSubmitting)" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                              Text="@(IsSubmitting ? "Saving…" : "Save & use this setup")"
+                                              IconCssClass="fa-solid fa-floppy-disk"
+                                              Click="@(() => SaveAsync(true))"
+                                              Enabled="@(!IsSubmitting)" />
+                                </PermissionAuthorize>
+                            }
+                        }
+                    </div>
+                </footer>
+            </div>
+        }
+
+        <DxPopup HeaderText="Copy from existing setup"
+                 CloseOnOutsideClick="false"
+                 Width="520px"
+                 CssClass="common-popup"
+                 ShowFooter="true"
+                 @bind-Visible="@CopyFromPopupVisible">
+            <BodyContentTemplate>
+                <div class="iv-popup-body pdq-popup-stack">
+                    <p class="text-muted small mb-0">Choose an existing product setup to copy its stages, work steps, machines, optional operators, and materials.</p>
+                    @if (!string.IsNullOrWhiteSpace(CopyPopupError))
+                    {
+                        <p class="iv-field__error mb-0">@CopyPopupError</p>
+                    }
+                    <div class="iv-field">
+                        <label class="iv-field__label">Source product *</label>
+                        <IvStockMasterPicker ICode="@CopySourceProdCode"
+                                             ICodeChanged="OnCopySourceProdCodeChanged"
+                                             Selected="OnCopySourceProductSelectedAsync"
+                                             InputCssClass="required-field code-style" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Source setup *</label>
+                        <DxComboBox Data="@CopySourceDefinitionOptions"
+                                    @bind-Value="@CopySourceDefinitionCode"
+                                    TextFieldName="@nameof(Option.Text)"
+                                    ValueFieldName="@nameof(Option.Value)"
+                                    NullText="@(CopySourceDefinitionOptions.Count == 0 ? "Choose a product with a setup first" : "Choose setup")"
+                                    InputCssClass="required-field" />
+                    </div>
+                </div>
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => CopyFromPopupVisible = false)" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Copy setup" IconCssClass="fa-regular fa-copy" Click="@ApplyCopyFromAsync" Enabled="@(!IsSubmitting)" />
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+
+        <DxPopup HeaderText="Copy setup to another product"
+                 CloseOnOutsideClick="false"
+                 Width="520px"
+                 CssClass="common-popup"
+                 ShowFooter="true"
+                 @bind-Visible="@CopyToPopupVisible">
+            <BodyContentTemplate>
+                <div class="iv-popup-body pdq-popup-stack">
+                    <p class="text-muted small mb-0">
+                        Copying from <strong class="code-style">@Model.ProdCode</strong> <span class="code-style">[@Model.DefinitionCode]</span> into a new draft setup.
+                    </p>
+                    @if (!string.IsNullOrWhiteSpace(CopyPopupError))
+                    {
+                        <p class="iv-field__error mb-0">@CopyPopupError</p>
+                    }
+                    <div class="iv-field">
+                        <label class="iv-field__label">Target product *</label>
+                        <IvStockMasterPicker ICode="@CopyTargetProdCode"
+                                             ICodeChanged="OnCopyTargetProdCodeChanged"
+                                             Selected="OnCopyTargetProductSelected"
+                                             InputCssClass="required-field code-style" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Target product name</label>
+                        <DxTextBox Text="@(CopyTargetProdDesc ?? string.Empty)" ReadOnly="true" ValidationEnabled="false" NullText="Shown after selecting a product" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label" for="pdq-copyto-def">Setup code *</label>
+                        <DxTextBox InputId="pdq-copyto-def"
+                                   @bind-Text="@CopyTargetDefinitionCode"
+                                   NullText="STANDARD"
+                                   InputCssClass="required-field code-style" />
+                    </div>
+                </div>
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => CopyToPopupVisible = false)" Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Open copy" IconCssClass="fa-regular fa-copy" Click="@ProceedCopyToAsync" Enabled="@(!IsSubmitting)" />
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+
+        <DxPopup HeaderText="Unsaved changes"
+                 CloseOnOutsideClick="false"
+                 Width="460px"
+                 CssClass="common-popup"
+                 ShowFooter="true"
+                 @bind-Visible="@ConfirmDiscardVisible">
+            <BodyContentTemplate>
+                <p class="iv-confirm__copy">
+                    @if (_pendingSaveActivate is not null)
+                    {
+                        <text>You have an un-added work step or material in the editor. Add it before saving, discard it, or stay here to finish.</text>
+                    }
+                    else
+                    {
+                        <text>You have unsaved changes. Stay here to continue editing, or discard your changes and leave.</text>
+                    }
+                </p>
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@CancelDiscard" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Discard" Click="@ConfirmDiscardAsync" />
+                    @if (_pendingSaveActivate is not null && HasUnsavedSubEditor)
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Add &amp; save" Click="@ApplySubEditorAndSaveAsync" />
+                    }
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+
+        <DxPopup HeaderText="Someone else updated this setup"
+                 CloseOnOutsideClick="false"
+                 Width="420px"
+                 CssClass="common-popup"
+                 ShowFooter="true"
+                 @bind-Visible="@ConcurrencyVisible">
+            <BodyContentTemplate>
+                <p class="iv-confirm__copy">Another user saved changes while you were working. Reload the latest version before editing again.</p>
+            </BodyContentTemplate>
+            <FooterContentTemplate>
+                <div class="d-flex gap-2 justify-content-end w-100">
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Reload" Click="@ReloadAfterConcurrencyAsync" />
+                </div>
+            </FooterContentTemplate>
+        </DxPopup>
+    </div>
+</MenuAuthorize>
+
+@code {
+    private RenderFragment FieldError(string field) => __builder =>
+    {
+        if (ValidationErrors.TryGetValue(field, out var message) && !string.IsNullOrWhiteSpace(message))
+        {
+            <p class="iv-field__error">@ProductionSetupText.ValidationMessage(message)</p>
+        }
+    };
+}

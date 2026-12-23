@@ -1,0 +1,5 @@
+@using Microsoft.AspNetCore.Components.Web
+@inject Microsoft.AspNetCore.Components.NavigationManager Navigation
+<!DOCTYPE html>
+<html><head><base href="@Navigation.BaseUri" /><link rel="stylesheet" href="Probe.Host.styles.css" /></head>
+<body><ProbeShell @rendermode="Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer" /><script src="_framework/blazor.web.js"></script></body></html>

@@ -1,6 +1,9 @@
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
+using ErpWeb.Model.Entities.Extensions;
+using ErpWeb.Extensions.Abstractions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace ErpWeb.Core.Menus;
@@ -11,17 +14,20 @@ public sealed class MenuSyncService : IMenuSyncService
     private readonly IMenuService _menuService;
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly ILogger<MenuSyncService> _logger;
+    private readonly IExtensionPackageRegistry? _extensions;
 
     public MenuSyncService(
         IMenuDefinitionService definitions,
         IMenuService menuService,
         IDbContextFactory<AppDbContext> dbFactory,
-        ILogger<MenuSyncService> logger)
+        ILogger<MenuSyncService> logger,
+        IExtensionPackageRegistry? extensions = null)
     {
         _definitions = definitions;
         _menuService = menuService;
         _dbFactory = dbFactory;
         _logger = logger;
+        _extensions = extensions;
     }
 
     public Task<MenuSyncResult> PreviewXmlSyncAsync(CancellationToken cancellationToken = default) =>
@@ -38,7 +44,20 @@ public sealed class MenuSyncService : IMenuSyncService
             return MenuSyncResult.Failed(validationErrors);
         }
 
-        var flat = _definitions.GetFlatByCode();
+        var flat = _definitions.GetFlatByCode().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
+        if (flat.Values.Any(x => ExtensionPageRoute.IsExtensionMenu(x.Code)
+            || x.Route?.TrimStart('/').StartsWith("extensions/", StringComparison.OrdinalIgnoreCase) == true))
+            return MenuSyncResult.Failed(["The EXT_ menu namespace and extension routes are reserved for trusted release descriptors."]);
+        var pages = (_extensions?.Packages ?? []).SelectMany(package => package.Pages.Where(page => page.ScreenKind == ExtensionPageRoute.StandaloneScreenKind).Select(page => (Package: package, Page: page))).ToArray();
+        foreach (var item in pages)
+        {
+            var page = item.Page;
+            if (!ExtensionPageRoute.IsExtensionMenu(page.MenuCode) || flat.ContainsKey(page.MenuCode))
+                return MenuSyncResult.Failed(["Duplicate or invalid extension menu code."]);
+            flat.Add(page.MenuCode, new MenuDefinitionNode { Code = page.MenuCode, Name = page.Label,
+                Route = ExtensionPageRoute.For(item.Package.ExtensionId, page.PageId), SortOrder = page.SortOrder,
+                AlwaysVisible = false, IsActive = true });
+        }
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
 
         if (apply)
@@ -58,8 +77,32 @@ public sealed class MenuSyncService : IMenuSyncService
 
         try
         {
+            // Serialize trusted menu ownership changes against extension administration. Standard installs
+            // without declared pages retain the previous zero-metadata sync path.
+            var hasExtensionMenus = pages.Length > 0 || await db.Menus.AnyAsync(m => m.MenuCode.StartsWith(ExtensionPageRoute.MenuPrefix), cancellationToken);
+            if (apply && hasExtensionMenus && db.Database.IsSqlServer())
+                await db.Database.ExecuteSqlRawAsync("""
+                    DECLARE @r int;
+                    EXEC @r=sys.sp_getapplock @Resource=N'ERP_EXTENSION_METADATA_ADMIN',
+                        @LockMode=N'Exclusive',@LockOwner=N'Transaction',@LockTimeout=15000;
+                    IF @r<0 THROW 51275, 'Extension menu synchronization is busy.',1;
+                    """, cancellationToken);
             var existing = await db.Menus.ToListAsync(cancellationToken);
             var byCode = existing.ToDictionary(m => m.MenuCode, StringComparer.OrdinalIgnoreCase);
+            var hasOwnershipSchema = pages.Length > 0 || (hasExtensionMenus && await OwnershipTableExistsAsync(db, cancellationToken));
+            var owners = hasOwnershipSchema ? await db.AdExtensionMenuOwnerships.ToListAsync(cancellationToken) : [];
+            var ownedMenuCodes = existing.Where(menu => owners.Any(owner => owner.MenuId == menu.MenuId)).Select(menu => menu.MenuCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in pages)
+            {
+                var definitionOwner = owners.SingleOrDefault(o => o.ExtensionId == item.Package.ExtensionId
+                    && o.SourceDefinitionId == item.Page.PageId);
+                byCode.TryGetValue(item.Page.MenuCode, out var menu);
+                var owner = menu is null ? null : owners.SingleOrDefault(o => o.MenuId == menu.MenuId);
+                // Never claim an existing unowned code or silently transplant a definition to another code.
+                if ((menu is not null && (owner is null || owner.ExtensionId != item.Package.ExtensionId
+                    || owner.SourceDefinitionId != item.Page.PageId)) || (definitionOwner is not null && definitionOwner.MenuId != menu?.MenuId))
+                    return MenuSyncResult.Failed([$"Extension menu ownership conflict for '{item.Page.MenuCode}'."]);
+            }
 
             var inserted = new List<string>();
             var updated = new List<string>();
@@ -126,6 +169,13 @@ public sealed class MenuSyncService : IMenuSyncService
 
             if (!apply)
             {
+                foreach (var item in pages)
+                {
+                    var existingOwner = owners.SingleOrDefault(o => o.ExtensionId == item.Package.ExtensionId && o.SourceDefinitionId == item.Page.PageId);
+                    if (existingOwner is not null && existingOwner.Version != item.Package.PackageVersion
+                        && !updated.Contains(item.Page.MenuCode, StringComparer.OrdinalIgnoreCase))
+                    { updated.Add(item.Page.MenuCode); unchanged.RemoveAll(x => string.Equals(x, item.Page.MenuCode, StringComparison.OrdinalIgnoreCase)); }
+                }
                 foreach (var menu in existing)
                 {
                     if (!flat.ContainsKey(menu.MenuCode) && menu.IsActive)
@@ -160,6 +210,25 @@ public sealed class MenuSyncService : IMenuSyncService
             }
 
             await db.SaveChangesAsync(cancellationToken);
+
+            var ownershipChanged = false;
+            foreach (var item in pages)
+            {
+                var menu = byCode[item.Page.MenuCode];
+                var owner = owners.SingleOrDefault(o => o.MenuId == menu.MenuId);
+                if (owner is null)
+                {
+                    db.AdExtensionMenuOwnerships.Add(new() { MenuId = menu.MenuId, ExtensionId = item.Package.ExtensionId,
+                        Version = item.Package.PackageVersion, SourceDefinitionId = item.Page.PageId });
+                    ownershipChanged = true;
+                }
+                else if (owner.Version != item.Package.PackageVersion)
+                {
+                    owner.Version = item.Package.PackageVersion; ownershipChanged = true;
+                    if (!updated.Contains(item.Page.MenuCode, StringComparer.OrdinalIgnoreCase))
+                    { updated.Add(item.Page.MenuCode); unchanged.RemoveAll(x => string.Equals(x, item.Page.MenuCode, StringComparison.OrdinalIgnoreCase)); }
+                }
+            }
 
             // Pass 2: resolve parents
             foreach (var def in flat.Values)
@@ -240,6 +309,16 @@ public sealed class MenuSyncService : IMenuSyncService
                 }
             }
 
+            if (hasOwnershipSchema && (ownershipChanged || updated.Any(ownedMenuCodes.Contains) || disabled.Any(ownedMenuCodes.Contains)))
+            {
+                var state = await db.AdExtensionCacheStates.SingleOrDefaultAsync(x => x.ScopeKey == "GLOBAL", cancellationToken)
+                    ?? throw new InvalidOperationException("Install extension foundation metadata before synchronizing extension menus.");
+                if (state.CacheVersion < 0) throw new InvalidOperationException("Invalid global extension policy version.");
+                state.CacheVersion = checked(state.CacheVersion + 1); state.UpdatedUtc = DateTime.UtcNow;
+                db.AdExtensionOperationAudits.Add(new() { ActorId = "EXTMENUSYNC", Action = "SYNC_EXTENSION_MENUS", Outcome = "SUCCESS",
+                    AfterStateJson = System.Text.Json.JsonSerializer.Serialize(new { Declared = pages.Length, Updated = updated.Count(ownedMenuCodes.Contains), Retired = disabled.Count(ownedMenuCodes.Contains) }) });
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             await tx!.CommitAsync(cancellationToken);
             _menuService.InvalidateCache();
@@ -260,6 +339,26 @@ public sealed class MenuSyncService : IMenuSyncService
 
             return MenuSyncResult.Failed([ex.Message]);
         }
+    }
+
+    private static async Task<bool> OwnershipTableExistsAsync(AppDbContext db, CancellationToken cancellationToken)
+    {
+        // Called only if a potentially retired namespaced menu exists. Zero-package ordinary ERP
+        // sync does not require any extension schema or metadata visibility privileges.
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+        command.CommandText = db.Database.IsSqlServer() ? """
+            SELECT CASE WHEN OBJECT_ID(N'dbo.AdExtensionMenuOwnership',N'U') IS NOT NULL THEN 1
+                WHEN HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'VIEW DEFINITION')=1
+                  OR HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'VIEW DEFINITION')=1 THEN 0 ELSE -1 END;
+            """ : db.Database.ProviderName?.Contains("Sqlite", StringComparison.Ordinal) == true
+                ? "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='AdExtensionMenuOwnership';"
+                : throw new InvalidOperationException("Extension metadata provider is unsupported.");
+        command.CommandTimeout = 15;
+        var exists = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+        if (exists < 0) throw new InvalidOperationException("Cannot verify retired extension menu ownership metadata visibility.");
+        return exists > 0;
     }
 
     private static MenuSyncResult BuildResult(

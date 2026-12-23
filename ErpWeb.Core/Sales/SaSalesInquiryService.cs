@@ -148,7 +148,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         sos = ApplyCommon(sos, from, toExclusive, cust, rep, status, search);
 
         IQueryable<SaCustomerTransactionRow> dos = db.SaDos.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null)
             .Select(x => new SaCustomerTransactionRow
             {
                 DocType = "DO",
@@ -163,7 +163,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         dos = ApplyCommon(dos, from, toExclusive, cust, rep, status, search);
 
         IQueryable<SaCustomerTransactionRow> invs = db.SaInvoices.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null)
             .Select(x => new SaCustomerTransactionRow
             {
                 DocType = "INV",
@@ -178,7 +178,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         invs = ApplyCommon(invs, from, toExclusive, cust, rep, status, search);
 
         IQueryable<SaCustomerTransactionRow> cdns = db.SaCdns.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null)
             .Select(x => new SaCustomerTransactionRow
             {
                 DocType = x.Type == SaCdnTypes.DebitNote ? "DN" : "CN",
@@ -261,9 +261,9 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         var rep = Normalize(prepared.SalesmanCode);
 
         var invoices = db.SaInvoices.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.Status == SaInvoiceStatuses.Posted);
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null && x.Status == SaInvoiceStatuses.Posted);
         var cdns = db.SaCdns.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.Status == SaCdnStatuses.Posted);
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null && x.Status == SaCdnStatuses.Posted);
 
         if (from is DateTime f)
         {
@@ -513,7 +513,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         var slice =
             from h in db.SaDos.AsNoTracking()
             from l in h.Details
-            where h.CompanyCode == company && h.BranchCode == branch
+            where h.CompanyCode == company && h.BranchCode == branch && h.DeletedAtUtc == null
             select new { h, l };
 
         slice = ApplyDate(slice, x => x.h.DoDate, prepared);
@@ -545,6 +545,76 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
                 InvNo = x.l.InvNo
             })
             .ToListAsync(cancellationToken);
+
+        var missingInvDoNos = rows
+            .Where(r => string.IsNullOrWhiteSpace(r.InvNo))
+            .Select(r => r.DoNo)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (missingInvDoNos.Count > 0)
+        {
+            var appLinks = await (
+                from a in db.SaDocApplications.AsNoTracking()
+                join inv in db.SaInvoices.AsNoTracking()
+                    on new { a.CompanyCode, a.BranchCode, InvNo = a.TargetDocId }
+                    equals new { inv.CompanyCode, inv.BranchCode, inv.InvNo }
+                where a.CompanyCode == company && a.BranchCode == branch
+                      && a.SourceDocType == SaDocTypes.Do
+                      && a.TargetDocType == SaDocTypes.Inv
+                      && missingInvDoNos.Contains(a.SourceDocId)
+                      && inv.DeletedAtUtc == null
+                select new { DoNo = a.SourceDocId, Line = a.SourceLineId, InvNo = a.TargetDocId }
+            ).ToListAsync(cancellationToken);
+
+            var detailLinks = await (
+                from d in db.SaInvoiceDetails.AsNoTracking()
+                join inv in db.SaInvoices.AsNoTracking()
+                    on new { d.CompanyCode, d.BranchCode, d.InvNo }
+                    equals new { inv.CompanyCode, inv.BranchCode, inv.InvNo }
+                where d.CompanyCode == company && d.BranchCode == branch
+                      && d.DoNo != null && missingInvDoNos.Contains(d.DoNo)
+                      && inv.DeletedAtUtc == null
+                select new { DoNo = d.DoNo!, Line = d.DoLine ?? (short)0, d.InvNo }
+            ).ToListAsync(cancellationToken);
+
+            var byLine = new Dictionary<(string DoNo, short Line), SortedSet<string>>();
+            var byHeader = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+            void AddLink(string doNo, short lineNo, string invNo)
+            {
+                if (string.IsNullOrWhiteSpace(doNo) || string.IsNullOrWhiteSpace(invNo)) return;
+                var keyDo = doNo.Trim().ToUpperInvariant();
+                var trimmedInv = invNo.Trim();
+                if (lineNo > 0)
+                {
+                    var key = (keyDo, lineNo);
+                    if (!byLine.TryGetValue(key, out var set))
+                        byLine[key] = set = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+                    set.Add(trimmedInv);
+                }
+
+                if (!byHeader.TryGetValue(keyDo, out var hdrSet))
+                    byHeader[keyDo] = hdrSet = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+                hdrSet.Add(trimmedInv);
+            }
+
+            foreach (var link in appLinks) AddLink(link.DoNo, link.Line, link.InvNo);
+            foreach (var link in detailLinks) AddLink(link.DoNo, link.Line, link.InvNo);
+
+            foreach (var row in rows)
+            {
+                if (!string.IsNullOrWhiteSpace(row.InvNo)) continue;
+                var keyDo = row.DoNo.Trim().ToUpperInvariant();
+                if (byLine.TryGetValue((keyDo, row.Line), out var lineInvs) && lineInvs.Count > 0)
+                {
+                    row.InvNo = string.Join(", ", lineInvs);
+                }
+                else if (byHeader.TryGetValue(keyDo, out var hdrInvs) && hdrInvs.Count > 0)
+                {
+                    row.InvNo = string.Join(", ", hdrInvs);
+                }
+            }
+        }
 
         return IvMasterOperationResult<SaInquiryPage<SaDoStatusRow>>.Ok(
             new SaInquiryPage<SaDoStatusRow> { Rows = rows, TotalCount = total });
@@ -599,6 +669,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
                 on new { a.CompanyCode, a.BranchCode, a.SourceDocId }
                 equals new { d.CompanyCode, d.BranchCode, SourceDocId = d.DoNo }
             where a.CompanyCode == company && a.BranchCode == branch
+                  && d.DeletedAtUtc == null
                   && a.SourceDocType == SaDocTypes.Do && a.TargetDocType == SaDocTypes.Inv
             select new SaDocumentRelationshipRow
             {
@@ -619,7 +690,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
             join i in db.SaInvoices.AsNoTracking()
                 on new { d.CompanyCode, d.BranchCode, d.InvNo }
                 equals new { i.CompanyCode, i.BranchCode, i.InvNo }
-            where d.CompanyCode == company && d.BranchCode == branch && !string.IsNullOrWhiteSpace(d.DoNo)
+            where d.CompanyCode == company && d.BranchCode == branch && i.DeletedAtUtc == null && !string.IsNullOrWhiteSpace(d.DoNo)
             select new SaDocumentRelationshipRow
             {
                 Relation = "INV→DO",
@@ -638,7 +709,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
             join i in db.SaInvoices.AsNoTracking()
                 on new { d.CompanyCode, d.BranchCode, d.InvNo }
                 equals new { i.CompanyCode, i.BranchCode, i.InvNo }
-            where d.CompanyCode == company && d.BranchCode == branch && !string.IsNullOrWhiteSpace(d.SoNo)
+            where d.CompanyCode == company && d.BranchCode == branch && i.DeletedAtUtc == null && !string.IsNullOrWhiteSpace(d.SoNo)
             select new SaDocumentRelationshipRow
             {
                 Relation = "INV→SO",
@@ -707,7 +778,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         var branch = gate.BranchCode!;
 
         var cdns = db.SaCdns.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch);
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null);
 
         cdns = ApplyDate(cdns, x => x.DocDate, prepared);
         cdns = ApplyText(cdns, x => x.CustCode, prepared.CustCode);
@@ -797,7 +868,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         var cust = Normalize(query.CustCode);
 
         IQueryable<SaEInvoiceStatusRow> invs = db.SaInvoices.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null)
             .Select(x => new SaEInvoiceStatusRow
             {
                 DocType = EInvoiceDocumentTypes.Invoice,
@@ -814,7 +885,7 @@ public sealed partial class SaSalesInquiryService : ISaSalesInquiryService
         invs = ApplyCommonEInvoice(invs, from, toExclusive, cust);
 
         IQueryable<SaEInvoiceStatusRow> cdns = db.SaCdns.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.DeletedAtUtc == null)
             .Select(x => new SaEInvoiceStatusRow
             {
                 DocType = x.Type == SaCdnTypes.DebitNote ? EInvoiceDocumentTypes.DebitNote : EInvoiceDocumentTypes.CreditNote,

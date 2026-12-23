@@ -1,0 +1,55 @@
+{
+  "total": "139",
+  "passed": "132",
+  "failed": "0",
+  "notExecuted": "0",
+  "newHealthTests": 9,
+  "healthPassed": 9,
+  "pinned": 3144,
+  "sourceDrift": 0,
+  "protectedDrift": 0,
+  "pairedSharedHashes": [
+    {
+      "Assembly": "ErpWeb.Core.dll",
+      "Paired": true,
+      "ExactTest": true,
+      "Standard": "91318BCBEDE2A7AE557ECBE88E97FA2B64C0627414B4FB9884FB4971ED2C569D",
+      "Group": "91318BCBEDE2A7AE557ECBE88E97FA2B64C0627414B4FB9884FB4971ED2C569D",
+      "Test": "91318BCBEDE2A7AE557ECBE88E97FA2B64C0627414B4FB9884FB4971ED2C569D"
+    },
+    {
+      "Assembly": "ErpWeb.Model.dll",
+      "Paired": true,
+      "ExactTest": true,
+      "Standard": "CBA422849CDDC941788E62A55C426F6DA0048E1996F75D29F06A64976E28F18F",
+      "Group": "CBA422849CDDC941788E62A55C426F6DA0048E1996F75D29F06A64976E28F18F",
+      "Test": "CBA422849CDDC941788E62A55C426F6DA0048E1996F75D29F06A64976E28F18F"
+    },
+    {
+      "Assembly": "ErpWeb.UI.dll",
+      "Paired": true,
+      "ExactTest": true,
+      "Standard": "D6ADFDDA278E20FBA14BB7E6C423630E54FF3814F090F631B8933EA644C478AF",
+      "Group": "D6ADFDDA278E20FBA14BB7E6C423630E54FF3814F090F631B8933EA644C478AF",
+      "Test": "D6ADFDDA278E20FBA14BB7E6C423630E54FF3814F090F631B8933EA644C478AF"
+    },
+    {
+      "Assembly": "ErpWeb.Extensions.Abstractions.dll",
+      "Paired": true,
+      "ExactTest": true,
+      "Standard": "977A18AA827D01C1220199CB77E54A58E8E81CBA30AF00DE5A7610B5A285503E",
+      "Group": "977A18AA827D01C1220199CB77E54A58E8E81CBA30AF00DE5A7610B5A285503E",
+      "Test": "977A18AA827D01C1220199CB77E54A58E8E81CBA30AF00DE5A7610B5A285503E"
+    },
+    {
+      "Assembly": "ErpWeb.Extensions.Host.dll",
+      "Paired": true,
+      "ExactTest": true,
+      "Standard": "5341EB88C76B66A6A8CF8A272A8FA4F6D13BFD33AE9F74AD92C1E1209894A295",
+      "Group": "5341EB88C76B66A6A8CF8A272A8FA4F6D13BFD33AE9F74AD92C1E1209894A295",
+      "Test": "5341EB88C76B66A6A8CF8A272A8FA4F6D13BFD33AE9F74AD92C1E1209894A295"
+    }
+  ],
+  "root": "C:\\wincom\\net10projects\\artifacts\\extension-gate6-final-20261218-221011",
+  "skipped": 7
+}

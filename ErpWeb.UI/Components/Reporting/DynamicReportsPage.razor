@@ -1,0 +1,218 @@
+@page "/reports/dynamic/{Module}"
+@inherits PageBase
+@using DevExpress.Blazor
+@using ErpWeb.Core.Reporting
+@using ErpWeb.UI.Components.Pages
+
+<PageTitle>@PageTitleText</PageTitle>
+
+<div class="iv-page dr-page" aria-busy="@IsBusy">
+    <header class="iv-hero">
+        <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-chart-column"></i></div>
+        <div class="iv-hero__copy">
+            <p class="iv-eyebrow">@ModuleDisplayName</p>
+            <h1 class="iv-title">@ModuleDisplayName Dynamic Reports</h1>
+            <p>Select an approved report, apply typed filters, view matching rows, export to Excel/CSV, or print/download PDF when a layout is attached.</p>
+            <div class="iv-chips">
+                <span class="iv-chip">Company @CurrentUser.CompanyCode</span>
+                <span class="iv-chip">Branch @CurrentUser.BranchCode</span>
+                @if (GridResult is not null)
+                {
+                    <span class="iv-chip">@GridResult.Rows.Count row(s)</span>
+                }
+            </div>
+        </div>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+    {
+        <div class="iv-toast iv-toast--err" role="alert">
+            <span>@ErrorMessage</span>
+            <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss error">×</button>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(StatusMessage))
+    {
+        <div class="iv-toast iv-toast--ok" role="status">
+            <span>@StatusMessage</span>
+            <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss message">×</button>
+        </div>
+    }
+
+    @if (IsLoadingReports)
+    {
+        <section class="iv-card" role="status" aria-busy="true">Loading available reports…</section>
+    }
+    else if (Reports.Count == 0 && string.IsNullOrWhiteSpace(ErrorMessage))
+    {
+        <section class="iv-card dr-empty" role="status">
+            No enabled dynamic reports are currently available to your account in @ModuleDisplayName.
+        </section>
+    }
+    else if (Reports.Count > 0)
+    {
+        <section class="iv-card dr-selector-card">
+            <div class="dr-selector-row">
+                <div class="dr-selector-field">
+                    <label class="dr-field-label" for="dr-report-picker">Report</label>
+                    <DxComboBox InputId="dr-report-picker"
+                                Data="@Reports"
+                                Value="@SelectedReportId"
+                                ValueChanged="@((string? id) => OnSelectedReportChangedAsync(id))"
+                                ValueExpression="@(() => SelectedReportId)"
+                                ValueFieldName="@nameof(DynamicReportSummaryDto.ReportId)"
+                                TextFieldName="@nameof(DynamicReportSummaryDto.ReportName)"
+                                NullText="Select a dynamic report…"
+                                Enabled="@(!IsBusy)"
+                                CssClass="w-100" />
+                </div>
+                <div class="dr-selector-actions">
+                    <DxButton Text="Reload List"
+                              IconCssClass="fa-solid fa-rotate"
+                              RenderStyle="ButtonRenderStyle.Secondary"
+                              Enabled="@(!IsBusy)"
+                              Click="@ReloadModuleAsync" />
+                </div>
+            </div>
+        </section>
+
+        @if (IsDescribing)
+        {
+            <section class="iv-card" role="status" aria-busy="true">Loading report filters…</section>
+        }
+        else if (CurrentDescribe is not null)
+        {
+            <section class="iv-card dr-filters-card">
+                <div class="dr-card-head">
+                    <div>
+                        <h2 class="dr-card-title">@CurrentDescribe.Report.ReportName</h2>
+                        <div class="dr-card-meta">
+                            <span>ID: <strong>@CurrentDescribe.Report.ReportId</strong></span>
+                            <span>Layout: @(CurrentDescribe.Report.HasLayout ? "Print & PDF enabled" : "Grid preview only")</span>
+                            @if (!CurrentDescribe.HasExplicitSort)
+                            {
+                                <span>Order: View default (may vary between preview and PDF)</span>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="dr-action-bar">
+                        <DxButton Text="Clear"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Enabled="@(!IsBusy)"
+                                  Click="@ClearFilters" />
+                        <DxButton Text="@(IsRunning ? "Running…" : "Run Report")"
+                                  IconCssClass="fa-solid fa-play"
+                                  RenderStyle="ButtonRenderStyle.Primary"
+                                  Enabled="@(!IsBusy)"
+                                  Click="@RunReportAsync" />
+
+                        @if (CurrentDescribe.Report.HasLayout && CurrentDescribe.CanPrint)
+                        {
+                            <DxButton Text="Print / Preview"
+                                      IconCssClass="fa-solid fa-print"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      Enabled="@CanExportLayout"
+                                      Click="@PrintPreviewAsync" />
+                            <DxButton Text="Download PDF"
+                                      IconCssClass="fa-solid fa-file-pdf"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      Enabled="@CanExportLayout"
+                                      Click="@DownloadPdfAsync" />
+                        }
+                    </div>
+                </div>
+
+                @if (FiltersDirty && HasRunOnce)
+                {
+                    <div class="dr-dirty-banner" role="status">
+                        Filters were edited after the last run. Click <strong>Run Report</strong> to refresh the preview before exporting or printing.
+                    </div>
+                }
+
+                <div class="dr-filters-grid">
+                    @foreach (var col in CurrentDescribe.FilterColumns)
+                    {
+                        var fieldState = GetOrCreateFilterState(col);
+                        <DynamicReportFilterEditor @key="@($"{CurrentDescribe.Report.ReportId}:{col.ColumnName}")"
+                                                   Descriptor="@col"
+                                                   Model="@fieldState"
+                                                   Disabled="@IsBusy"
+                                                   SearchValuesAsync="@SearchFilterValuesAsync"
+                                                   Changed="@OnFilterEdited" />
+                    }
+                </div>
+            </section>
+
+            @if (IsRunning)
+            {
+                <section class="iv-card" role="status" aria-busy="true">Running report query…</section>
+            }
+            else if (GridResult is not null)
+            {
+                <section class="iv-card dr-results-card">
+                    <div class="dr-results-head">
+                        <div>
+                            <h2 class="dr-card-title">Preview Results</h2>
+                            <span class="dr-results-count">@GridResult.Rows.Count row(s) returned (max @GridResult.MaxRows.ToString("N0"))</span>
+                        </div>
+                        <div class="dr-results-actions">
+                            <DxButton Text="Export Excel"
+                                      IconCssClass="fa-solid fa-file-excel"
+                                      RenderStyle="ButtonRenderStyle.Success"
+                                      RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                      Enabled="@CanExportGrid"
+                                      Click="@ExportExcelAsync" />
+                            <DxButton Text="Export CSV"
+                                      IconCssClass="fa-solid fa-file-csv"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      Enabled="@CanExportGrid"
+                                      Click="@ExportCsvAsync" />
+                        </div>
+                    </div>
+
+                    @if (GridResult.Rows.Count == 0)
+                    {
+                        <div class="dr-empty" role="status">
+                            No matching rows were found for the applied filters.
+                        </div>
+                    }
+                    else
+                    {
+                        <DxGrid Data="@GridResult.Rows"
+                                PageSize="25"
+                                PagerVisible="true"
+                                PageSizeSelectorVisible="true"
+                                PageSizeSelectorItems="@PageSizeOptions"
+                                ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                TextWrapEnabled="false"
+                                ShowFilterRow="false"
+                                ShowSearchBox="false"
+                                ShowGroupPanel="false"
+                                CssClass="dr-result-grid">
+                            <Columns>
+                                @foreach (var col in GridResult.Columns)
+                                {
+                                    var colRef = col;
+                                    <DxGridDataColumn Caption="@colRef.Label"
+                                                      Width="@GetColumnWidth(colRef)"
+                                                      MinWidth="@GetColumnMinWidth(colRef)"
+                                                      TextAlignment="@GetColumnAlignment(colRef)">
+                                        <CellDisplayTemplate Context="cell">
+                                            @{
+                                                var row = (IReadOnlyDictionary<string, object?>)cell.DataItem;
+                                                var formatted = FormatCellValue(row, colRef);
+                                            }
+                                            <span title="@(formatted.Length > 36 ? formatted : null)">@formatted</span>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                }
+                            </Columns>
+                        </DxGrid>
+                    }
+                </section>
+            }
+        }
+    }
+</div>

@@ -1,0 +1,15 @@
+# Gate 0 policy read consistency
+
+The prototype first tested a bounded version-before/bindings/version-after algorithm in memory. The local SQL runner now exercises that same algorithm against synthetic SQL Server version/binding/audit tables using separate authoritative connections and deterministic administrative interleavings. The focused SQL checks passed; production metadata/administration and all isolation/topology combinations are not implemented or proven.
+
+Future SQL adapter requirements:
+
+- Metadata lives in the business host DefaultConnection DB. Every authorization-affecting metadata change commits binding/settings + immutable audit + company or GLOBAL version increment in ONE transaction; no independent autocommit increments.
+- Check BOTH version rows from authoritative DB on every protected operation; no circuit-held authority decision, EF tracked row reuse or TTL-only success. Missing expected metadata/version/package manifest fails closed.
+- Versions are monotonic bigint, never reset/reused (including disable/re-enable and restore). Restore/release identity must invalidate local caches and in-flight activation assumptions.
+- Read complete before-version vector, bindings, then after-version vector with fresh reads. Equality proves no committed relevant change during the binding read only if ALL relevant writers obey the atomic bump protocol. Retry boundedly on inequality; reject exhaustion/outage. Never assemble a binding view from cached rows of a different generation.
+- Cache keys include DB/host identity, trusted company, valid branch, package/version/action and company/global generation. Explicit branch denial overrides wildcard. Invalid branch never gains wildcard activation.
+- Alternative supported SNAPSHOT isolation requires DBA verification that isolation is enabled and the entire version/binding read uses one short consistent transaction. READ COMMITTED multi-statement reads without recheck are insufficient. Do not enable database isolation options as part of Gate 0.
+- Finish the short authority read before document/PR locks. Avoid metadata lock -> document lock inversions. Pin immutable state for an operation; next operation sees completed revocation. Node release manifest is verified separately from policy generation.
+
+Required SQL proof: two independent connections and deterministic barriers; admin atomically revoke while reader is between binding read and after-version read; assert retry to revoked generation or refusal, never mixed allow. Repeat GLOBAL revoke, branch override, audit/rowversion conflict, rollback-before-version bump, continuous churn exhaustion, authority outage, stale circuit and separate-company isolation. The owner subsequently ran the local scratch SQL proofs successfully: atomic binding/audit/version rollback, company/GLOBAL revocation retry, branch precedence/company isolation, stale rowversion rejection and bounded churn all PASS. Production metadata authority, outage/circuit and multi-node proofs remain outstanding; this is not full Gate 0 acceptance.

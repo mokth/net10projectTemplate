@@ -1,0 +1,124 @@
+@using ErpWeb.Core.Quality
+@using DevExpress.Blazor
+
+@if (ShouldRenderSection)
+{
+    <section class="@SectionCssClass" aria-label="Quality inspection">
+        <div class="qa-src-head">
+            <div>
+                <p class="qa-src-eyebrow">Quality</p>
+                <h2 class="qa-src-title">Quality inspection</h2>
+            </div>
+            <div class="qa-src-head__actions">
+                @if (ShowRequestButton)
+                {
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                              Text="Request QA"
+                              IconCssClass="fa-solid fa-clipboard-check"
+                              Click="@OpenRequestPopupAsync"
+                              Enabled="@(!IsLoading)" />
+                }
+            </div>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(ErrorText))
+        {
+            <p class="qa-src-err" role="alert">@ErrorText</p>
+        }
+
+        @if (!ShowRequestButton && !string.IsNullOrWhiteSpace(IneligibleHint) && (!ShowIneligibleHintOnlyWhenEmpty || LinkedCases.Count == 0))
+        {
+            <p class="qa-src-hint">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                <span>@IneligibleHint</span>
+            </p>
+        }
+        else if (ShowRequestButton && !string.IsNullOrWhiteSpace(EligibleCue))
+        {
+            <p class="qa-src-hint">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                <span>@EligibleCue</span>
+            </p>
+        }
+
+        @if (IsLoading)
+        {
+            <p class="qa-src-muted mb-0">Loading linked QA cases…</p>
+        }
+        else if (LinkedCases.Count > 0)
+        {
+            <div class="qa-src-table-wrap">
+                <table class="qa-src-table">
+                    <thead>
+                        <tr>
+                            <th>Case No</th>
+                            <th>Date</th>
+                            @if (ShowSourceTypeColumn)
+                            {
+                                <th>Scope</th>
+                            }
+                            <th>Outcome / Status</th>
+                            <th>Dispositions</th>
+                            <th class="qa-src-table__act"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in LinkedCases)
+                        {
+                            var outcome = QaOutcomeDisplayHelper.ForCase(item);
+                            <tr @key="item.CaseNo">
+                                <td class="code-style">
+                                    <strong>@item.CaseNo</strong>
+                                    @if (!string.IsNullOrWhiteSpace(item.Remarks))
+                                    {
+                                        <span class="qa-src-sub" title="@item.Remarks">@TruncateNote(item.Remarks)</span>
+                                    }
+                                </td>
+                                <td>@item.CaseDate.ToString("dd/MM/yyyy")</td>
+                                @if (ShowSourceTypeColumn)
+                                {
+                                    <td>@QaLabels.Source(item.SourceType)</td>
+                                }
+                                <td>
+                                    <span class="qa-pill @outcome.BadgeCss">@outcome.ShortLabel</span>
+                                </td>
+                                <td>@FormatDispositions(item)</td>
+                                <td class="qa-src-table__act">
+                                    <a class="qa-src-open" href="@BuildOpenHref(item.CaseNo)">Open QA</a>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else if (ShowRequestButton)
+        {
+            <p class="qa-src-muted mb-0">No quality inspections recorded for this document yet.</p>
+        }
+
+        @if (HasDefectiveFinalizedCase)
+        {
+            <div class="qa-src-callout qa-src-callout--warn" role="status">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>Rejected/held quantities are not automatically quarantined. Process Stock Transfer, Vendor Return, or Scrap separately if needed.</span>
+            </div>
+        }
+        else if (LinkedCases.Count > 0 || ShowRequestButton)
+        {
+            <p class="qa-src-foot mb-0">Quality inspection records do not change document status or stock.</p>
+        }
+    </section>
+
+    <QaRequestPopup @bind-Visible="@RequestPopupVisible"
+                    PrimarySourceType="@SourceType"
+                    SecondarySourceType="@SecondarySourceType"
+                    PrimarySourceLabel="@PrimarySourceLabel"
+                    SecondarySourceLabel="@SecondarySourceLabel"
+                    SourceHeaderId="@SourceHeaderId"
+                    LotIds="@LotIds"
+                    SourceDocNo="@SourceDocNo"
+                    ReturnUrl="@ReturnUrl"
+                    ExistingCases="@LinkedCases"
+                    OnCreated="@HandleCaseCreatedAsync" />
+}

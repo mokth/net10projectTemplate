@@ -1,4 +1,6 @@
 using ErpWeb.Core.Sales;
+using ErpWeb.Extensions.Abstractions;
+using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Sales.Transactions;
@@ -12,17 +14,21 @@ public partial class SpShipmentEditor
     [Parameter] public EventCallback OnCancelled { get; set; }
     [Parameter] public EventCallback<SaInvoiceDocument> OnApplied { get; set; }
     [Parameter] public EventCallback<(string Message, SaInvoiceDocument? Document)> OnApplyFailed { get; set; }
+    [Parameter] public EventCallback OnAccessDenied { get; set; }
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
 
     [Inject] private ISaInvoiceService Invoices { get; set; } = default!;
 
     protected string? ErrorMessage;
     protected bool IsSubmitting;
+    protected bool AccessDenied;
     private int _soLineNo;
     private decimal _requestedStdQty;
     private readonly List<EditorRow> _rows = [];
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!await CheckAccessAsync()) return;
         if (SoLineNo == _soLineNo && _rows.Count > 0)
         {
             return;
@@ -36,7 +42,9 @@ public partial class SpShipmentEditor
     {
         ErrorMessage = null;
         _rows.Clear();
+        if (!await CheckAccessAsync()) return;
         var result = await Invoices.GetShipmentEditAsync(InvNo, SoLineNo);
+        if (!await CheckAccessAsync()) return;
         if (!result.Succeeded || result.Document is null)
         {
             ErrorMessage = result.ErrorMessage ?? "Unable to load shipment edit snapshot.";
@@ -86,7 +94,9 @@ public partial class SpShipmentEditor
                 })
                 .ToList();
 
+            if (!await CheckAccessAsync()) return;
             var result = await Invoices.ReplaceShipmentLineAsync(InvNo, SoLineNo, lots, RowVersion);
+            if (!await CheckAccessAsync()) return;
             if (result.Succeeded && result.Document is not null)
             {
                 await OnApplied.InvokeAsync(result.Document);
@@ -120,6 +130,18 @@ public partial class SpShipmentEditor
     }
 
     private Task OnCancel() => OnCancelled.InvokeAsync();
+
+    private async Task<bool> CheckAccessAsync()
+    {
+        if (!AccessDenied && CommercialAccess is { Initial.MenuCode: ExtensionPageRoute.SalesInvoiceMenu,
+                Initial.ScreenKind: ExtensionPageRoute.EntryScreenKind } access && await access.CheckAsync()) return true;
+        AccessDenied = true;
+        _rows.Clear();
+        _requestedStdQty = 0;
+        ErrorMessage = "Access changed. Reopen this page to continue.";
+        await OnAccessDenied.InvokeAsync();
+        return false;
+    }
 
     private sealed class EditorRow
     {

@@ -1,0 +1,80 @@
+@page "/extensions/commercial/{ExtensionId}/{PageId}"
+@page "/extensions/commercial/{ExtensionId}/{PageId}/{Mode}"
+@page "/extensions/commercial/{ExtensionId}/{PageId}/{Mode}/{DocumentNo}"
+@page "/extensions/commercial/{ExtensionId}/{PageId}/{Mode}/{DocumentNo}/{Revision:int}"
+@attribute [Authorize(Policy = ErpWeb.Core.Authentication.ErpAuthPolicies.ErpAccess)]
+@using ErpWeb.Extensions.Abstractions
+@using ErpWeb.Extensions.Host
+@using ErpWeb.UI.Components.Pages
+@inject ExtensionPageCatalogue Catalogue
+@inject ICommercialPageRouter Router
+@implements IDisposable
+
+@if (_component is not null && _access is not null && _childParameters is not null && _standardType is not null)
+{
+    <CascadingValue Value="_access" @key="_generation">
+        <DynamicComponent Type="_component" Parameters="_childParameters" />
+    </CascadingValue>
+}
+else if (_checking)
+{
+    <p role="status">Checking access.</p>
+}
+else
+{
+    <p role="alert">This page is unavailable or you do not have access.</p>
+}
+
+@code {
+    [Parameter] public string ExtensionId { get; set; } = "";
+    [Parameter] public string PageId { get; set; } = "";
+    [Parameter] public string? Mode { get; set; }
+    [Parameter] public string? DocumentNo { get; set; }
+    [Parameter] public int? Revision { get; set; }
+    Type? _component, _standardType;
+    IDictionary<string, object>? _childParameters;
+    CommercialPageAccess? _access;
+    CancellationTokenSource? _pending;
+    long _generation;
+    bool _disposed, _checking;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var generation = ++_generation;
+        _access?.Dispose(); _access = null; _component = null; _standardType = null; _childParameters = null;
+        _pending?.Cancel(); _pending?.Dispose(); _pending = new();
+        var token = _pending.Token;
+        _checking = true;
+        try
+        {
+            var page = Catalogue.Find(ExtensionId, PageId);
+            if (page is null || !ExtensionPageRoute.IsCommercialScreen(page.Definition.ScreenKind)) return;
+            var standard = CommercialRouteMap.StandardComponent(page.Definition.MenuCode, page.Definition.ScreenKind, Mode, DocumentNo, Revision);
+            if (standard is null) return;
+            var decision = await Router.ResolveAsync(page.Definition.MenuCode, page.Definition.ScreenKind, token);
+            if (_disposed || generation != _generation || token.IsCancellationRequested || decision.Status != CommercialRouteStatus.Custom
+                || decision.ExtensionId != page.Package.ExtensionId || decision.PageId != page.Definition.PageId
+                || decision.BehaviorVersion != page.Definition.BehaviorVersion || decision.PackageVersion != page.Package.PackageVersion) return;
+            // A freshly authorized trusted component receives only the standard presentation fragment.
+            // No route-defined type, services, tenant, or database information is passed into the package.
+            var (type, parameters) = standard.Value;
+            RenderFragment child = builder =>
+            {
+                builder.OpenComponent<DynamicComponent>(0);
+                builder.AddAttribute(1, nameof(DynamicComponent.Type), type);
+                builder.AddAttribute(2, nameof(DynamicComponent.Parameters), parameters);
+                builder.CloseComponent();
+            };
+            _access = new(Router, decision);
+            _standardType = type; _component = page.Component;
+            _childParameters = new Dictionary<string, object> { ["ChildContent"] = child };
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally { if (!_disposed && generation == _generation) _checking = false; }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true; ++_generation; _access?.Dispose(); _pending?.Cancel(); _pending?.Dispose();
+    }
+}

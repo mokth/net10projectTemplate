@@ -1,6 +1,8 @@
 @page "/planning/finished-good-receipts/new"
 @page "/planning/finished-good-receipts/{Id:int}/edit"
 @page "/planning/finished-good-receipts/{Id:int}/view"
+@using ErpWeb.Core.Quality
+@using ErpWeb.UI.Quality
 @using Microsoft.AspNetCore.Components.Routing
 @inherits PageBase
 
@@ -50,6 +52,10 @@
                         <span class="iv-chip code-style">@Document.WorkOrderNo</span>
                     }
                     <span class="iv-chip">@Document.Status</span>
+                    @if (IsViewMode && QaOutcome is not null)
+                    {
+                        <QaHeroChip Outcome="@QaOutcome" />
+                    }
                 </div>
             </div>
             <div class="iv-hero__kpi">
@@ -90,15 +96,6 @@
                               IconCssClass="fa-solid fa-check"
                               Click="@OpenPostConfirm"
                               Enabled="@CanPost" />
-                }
-                @if (CanRequestQa)
-                {
-                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                              Text="Request QA"
-                              IconCssClass="fa-solid fa-clipboard-check"
-                              title="Inspection record only — posting approval not active"
-                              Click="@OnRequestQa"
-                              Enabled="@(!IsSubmitting)" />
                 }
                 @if (CanRollback)
                 {
@@ -295,6 +292,21 @@
             @if (ShowCompactReadiness)
             {
                 @ReadinessBlock
+            }
+
+            @if (Id > 0 && Document.Id > 0)
+            {
+                <QaSourceSection SourceType="@QaSourceTypes.FgStagingLot"
+                                 LotIds="@QaLotIds"
+                                 SourceDocNo="@(Document.BatchNo > 0 ? $"FG {Document.BatchNo}" : Document.WorkOrderNo)"
+                                 ReturnUrl="@QaReturnUrl"
+                                 CanRequestQa="@CanRequestQa"
+                                 EligibleCue="@QaEligibleCue"
+                                 IneligibleHint="@QaIneligibleHint"
+                                 ShowIneligibleHintOnlyWhenEmpty="true"
+                                 CardCssClass="iv-card"
+                                 OnOutcomeChanged="@OnQaOutcomeChanged"
+                                 OnStatusMessage="@OnQaStatusMessage" />
             }
 
             <footer class="pr-dp-footer">
@@ -620,6 +632,21 @@
             @if (ShowCompactReadiness)
             {
                 @ReadinessBlock
+            }
+
+            @if (Id > 0 && Document.Id > 0)
+            {
+                <QaSourceSection SourceType="@QaSourceTypes.FgStagingLot"
+                                 LotIds="@QaLotIds"
+                                 SourceDocNo="@(Document.BatchNo > 0 ? $"FG {Document.BatchNo}" : Document.WorkOrderNo)"
+                                 ReturnUrl="@QaReturnUrl"
+                                 CanRequestQa="@CanRequestQa"
+                                 EligibleCue="@QaEligibleCue"
+                                 IneligibleHint="@QaIneligibleHint"
+                                 ShowIneligibleHintOnlyWhenEmpty="true"
+                                 CardCssClass="iv-card"
+                                 OnOutcomeChanged="@OnQaOutcomeChanged"
+                                 OnStatusMessage="@OnQaStatusMessage" />
             }
 
             <footer class="pr-dp-footer">

@@ -1,0 +1,14 @@
+PASS schema1 unchanged
+PASS schema1 to 2
+PASS schema2 to 3
+PASS schema3 both catalogues forward
+PASS missing catalogue
+PASS wrong digest
+PASS field kind reuse
+PASS same version digest change
+PASS missing PO declaration
+PASS same behavior change requires review
+PASS exact reviewed behavior change
+PASS downgrade behavior
+PASS stale review rejected
+PASS 13 compatibility checks. Synthetic fixtures only; no customer release approval.

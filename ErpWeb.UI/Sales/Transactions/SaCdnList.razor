@@ -79,8 +79,8 @@
                               IconCssClass="fa-solid fa-magnifying-glass"
                               CssClass="erp-inline-search__button"
                               Click="@ApplySearchAsync"
-                              aria-label="Search sales credit notes"
-                              title="Search sales credit notes" />
+                              aria-label="@SearchButtonLabel"
+                              title="@SearchButtonLabel" />
                 </div>
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                           Text="FILTER"
@@ -118,10 +118,22 @@
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnSelectedColumnHandle="@onSelectColHandle"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCode"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Sales, MenuCode == MenuCodes.SalesDebitNote ? ReportDocTypes.DebitNote : ReportDocTypes.CreditNote, MenuCode, row.DocNo, row.DocNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">
+                    @if (CanAdd)
+                    {
+                        <div class="iv-list-compact__actions">
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                      Text="New"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@NavigateNew" />
+                        </div>
+                    }
                     @if (CompactRows.Count == 0)
                     {
                         <p class="text-muted mb-0">No @DocumentTypeName.ToLowerInvariant() match the current filters.</p>

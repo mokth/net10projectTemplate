@@ -4,10 +4,10 @@
     --sdoc-line: var(--line, #d7dde5);
     --sdoc-surface: var(--surface, #fff);
     --sdoc-soft: color-mix(in srgb, var(--sdoc-muted-text) 8%, var(--sdoc-surface));
-    --sdoc-ok: #17663a;
-    --sdoc-ok-bg: #eaf7ef;
-    --sdoc-hold: #b54708;
-    --sdoc-hold-bg: #fef4e6;
+    --sdoc-ok: var(--ok, #17663a);
+    --sdoc-ok-bg: var(--ok-bg, #eaf7ef);
+    --sdoc-hold: var(--warn, #b54708);
+    --sdoc-hold-bg: var(--warn-bg, #fef4e6);
     --sdoc-gap: 8px;
     --sdoc-pad: 12px 16px;
     --sdoc-titlebar-pad: 10px 16px;
@@ -316,11 +316,16 @@
 }
 
 .sdoc-page ::deep .sdoc-empty {
+    position: sticky;
+    left: 0;
     display: grid;
-    justify-items: center;
+    justify-items: start;
     gap: 8px;
-    padding: 36px 16px 28px;
-    text-align: center;
+    max-width: min(calc(100vw - 64px), 460px);
+    padding: 32px 20px 24px;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
     color: var(--sdoc-muted-text);
 }
 
@@ -373,15 +378,16 @@
 
 .sdoc-page ::deep .sdoc-footer {
     position: sticky;
-    bottom: 0;
+    bottom: -20px;
     z-index: 5;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin: 0 -4px -4px;
-    padding: var(--sdoc-footer-pad);
-    background: linear-gradient(180deg, transparent, var(--bg, #edf0f3) 28%);
+    margin: 4px -4px -4px;
+    padding: 10px 4px 14px;
+    background: var(--bg, #edf0f3);
+    border-top: var(--sdoc-border);
 }
 
 .sdoc-page ::deep .sdoc-footer__hint {
@@ -402,8 +408,13 @@
 
 .sdoc-page ::deep .sdoc-popup-body {
     max-height: min(72vh, 680px);
-    overflow: auto;
+    overflow-y: auto;
+    overflow-x: hidden;
     padding-right: 4px;
+}
+
+.sdoc-page ::deep .sdoc-popup-form {
+    margin: 0;
 }
 
 .sdoc-page ::deep .sdoc-popup-footer {
@@ -515,9 +526,22 @@
     .sdoc-page ::deep .sdoc-titlebar__status { grid-area: status; max-width: none; }
     .sdoc-page ::deep .sdoc-titlebar__kpi { grid-area: kpi; justify-self: start; text-align: left; }
 
+    .sdoc-page ::deep .sdoc-items__head {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .sdoc-page ::deep .sdoc-items__head .sdoc-footer__actions,
+    .sdoc-page ::deep .sdoc-items__head .sdoc-popup-footer__actions {
+        justify-content: flex-start;
+    }
+
     .sdoc-page ::deep .sdoc-footer {
         flex-direction: column;
         align-items: stretch;
+        gap: 6px;
+        padding: 8px 4px 14px;
     }
 
     .sdoc-page ::deep .sdoc-footer__actions {

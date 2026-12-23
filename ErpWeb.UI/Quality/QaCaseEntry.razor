@@ -44,6 +44,18 @@
                         @if (!string.IsNullOrWhiteSpace(PhaseChip))
                         {
                             <span class="mr-chip">@PhaseChip</span>
+                        <span class="mr-chip code-style">@CaseNoDisplay</span>
+                        @if (CurrentOutcome is not null)
+                        {
+                            <QaHeroChip Outcome="@CurrentOutcome" />
+                        }
+                        @if (!string.IsNullOrWhiteSpace(Header.SourceType))
+                        {
+                            <span class="mr-chip">@QaLabels.Source(Header.SourceType)</span>
+                        }
+                        @if (Header.HeldQty > 0m || Header.PhysicalHeldQty > 0m)
+                        {
+                            <span class="mr-chip">QA reserved</span>
                         }
                     </div>
                 </div>
@@ -54,40 +66,83 @@
             </header>
 
             <section class="mr-card">
-                <QaRecordOnlyBanner />
-                <ol class="qa-steps" aria-label="Quality case steps">
-                    <li class="@StepClass("source")">1. Source</li>
-                    <li class="@StepClass("inspect")">2. Inspect</li>
-                    <li class="@StepClass("review")">3. Review</li>
-                    <li class="@StepClass("followup")">4. Follow-up</li>
-                </ol>
-                <p class="mr-guidance qa-next-action">Next: @NextActionHint</p>
+                <div class="qa-top-strip">
+                    <ol class="qa-steps" aria-label="Quality workflow steps">
+                        <li class="@SimpleStepClass("inspect")">1. Inspect</li>
+                        @if (SeparateApprovalEnabled || IsPendingReview)
+                        {
+                            <li class="@SimpleStepClass("approval")">2. Approval</li>
+                            <li class="@SimpleStepClass("done")">3. Done</li>
+                        }
+                        else
+                        {
+                            <li class="@SimpleStepClass("done")">2. Done</li>
+                        }
+                    </ol>
+                    <p class="qa-record-strip mb-0">
+                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                        <span>Inspection record only — does not change stock balances or document posting.</span>
+                    </p>
+                </div>
+
                 @if (!string.IsNullOrWhiteSpace(Header.SourceCheckNote))
                 {
-                    <p class="mr-guidance qa-source-stale">Source needs review: @Header.SourceCheckNote Quality did not change the source document.</p>
+                    <div class="qa-callout qa-callout--err" role="alert">
+                        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                        <span>Source needs review: @Header.SourceCheckNote Quality did not change the source document.</span>
+                    </div>
                 }
-                @if (!string.IsNullOrWhiteSpace(Header.EligibilityNote))
+
+                @if (IsCompleted && TotalNonAcceptQty > 0m)
                 {
-                    <p class="mr-guidance">@Header.EligibilityNote</p>
+                    <div class="qa-callout qa-callout--warn" role="status">
+                        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                        <span>
+                            Record-only QA: @TotalNonAcceptQty.ToString("0.####") units marked Reject/Rework/Hold remain in regular stock.
+                            Process a Stock Transfer, Vendor Return, or Scrap separately if physical quarantine is needed.
+                        </span>
+                    </div>
                 }
-                <p class="mr-guidance">@Header.AttachmentsNote</p>
-                @if (IsIncoming)
+
+                @if (IsCompleted)
+                {
+                    <div class="qa-outcome-summary">
+                        <div class="qa-outcome-summary__head">
+                            @if (CurrentOutcome is not null)
+                            {
+                                <QaHeroChip Outcome="@CurrentOutcome" />
+                            }
+                            <span class="qa-outcome-summary__meta">
+                                @if (!string.IsNullOrWhiteSpace(Header.ReviewedBy))
+                                {
+                                    <span>Finalized by <strong>@Header.ReviewedBy</strong></span>
+                                }
+                                @if (Header.ReviewedAtUtc is not null)
+                                {
+                                    <span> · @Header.ReviewedAtUtc.Value.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</span>
+                                }
+                            </span>
+                        </div>
+                        <div class="qa-outcome-summary__totals">
+                            <span>Accept: <strong>@TotalAcceptQty.ToString("0.####")</strong></span>
+                            <span>Reject: <strong>@TotalRejectQty.ToString("0.####")</strong></span>
+                            <span>Rework: <strong>@TotalReworkQty.ToString("0.####")</strong></span>
+                            <span>Hold: <strong>@TotalHoldQty.ToString("0.####")</strong></span>
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(Header.ReviewRemarks))
+                        {
+                            <p class="qa-outcome-summary__remarks mb-0">Review remarks: @Header.ReviewRemarks</p>
+                        }
+                    </div>
+                }
+
+                @if (IsIncoming && !IsNewMode)
                 {
                     <div class="iv-chips" aria-label="Incoming quantities">
                         <span class="iv-chip">Delivered @Header.DeliveredQty.ToString("0.####")</span>
                         <span class="iv-chip">Accepted @Header.AcceptedQty.ToString("0.####")</span>
                         <span class="iv-chip">GRN posted @Header.PostedQty.ToString("0.####")</span>
-                        <span class="iv-chip">Supplier unaccepted @Header.RejectedQty.ToString("0.####")</span>
-                        <span class="iv-chip">Remaining @Header.RemainingQty.ToString("0.####")</span>
-                    </div>
-                }
-                @if (IsFgStaging)
-                {
-                    <div class="iv-chips" aria-label="Finished-goods quantities">
-                        <span class="iv-chip">Inspected @Header.DeliveredQty.ToString("0.####")</span>
-                        <span class="iv-chip">Accepted @Header.AcceptedQty.ToString("0.####")</span>
-                        <span class="iv-chip">FG posted @Header.PostedQty.ToString("0.####")</span>
-                        <span class="iv-chip">Rejected @Header.RejectedQty.ToString("0.####")</span>
+                        <span class="iv-chip">Unaccepted @Header.RejectedQty.ToString("0.####")</span>
                         <span class="iv-chip">Remaining @Header.RemainingQty.ToString("0.####")</span>
                     </div>
                 }
@@ -104,6 +159,7 @@
                         }
                     </div>
                 }
+
                 <DxFormLayout SizeMode="SizeMode.Small" CssClass="mr-header-form">
                     <DxFormLayoutItem Caption="Case date *" ColSpanMd="4">
                         <Template Context="field">
@@ -134,6 +190,7 @@
                             <div class="qa-source-row">
                                 <DxTextBox Text="@SourceDocumentDisplay"
                                            ReadOnly="true"
+                                           ValidationEnabled="false"
                                            NullText="Use Lookup to pick the source document" />
                                 @if (CanEditDocument)
                                 {
@@ -159,36 +216,139 @@
                     <DxFormLayoutItem Caption="PO / Rel" ColSpanMd="3">
                         <Template Context="field">
                             <DxTextBox Text="@PurchaseOrderDisplay"
+                            <DxTextBox Text="@Header.PoNo"
                                        ReadOnly="true"
+                                       ValidationEnabled="false"
                                        NullText="Filled from Lookup" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Supplier" ColSpanMd="6">
                         <Template Context="field">
-                            <DxTextBox Text="@SupplierDisplay" ReadOnly="true" />
+                            <DxTextBox Text="@SupplierDisplay" ReadOnly="true" ValidationEnabled="false" />
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Work order" ColSpanMd="6">
                         <Template Context="field">
-                            <DxTextBox @bind-Text="@Header.WorkOrderNo"
-                                       maxlength="30"
+                            <DxTextBox Text="@Header.WorkOrderNo"
                                        ReadOnly="true"
+                                       ValidationEnabled="false"
                                        NullText="Filled from Lookup" />
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Remarks" ColSpanMd="12">
-                        <Template Context="field">
-                            <DxMemo @bind-Text="@Header.Remarks"
-                                    Rows="2"
-                                    ReadOnly="@(!CanEditDocument)" />
-                        </Template>
-                    </DxFormLayoutItem>
+                    @if (CanEditDocument)
+                    {
+                        <DxFormLayoutItem Caption="Note for QC / Remarks" ColSpanMd="12">
+                            <Template Context="field">
+                                <DxMemo @bind-Text="@Header.Remarks"
+                                        Rows="2"
+                                        maxlength="500"
+                                        NullText="Optional note or instructions for QC" />
+                            </Template>
+                        </DxFormLayoutItem>
+                    }
                 </DxFormLayout>
             </section>
 
+            @if (IsPendingReview)
+            {
+                <section class="mr-card qa-review-card" aria-label="QC approval">
+                    <div class="qa-outcome-summary">
+                        <div class="qa-outcome-summary__head">
+                            <strong>Inspector Outcome:</strong>
+                            <QaHeroChip Outcome="@InspectorSummaryOutcome" />
+                            @if (!string.IsNullOrWhiteSpace(Header.InspectedBy))
+                            {
+                                <span class="qa-outcome-summary__meta">
+                                    by <strong>@Header.InspectedBy</strong>
+                                    @if (Header.InspectedAtUtc is not null)
+                                    {
+                                        <span> · @Header.InspectedAtUtc.Value.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</span>
+                                    }
+                                </span>
+                            }
+                        </div>
+                        <div class="qa-outcome-summary__totals">
+                            <span>Accept: <strong>@TotalAcceptQty.ToString("0.####")</strong></span>
+                            <span>Reject: <strong>@TotalRejectQty.ToString("0.####")</strong></span>
+                            <span>Rework: <strong>@TotalReworkQty.ToString("0.####")</strong></span>
+                            <span>Hold: <strong>@TotalHoldQty.ToString("0.####")</strong></span>
+                        </div>
+                    </div>
+
+                    @if (IsBlockedBySelfApproval)
+                    {
+                        <div class="qa-callout qa-callout--info" role="status">
+                            <i class="fa-solid fa-user-clock" aria-hidden="true"></i>
+                            <span>Waiting for another QC reviewer to review this inspection. You can withdraw to make edits.</span>
+                        </div>
+                    }
+                    else if (CanReviewCase)
+                    {
+                        <div class="qa-review-input">
+                            <label class="qa-field-label" for="qa-review-remarks">Review remarks (required for Return or Reject)</label>
+                            <DxMemo InputId="qa-review-remarks"
+                                    @bind-Text="@ReviewRemarks"
+                                    Rows="2"
+                                    maxlength="500"
+                                    Enabled="@(!IsSubmitting)"
+                                    NullText="Optional for Approve; enter a reason to Return to Inspector or Reject Case…" />
+                        </div>
+                        <div class="qa-review-actions">
+                            <DxButton RenderStyle="ButtonRenderStyle.Warning"
+                                      Text="Return to Inspector"
+                                      IconCssClass="fa-solid fa-rotate-left"
+                                      title="Send back to inspector to fix inspection"
+                                      Click="@BeginReturnToInspectorAsync"
+                                      Enabled="@(!IsSubmitting)" />
+                            @if (CanRejectPermission)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                          Text="Reject Case"
+                                          IconCssClass="fa-solid fa-ban"
+                                          Click="@BeginRejectCaseAsync"
+                                          Enabled="@(!IsSubmitting)" />
+                            }
+                            @if (CanApprovePermission)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Success"
+                                          Text="@(IsSubmitting ? "Approving…" : "Approve Result")"
+                                          IconCssClass="fa-solid fa-check"
+                                          Click="@OnApproveAsync"
+                                          Enabled="@(!IsSubmitting)" />
+                            }
+                        </div>
+                    }
+                </section>
+            }
+
             <section class="mr-card">
+                @if (!CanEditDocument && !string.IsNullOrWhiteSpace(Header.Remarks))
+                {
+                    <div class="qa-clerk-note" role="note">
+                        <i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
+                        <div>
+                            <strong>Note for QC:</strong>
+                            <span>@Header.Remarks</span>
+                        </div>
+                    </div>
+                }
+
+                @if (CanInspect && !string.IsNullOrWhiteSpace(Header.ReviewRemarks))
+                {
+                    <div class="qa-callout qa-callout--warn" role="status">
+                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                        <span><strong>Returned by reviewer:</strong> @Header.ReviewRemarks</span>
+                    </div>
+                }
+
                 <div class="qa-line-head">
-                    <h2>@(CanInspect ? "Inspect" : "Lines")</h2>
+                    <div>
+                        <h2>@(CanInspect ? "Inspection" : "Lines")</h2>
+                        @if (CanInspect)
+                        {
+                            <p class="qa-line-sub mb-0">Evaluated Qty must equal line/lot qty; record physical sample size in remarks.</p>
+                        }
+                    </div>
                     <div class="qa-line-head__actions">
                         @if (CanEditDocument)
                         {
@@ -200,12 +360,9 @@
                         else if (CanInspect)
                         {
                             <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                      Text="Pass full amount"
-                                      Click="@BeginPassAll"
-                                      Enabled="@(!IsSubmitting && Lines.Count > 0)" />
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                      Text="@(IsSubmitting ? "Saving…" : "Save all")"
-                                      Click="@SaveAllInspectionsAsync"
+                                      Text="Pass All"
+                                      IconCssClass="fa-solid fa-check-double"
+                                      Click="@ApplyPassAll"
                                       Enabled="@(!IsSubmitting && Lines.Count > 0)" />
                         }
                     </div>
@@ -214,7 +371,7 @@
                 {
                     <div class="mr-empty">
                         <h3>No lines yet</h3>
-                        <p>Use Lookup or Add line to pick items from the source document. Item, UOM, lot, PO and work order cannot be typed.</p>
+                        <p>Use Lookup or Add line to pick items from the source document.</p>
                     </div>
                 }
                 else if (CanInspect)
@@ -227,23 +384,25 @@
                                         <th>Line</th>
                                         <th>Item</th>
                                         <th class="qa-num">Qty</th>
-                                        <th class="qa-num">Inspected *</th>
-                                        <th class="qa-num">Pending</th>
+                                        <th class="qa-num" title="Must equal line/lot qty; record physical sample size in remarks">Evaluated Qty *</th>
                                         <th>Result *</th>
                                         <th class="qa-num">Accept</th>
                                         <th class="qa-num">Reject</th>
                                         <th class="qa-num">Rework</th>
                                         <th class="qa-num">Hold</th>
-                                        <th>Notes</th>
+                                        <th>Defect / Remark</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     @foreach (var line in Lines)
                                     {
-                                        <tr @key="line.LineNo" class="@(string.IsNullOrWhiteSpace(LineInspectError(line)) ? null : "qa-row-error")">
+                                        var lineErr = LineInspectError(line);
+                                        var isConditional = IsConditional(line);
+                                        var unallocated = UnallocatedQty(line);
+                                        <tr @key="line.LineNo" class="@(string.IsNullOrWhiteSpace(lineErr) ? null : "qa-row-error")">
                                             <td>@line.LineNo</td>
                                             <td>
-                                                @line.ItemCode
+                                                <strong class="code-style">@line.ItemCode</strong>
                                                 <span class="qa-muted">@line.ItemName</span>
                                                 @if (LinePurchaseOrder(line) is { } poReference)
                                                 {
@@ -253,43 +412,82 @@
                                                 {
                                                     <span class="qa-muted">Lot @line.LotNo</span>
                                                 }
-                                                @if (!string.IsNullOrWhiteSpace(LineInspectError(line)))
+                                                @if (isConditional && unallocated != 0m)
                                                 {
-                                                    <span class="qa-row-error__msg">@LineInspectError(line)</span>
+                                                    <span class="qa-unallocated">Unallocated: @unallocated.ToString("0.####")</span>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(lineErr))
+                                                {
+                                                    <span class="qa-row-error__msg">@lineErr</span>
                                                 }
                                             </td>
                                             <td class="qa-num">@line.Qty.ToString("n4") @line.Uom</td>
                                             <td class="qa-num">
-                                                <DxSpinEdit @bind-Value="@line.InspectedQty"
+                                                <DxSpinEdit Value="@line.InspectedQty"
+                                                            ValueChanged="@((decimal val) => OnLineInspectedQtyChanged(line, val))"
+                                                            ValueExpression="@(() => line.InspectedQty)"
                                                             MinValue="0m"
                                                             MaxValue="@line.Qty"
                                                             DisplayFormat="n4"
                                                             CssClass="qa-spin"
                                                             InputCssClass="required-field" />
                                             </td>
-                                            <td class="qa-num">@PendingQty(line).ToString("n4")</td>
                                             <td>
                                                 <DxComboBox Data="@ResultOptions"
+                                                            TData="QaNamedOption"
+                                                            TValue="string"
                                                             TextFieldName="@nameof(QaNamedOption.Name)"
                                                             ValueFieldName="@nameof(QaNamedOption.Key)"
-                                                            @bind-Value="@line.Result"
+                                                            Value="@line.Result"
+                                                            ValueChanged="@((string val) => OnLineResultChanged(line, val))"
+                                                            ValueExpression="@(() => line.Result)"
                                                             CssClass="qa-result"
                                                             InputCssClass="required-field" />
                                             </td>
                                             <td class="qa-num">
-                                                <DxSpinEdit @bind-Value="@line.AcceptQty" MinValue="0m" DisplayFormat="n4" CssClass="qa-spin" />
+                                                @if (isConditional)
+                                                {
+                                                    <DxSpinEdit @bind-Value="@line.AcceptQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
+                                                }
+                                                else
+                                                {
+                                                    <span>@line.AcceptQty.ToString("n4")</span>
+                                                }
                                             </td>
                                             <td class="qa-num">
-                                                <DxSpinEdit @bind-Value="@line.RejectQty" MinValue="0m" DisplayFormat="n4" CssClass="qa-spin" />
+                                                @if (isConditional)
+                                                {
+                                                    <DxSpinEdit @bind-Value="@line.RejectQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
+                                                }
+                                                else
+                                                {
+                                                    <span>@line.RejectQty.ToString("n4")</span>
+                                                }
                                             </td>
                                             <td class="qa-num">
-                                                <DxSpinEdit @bind-Value="@line.ReworkQty" MinValue="0m" DisplayFormat="n4" CssClass="qa-spin" />
+                                                @if (isConditional)
+                                                {
+                                                    <DxSpinEdit @bind-Value="@line.ReworkQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
+                                                }
+                                                else
+                                                {
+                                                    <span>@line.ReworkQty.ToString("n4")</span>
+                                                }
                                             </td>
                                             <td class="qa-num">
-                                                <DxSpinEdit @bind-Value="@line.HoldQty" MinValue="0m" DisplayFormat="n4" CssClass="qa-spin" />
+                                                @if (isConditional)
+                                                {
+                                                    <DxSpinEdit @bind-Value="@line.HoldQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" CssClass="qa-spin" />
+                                                }
+                                                else
+                                                {
+                                                    <span>@line.HoldQty.ToString("n4")</span>
+                                                }
                                             </td>
                                             <td>
-                                                <DxTextBox @bind-Text="@line.Notes" NullText="Optional" CssClass="qa-notes" />
+                                                <DxTextBox @bind-Text="@line.Notes"
+                                                           NullText="@LineNotesPlaceholder(line)"
+                                                           CssClass="@(IsNonPass(line) ? "qa-notes qa-notes--highlight" : "qa-notes")" />
                                             </td>
                                         </tr>
                                     }
@@ -300,9 +498,11 @@
                     <div class="qa-lines-compact">
                         @foreach (var line in Lines)
                         {
+                            var isConditional = IsConditional(line);
+                            var unallocated = UnallocatedQty(line);
                             <div class="qa-line-card qa-inspect-card" @key="line.LineNo">
                                 <div>
-                                    <strong>@line.ItemCode</strong>
+                                    <strong class="code-style">@line.ItemCode</strong>
                                     <span class="qa-muted"> · Line @line.LineNo · @line.Qty.ToString("n4") @line.Uom</span>
                                     @if (LinePurchaseOrder(line) is { } poReference)
                                     {
@@ -314,51 +514,63 @@
                                     }
                                 </div>
                                 <DxFormLayout SizeMode="SizeMode.Small">
-                                    <DxFormLayoutItem Caption="Inspected *" ColSpanMd="6">
+                                    <DxFormLayoutItem Caption="Evaluated Qty *" ColSpanMd="6">
                                         <Template Context="field">
-                                            <DxSpinEdit @bind-Value="@line.InspectedQty" MinValue="0m" MaxValue="@line.Qty" DisplayFormat="n4" InputCssClass="required-field" />
-                                        </Template>
-                                    </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Pending" ColSpanMd="6">
-                                        <Template Context="field">
-                                            <DxTextBox Text="@PendingQty(line).ToString("n4")" ReadOnly="true" />
-                                        </Template>
-                                    </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Result *" ColSpanMd="12">
-                                        <Template Context="field">
-                                            <DxComboBox Data="@ResultOptions"
-                                                        TextFieldName="@nameof(QaNamedOption.Name)"
-                                                        ValueFieldName="@nameof(QaNamedOption.Key)"
-                                                        @bind-Value="@line.Result"
+                                            <DxSpinEdit Value="@line.InspectedQty"
+                                                        ValueChanged="@((decimal val) => OnLineInspectedQtyChanged(line, val))"
+                                                        ValueExpression="@(() => line.InspectedQty)"
+                                                        MinValue="0m"
+                                                        MaxValue="@line.Qty"
+                                                        DisplayFormat="n4"
                                                         InputCssClass="required-field" />
                                         </Template>
                                     </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Accept" ColSpanMd="6">
+                                    <DxFormLayoutItem Caption="Result *" ColSpanMd="6">
                                         <Template Context="field">
-                                            <DxSpinEdit @bind-Value="@line.AcceptQty" MinValue="0m" DisplayFormat="n4" />
+                                            <DxComboBox Data="@ResultOptions"
+                                                        TData="QaNamedOption"
+                                                        TValue="string"
+                                                        TextFieldName="@nameof(QaNamedOption.Name)"
+                                                        ValueFieldName="@nameof(QaNamedOption.Key)"
+                                                        Value="@line.Result"
+                                                        ValueChanged="@((string val) => OnLineResultChanged(line, val))"
+                                                        ValueExpression="@(() => line.Result)"
+                                                        InputCssClass="required-field" />
                                         </Template>
                                     </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Reject" ColSpanMd="6">
+                                    @if (isConditional)
+                                    {
+                                        <DxFormLayoutItem Caption="Accept" ColSpanMd="6">
+                                            <Template Context="field">
+                                                <DxSpinEdit @bind-Value="@line.AcceptQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
+                                            </Template>
+                                        </DxFormLayoutItem>
+                                        <DxFormLayoutItem Caption="Reject" ColSpanMd="6">
+                                            <Template Context="field">
+                                                <DxSpinEdit @bind-Value="@line.RejectQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
+                                            </Template>
+                                        </DxFormLayoutItem>
+                                        <DxFormLayoutItem Caption="Rework" ColSpanMd="6">
+                                            <Template Context="field">
+                                                <DxSpinEdit @bind-Value="@line.ReworkQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
+                                            </Template>
+                                        </DxFormLayoutItem>
+                                        <DxFormLayoutItem Caption="Hold" ColSpanMd="6">
+                                            <Template Context="field">
+                                                <DxSpinEdit @bind-Value="@line.HoldQty" MinValue="0m" MaxValue="@line.InspectedQty" DisplayFormat="n4" />
+                                            </Template>
+                                        </DxFormLayoutItem>
+                                    }
+                                    <DxFormLayoutItem Caption="Defect / Remark" ColSpanMd="12">
                                         <Template Context="field">
-                                            <DxSpinEdit @bind-Value="@line.RejectQty" MinValue="0m" DisplayFormat="n4" />
-                                        </Template>
-                                    </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Rework" ColSpanMd="6">
-                                        <Template Context="field">
-                                            <DxSpinEdit @bind-Value="@line.ReworkQty" MinValue="0m" DisplayFormat="n4" />
-                                        </Template>
-                                    </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Hold" ColSpanMd="6">
-                                        <Template Context="field">
-                                            <DxSpinEdit @bind-Value="@line.HoldQty" MinValue="0m" DisplayFormat="n4" />
-                                        </Template>
-                                    </DxFormLayoutItem>
-                                    <DxFormLayoutItem Caption="Notes" ColSpanMd="12">
-                                        <Template Context="field">
-                                            <DxTextBox @bind-Text="@line.Notes" NullText="Optional" />
+                                            <DxTextBox @bind-Text="@line.Notes" NullText="@LineNotesPlaceholder(line)" />
                                         </Template>
                                     </DxFormLayoutItem>
                                 </DxFormLayout>
+                                @if (isConditional && unallocated != 0m)
+                                {
+                                    <p class="qa-unallocated mb-0">Unallocated: @unallocated.ToString("0.####")</p>
+                                }
                                 @if (!string.IsNullOrWhiteSpace(LineInspectError(line)))
                                 {
                                     <p class="qa-row-error__msg">@LineInspectError(line)</p>
@@ -375,11 +587,11 @@
                                 <tr>
                                     <th>Line</th>
                                     <th>Item</th>
-                                    <th class="qa-num">Qty</th>
-                                    <th class="qa-num">Inspected</th>
-                                    <th class="qa-num">Pending</th>
+                                    <th class="qa-num">@(CanEditIncomingQty ? "Delivered / Inspection Qty *" : "Qty")</th>
+                                    <th class="qa-num">Evaluated</th>
                                     <th>Result</th>
                                     <th>Disposition</th>
+                                    <th>Remarks</th>
                                     <th></th>
                                 </tr>
                             </thead>
@@ -389,8 +601,7 @@
                                     <tr @key="line.LineNo">
                                         <td>@line.LineNo</td>
                                         <td>
-                                            @line.ItemCode
-                                            <br />
+                                            <strong class="code-style">@line.ItemCode</strong>
                                             <span class="qa-muted">@line.ItemName</span>
                                             @if (LinePurchaseOrder(line) is { } poReference)
                                             {
@@ -401,11 +612,26 @@
                                                 <span class="qa-muted">Lot @line.LotNo</span>
                                             }
                                         </td>
-                                        <td class="qa-num">@line.Qty.ToString("n4") @line.Uom</td>
+                                        <td class="qa-num">
+                                            @if (CanEditIncomingQty)
+                                            {
+                                                <DxSpinEdit Value="@line.Qty"
+                                                            ValueChanged="@((decimal val) => OnDraftLineQtyChanged(line, val))"
+                                                            ValueExpression="@(() => line.Qty)"
+                                                            MinValue="0.0001m"
+                                                            DisplayFormat="n4"
+                                                            CssClass="qa-spin"
+                                                            InputCssClass="required-field" />
+                                            }
+                                            else
+                                            {
+                                                <span>@line.Qty.ToString("n4") @line.Uom</span>
+                                            }
+                                        </td>
                                         <td class="qa-num">@line.InspectedQty.ToString("n4")</td>
-                                        <td class="qa-num">@PendingQty(line).ToString("n4")</td>
                                         <td>@QaLabels.Result(line.Inspection?.Result)</td>
                                         <td>@DispositionSummary(line)</td>
+                                        <td>@(string.IsNullOrWhiteSpace(line.Notes) ? "—" : line.Notes)</td>
                                         <td>
                                             @if (CanEditDocument)
                                             {
@@ -422,14 +648,27 @@
                         {
                             <div class="qa-line-card" @key="line.LineNo">
                                 <div>
-                                    <strong>@line.ItemCode</strong>
+                                    <strong class="code-style">@line.ItemCode</strong>
                                     <span class="qa-muted"> · Line @line.LineNo</span>
                                     @if (LinePurchaseOrder(line) is { } poReference)
                                     {
                                         <p class="qa-muted mb-0">@poReference</p>
                                     }
                                     <p class="qa-muted mb-0">@line.Qty.ToString("n4") @line.Uom · Inspected @line.InspectedQty.ToString("n4") · Pending @PendingQty(line).ToString("n4")</p>
+                                    <p class="qa-muted mb-0">@line.Qty.ToString("n4") @line.Uom · Evaluated @line.InspectedQty.ToString("n4")</p>
                                     <p class="qa-muted mb-0">@QaLabels.Result(line.Inspection?.Result) · @DispositionSummary(line)</p>
+                                    @if (CanEditIncomingQty)
+                                    {
+                                        <div class="mt-2">
+                                            <label class="qa-field-label">Delivered / Inspection Qty *</label>
+                                            <DxSpinEdit Value="@line.Qty"
+                                                        ValueChanged="@((decimal val) => OnDraftLineQtyChanged(line, val))"
+                                                        ValueExpression="@(() => line.Qty)"
+                                                        MinValue="0.0001m"
+                                                        DisplayFormat="n4"
+                                                        InputCssClass="required-field" />
+                                        </div>
+                                    }
                                 </div>
                                 @if (CanEditDocument)
                                 {
@@ -441,100 +680,102 @@
                 }
             </section>
 
-            <section class="mr-card">
-                <h2>Follow-up</h2>
-                @if (!Header.FollowUpReady)
-                {
-                    <p class="mr-guidance">@QaCaseMessages.FollowUpNotInstalled</p>
-                }
-                else
-                {
-                    <p class="mr-guidance">These tasks track human work after reject, rework, or hold. They never post stock, scrap, vendor return, or credit notes.</p>
-                    @if (Header.OpenActionCount > 0)
+            @if (ShowFollowUpCard)
+            {
+                <section class="mr-card">
+                    <h2>Follow-up tasks</h2>
+                    @if (!Header.FollowUpReady)
                     {
-                        <p class="mr-guidance">@Header.OpenActionCount open follow-up task(s). The case cannot close until they are done or cancelled.</p>
-                    }
-                    @if (Header.Actions.Count == 0)
-                    {
-                        <p class="qa-muted">No follow-up tasks yet.</p>
+                        <p class="mr-guidance">@QaCaseMessages.FollowUpNotInstalled</p>
                     }
                     else
                     {
-                        <ul class="qa-destinations">
-                            @foreach (var action in Header.Actions)
-                            {
-                                <li>
-                                    <div>
-                                        <strong>@action.TypeLabel</strong>
-                                        <span class="qa-muted"> · Line @action.LineNo · @action.StatusLabel · @action.Qty.ToString("0.####")</span>
-                                        <p class="qa-muted mb-0">@(action.AssignedTo ?? "Unassigned") · @action.Reason</p>
-                                    </div>
-                                    @if (CanManageActions && action.IsOpen)
-                                    {
-                                        <div class="qa-line-head__actions">
-                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Start" Click="@(() => StartFollowUpAsync(action))" Enabled="@(!IsSubmitting)" />
-                                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Done" Click="@(() => CompleteFollowUpAsync(action))" Enabled="@(!IsSubmitting)" />
-                                            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Cancel task" Click="@(() => CancelFollowUpAsync(action))" Enabled="@(!IsSubmitting)" />
+                        <p class="mr-guidance">These tasks track human work after reject, rework, or hold. @Header.AttachmentsNote</p>
+                        @if (Header.OpenActionCount > 0)
+                        {
+                            <p class="mr-guidance">@Header.OpenActionCount open follow-up task(s). The case cannot close until they are done or cancelled.</p>
+                        }
+                        @if (Header.Actions.Count == 0)
+                        {
+                            <p class="qa-muted">No follow-up tasks yet.</p>
+                        }
+                        else
+                        {
+                            <ul class="qa-destinations">
+                                @foreach (var action in Header.Actions)
+                                {
+                                    <li>
+                                        <div>
+                                            <strong>@action.TypeLabel</strong>
+                                            <span class="qa-muted"> · Line @action.LineNo · @action.StatusLabel · @action.Qty.ToString("0.####")</span>
+                                            <p class="qa-muted mb-0">@(action.AssignedTo ?? "Unassigned") · @action.Reason</p>
                                         </div>
-                                    }
-                                </li>
-                            }
-                        </ul>
+                                        @if (CanManageActions && action.IsOpen)
+                                        {
+                                            <div class="qa-line-head__actions">
+                                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Start" Click="@(() => StartFollowUpAsync(action))" Enabled="@(!IsSubmitting)" />
+                                                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Done" Click="@(() => CompleteFollowUpAsync(action))" Enabled="@(!IsSubmitting)" />
+                                                <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Cancel task" Click="@(() => CancelFollowUpAsync(action))" Enabled="@(!IsSubmitting)" />
+                                            </div>
+                                        }
+                                    </li>
+                                }
+                            </ul>
+                        }
+                        @if (CanManageActions)
+                        {
+                            <DxFormLayout SizeMode="SizeMode.Small">
+                                <DxFormLayoutItem Caption="Line *" ColSpanMd="3">
+                                    <Template Context="field">
+                                        <DxSpinEdit @bind-Value="@DraftActionLineNo" MinValue="1" InputCssClass="required-field" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Type *" ColSpanMd="5">
+                                    <Template Context="field">
+                                        <DxComboBox Data="@ActionTypeOptions"
+                                                    TextFieldName="@nameof(QaNamedOption.Name)"
+                                                    ValueFieldName="@nameof(QaNamedOption.Key)"
+                                                    @bind-Value="@DraftActionType"
+                                                    InputCssClass="required-field" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="@(QaActionTypes.IsQuantitative(DraftActionType) ? "Qty *" : "Qty")" ColSpanMd="4">
+                                    <Template Context="field">
+                                        <DxSpinEdit @bind-Value="@DraftActionQty"
+                                                    MinValue="0m"
+                                                    DisplayFormat="n4"
+                                                    InputCssClass="@(QaActionTypes.IsQuantitative(DraftActionType) ? "required-field" : null)" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Assign to" ColSpanMd="4">
+                                    <Template Context="field">
+                                        <DxTextBox @bind-Text="@DraftActionAssignedTo" maxlength="20" NullText="User id" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Due" ColSpanMd="4">
+                                    <Template Context="field">
+                                        <DxDateEdit @bind-Date="@DraftActionDueDate" DisplayFormat="dd/MM/yyyy" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Reason *" ColSpanMd="12">
+                                    <Template Context="field">
+                                        <DxTextBox @bind-Text="@DraftActionReason" maxlength="250" NullText="Why this follow-up exists" InputCssClass="required-field" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                            </DxFormLayout>
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="Add follow-up"
+                                      Click="@SaveFollowUpAsync"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
                     }
-                    @if (CanManageActions)
-                    {
-                        <DxFormLayout SizeMode="SizeMode.Small">
-                            <DxFormLayoutItem Caption="Line *" ColSpanMd="3">
-                                <Template Context="field">
-                                    <DxSpinEdit @bind-Value="@DraftActionLineNo" MinValue="1" InputCssClass="required-field" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Type *" ColSpanMd="5">
-                                <Template Context="field">
-                                    <DxComboBox Data="@ActionTypeOptions"
-                                                TextFieldName="@nameof(QaNamedOption.Name)"
-                                                ValueFieldName="@nameof(QaNamedOption.Key)"
-                                                @bind-Value="@DraftActionType"
-                                                InputCssClass="required-field" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="@(QaActionTypes.IsQuantitative(DraftActionType) ? "Qty *" : "Qty")" ColSpanMd="4">
-                                <Template Context="field">
-                                    <DxSpinEdit @bind-Value="@DraftActionQty"
-                                                MinValue="0m"
-                                                DisplayFormat="n4"
-                                                InputCssClass="@(QaActionTypes.IsQuantitative(DraftActionType) ? "required-field" : null)" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Assign to" ColSpanMd="4">
-                                <Template Context="field">
-                                    <DxTextBox @bind-Text="@DraftActionAssignedTo" maxlength="20" NullText="User id" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Due" ColSpanMd="4">
-                                <Template Context="field">
-                                    <DxDateEdit @bind-Date="@DraftActionDueDate" DisplayFormat="dd/MM/yyyy" ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
-                                </Template>
-                            </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Reason *" ColSpanMd="12">
-                                <Template Context="field">
-                                    <DxTextBox @bind-Text="@DraftActionReason" maxlength="250" NullText="Why this follow-up exists" InputCssClass="required-field" />
-                                </Template>
-                            </DxFormLayoutItem>
-                        </DxFormLayout>
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Add follow-up"
-                                  Click="@SaveFollowUpAsync"
-                                  Enabled="@(!IsSubmitting)" />
-                    }
-                }
-            </section>
+                </section>
+            }
 
-            @if (Header.Attempts.Count > 0)
+            @if (Header.Attempts.Count > 1)
             {
                 <section class="mr-card">
                     <h2>Inspection attempts</h2>
-                    <p class="mr-guidance">Earlier attempts are kept. The line inspection result is the latest summary only.</p>
                     <ul class="qa-audit">
                         @foreach (var attempt in Header.Attempts)
                         {
@@ -555,11 +796,11 @@
                 </section>
             }
 
-            @if (Header.Destinations.Count > 0)
+            @if (Header.Destinations.Count > 0 && IsCompleted)
             {
                 <section class="mr-card">
-                    <h2>Existing transactions</h2>
-                    <p class="mr-guidance">These buttons open existing documents. They never post inventory, vendor returns, scrap, or credit notes from quality.</p>
+                    <h2>Related transactions</h2>
+                    <p class="mr-guidance">Shortcuts to open existing ERP documents. Quality never posts stock automatically.</p>
                     <ul class="qa-destinations">
                         @foreach (var destination in Header.Destinations)
                         {
@@ -601,15 +842,13 @@
             }
 
             <footer class="mr-footer">
-                    <p class="mr-footer__hint">
-                    @LineCountLabel. @NextActionHint Inspection record only — posting approval not active.
-                </p>
+                <p class="mr-footer__hint">@FooterHintText</p>
                 <div class="mr-footer__actions">
                     @if (IsViewMode)
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Back"
-                                  IconCssClass="fa-solid fa-xmark"
+                                  Text="@BackButtonText"
+                                  IconCssClass="fa-solid fa-arrow-left"
                                   Click="@OnCloseAsync" />
                         @if (CanCancelCase)
                         {
@@ -623,8 +862,8 @@
                         @if (CanEditFromView)
                         {
                             <PermissionAuthorize MenuCode="@MenuCodes.QualityWorkbench" Permission="@PermissionCodes.Edit">
-                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                          Text="Edit"
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          Text="Edit Draft"
                                           IconCssClass="fa-solid fa-pen"
                                           Click="@OnEditFromView" />
                             </PermissionAuthorize>
@@ -632,37 +871,44 @@
                         @if (CanSubmit)
                         {
                             <PermissionAuthorize MenuCode="@MenuCodes.QualityWorkbench" Permission="@PermissionCodes.Submit">
-                                <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Submit" Click="@OnSubmitAsync" Enabled="@(!IsSubmitting)" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                          Text="Submit for Inspection"
+                                          IconCssClass="fa-solid fa-paper-plane"
+                                          Click="@OnSubmitAsync"
+                                          Enabled="@(!IsSubmitting)" />
                             </PermissionAuthorize>
-                        }
-                        @if (CanStartInspection)
-                        {
-                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Start inspection" Click="@OnStartInspectionAsync" Enabled="@(!IsSubmitting)" />
                         }
                         @if (CanInspect)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                      Text="Save inspection"
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="@(IsSubmitting ? "Saving…" : "Save Progress")"
+                                      IconCssClass="fa-solid fa-floppy-disk"
                                       Click="@SaveAllInspectionsAsync"
                                       Enabled="@(!IsSubmitting && Lines.Count > 0)" />
+                            @if (!SeparateApprovalEnabled && CanCompleteDirect)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Success"
+                                          Text="Complete Inspection"
+                                          IconCssClass="fa-solid fa-check"
+                                          Click="@BeginCommitInspection"
+                                          Enabled="@(!IsSubmitting && Lines.Count > 0)" />
+                            }
+                            else if (SeparateApprovalEnabled && CanSubmitPermission)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                          Text="Submit for Approval"
+                                          IconCssClass="fa-solid fa-paper-plane"
+                                          Click="@BeginCommitInspection"
+                                          Enabled="@(!IsSubmitting && Lines.Count > 0)" />
+                            }
                         }
-                        @if (CanSubmitReview)
+                        @if (CanWithdraw)
                         {
-                            <PermissionAuthorize MenuCode="@MenuCodes.QualityWorkbench" Permission="@PermissionCodes.Submit">
-                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Submit for review" Click="@OnSubmitReviewAsync" Enabled="@(!IsSubmitting)" />
-                            </PermissionAuthorize>
-                        }
-                        @if (CanReject)
-                        {
-                            <PermissionAuthorize MenuCode="@MenuCodes.QualityWorkbench" Permission="@PermissionCodes.Reject">
-                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Reject" Click="@OnRejectAsync" Enabled="@(!IsSubmitting)" />
-                            </PermissionAuthorize>
-                        }
-                        @if (CanApprove)
-                        {
-                            <PermissionAuthorize MenuCode="@MenuCodes.QualityWorkbench" Permission="@PermissionCodes.Approve">
-                                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Approve" Click="@OnApproveAsync" Enabled="@(!IsSubmitting)" />
-                            </PermissionAuthorize>
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="Withdraw"
+                                      IconCssClass="fa-solid fa-rotate-left"
+                                      Click="@OnWithdrawAsync"
+                                      Enabled="@(!IsSubmitting)" />
                         }
                         @if (CanReleaseHold)
                         {
@@ -676,74 +922,106 @@
                         }
                         @if (CanCloseCase)
                         {
-                            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close case" Click="@OnCloseCaseAsync" Enabled="@(!IsSubmitting)" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Close case" Click="@OnCloseCaseAsync" Enabled="@(!IsSubmitting)" />
                         }
                     }
                     else
                     {
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                  Text="Cancel Edit"
+                                  Text="Cancel"
                                   IconCssClass="fa-solid fa-xmark"
                                   Click="@OnCancelAsync"
                                   Enabled="@(!IsSubmitting)" />
                         <PermissionAuthorize MenuCode="@MenuCodes.QualityWorkbench" Permission="@(IsNewMode ? PermissionCodes.Add : PermissionCodes.Edit)">
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                      Text="@(IsSubmitting ? "Saving…" : "Save")"
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="@(IsSubmitting ? "Saving…" : "Save Draft")"
                                       IconCssClass="fa-solid fa-floppy-disk"
                                       Click="@OnSaveAsync"
                                       Enabled="@CanSave" />
                         </PermissionAuthorize>
+                        @if (CanSaveAndSubmitPermission)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                      Text="@(IsSubmitting ? "Submitting…" : "Save & Submit")"
+                                      IconCssClass="fa-solid fa-paper-plane"
+                                      Click="@OnSaveAndSubmitAsync"
+                                      Enabled="@CanSaveAndSubmit" />
+                        }
                     }
                 </div>
             </footer>
         }
     </div>
 
-    <DxPopup HeaderText="@LinePopupTitle"
+    <DxPopup HeaderText="@CommitInspectionPopupTitle"
              CloseOnOutsideClick="false"
-             Width="720px"
-             CssClass="mr-popup common-popup"
+             Width="480px"
+             CssClass="mr-confirm common-popup"
              ShowFooter="true"
-             @bind-Visible="@LinePopupVisible">
+             @bind-Visible="@ConfirmCommitInspectionVisible">
         <BodyContentTemplate>
-            <DxFormLayout SizeMode="SizeMode.Small">
-                <DxFormLayoutItem Caption="Item code" ColSpanMd="6">
-                    <Template Context="field">
-                        <DxTextBox @bind-Text="@PopupLine.ItemCode" maxlength="30" ReadOnly="true" />
-                    </Template>
-                </DxFormLayoutItem>
-                <DxFormLayoutItem Caption="Description" ColSpanMd="6">
-                    <Template Context="field">
-                        <DxTextBox @bind-Text="@PopupLine.ItemName" maxlength="100" ReadOnly="true" />
-                    </Template>
-                </DxFormLayoutItem>
-                <DxFormLayoutItem Caption="Quantity" ColSpanMd="4">
-                    <Template Context="field">
-                        <DxSpinEdit @bind-Value="@PopupLine.Qty" MinValue="0m" DisplayFormat="n4" Enabled="false" />
-                    </Template>
-                </DxFormLayoutItem>
-                <DxFormLayoutItem Caption="UOM" ColSpanMd="4">
-                    <Template Context="field">
-                        <DxTextBox @bind-Text="@PopupLine.Uom" maxlength="10" ReadOnly="true" />
-                    </Template>
-                </DxFormLayoutItem>
-                <DxFormLayoutItem Caption="Lot" ColSpanMd="4">
-                    <Template Context="field">
-                        <DxTextBox @bind-Text="@PopupLine.LotNo" maxlength="50" ReadOnly="true" />
-                    </Template>
-                </DxFormLayoutItem>
-            </DxFormLayout>
+            <p class="mr-confirm__copy">@CommitInspectionHeadline</p>
+            <div class="qa-confirm-totals">
+                <span>Accept: <strong>@TotalAcceptQty.ToString("0.####")</strong></span>
+                <span>Reject: <strong>@TotalRejectQty.ToString("0.####")</strong></span>
+                <span>Rework: <strong>@TotalReworkQty.ToString("0.####")</strong></span>
+                <span>Hold: <strong>@TotalHoldQty.ToString("0.####")</strong></span>
+            </div>
+            @if (BlankNonPassRemarksCount > 0)
+            {
+                <p class="qa-confirm-hint">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    @BlankNonPassRemarksCount Fail/Conditional line(s) have no defect remark. You can still continue or go back to add notes.
+                </p>
+            }
+            <p class="qa-muted mb-0">Inspection record only — stock balances and document posting are not changed.</p>
         </BodyContentTemplate>
         <FooterContentTemplate>
-            <div class="mr-popup-footer">
-                @if (!string.IsNullOrWhiteSpace(PopupError))
-                {
-                    <p class="mr-popup-error">@PopupError</p>
-                }
-                <div class="mr-popup-footer__actions">
-                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => LinePopupVisible = false)" />
-                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Save" Click="@CommitLineAsync" />
-                </div>
+            <div class="mr-popup-footer__actions">
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="Cancel"
+                          Click="@(() => ConfirmCommitInspectionVisible = false)"
+                          Enabled="@(!IsSubmitting)" />
+                <DxButton RenderStyle="@(SeparateApprovalEnabled ? ButtonRenderStyle.Primary : ButtonRenderStyle.Success)"
+                          Text="@(IsSubmitting ? "Submitting…" : (SeparateApprovalEnabled ? "Confirm & Submit" : "Confirm & Complete"))"
+                          Click="@ConfirmCommitInspectionAsync"
+                          Enabled="@(!IsSubmitting)" />
+            </div>
+        </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup HeaderText="@ReviewReasonPopupTitle"
+             CloseOnOutsideClick="false"
+             Width="480px"
+             CssClass="mr-confirm common-popup"
+             ShowFooter="true"
+             @bind-Visible="@ReviewReasonPopupVisible">
+        <BodyContentTemplate>
+            <p class="mr-confirm__copy">@ReviewReasonPopupCopy</p>
+            <div class="iv-field">
+                <label class="iv-field__label" for="qa-review-reason-popup">Reason *</label>
+                <DxMemo InputId="qa-review-reason-popup"
+                        @bind-Text="@ReviewRemarks"
+                        Rows="3"
+                        maxlength="500"
+                        NullText="Enter reason…"
+                        InputCssClass="required-field" />
+            </div>
+            @if (!string.IsNullOrWhiteSpace(ReviewReasonError))
+            {
+                <p class="mr-popup-error mt-2">@ReviewReasonError</p>
+            }
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <div class="mr-popup-footer__actions">
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="Cancel"
+                          Click="@(() => ReviewReasonPopupVisible = false)"
+                          Enabled="@(!IsSubmitting)" />
+                <DxButton RenderStyle="@(_reviewReasonAction == "reject" ? ButtonRenderStyle.Danger : ButtonRenderStyle.Warning)"
+                          Text="@(_reviewReasonAction == "reject" ? "Reject Case" : "Return to Inspector")"
+                          Click="@ConfirmReviewReasonAsync"
+                          Enabled="@(!IsSubmitting)" />
             </div>
         </FooterContentTemplate>
     </DxPopup>
@@ -780,7 +1058,7 @@
             </div>
             @if (SourceRows.Count == 0)
             {
-                <p class="qa-muted">No sources match. Item identity cannot be typed — change the search or pick a different source type.</p>
+                <p class="qa-muted">No sources match. Change the search or pick a different source type.</p>
             }
             else
             {
@@ -843,29 +1121,12 @@
              ShowFooter="true"
              @bind-Visible="@ConfirmCancelCaseVisible">
         <BodyContentTemplate>
-            <p class="mr-confirm__copy">Cancel case @CaseNoDisplay? The case stays on the workbench as cancelled. This does not delete it and does not change stock.</p>
+            <p class="mr-confirm__copy">Cancel case @CaseNoDisplay? The case stays on the workbench as cancelled. This does not change stock.</p>
         </BodyContentTemplate>
         <FooterContentTemplate>
             <div class="mr-popup-footer__actions">
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep case" Click="@(() => ConfirmCancelCaseVisible = false)" Enabled="@(!IsSubmitting)" />
                 <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Cancel Case" Click="@ConfirmCancelCaseAsync" Enabled="@(!IsSubmitting)" />
-            </div>
-        </FooterContentTemplate>
-    </DxPopup>
-
-    <DxPopup HeaderText="Pass full inspected amount?"
-             CloseOnOutsideClick="false"
-             Width="480px"
-             CssClass="mr-confirm common-popup"
-             ShowFooter="true"
-             @bind-Visible="@ConfirmPassAllVisible">
-        <BodyContentTemplate>
-            <p class="mr-confirm__copy">Set every line to pass the full case quantity and save the inspection? Uninspected remainder will be accepted. Stock is not changed.</p>
-        </BodyContentTemplate>
-        <FooterContentTemplate>
-            <div class="mr-popup-footer__actions">
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Keep editing" Click="@(() => ConfirmPassAllVisible = false)" Enabled="@(!IsSubmitting)" />
-                <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Pass and save" Click="@ConfirmPassAllAsync" Enabled="@(!IsSubmitting)" />
             </div>
         </FooterContentTemplate>
     </DxPopup>

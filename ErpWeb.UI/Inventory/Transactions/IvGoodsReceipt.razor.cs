@@ -37,6 +37,7 @@ public partial class IvGoodsReceipt : PageBase
     protected string TrxTypeDisplay = IvTrxTypes.GoodsReceive;
     protected bool LocationsLoading;
     protected bool CanEditPermission;
+    protected QaOutcomeDisplay? QaOutcome;
     protected DateTime ExpiryMinimumDate => Header.TrxDate.Date;
     protected bool LineExpiryEnabled =>
         LinePopup.LotControl
@@ -70,6 +71,14 @@ public partial class IvGoodsReceipt : PageBase
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
     protected bool IsStockGr => string.Equals(Header.TrxType, IvTrxTypes.GoodsReceive, StringComparison.OrdinalIgnoreCase);
+    protected bool IsPosted => string.Equals(BatchStatusDisplay, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase);
+    protected bool CanRequestQa => IsViewMode && IsStockGr && IsPosted && _batchId is > 0 && Lines.Count > 0;
+    protected string? QaIneligibleHint => IsViewMode && IsStockGr && !IsPosted && BatchNo is > 0
+        ? "Post this Goods Receipt to request QA."
+        : null;
+    protected string QaReturnUrl => BatchNo is > 0
+        ? $"/inventory/goods-receipts/view/{BatchNo.Value}"
+        : "/inventory/goods-receipts";
 
     protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
     protected bool CanEditFromView =>
@@ -133,6 +142,7 @@ public partial class IvGoodsReceipt : PageBase
         ConfirmTrxTypeVisible = false;
         _editingLine = null;
         _isDirty = false;
+        QaOutcome = null;
 
         try
         {
@@ -766,33 +776,9 @@ public partial class IvGoodsReceipt : PageBase
         return Task.CompletedTask;
     }
 
-    protected void OnRequestQa()
-    {
-        var line = Lines.FirstOrDefault();
-        var poNo = line?.PoNo ?? string.Empty;
-        var rel = line?.PoRelNo;
-        var returnUrl = IsNewMode
-            ? "/inventory/goods-receipts/new"
-            : $"/inventory/goods-receipts/{Mode}/{BatchNo}";
-        var posted = string.Equals(BatchStatusDisplay, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase);
-        var source = posted ? QaSourceTypes.PostedGrn : QaSourceTypes.IncomingPreGrn;
-        var href =
-            $"/quality/cases/new?source={Uri.EscapeDataString(source)}"
-            + $"&poNo={Uri.EscapeDataString(poNo)}"
-            + (rel is null ? string.Empty : $"&poRelNo={rel.Value}")
-            + $"&deliveryNote={Uri.EscapeDataString(Header.RefNo ?? string.Empty)}"
-            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
-        if (posted && _batchId is > 0)
-        {
-            href += $"&sourceHeaderId={_batchId.Value}";
-            if (BatchNo is > 0)
-            {
-                href += $"&sourceDocNo={Uri.EscapeDataString(BatchNo.Value.ToString())}";
-            }
-        }
+    protected void OnQaOutcomeChanged(QaOutcomeDisplay? outcome) => QaOutcome = outcome;
 
-        Navigation.NavigateTo(href);
-    }
+    protected void OnQaStatusMessage(string message) => StatusMessage = message;
 
     protected Task OnCloseAsync()
     {

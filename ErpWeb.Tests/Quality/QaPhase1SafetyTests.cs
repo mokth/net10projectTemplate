@@ -190,6 +190,8 @@ public class QaPhase1SafetyTests : IAsyncLifetime
     [Fact]
     public async Task Any_contributing_inspector_cannot_approve()
     {
+        await new QaPolicyService(_factory, _tenant.Object, _access.Object)
+            .SaveAsync(new QaPolicySaveCommand { InspectorApproverSeparation = true });
         var cases = CreateCaseService();
         var saved = await cases.SaveDraftAsync(TwoLineIncoming());
         var submitted = await cases.SubmitAsync(Review(saved.Case!));

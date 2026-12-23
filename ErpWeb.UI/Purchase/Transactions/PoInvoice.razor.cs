@@ -3,13 +3,17 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Security;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.Extensions.Abstractions;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
 
 namespace ErpWeb.UI.Purchase.Transactions;
 
-public partial class PoInvoice : PageBase
+public partial class PoInvoice : CommercialPageBase
 {
+    private Task<bool> CheckInvoiceAccessAsync(CancellationToken cancellationToken = default) =>
+        CheckInvoicePageAsync(ExtensionPageRoute.PurchaseInvoiceMenu, ExtensionPageRoute.EntryScreenKind, cancellationToken);
+
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public string? DocNo { get; set; }
 
@@ -45,6 +49,12 @@ public partial class PoInvoice : PageBase
     protected IReadOnlyList<object> SelectedPoLines { get; set; } = [];
     protected bool PoPickerVisible;
     protected bool PoPickerLoading;
+    protected bool LineEditVisible;
+    protected LineEdit? EditingLine;
+    protected decimal LineEditQty;
+    protected decimal LineEditUnitPrice;
+    protected string? LineEditGlCode;
+    protected string? LineEditError;
     protected string? PoPickerSearchText;
     protected int PoPickerTotalCount;
     protected bool PoPickerHasMore => PoPickerRows.Count < PoPickerTotalCount;
@@ -141,6 +151,7 @@ public partial class PoInvoice : PageBase
     /// </summary>
     protected override async Task OnParametersSetAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         await base.OnParametersSetAsync();
 
         var key = $"{Mode}:{DocNo}";
@@ -161,7 +172,9 @@ public partial class PoInvoice : PageBase
         _canAddCreditNote = false;
         _canAddDebitNote = false;
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var lookups = await Invoices.GetLookupsAsync();
+        if (!await CheckInvoiceAccessAsync()) return;
         if (lookups.Succeeded && lookups.Lookups is not null)
         {
             TaxGroups = lookups.Lookups.TaxGroups.ToList();
@@ -173,7 +186,9 @@ public partial class PoInvoice : PageBase
 
         if (!IsNew && !string.IsNullOrWhiteSpace(DocNo))
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.GetAsync(DocNo);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded || result.Document is null)
             {
                 ErrorMessage = result.ErrorMessage ?? "Document was not found.";
@@ -207,8 +222,11 @@ public partial class PoInvoice : PageBase
             && !string.IsNullOrWhiteSpace(Model.DocNo);
         if (postedInvoice)
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             _canAddCreditNote = await AccessRights.CanAsync(MenuCodes.PurchaseCreditNote, PermissionCodes.Add);
+            if (!await CheckInvoiceAccessAsync()) return;
             _canAddDebitNote = await AccessRights.CanAsync(MenuCodes.PurchaseDebitNote, PermissionCodes.Add);
+            if (!await CheckInvoiceAccessAsync()) return;
         }
 
         IsLoading = false;
@@ -250,7 +268,9 @@ public partial class PoInvoice : PageBase
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var defaults = await Invoices.GetVendorDefaultsAsync(Model.VendorCode, Model.DocDate);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (!defaults.Succeeded || defaults.VendorDefaults is null)
         {
             return;
@@ -309,11 +329,13 @@ public partial class PoInvoice : PageBase
         PoPickerLoading = true;
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.SearchInvoiceablePoLinesAsync(
                 Model.VendorCode,
                 PoPickerSearchText,
                 skip: append ? PoPickerRows.Count : 0,
                 take: 50);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage;
@@ -369,6 +391,7 @@ public partial class PoInvoice : PageBase
                 ICode = row.ICode ?? string.Empty,
                 IDesc = row.IDesc,
                 Qty = row.InvoiceableQty,
+                MaxInvoiceableQty = row.InvoiceableQty,
                 UnitPrice = row.PoUnitPrice,
                 SellingUom = row.PurchaseUom,
                 TaxGroup = row.TaxGroup,
@@ -386,6 +409,82 @@ public partial class PoInvoice : PageBase
         PoPickerVisible = false;
     }
 
+    protected void OpenLineEdit(LineEdit line)
+    {
+        if (!CanMutateLines)
+        {
+            return;
+        }
+
+        EditingLine = line;
+        LineEditQty = line.Qty;
+        LineEditUnitPrice = line.UnitPrice;
+        LineEditGlCode = line.ItemGlCode;
+        LineEditError = null;
+        LineEditVisible = true;
+    }
+
+    protected void CloseLineEdit()
+    {
+        LineEditVisible = false;
+        EditingLine = null;
+        LineEditError = null;
+    }
+
+    protected void ApplyLineEdit()
+    {
+        if (EditingLine is null || !CanMutateLines)
+        {
+            CloseLineEdit();
+            return;
+        }
+
+        if (LineEditQty <= 0m)
+        {
+            LineEditError = "Quantity must be greater than zero.";
+            return;
+        }
+
+        if (EditingLine.MaxInvoiceableQty.HasValue && LineEditQty > EditingLine.MaxInvoiceableQty.Value)
+        {
+            LineEditError = $"Quantity cannot exceed invoiceable quantity {EditingLine.MaxInvoiceableQty.Value:n4}.";
+            return;
+        }
+
+        if (LineEditUnitPrice < 0m)
+        {
+            LineEditError = "Unit price cannot be negative.";
+            return;
+        }
+
+        var trimmedGl = string.IsNullOrWhiteSpace(LineEditGlCode) ? null : LineEditGlCode.Trim();
+        if (trimmedGl is { Length: > 20 })
+        {
+            LineEditError = "Item GL code cannot exceed 20 characters.";
+            return;
+        }
+
+        EditingLine.Qty = Math.Round(LineEditQty, 4, MidpointRounding.AwayFromZero);
+        EditingLine.UnitPrice = Math.Round(LineEditUnitPrice, 6, MidpointRounding.AwayFromZero);
+        EditingLine.ItemGlCode = trimmedGl;
+        var amount = Math.Round(EditingLine.Qty * EditingLine.UnitPrice, 2, MidpointRounding.AwayFromZero);
+        EditingLine.Amount = amount;
+        EditingLine.NetAmount = amount;
+        RecalcTotals();
+        CloseLineEdit();
+    }
+
+    protected void RemoveLine(LineEdit line)
+    {
+        if (!CanMutateLines)
+        {
+            return;
+        }
+
+        EditLines.Remove(line);
+        RecalcTotals();
+    }
+
     protected async Task CopyFromInvAsync()
     {
         if (string.IsNullOrWhiteSpace(Model.InvNo))
@@ -394,7 +493,9 @@ public partial class PoInvoice : PageBase
             return;
         }
 
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.CopyFromInvoiceAsync(Model.InvNo);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (!result.Succeeded || result.Document is null)
         {
             ErrorMessage = result.ErrorMessage ?? "Unable to copy invoice.";
@@ -445,9 +546,11 @@ public partial class PoInvoice : PageBase
         try
         {
             var request = BuildRequest();
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = IsNew
                 ? await Invoices.SaveNewAsync(request)
                 : await Invoices.UpdateAsync(Model.DocNo, request);
+            if (!await CheckInvoiceAccessAsync()) return;
 
             if (!result.Succeeded || result.Document is null)
             {
@@ -486,10 +589,12 @@ public partial class PoInvoice : PageBase
         ValidationErrors.Clear();
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.PostAsync(
             [
                 new PoInvoiceKeyedRequest { DocNo = Model.DocNo, RowVersion = Model.RowVersion }
             ]);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage ?? "Post failed.";
@@ -516,10 +621,12 @@ public partial class PoInvoice : PageBase
         ValidationErrors.Clear();
         try
         {
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = await Invoices.RollbackAsync(
             [
                 new PoInvoiceKeyedRequest { DocNo = Model.DocNo, RowVersion = Model.RowVersion }
             ]);
+            if (!await CheckInvoiceAccessAsync()) return;
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage ?? "Rollback failed.";
@@ -537,7 +644,9 @@ public partial class PoInvoice : PageBase
 
     private async Task ReloadAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         var result = await Invoices.GetAsync(Model.DocNo);
+        if (!await CheckInvoiceAccessAsync()) return;
         if (result.Succeeded && result.Document is not null)
         {
             Model = result.Document;
@@ -613,6 +722,7 @@ public partial class PoInvoice : PageBase
         public string ICode { get; set; } = string.Empty;
         public string? IDesc { get; set; }
         public decimal Qty { get; set; }
+        public decimal? MaxInvoiceableQty { get; set; }
         public decimal UnitPrice { get; set; }
         public string? SellingUom { get; set; }
         public decimal ItemDiscount { get; set; }

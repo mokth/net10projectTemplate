@@ -13,6 +13,12 @@
    invalid HTML). The whole block is display:none above 767px, so no media query
    is needed here. */
 
+.iv-list-compact__actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 4px;
+}
+
 .iv-list-compact__row {
     display: grid;
     gap: 6px;
@@ -24,9 +30,9 @@
     gap: 6px;
     align-self: start;
     padding: 7px 11px;
-    border: 1px solid color-mix(in srgb, var(--danger, #b42318) 28%, #d7dde5);
+    border: 1px solid color-mix(in srgb, var(--danger, #b42318) 28%, var(--line, #d7dde5));
     border-radius: 8px;
-    background: color-mix(in srgb, var(--danger, #b42318) 8%, #fff);
+    background: color-mix(in srgb, var(--danger, #b42318) 8%, var(--surface, #fff));
     color: var(--danger, #b42318);
     font-size: 0.78rem;
     font-weight: 600;

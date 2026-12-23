@@ -42,6 +42,9 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
     private bool IsDraftCommitBusy;
     private MachineScheduleAllocationBackfillReport? BackfillReport;
     private MachineSchedulePlannerJob? RescheduleDialogJob;
+    private bool IsMultiSlotDrawerOpen;
+    private MachineSchedulePlannerJob? MultiSlotDrawerJob;
+    private MachineSchedulePlannerResource? MultiSlotDrawerResource;
     private bool IsAdvancedDialogOpen;
     private bool IsAdvancedBusy;
     private MachineScheduleAdvancedAction AdvancedAction;
@@ -140,14 +143,22 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         && (string.Equals(job.WorkOrderStatus, ProductionWorkOrderStatuses.Released, StringComparison.OrdinalIgnoreCase)
             || string.Equals(job.WorkOrderStatus, ProductionWorkOrderStatuses.InProgress, StringComparison.OrdinalIgnoreCase));
 
-    private bool CanInsertSplit => CanUseAdvancedActions && SelectedJob is { IsLocked: false, NeedsRemainingReplan: false, RemainingQuantity: > 0m };
-    private bool CanHoldJob => CanUseAdvancedActions && SelectedJob is { HasActiveHold: false, NeedsRemainingReplan: false };
-    private bool CanResumeJob => AdvancedActionsEnabled && CanEditSchedule && SelectedJob is { HasActiveHold: true, NeedsRemainingReplan: false };
+    private bool CanInsertSplit => CanUseAdvancedActions && SelectedJob is { IsLocked: false, NeedsRemainingReplan: false, RemainingQuantity: > 0m, HasPinnedSlots: false };
+    private bool CanPlanMultiSlots => CanUseAdvancedActions
+        && Board?.Readiness.PinSchemaReady == true
+        && !DraftWorkspace.IsActive
+        && SelectedJob is { IsLocked: false, HasActiveHold: false, NeedsRemainingReplan: false } job
+        && (job.PlannedQuantity > 0m || job.FuturePlannedQty > 0m || job.RemainingQuantity > 0m);
+    private bool CanHoldJob => CanUseAdvancedActions && SelectedJob is { HasActiveHold: false, NeedsRemainingReplan: false, HasPinnedSlots: false };
+    private bool CanResumeJob => AdvancedActionsEnabled && CanEditSchedule && SelectedJob is { HasActiveHold: true, NeedsRemainingReplan: false, HasPinnedSlots: false };
     private bool CanReplanRemaining => CanUseAdvancedActions
-        && SelectedJob is { } job
+        && SelectedJob is { HasPinnedSlots: false } job
         && (job.RemainingQuantity > 0m || job.FuturePlannedQty > 0m)
         && (!job.IsLocked || job.NeedsRemainingReplan || job.RemainingQuantity == 0m);
-    private bool CanReplanMaintenance => CanUseAdvancedActions && SelectedJob is { HasActiveHold: false, NeedsRemainingReplan: false };
+    private bool CanReplanMaintenance => CanUseAdvancedActions && SelectedJob is { HasActiveHold: false, NeedsRemainingReplan: false, HasPinnedSlots: false };
+
+    private const string PinnedOperationGuidance =
+        "This operation has pinned schedule slot(s). Use Plan Slots to edit or release pinned windows.";
 
     private string AdvancedTitle => AdvancedAction switch
     {
@@ -200,9 +211,11 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
             ? "Schedule changes are disabled until runtime readiness passes."
             : SelectedJob is { IsLocked: true, LockReason: { Length: > 0 } lockReason }
                 ? lockReason
-                : SelectedJob?.IsBackwardScheduled == true
-                    ? "Backward-scheduled operations are not eligible for rescheduling."
-                    : "This operation is not eligible for rescheduling.";
+                : SelectedJob?.HasPinnedSlots == true
+                    ? PinnedOperationGuidance
+                    : SelectedJob?.IsBackwardScheduled == true
+                        ? "Backward-scheduled operations are not eligible for rescheduling."
+                        : "This operation is not eligible for rescheduling.";
 
     private string ScheduleModeText => CanDragAppointments ? "Rescheduling enabled" : "View only";
 
@@ -1088,6 +1101,11 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
             args.Cancel = true;
             StatusMessage = job.LockReason ?? "This operation is locked and cannot be rescheduled.";
         }
+        else if (job.HasPinnedSlots)
+        {
+            args.Cancel = true;
+            StatusMessage = PinnedOperationGuidance;
+        }
     }
 
     private Task OnAppointmentUpdating(SchedulerAppointmentOperationEventArgs args)
@@ -1116,6 +1134,11 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
 
         SelectedAppointment = args.Appointment;
         IsDetailsOpen = true;
+        if (job.HasPinnedSlots)
+        {
+            StatusMessage = PinnedOperationGuidance;
+            return Task.CompletedTask;
+        }
         if (!CanReschedule(job))
         {
             StatusMessage = job.LockReason ?? "This operation is not eligible for rescheduling.";
@@ -1183,10 +1206,37 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         && CanEditSchedule
         && job is not null
         && !job.IsLocked
+        && !job.HasPinnedSlots
         && !job.NeedsRemainingReplan
         && !job.IsBackwardScheduled
         && (string.Equals(job.WorkOrderStatus, ProductionWorkOrderStatuses.Released, StringComparison.OrdinalIgnoreCase)
             || string.Equals(job.WorkOrderStatus, ProductionWorkOrderStatuses.InProgress, StringComparison.OrdinalIgnoreCase));
+
+    private void OpenMultiSlotDrawer()
+    {
+        if (!CanPlanMultiSlots || SelectedJob is not { } job)
+            return;
+
+        MultiSlotDrawerJob = job;
+        MultiSlotDrawerResource = Board?.Machines.FirstOrDefault(m =>
+            string.Equals(m.MachineCode, job.MachineCode, StringComparison.OrdinalIgnoreCase));
+        ErrorMessage = null;
+        IsMultiSlotDrawerOpen = true;
+    }
+
+    private void CloseMultiSlotDrawer()
+    {
+        IsMultiSlotDrawerOpen = false;
+        MultiSlotDrawerJob = null;
+        MultiSlotDrawerResource = null;
+    }
+
+    private async Task OnMultiSlotCommittedAsync(MachineScheduleMultiSlotCommitResult result)
+    {
+        CloseMultiSlotDrawer();
+        await ReloadAsync();
+        StatusMessage = result.Message;
+    }
 
     private void CloseRescheduleDialog()
     {
@@ -1853,9 +1903,12 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         var end = appt?.End ?? view.Appointment?.End ?? default;
         var desc = appt?.Description ?? view.Appointment?.Description;
         var status = appt?.IsConflict == true ? " · OVERLAP CONFLICT" : string.Empty;
+        var pinLine = appt?.IsPinned == true && appt.RequestedWindowStart is { } pStart && appt.RequestedWindowEnd is { } pEnd
+            ? $"\nPinned window: {pStart:dd MMM HH:mm}–{pEnd:HH:mm} (unused minutes inside requested window remain available)"
+            : string.Empty;
         return string.IsNullOrWhiteSpace(desc)
-            ? $"{tagPrefix}{subject} ({start:dd MMM HH:mm}–{end:HH:mm}){status}"
-            : $"{tagPrefix}{subject} ({start:dd MMM HH:mm}–{end:HH:mm}){status}\n{desc}";
+            ? $"{tagPrefix}{subject} ({start:dd MMM HH:mm}–{end:HH:mm}){status}{pinLine}"
+            : $"{tagPrefix}{subject} ({start:dd MMM HH:mm}–{end:HH:mm}){status}\n{desc}{pinLine}";
     }
 
     private static DxSchedulerDataStorage CreateStorage(
@@ -2564,6 +2617,8 @@ internal static class MachineSchedulePlannerColorRules
             if (string.Equals(appt.SegmentKind, ProductionMachineScheduleSegmentKinds.UrgentInsert, StringComparison.Ordinal)
                 || labelId == MachineSchedulePlannerLabelIds.UrgentInsert)
                 modifiers.Add("pr-machine-schedule-bar--is-urgent");
+            if (appt.IsPinned)
+                modifiers.Add("pr-machine-schedule-bar--is-pinned");
         }
 
         if (appt?.IsConflict == true)
@@ -2645,6 +2700,8 @@ internal static class MachineSchedulePlannerColorRules
                 badge = currentView == PlannerView.Day ? "CONFLICT" : "!";
             else if (string.Equals(appt.SegmentKind, ProductionMachineScheduleSegmentKinds.UrgentInsert, StringComparison.Ordinal))
                 badge = currentView == PlannerView.Day ? "URGENT" : "URG";
+            else if (appt.IsPinned)
+                badge = currentView == PlannerView.Day ? "PINNED" : "PIN";
             else if (appt.IsLate)
                 badge = currentView == PlannerView.Day ? "LATE" : "!";
             else if (appt.IsDraft)

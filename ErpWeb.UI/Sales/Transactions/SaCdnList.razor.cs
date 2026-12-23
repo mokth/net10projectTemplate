@@ -133,7 +133,9 @@ public partial class SaCdnList : PageBase, IDisposable
         string.Equals(_type, "DN", StringComparison.OrdinalIgnoreCase) ? "Sales Debit Note" : "Sales Credit Note";
 
     protected string HeroIcon =>
-        string.Equals(_type, "DN", StringComparison.OrdinalIgnoreCase) ? "fa-solid fa-file-plus" : "fa-solid fa-file-minus";
+        string.Equals(_type, "DN", StringComparison.OrdinalIgnoreCase)
+            ? "fa-solid fa-file-circle-plus"
+            : "fa-solid fa-file-circle-minus";
 
     protected string MenuCode =>
         string.Equals(_type, "DN", StringComparison.OrdinalIgnoreCase) ? MenuCodes.SalesDebitNote : MenuCodes.SalesCreditNote;
@@ -170,6 +172,11 @@ public partial class SaCdnList : PageBase, IDisposable
             ? "Search DN no, customer…"
             : "Search CN no, customer…";
 
+    protected string SearchButtonLabel =>
+        string.Equals(_type, "DN", StringComparison.OrdinalIgnoreCase)
+            ? "Search sales debit notes"
+            : "Search sales credit notes";
+
     protected string FilterTitle =>
         string.Equals(_type, "DN", StringComparison.OrdinalIgnoreCase)
             ? "Filter debit notes"
@@ -193,24 +200,37 @@ public partial class SaCdnList : PageBase, IDisposable
         new("POSTED", "POSTED")
     ];
 
-    protected List<GridColumnData> Columns { get; } =
-    [
-        new() { Caption = "Doc No.", FieldName = nameof(SaCdnListRow.DocNo), Size = GridColumnSize.DocumentNo, SortIndex = 0, VisibleIndex = 1 },
-        new() { Caption = "Date", FieldName = nameof(SaCdnListRow.DocDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
-        new() { Caption = "Status", FieldName = nameof(SaCdnListRow.Status), VisibleIndex = 3, Size = GridColumnSize.Status },
-        new() { Caption = "E-Inv", FieldName = nameof(SaCdnListRow.IrbmStatus), VisibleIndex = 4, Size = GridColumnSize.Status },
-        new() { Caption = "Customer", FieldName = nameof(SaCdnListRow.CustCode), VisibleIndex = 5, Size = GridColumnSize.Code },
-        new() { Caption = "Name", FieldName = nameof(SaCdnListRow.CustName), VisibleIndex = 6, Size = GridColumnSize.Name },
-        new() { Caption = "Invoice", FieldName = nameof(SaCdnListRow.InvNo), VisibleIndex = 7, Size = GridColumnSize.DocumentNo },
-        new() { Caption = "Total (incl. tax)", FieldName = nameof(SaCdnListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = 8, Size = GridColumnSize.Amount },
-        new() { Caption = "E-UUID", FieldName = nameof(SaCdnListRow.IrbmUuid), DataType = "link", VisibleIndex = 9, Size = GridColumnSize.Reference },
+    protected List<GridColumnData> Columns { get; private set; } = BuildColumns("CN");
+
+    private static List<GridColumnData> BuildColumns(string type)
+    {
+        var isDn = string.Equals(type, "DN", StringComparison.OrdinalIgnoreCase);
+        var cols = new List<GridColumnData>
+        {
+            new() { Caption = "Doc No.", FieldName = nameof(SaCdnListRow.DocNo), Size = GridColumnSize.DocumentNo, SortIndex = 0, VisibleIndex = 1 },
+            new() { Caption = "Date", FieldName = nameof(SaCdnListRow.DocDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
+            new() { Caption = "Status", FieldName = nameof(SaCdnListRow.Status), VisibleIndex = 3, Size = GridColumnSize.Status },
+            new() { Caption = "E-Inv", FieldName = nameof(SaCdnListRow.IrbmStatus), VisibleIndex = 4, Size = GridColumnSize.Status },
+            new() { Caption = "Customer", FieldName = nameof(SaCdnListRow.CustCode), VisibleIndex = 5, Size = GridColumnSize.Code },
+            new() { Caption = "Name", FieldName = nameof(SaCdnListRow.CustName), VisibleIndex = 6, Size = GridColumnSize.Name }
+        };
+
+        var nextIndex = 7;
+        if (!isDn)
+        {
+            cols.Add(new() { Caption = "Invoice", FieldName = nameof(SaCdnListRow.InvNo), VisibleIndex = nextIndex++, Size = GridColumnSize.DocumentNo });
+        }
+
+        cols.Add(new() { Caption = "Total (incl. tax)", FieldName = nameof(SaCdnListRow.TotAmnt), DataType = "decimal", DisplayFormat = "n2", VisibleIndex = nextIndex++, Size = GridColumnSize.Amount });
+        cols.Add(new() { Caption = "E-UUID", FieldName = nameof(SaCdnListRow.IrbmUuid), DataType = "link", VisibleIndex = nextIndex++, Size = GridColumnSize.Reference });
         // "E-Inv" and "E-Status" deliberately bind the SAME IrbmStatus property: that is exactly what the
         // invoice list shows, and the only difference is the explicit string rendering here. Do not "fix"
-        // one of them into a different binding. VisibleIndex must stay unique, hence 10 rather than 9.
-        new() { Caption = "E-Status", FieldName = nameof(SaCdnListRow.IrbmStatus), DataType = "string", VisibleIndex = 10, Size = GridColumnSize.Status },
-        new() { Caption = "Lines", FieldName = nameof(SaCdnListRow.LineCount), Width = "80px", VisibleIndex = 11, Size = GridColumnSize.Tiny },
-        ..AuditColumns.For(startVisibleIndex: 12)
-    ];
+        // one of them into a different binding. VisibleIndex must stay unique.
+        cols.Add(new() { Caption = "E-Status", FieldName = nameof(SaCdnListRow.IrbmStatus), DataType = "string", VisibleIndex = nextIndex++, Size = GridColumnSize.Status });
+        cols.Add(new() { Caption = "Lines", FieldName = nameof(SaCdnListRow.LineCount), Width = "80px", VisibleIndex = nextIndex++, Size = GridColumnSize.Tiny });
+        cols.AddRange(AuditColumns.For(startVisibleIndex: nextIndex));
+        return cols;
+    }
 
     protected List<ButtonInfo> Buttons { get; set; } = [];
     protected List<ButtonInfo> ActionButtons { get; set; } = [];
@@ -250,7 +270,8 @@ public partial class SaCdnList : PageBase, IDisposable
         // Re-entering the loading state matters on a family switch: the previous family's rows must not
         // stay on screen while the new bootstrap runs, and neither must its selection.
         IsBootstrapping = true;
-        _selectedRows.Clear();
+        ClearSelection();
+        Columns = BuildColumns(_type);
 
         DataSource = new SaCdnGridDataSource(SearchPageAsync);
         CanAdd = await AccessRights.CanAsync(MenuCode, PermissionCodes.Add);
@@ -310,7 +331,7 @@ public partial class SaCdnList : PageBase, IDisposable
         switch (mode)
         {
             case "NEW":
-                if (!CanAdd) { StatusMessage = "Access Denied!!"; return; }
+                if (!CanAdd) { ErrorMessage = "Access denied."; return; }
                 Navigation.NavigateTo(NewRoute);
                 break;
             case "DELETE": await BeginDeleteAsync(); break;
@@ -327,7 +348,7 @@ public partial class SaCdnList : PageBase, IDisposable
     {
         if (info.SelectedRow is null)
         {
-            StatusMessage = "No record selected.";
+            ErrorMessage = "No record selected.";
             return Task.CompletedTask;
         }
 
@@ -340,7 +361,7 @@ public partial class SaCdnList : PageBase, IDisposable
         {
             if (!CanEdit)
             {
-                StatusMessage = "Access Denied!!";
+                ErrorMessage = "Access denied.";
                 return Task.CompletedTask;
             }
 
@@ -371,8 +392,25 @@ public partial class SaCdnList : PageBase, IDisposable
         return Task.CompletedTask;
     }
 
+    protected void NavigateNew()
+    {
+        if (!CanAdd)
+        {
+            ErrorMessage = "Access denied.";
+            return;
+        }
+
+        Navigation.NavigateTo(NewRoute);
+    }
+
     protected void NavigateView(string docNo) =>
         Navigation.NavigateTo(ViewRoute(docNo));
+
+    private void ClearSelection()
+    {
+        _selectedRows.Clear();
+        _grid?.ClearSelection();
+    }
 
     /// <summary>
     /// Invalidates a pending debounced search and any in-flight response so the
@@ -393,6 +431,7 @@ public partial class SaCdnList : PageBase, IDisposable
     protected async Task ApplySearchAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -409,6 +448,7 @@ public partial class SaCdnList : PageBase, IDisposable
             await InvokeAsync(async () =>
             {
                 if (_disposed || version != Volatile.Read(ref _searchVersion)) return;
+                ClearSelection();
                 SyncDataSourceFilters();
                 await ReloadGridAsync();
             });
@@ -428,6 +468,7 @@ public partial class SaCdnList : PageBase, IDisposable
     protected async Task ApplyFiltersAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
@@ -439,6 +480,7 @@ public partial class SaCdnList : PageBase, IDisposable
     protected async Task ClearFiltersAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         DraftStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
@@ -496,7 +538,7 @@ public partial class SaCdnList : PageBase, IDisposable
                 {
                     StatusMessage = summary;
                     ConfirmVisible = false;
-                    _selectedRows.Clear();
+                    ClearSelection();
                     await ReloadGridAsync();
                 }
                 else
@@ -516,7 +558,7 @@ public partial class SaCdnList : PageBase, IDisposable
             {
                 StatusMessage = ConfirmAction == "DELETE" ? "Document(s) deleted." : "Done.";
                 ConfirmVisible = false;
-                _selectedRows.Clear();
+                ClearSelection();
                 await ReloadGridAsync();
             }
             else
@@ -550,7 +592,7 @@ public partial class SaCdnList : PageBase, IDisposable
         var permitted = action == EInvCancelAction ? CanCancelEInv : CanSubmitEInv;
         if (!permitted)
         {
-            StatusMessage = "Access Denied!!";
+            ErrorMessage = "Access denied.";
             return;
         }
 
@@ -565,7 +607,7 @@ public partial class SaCdnList : PageBase, IDisposable
                 return;
             }
 
-            StatusMessage = "No Record Selected!";
+            ErrorMessage = "No record selected.";
             return;
         }
 
@@ -661,7 +703,7 @@ public partial class SaCdnList : PageBase, IDisposable
             // Keep the selection when a row needs attention so the operator can retry just those rows.
             if (result.FailedCount == 0 && result.SkippedCount == 0)
             {
-                _selectedRows.Clear();
+                ClearSelection();
             }
 
             await ReloadGridAsync();
@@ -950,8 +992,8 @@ public partial class SaCdnList : PageBase, IDisposable
 
     private Task BeginDeleteAsync()
     {
-        if (!CanDelete) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
-        if (_selectedRows.Count == 0) { StatusMessage = "No Record Selected!"; return Task.CompletedTask; }
+        if (!CanDelete) { ErrorMessage = "Access denied."; return Task.CompletedTask; }
+        if (_selectedRows.Count == 0) { ErrorMessage = "No record selected."; return Task.CompletedTask; }
         var notNew = _selectedRows
             .Where(x => !string.Equals(x.Status, "NEW", StringComparison.OrdinalIgnoreCase))
             .Select(x => x.DocNo).ToList();
@@ -969,8 +1011,8 @@ public partial class SaCdnList : PageBase, IDisposable
 
     private Task BeginPostAsync()
     {
-        if (!CanPost) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
-        if (_selectedRows.Count == 0) { StatusMessage = "No Record Selected!"; return Task.CompletedTask; }
+        if (!CanPost) { ErrorMessage = "Access denied."; return Task.CompletedTask; }
+        if (_selectedRows.Count == 0) { ErrorMessage = "No record selected."; return Task.CompletedTask; }
 
         var notNew = _selectedRows
             .Where(x => !string.Equals(x.Status, "NEW", StringComparison.OrdinalIgnoreCase))
@@ -989,8 +1031,8 @@ public partial class SaCdnList : PageBase, IDisposable
 
     private Task BeginRollbackAsync()
     {
-        if (!CanRollback) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
-        if (_selectedRows.Count == 0) { StatusMessage = "No Record Selected!"; return Task.CompletedTask; }
+        if (!CanRollback) { ErrorMessage = "Access denied."; return Task.CompletedTask; }
+        if (_selectedRows.Count == 0) { ErrorMessage = "No record selected."; return Task.CompletedTask; }
 
         var notPosted = _selectedRows
             .Where(x => !string.Equals(x.Status, "POSTED", StringComparison.OrdinalIgnoreCase))
@@ -1035,6 +1077,11 @@ public partial class SaCdnList : PageBase, IDisposable
         query.Skip = 0;
         query.Take = 50;
         var result = await Cdns.SearchAsync(query);
+        if (_disposed || searchGeneration != Volatile.Read(ref _searchVersion))
+        {
+            return;
+        }
+
         if (result.Succeeded && result.ListPage is not null)
         {
             CompactRows = result.ListPage.Rows.ToList();

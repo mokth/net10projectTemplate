@@ -8,7 +8,7 @@ namespace ErpWeb.UI.Components.Common.Lookups;
 public sealed class SmartLookupState
 {
     public const int DefaultInputDelayMs = 550;
-    public const int DefaultNotFoundRestoreDelayMs = 900;
+    public const int DefaultNotFoundRestoreDelayMs = 1500;
 
     private long _requestSequence;
     private bool _disabled;

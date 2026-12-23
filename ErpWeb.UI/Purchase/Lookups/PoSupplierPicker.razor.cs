@@ -1,3 +1,4 @@
+using ErpWeb.UI.Components.Pages;
 using ErpWeb.Core.Lookups;
 using ErpWeb.Core.Purchase;
 using ErpWeb.UI.Components.Common.Lookups;
@@ -13,6 +14,7 @@ public partial class PoSupplierPicker
     private string? _secondaryText;
     private string? _lastResolvedCode;
 
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private IPoSupplierLookupService Lookups { get; set; } = default!;
 
     [Parameter] public string? SuppCode { get; set; }
@@ -33,10 +35,15 @@ public partial class PoSupplierPicker
         }
     }
 
-    private Task<LargeLookupResolveResult<PoSupplierLookupRow>> ResolveSupplierAsync(
+    private async Task<LargeLookupResolveResult<PoSupplierLookupRow>> ResolveSupplierAsync(
         string text,
-        CancellationToken cancellationToken) =>
-        Lookups.ResolveSupplierAsync(text, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync(cancellationToken)) return LargeLookupResolveResult<PoSupplierLookupRow>.Fail("Page access changed. Reopen the document.");
+        var result = await Lookups.ResolveSupplierAsync(text, cancellationToken);
+        if (CommercialAccess is not null && !await CommercialAccess.CheckInvoiceContinuationAsync(cancellationToken)) return LargeLookupResolveResult<PoSupplierLookupRow>.Fail("Page access changed. Reopen the document.");
+        return result;
+    }
 
     private async Task CommitSelectionAsync(PoSupplierLookupRow row)
     {

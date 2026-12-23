@@ -39,6 +39,18 @@ public sealed class ProductionMachineScheduleSegment
     /// <summary>The segment this positive-remaining replacement was derived from, when known.</summary>
     public long? SourceSegmentId { get; set; }
 
+    /// <summary>AUTO | USER_WINDOW. Planning intent only; execution locking stays in SegmentStatus.</summary>
+    public string PinPolicy { get; set; } = ProductionMachineSchedulePinPolicies.Auto;
+
+    /// <summary>Stable manual slot identity across segment-set revisions. Required when PinPolicy is USER_WINDOW.</summary>
+    public Guid? PinSlotKey { get; set; }
+
+    /// <summary>User-requested hard window start (plant-local). Separate from snapped productive fragment start.</summary>
+    public DateTime? RequestedWindowStartDateTime { get; set; }
+
+    /// <summary>User-requested hard window end (plant-local). Separate from productive fragment end.</summary>
+    public DateTime? RequestedWindowEndDateTime { get; set; }
+
     public decimal PlannedOutputQty { get; set; }
     public string? OutputUom { get; set; }
 
@@ -146,6 +158,20 @@ public static class ProductionMachineScheduleSegmentStatuses
 
     public static bool IsKnown(string? value) =>
         value is not null && All.Contains(value, StringComparer.Ordinal);
+}
+
+public static class ProductionMachineSchedulePinPolicies
+{
+    public const string Auto = "AUTO";
+    public const string UserWindow = "USER_WINDOW";
+
+    public static readonly string[] All = [Auto, UserWindow];
+
+    public static bool IsKnown(string? value) =>
+        value is Auto or UserWindow;
+
+    public static bool IsUserWindow(string? value) =>
+        string.Equals(value, UserWindow, StringComparison.Ordinal);
 }
 
 public static class ProductionScheduleHoldTypes

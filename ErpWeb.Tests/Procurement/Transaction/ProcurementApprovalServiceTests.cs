@@ -892,7 +892,7 @@ public class ProcurementApprovalServiceTests : IAsyncLifetime
             Options.Create(new PoOrderOptions()),
             NullLogger<PoOrderAttachmentService>.Instance,
             approval);
-        return new PoOrderService(
+        return new PoOrderService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             tenant,
             Access().Object,

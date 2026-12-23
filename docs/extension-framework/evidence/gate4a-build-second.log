@@ -1,0 +1,33 @@
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,60): error RZ9979: Code blocks delimited by '@{...}' like '@{  }' for attributes are no longer supported. These features have been changed to use attribute syntax. Use 'attr="@(x => {... }"'. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,61): error RZ2005: The 'page' directive must appear at the start of the line. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,65): error RZ1011: The 'page' directives value(s) must be separated by whitespace. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,75): error RZ2005: The 'page' directive must appear at the start of the line. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,79): error RZ1011: The 'page' directives value(s) must be separated by whitespace. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotGenealogyInquiry.razor.cs(27,23): warning CS0108: 'IvLotGenealogyInquiry.ErrorMessage' hides inherited member 'PageBase.ErrorMessage'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotGenealogyInquiry.razor.cs(71,20): warning CS0108: 'IvLotGenealogyInquiry.IsBusy' hides inherited member 'PageBase.IsBusy'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotInquiry.razor.cs(28,40): warning CS0108: 'IvLotInquiry.Navigation' hides inherited member 'PageBase.Navigation'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrShiftList.razor.cs(24,40): warning CS0108: 'PrShiftList.Navigation' hides inherited member 'PageBase.Navigation'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Transactions\IvStockReturn.razor.cs(668,30): warning CS8602: Dereference of a possibly null reference. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrOperatorList.razor.cs(97,73): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrOperatorList.razor.cs(118,20): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\WorkOrders\PrFinishedGoodReceiptList.razor.cs(227,111): warning CS8602: Dereference of a possibly null reference. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+
+Build FAILED.
+
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotGenealogyInquiry.razor.cs(27,23): warning CS0108: 'IvLotGenealogyInquiry.ErrorMessage' hides inherited member 'PageBase.ErrorMessage'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotGenealogyInquiry.razor.cs(71,20): warning CS0108: 'IvLotGenealogyInquiry.IsBusy' hides inherited member 'PageBase.IsBusy'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Inquiry\IvLotInquiry.razor.cs(28,40): warning CS0108: 'IvLotInquiry.Navigation' hides inherited member 'PageBase.Navigation'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrShiftList.razor.cs(24,40): warning CS0108: 'PrShiftList.Navigation' hides inherited member 'PageBase.Navigation'. Use the new keyword if hiding was intended. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Inventory\Transactions\IvStockReturn.razor.cs(668,30): warning CS8602: Dereference of a possibly null reference. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrOperatorList.razor.cs(97,73): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrOperatorList.razor.cs(118,20): warning CS8601: Possible null reference assignment. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Planning\WorkOrders\PrFinishedGoodReceiptList.razor.cs(227,111): warning CS8602: Dereference of a possibly null reference. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,60): error RZ9979: Code blocks delimited by '@{...}' like '@{  }' for attributes are no longer supported. These features have been changed to use attribute syntax. Use 'attr="@(x => {... }"'. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,61): error RZ2005: The 'page' directive must appear at the start of the line. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,65): error RZ1011: The 'page' directives value(s) must be separated by whitespace. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,75): error RZ2005: The 'page' directive must appear at the start of the line. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+C:\wincom\net10projects\ErpWeb.UI\Admin\AdminExtensions.razor(113,79): error RZ1011: The 'page' directives value(s) must be separated by whitespace. [C:\wincom\net10projects\ErpWeb.UI\ErpWeb.UI.csproj]
+    8 Warning(s)
+    5 Error(s)
+
+Time Elapsed 00:00:43.00

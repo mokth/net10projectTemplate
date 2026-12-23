@@ -1,0 +1,7 @@
+[09:29:04 INF] Creating key {59ddf960-638c-4eea-87e3-cd3bf5e519e7} with creation date 2026-12-18 01:29:04Z, activation date 2026-12-18 01:29:04Z, and expiration date 2027-03-18 01:29:04Z.
+[09:29:04 WRN] No XML encryptor configured. Key {59ddf960-638c-4eea-87e3-cd3bf5e519e7} may be persisted to storage in unencrypted form.
+[09:29:04 INF] Writing data to file 'C:\wincom\net10projects\docs\extension-framework\poc\artifacts\foundation-startup-b04204e3b6b5441094e65283707dbb26\sample-trusted\keys\key-59ddf960-638c-4eea-87e3-cd3bf5e519e7.xml'.
+[09:29:05 INF] Now listening on: http://127.0.0.1:56119
+[09:29:05 INF] Application started. Press Ctrl+C to shut down.
+[09:29:05 INF] Hosting environment: Development
+[09:29:05 INF] Content root path: C:\wincom\net10projects\docs\extension-framework\poc\artifacts\gate4-df0192ca5d7940c19df220d30133ebd8\sample

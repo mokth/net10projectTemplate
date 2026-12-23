@@ -1,0 +1,6 @@
+**/bin/
+**/obj/
+poc/artifacts/
+evidence/*.binlog
+evidence/*.diagnostic.log
+**/__pycache__/

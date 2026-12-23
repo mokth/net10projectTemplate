@@ -554,12 +554,15 @@
                         </DxFormLayoutItem>
                         @if (CanViewCost)
                         {
-                            <DxFormLayoutItem Caption="Unit price" ColSpanMd="4">
+                            <DxFormLayoutItem Caption="Unit price (auto)" ColSpanMd="4">
                                 <Template>
                                     <DxSpinEdit Value="@Popup.UnitPrice"
                                                 ValueChanged="@((decimal v) => { Popup.UnitPrice = v; OnPopupQtyOrPriceChanged(); })"
                                                 Increment="0.01m"
-                                                Enabled="@(!PopupReadOnly)" ValueExpression="@(() => Popup.UnitPrice)" />
+                                                ReadOnly="true"
+                                                Enabled="@(!PopupReadOnly)"
+                                                ValueExpression="@(() => Popup.UnitPrice)" />
+                                    <div class="form-text">Resolved from item/vendor price on save.</div>
                                 </Template>
                             </DxFormLayoutItem>
                         }

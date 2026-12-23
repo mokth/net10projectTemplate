@@ -1,0 +1,93 @@
+@page "/reports/{DocumentNo}"
+@attribute [Authorize(Policy = "SpikeReport")]
+@rendermode InteractiveServer
+@implements IDisposable
+@inject AuthenticationStateProvider AuthenticationState
+@inject SpikeSessions Sessions
+
+<h1>Synthetic Reporting Spike</h1>
+<p>Development proof only; not a legal ERP report.</p>
+@if (report is null)
+{
+    <p role="alert">Report not available.</p>
+}
+else
+{
+    <p class="spike-view-checking" role="status">Checking report access…</p>
+    <p class="spike-view-unavailable" role="alert">Report not available.</p>
+    <div class="spike-view-content" data-spike-view-stamp="@viewStamp">
+        <a href="@($"spike/pdf/{Uri.EscapeDataString(DocumentNo)}")" data-enhance-nav="false">Authorized synthetic PDF</a>
+        <a href="spike/revoke" data-enhance-nav="false">Revoke test session</a>
+        <div style="height:75vh;min-height:500px">
+            <DxReportViewer @key="report" @ref="viewer" Report="report" OnCustomizeToolbar="CustomizeToolbar" OnCustomizeTabs="CustomizeTabs" />
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string DocumentNo { get; set; } = "";
+    private XtraReport? report;
+    private DxReportViewer? viewer;
+    private string? viewStamp;
+    private bool disposed;
+
+    protected override void OnInitialized() => AuthenticationState.AuthenticationStateChanged += AuthChanged;
+
+    protected override async Task OnParametersSetAsync() =>
+        ReplaceReport((await AuthenticationState.GetAuthenticationStateAsync()).User);
+
+    private void AuthChanged(Task<AuthenticationState> state) =>
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            var user = (await state).User;
+            if (disposed) return;
+            ReplaceReport(user);
+            StateHasChanged();
+        });
+
+    private void ReplaceReport(System.Security.Claims.ClaimsPrincipal user)
+    {
+        ReleaseReport();
+        var data = Sessions.Read(user, DocumentNo);
+        viewStamp = Sessions.ViewStamp(user);
+        if (data is not null && viewStamp is not null) report = SpikeReportFactory.Create(data);
+    }
+
+    private void ReleaseReport()
+    {
+        // DxReportViewer.ShouldDisposeReport defaults to true. Once a viewer has
+        // received this report, removal of the keyed viewer ends its ownership.
+        // Never dispose the report while that viewer is still rendering/disposing.
+        // Only an instance not yet mounted in a viewer needs parent cleanup.
+        if (viewer is null) report?.Dispose();
+        viewer = null;
+        report = null;
+        viewStamp = null;
+    }
+
+    private static void CustomizeToolbar(ToolbarModel toolbar)
+    {
+        // UI convenience only: authorization does not rely on hidden buttons.
+        foreach (var item in toolbar.AllItems.Where(x => x.Id == "ExportTo"))
+        {
+            item.GetEnabled = () => false;
+            item.Visible = false;
+        }
+    }
+
+    private static void CustomizeTabs(List<TabModel> tabs)
+    {
+        // Hide the native export configuration panel as well as the toolbar action.
+        // Both are UX restrictions only; the server gate/PDF endpoint control access.
+        foreach (var tab in tabs.Where(x => x.Id == "ReportViewer_Tabs_ExportOptions"))
+            tab.Visible = false;
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        AuthenticationState.AuthenticationStateChanged -= AuthChanged;
+        ReleaseReport();
+    }
+}

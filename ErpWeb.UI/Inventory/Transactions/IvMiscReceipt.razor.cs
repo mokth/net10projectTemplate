@@ -31,6 +31,7 @@ public partial class IvMiscReceipt : PageBase
     protected string BatchStatusDisplay = IvBatchStatuses.New;
     protected bool LocationsLoading;
     protected bool CanEditPermission;
+    protected QaOutcomeDisplay? QaOutcome;
     private int _locationLoadVersion;
     private string? _pendingDefLocation;
     private IvMiscReceiptLineVm? _editingLine;
@@ -78,10 +79,19 @@ public partial class IvMiscReceipt : PageBase
     protected decimal DocumentTotal => Lines.Sum(x => x.Amount);
     protected decimal PopupAmount => decimal.Round(Popup.Quantity * Popup.UnitPrice, 2);
     protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0;
+    protected bool IsPosted => string.Equals(BatchStatusDisplay, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase);
     protected bool CanRequestQa =>
-        BatchNo is > 0
+        IsViewMode
+        && BatchNo is > 0
+        && _batchId is > 0
         && Lines.Count > 0
-        && string.Equals(BatchStatusDisplay, IvBatchStatuses.Posted, StringComparison.OrdinalIgnoreCase);
+        && IsPosted;
+    protected string? QaIneligibleHint => IsViewMode && !IsPosted && BatchNo is > 0
+        ? "Post this Miscellaneous Receipt to request QA."
+        : null;
+    protected string QaReturnUrl => BatchNo is > 0
+        ? $"/inventory/misc-receipt/view/{BatchNo.Value}"
+        : "/inventory/misc-receipt";
     protected bool IsEditingLine => _editingLine is not null;
     protected string PopupTitle => IsEditingLine ? "Edit receipt line" : "Add receipt line";
     protected string PopupPrimaryText => IsEditingLine ? "Update item" : "Add item";
@@ -119,6 +129,7 @@ public partial class IvMiscReceipt : PageBase
         ConfirmDiscardVisible = false;
         _editingLine = null;
         _isDirty = false;
+        QaOutcome = null;
 
         try
         {
@@ -557,18 +568,9 @@ public partial class IvMiscReceipt : PageBase
         }
     }
 
-    protected void OnRequestQa()
-    {
-        var returnUrl = BatchNo is > 0
-            ? $"/inventory/misc-receipt/{(IsViewMode ? "view" : IsEditMode ? "edit" : "view")}/{BatchNo.Value}"
-            : "/inventory/misc-receipt/new";
-        var href =
-            $"/quality/cases/new?source={Uri.EscapeDataString(QaSourceTypes.InventoryStock)}"
-            + (_batchId is > 0 ? $"&sourceHeaderId={_batchId.Value}" : string.Empty)
-            + (BatchNo is > 0 ? $"&sourceDocNo={Uri.EscapeDataString(BatchNo.Value.ToString())}" : string.Empty)
-            + $"&returnUrl={Uri.EscapeDataString(returnUrl)}";
-        Navigation.NavigateTo(href);
-    }
+    protected void OnQaOutcomeChanged(QaOutcomeDisplay? outcome) => QaOutcome = outcome;
+
+    protected void OnQaStatusMessage(string message) => StatusMessage = message;
 
     protected Task OnCancelAsync()
     {

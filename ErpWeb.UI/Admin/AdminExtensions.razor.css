@@ -1,0 +1,11 @@
+.extension-admin__package { display: grid; gap: 1rem; }
+.extension-admin__summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; margin: 0; }
+.extension-admin__summary dt { color: var(--muted); font-size: .85rem; }
+.extension-admin__summary dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
+.extension-admin__actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: .6rem 0; }
+.extension-admin__setting { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+.extension-admin__setting p { margin: .35rem 0 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .extension-admin__setting { align-items: flex-start; flex-direction: column; } }
+.extension-admin__health-list { margin: 0; padding-left: 1.4rem; overflow-wrap: anywhere; }
+.extension-admin__health-list li { margin-bottom: .5rem; }
+.extension-admin details summary { cursor: pointer; margin-bottom: .65rem; font-weight: 600; }

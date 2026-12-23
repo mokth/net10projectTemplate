@@ -35,62 +35,8 @@ public sealed partial class MachineScheduleAdvancedPlanningService
             $"Superseded by {plan.Action}: {MachineScheduleSegmentPersistence.TrimReason(plan.Request.Reason)}");
         // The filtered unique index must see the old current sets superseded first.
         await db.SaveChangesAsync(cancellationToken);
-
-        var entities = new Dictionary<PlannedSegment, ProductionMachineScheduleSegment>();
-        foreach (var planned in plan.AllSegments)
-        {
-            var entity = new ProductionMachineScheduleSegment
-            {
-                CompanyCode = scope.CompanyCode,
-                BranchCode = scope.BranchCode!,
-                WorkOrderId = planned.WorkOrderId,
-                WorkOrderOperationId = planned.OperationId,
-                WorkOrderMachineId = planned.WorkOrderMachineId,
-                MachineCode = planned.MachineCode,
-                CreatedDate = now,
-                CreatedBy = user,
-                RowVersion = MachineScheduleSegmentPersistence.NewRowVersion(db)
-            };
-            db.ProductionMachineScheduleSegments.Add(entity);
-
-            entity.WorkOrderId = planned.WorkOrderId;
-            entity.WorkOrderOperationId = planned.OperationId;
-            entity.WorkOrderMachineId = planned.WorkOrderMachineId;
-            entity.MachineCode = planned.MachineCode;
-            entity.SegmentKind = planned.Kind;
-            entity.SegmentStatus = planned.Status;
-            entity.SourceSegmentId = planned.Existing?.Uid ?? planned.SourceSegmentId;
-            entity.PlannedOutputQty = planned.Qty;
-            entity.OutputUom = planned.Uom;
-            entity.PlannedCycleCount = planned.CycleCount;
-            entity.PlannedCycleSlots = planned.CycleSlots;
-            entity.ScheduledRunMinutes = planned.RunMinutes;
-            entity.ScheduledSetupSeconds = planned.SetupSeconds;
-            entity.ScheduledConversionSeconds = planned.ConversionSeconds;
-            entity.ScheduledQueueSeconds = planned.QueueSeconds;
-            entity.PlannedStartDateTime = planned.Start;
-            entity.PlannedCompletionDateTime = planned.Completion;
-            entity.CalendarHorizonStart = planned.HorizonStart;
-            entity.CalendarHorizonEnd = planned.HorizonEnd;
-            entity.SegmentScheduleSourceHash = planned.SourceHash;
-            entity.Reason = MachineScheduleSegmentPersistence.TrimReason(planned.Reason);
-            entity.ModifiedDate = now;
-            entity.ModifiedBy = user;
-            entities[planned] = entity;
-        }
-
-        foreach (var machineGroup in plan.SegmentsByMachine)
-        {
-            var ordered = machineGroup.Value.OrderBy(x => x.Start).ThenBy(x => x.Kind, StringComparer.Ordinal).ToList();
-            for (var i = 0; i < ordered.Count; i++)
-            {
-                ordered[i].Sequence = i + 1;
-                entities[ordered[i]].SegmentSequence = i + 1;
-            }
-        }
-
-        // Assign IDs before allocations reference them.
-        await db.SaveChangesAsync(cancellationToken);
+        if (OnPersistStageAsync is not null)
+            await OnPersistStageAsync("AfterSupersede");
 
         // Apply the date projection to the tracked aggregates. Dates only: snapshot, quantities,
         // selected machine and costing fields are never touched.
@@ -110,27 +56,35 @@ public sealed partial class MachineScheduleAdvancedPlanningService
         var machineById = machines.ToDictionary(x => x.Uid);
         var changedMachineIds = new HashSet<long>();
         var setByMachine = new Dictionary<long, ProductionMachineScheduleSegmentSet>();
-        var allocationLinks = new List<(ProductionMachineScheduleAllocation Allocation,
-            ProductionMachineScheduleSegment Segment)>();
+        var orderedPlannedByMachine = new Dictionary<long, List<PlannedSegment>>();
 
+        // Stage 1 (set-first ordering): update machine revisions/summaries, remove old allocations,
+        // and create new current SegmentSets FIRST so every inserted segment (especially USER_WINDOW
+        // pinned segments enforced by CK_PrMachineScheduleSegment_PinConsistency) receives a valid
+        // non-null SegmentSetID on initial INSERT.
         foreach (var machineId in machineIds)
         {
             if (!machineById.TryGetValue(machineId, out var machine))
                 continue;
             var machinePlanned = plan.SegmentsByMachine.TryGetValue(machineId, out var plannedSegments)
-                ? plannedSegments.OrderBy(x => x.Start).ToList()
+                ? plannedSegments
+                    .OrderBy(x => x.Start)
+                    .ThenBy(x => x.Kind, StringComparer.Ordinal)
+                    .ThenBy(x => x.PinSlotKey ?? Guid.Empty)
+                    .ToList()
                 : [];
-            var segmentEntities = machinePlanned.Select(x => entities[x]).ToList();
+            orderedPlannedByMachine[machineId] = machinePlanned;
+
             var oldMachineStart = machine.PlannedStartDateTime;
             machine.ScheduleRevision++;
             changedMachineIds.Add(machineId);
 
             var machineUnscheduled = plan.UnscheduledMachineIds.Contains(machineId)
                 || (plan.HasUnscheduledRemaining && machineId == plan.TargetMachine.Uid);
-            if (segmentEntities.Count > 0 && !machineUnscheduled)
+            if (machinePlanned.Count > 0 && !machineUnscheduled)
             {
-                var start = segmentEntities.Min(x => x.PlannedStartDateTime);
-                var completion = segmentEntities.Max(x => x.PlannedCompletionDateTime);
+                var start = machinePlanned.Min(x => x.Start);
+                var completion = machinePlanned.Max(x => x.Completion);
                 var executed = machine.Operation is not null
                     && (machine.Operation.GoodQty != 0m || machine.Operation.ProcessedQty != 0m
                         || machine.Operation.ScrapQty != 0m || machine.Operation.RejectQty != 0m
@@ -139,9 +93,9 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                 if (executed && oldMachineStart is DateTime oldStart && oldStart < start)
                     start = oldStart;
 
-                var horizonStart = segmentEntities.Min(x => x.CalendarHorizonStart)
+                var horizonStart = machinePlanned.Min(x => x.HorizonStart)
                     ?? start.Date.AddDays(-1);
-                var horizonEnd = segmentEntities.Max(x => x.CalendarHorizonEnd)
+                var horizonEnd = machinePlanned.Max(x => x.HorizonEnd)
                     ?? completion.Date.AddDays(1);
                 var sourceHash = await ComputeUnionHashAsync(
                     scope.CompanyCode, machine.MachineCode,
@@ -168,16 +122,6 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                 }
             }
 
-            if (segmentEntities.Count > 0)
-            {
-                foreach (var segment in segmentEntities)
-                {
-                    segment.MachineScheduleRevision = machine.ScheduleRevision;
-                    segment.ModifiedDate = now;
-                    segment.ModifiedBy = user;
-                }
-            }
-
             machine.ModifiedDate = now;
             machine.ModifiedBy = user;
 
@@ -196,12 +140,12 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                     : plan.Action == MachineScheduleAdvancedAction.MaintenanceReplan
                         ? ProductionMachineSchedulePlanningStates.MaintenanceUnscheduled
                         : ProductionMachineSchedulePlanningStates.ReplanRequired
-                : segmentEntities.Count == 0 && operation.RemainingQty <= 0m
+                : machinePlanned.Count == 0 && operation.RemainingQty <= 0m
                     ? ProductionMachineSchedulePlanningStates.Completed
                     : ProductionMachineSchedulePlanningStates.Scheduled;
             var set = MachineScheduleSegmentPersistence.BuildCurrentSet(
                 order, operation, machine, mode, planningState,
-                segmentEntities.Sum(x => x.PlannedOutputQty),
+                machinePlanned.Sum(x => x.Qty),
                 plan.Request.Reason, scope.UserId, now, db);
             db.ProductionMachineScheduleSegmentSets.Add(set);
             setByMachine[machineId] = set;
@@ -212,6 +156,82 @@ public sealed partial class MachineScheduleAdvancedPlanningService
             await MachineScheduleSegmentPersistence.RemoveAllocationLinksAsync(
                 db, existingAllocations, cancellationToken);
             db.ProductionMachineScheduleAllocations.RemoveRange(existingAllocations);
+        }
+
+        // Persist new SegmentSets and allocation deletions so SegmentSet.Uid exists before segment INSERT.
+        await db.SaveChangesAsync(cancellationToken);
+        if (OnPersistStageAsync is not null)
+            await OnPersistStageAsync("AfterSets");
+
+        // Stage 2: insert business segments with populated SegmentSetID, revision, and pin metadata.
+        var entities = new Dictionary<PlannedSegment, ProductionMachineScheduleSegment>();
+        foreach (var machineId in machineIds)
+        {
+            if (!orderedPlannedByMachine.TryGetValue(machineId, out var ordered)
+                || !setByMachine.TryGetValue(machineId, out var set)
+                || !machineById.TryGetValue(machineId, out var machine))
+                continue;
+
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var planned = ordered[i];
+                planned.Sequence = i + 1;
+                var entity = new ProductionMachineScheduleSegment
+                {
+                    CompanyCode = scope.CompanyCode,
+                    BranchCode = scope.BranchCode!,
+                    WorkOrderId = planned.WorkOrderId,
+                    WorkOrderOperationId = planned.OperationId,
+                    WorkOrderMachineId = planned.WorkOrderMachineId,
+                    MachineCode = planned.MachineCode,
+                    SegmentSetId = set.Uid,
+                    SegmentSequence = i + 1,
+                    SegmentKind = planned.Kind,
+                    SegmentStatus = planned.Status,
+                    PinPolicy = planned.PinPolicy,
+                    PinSlotKey = planned.PinSlotKey,
+                    RequestedWindowStartDateTime = planned.RequestedWindowStart,
+                    RequestedWindowEndDateTime = planned.RequestedWindowEnd,
+                    SourceSegmentId = planned.Existing?.Uid ?? planned.SourceSegmentId,
+                    PlannedOutputQty = planned.Qty,
+                    OutputUom = planned.Uom,
+                    PlannedCycleCount = planned.CycleCount,
+                    PlannedCycleSlots = planned.CycleSlots,
+                    ScheduledRunMinutes = planned.RunMinutes,
+                    ScheduledSetupSeconds = planned.SetupSeconds,
+                    ScheduledConversionSeconds = planned.ConversionSeconds,
+                    ScheduledQueueSeconds = planned.QueueSeconds,
+                    PlannedStartDateTime = planned.Start,
+                    PlannedCompletionDateTime = planned.Completion,
+                    CalendarHorizonStart = planned.HorizonStart,
+                    CalendarHorizonEnd = planned.HorizonEnd,
+                    SegmentScheduleSourceHash = planned.SourceHash,
+                    MachineScheduleRevision = machine.ScheduleRevision,
+                    Reason = MachineScheduleSegmentPersistence.TrimReason(planned.Reason),
+                    CreatedDate = now,
+                    CreatedBy = user,
+                    ModifiedDate = now,
+                    ModifiedBy = user,
+                    RowVersion = MachineScheduleSegmentPersistence.NewRowVersion(db)
+                };
+                db.ProductionMachineScheduleSegments.Add(entity);
+                entities[planned] = entity;
+            }
+        }
+
+        // Persist segments to obtain database-generated Segment UIDs before inserting allocations.
+        await db.SaveChangesAsync(cancellationToken);
+        if (OnPersistStageAsync is not null)
+            await OnPersistStageAsync("AfterSegments");
+
+        // Stage 3: insert productive allocation fragments referencing saved segment UIDs.
+        var allocationLinks = new List<(ProductionMachineScheduleAllocation Allocation,
+            ProductionMachineScheduleSegment Segment)>();
+        foreach (var machineId in machineIds)
+        {
+            if (!orderedPlannedByMachine.TryGetValue(machineId, out var machinePlanned)
+                || !machineById.TryGetValue(machineId, out var machine))
+                continue;
 
             var fragmentNo = 1;
             var createdBy = user;
@@ -244,11 +264,11 @@ public sealed partial class MachineScheduleAdvancedPlanningService
             }
         }
 
-        // Assign database identities before attaching each segment to its set and each
-        // productive allocation to its segment. The caller's transaction remains open.
+        // Persist allocations so Allocation.Uid exists before inserting one-to-one links.
         await db.SaveChangesAsync(cancellationToken);
-        foreach (var pair in entities)
-            pair.Value.SegmentSetId = setByMachine[pair.Key.WorkOrderMachineId].Uid;
+        if (OnPersistStageAsync is not null)
+            await OnPersistStageAsync("AfterAllocations");
+
         foreach (var (allocation, segment) in allocationLinks)
             MachineScheduleSegmentPersistence.AddAllocationLink(
                 db, allocation, segment, scope.UserId, now);
@@ -359,6 +379,10 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                     x.OperationId,
                     x.WorkOrderMachineId,
                     x.Kind,
+                    x.PinPolicy,
+                    x.PinSlotKey,
+                    x.RequestedWindowStart,
+                    x.RequestedWindowEnd,
                     x.Qty,
                     x.CycleCount,
                     x.SetupSeconds,

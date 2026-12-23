@@ -3,14 +3,19 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Services;
+using ErpWeb.Extensions.Abstractions;
 using ErpWeb.UI.Components.Pages;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
 
 namespace ErpWeb.UI.Sales.Transactions;
 
-public partial class SaDo : PageBase, IDisposable
+public partial class SaDo : CommercialPageBase, IDisposable
 {
+    private Task<bool> CheckDoAccessAsync(CancellationToken cancellationToken = default) =>
+        _disposed ? Task.FromResult(false) : CheckMappedPageAsync(ExtensionPageRoute.SalesDeliveryOrderMenu, ExtensionPageRoute.EntryScreenKind, cancellationToken);
+
     [Parameter] public string Mode { get; set; } = string.Empty;
     [Parameter] public string? DoNo { get; set; }
     [SupplyParameterFromQuery(Name = "sourceSo")]
@@ -25,6 +30,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected string? StatusMessage;
     protected bool IsLoading = true;
+    protected bool LoadFailed;
     protected bool IsSubmitting;
     protected bool PopupVisible;
     protected bool SoPickerVisible;
@@ -36,6 +42,7 @@ public partial class SaDo : PageBase, IDisposable
     protected bool ConcurrencyVisible;
     protected string? PopupError;
     protected string? SoPickerError;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanPostPermission;
     protected bool CanCreateInvoicePermission;
@@ -92,6 +99,7 @@ public partial class SaDo : PageBase, IDisposable
     private bool _isApplyingDefaults;
     private bool _hasShipment;
     private string? _pendingCustCode;
+    private string? _pendingNavigationUrl;
     private string? _discountMethod;
     private bool _decPoint;
     private bool? _taxable;
@@ -155,29 +163,47 @@ public partial class SaDo : PageBase, IDisposable
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
     protected bool IsPostedStatus => string.Equals(StatusDisplay, SaDoStatuses.Posted, StringComparison.OrdinalIgnoreCase);
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool CanEditDocument =>
+        !LoadFailed
+        && (IsNewMode || IsEditMode)
+        && !IsViewMode
+        && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && (IsNewMode ? CanAddPermission : CanEditPermission);
+    protected bool IsReadOnlyPresentation => IsViewMode || LoadFailed || !CanEditDocument;
+    protected bool HasUnsavedChanges => _isDirty && CanEditDocument && !IsSubmitting;
     protected bool CanEditAddresses =>
         CanEditDocument
         && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
         && !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanEditFromView =>
-        IsViewMode
+        !LoadFailed
+        && IsViewMode
         && CanEditPermission
         && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
         && !string.IsNullOrWhiteSpace(DoNo);
     protected string PageHeading => IsNewMode ? "New delivery order" : IsEditMode ? "Edit delivery order" : "View delivery order";
     protected string ModeChip => IsNewMode ? "New" : IsEditMode ? "Edit" : "View";
     protected string LineCountLabel => Lines.Count == 1 ? "1 line" : $"{Lines.Count} lines";
+    protected string FooterHint => BuildFooterHint();
     protected bool HasCustomer => !string.IsNullOrWhiteSpace(CustCode);
     protected bool CanMutateLines => CanEditDocument && HasCustomer && CurrRateValid && !IsSubmitting;
     protected bool CanOpenSoPicker => CanMutateLines && HasCustomer;
-    protected bool ShowSoSourceLauncher => IsNewMode && Lines.Count == 0 && (!HasCustomer || !string.IsNullOrWhiteSpace(SourceBootstrapMessage));
+    protected bool ShowSoSourceLauncher => IsNewMode && CanEditDocument && Lines.Count == 0 && (!HasCustomer || !string.IsNullOrWhiteSpace(SourceBootstrapMessage));
+    protected bool HasShipmentLines => Lines.Any(x => x.StockControl && x.Qty > 0m);
+    protected bool NeedsStockAllocation =>
+        string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && ((HasShipmentLines && !ShipmentComplete) || DateShipmentWarning);
+    protected bool ShowAllocateWarning =>
+        !IsLoading
+        && !LoadFailed
+        && !IsNewMode
+        && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
+        && (NeedsShipment || (HasShipmentLines && !ShipmentComplete))
+        && !DateShipmentWarning;
     protected bool CanAllocateStock => !IsNewMode
         && !string.IsNullOrWhiteSpace(DoNo)
         && CanEditDocument
-        && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
-        && NeedsShipment
-        && !ShipmentComplete
+        && NeedsStockAllocation
         && !IsSubmitting;
     protected bool CanPostDeliveryOrder =>
         !string.IsNullOrWhiteSpace(DoNo)
@@ -185,7 +211,7 @@ public partial class SaDo : PageBase, IDisposable
         && !_isDirty
         && !IsSubmitting
         && CanPostPermission
-        && (!NeedsShipment || ShipmentComplete);
+        && !NeedsStockAllocation;
     protected bool CanCreateInvoice =>
         !string.IsNullOrWhiteSpace(DoNo)
         && IsPostedStatus
@@ -197,16 +223,20 @@ public partial class SaDo : PageBase, IDisposable
             && string.Equals(StatusDisplay, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase)
             && _isDirty
             && CanPostPermission
-            && (!NeedsShipment || ShipmentComplete));
+            && !NeedsStockAllocation);
     protected string NextActionText => CanCreateInvoice
         ? "CREATE INVOICE"
         : CanAllocateStock
-            ? (_hasShipment ? "REVIEW / REBUILD STOCK ALLOCATION" : "ALLOCATE STOCK")
+            ? (DateShipmentWarning
+                ? "REBUILD STOCK ALLOCATION"
+                : (_hasShipment ? "REVIEW / REBUILD STOCK ALLOCATION" : "ALLOCATE STOCK"))
             : "POST DELIVERY ORDER";
     protected string NextActionHint => CanCreateInvoice
         ? "Create an invoice from the posted delivery order's remaining billable lines."
         : CanAllocateStock
-            ? "Review the stock allocation before posting this delivery order."
+            ? (DateShipmentWarning
+                ? "DO date changed after shipment. Rebuild the stock allocation before posting."
+                : "Allocate or rebuild the stock allocation before posting this delivery order.")
             : _isDirty
                 ? "Save changes before posting the Delivery Order."
                 : "Post the delivery order using its current stock allocation.";
@@ -249,6 +279,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         await base.OnParametersSetAsync();
         var key = $"{Mode}:{DoNo}:{SourceSoNo}";
         if (string.Equals(_loadedKey, key, StringComparison.Ordinal))
@@ -275,8 +306,10 @@ public partial class SaDo : PageBase, IDisposable
 
     private async Task LoadAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         _sourceBootstrapAppliedFor = null;
         IsLoading = true;
+        LoadFailed = false;
         ErrorMessage = null;
         StatusMessage = null;
         ValidationErrors.Clear();
@@ -289,13 +322,21 @@ public partial class SaDo : PageBase, IDisposable
         NeedsShipment = false;
         _isDirty = false;
         _pendingCustCode = null;
+        _pendingNavigationUrl = null;
         PopupVisible = false;
         ResetSoPicker();
 
+        if (!await CheckDoAccessAsync()) return;
         CanEditPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Edit);
+        if (!await CheckDoAccessAsync()) return;
+        CanAddPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Add);
+        if (!await CheckDoAccessAsync()) return;
         CanPostPermission = await AccessRights.CanAsync(MenuCodes.SalesDeliveryOrder, PermissionCodes.Post);
+        if (!await CheckDoAccessAsync()) return;
         CanCreateInvoicePermission = await AccessRights.CanAsync(MenuCodes.SalesInvoice, PermissionCodes.Add);
+        if (!await CheckDoAccessAsync()) return;
         var lookups = await Dos.GetLookupsAsync(_cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -309,12 +350,17 @@ public partial class SaDo : PageBase, IDisposable
             Projects = lookups.Projects.ToList();
         }
 
+        if (!await CheckDoAccessAsync()) return;
         Countries = await Lookups.ListCountriesForAssignmentAsync(_cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         States = await Lookups.ListStatesForAssignmentAsync(_cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         // Ungated lookup on purpose: ISaSalesRefService.ListSalesRepsAsync requires the SA_SALES_REP
         // menu ACCESS, so a sales-document user without that menu would get an EMPTY salesman picker
         // and could not see (or keep) the customer's salesman default. Same rule as SaCustEntry.
+        if (!await CheckDoAccessAsync()) return;
         SalesReps = (await Lookups.ListSalesRepsForAssignmentAsync(_cts.Token)).ToList();
+        if (!await CheckDoAccessAsync()) return;
 
         if (_disposed)
         {
@@ -333,7 +379,9 @@ public partial class SaDo : PageBase, IDisposable
             return;
         }
 
+        if (!await CheckDoAccessAsync()) return;
         var result = await Dos.GetAsync(DoNo ?? string.Empty, _cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -345,13 +393,25 @@ public partial class SaDo : PageBase, IDisposable
             if (result.ErrorKind == SaDoErrorKind.NotFound)
             {
                 Navigation.NavigateTo("/sales/delivery-orders");
+                IsLoading = false;
+                return;
             }
 
+            DoNoDisplay = string.IsNullOrWhiteSpace(DoNo) ? "AUTO" : DoNo;
+            LoadFailed = true;
             IsLoading = false;
             return;
         }
 
         ApplyDocument(result.Document);
+        if (IsEditMode && !string.Equals(result.Document.Status, SaDoStatuses.New, StringComparison.OrdinalIgnoreCase))
+        {
+            ErrorMessage = $"Delivery order {result.Document.DoNo} is {result.Document.Status} and cannot be edited. Showing read-only view.";
+        }
+        else if (IsEditMode && !CanEditPermission)
+        {
+            ErrorMessage = "You do not have permission to edit delivery orders. Showing read-only view.";
+        }
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
         IsLoading = false;
@@ -421,6 +481,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnSoSourceSearchTextChanged(string? value)
     {
+        if (!await CheckDoAccessAsync()) return;
         SoSourceSearchText = value ?? string.Empty;
         await LoadSoSourceHeadersAsync(debounce: true);
     }
@@ -435,6 +496,7 @@ public partial class SaDo : PageBase, IDisposable
 
     private async Task BootstrapSourceSoAsync(string? soNo)
     {
+        if (!await CheckDoAccessAsync()) return;
         var requestedSoNo = (soNo ?? string.Empty).Trim();
         if (requestedSoNo.Length == 0 || !IsNewMode || _disposed)
         {
@@ -452,7 +514,9 @@ public partial class SaDo : PageBase, IDisposable
         ErrorMessage = null;
         StatusMessage = null;
 
+        if (!await CheckDoAccessAsync()) return;
         var sourceResult = await Sos.GetAsync(requestedSoNo, _cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -511,6 +575,7 @@ public partial class SaDo : PageBase, IDisposable
 
     private async Task LoadSoSourceHeadersAsync(bool debounce)
     {
+        if (!await CheckDoAccessAsync()) return;
         var sequence = Interlocked.Increment(ref _soSourceSearchSequence);
         Interlocked.Exchange(ref _soSourceSearchCts, null)?.Cancel();
 
@@ -537,6 +602,7 @@ public partial class SaDo : PageBase, IDisposable
             var found = new Dictionary<string, SaDocSourceHeaderOption>(StringComparer.OrdinalIgnoreCase);
             foreach (var status in new[] { SaSoStatuses.New, SaSoStatuses.Shipped })
             {
+                if (!await CheckDoAccessAsync(requestCts.Token)) return;
                 var result = await Sos.SearchAsync(new SaSoListQuery
                 {
                     SearchText = searchText,
@@ -545,6 +611,7 @@ public partial class SaDo : PageBase, IDisposable
                     Take = 20,
                     SortDescending = true
                 }, requestCts.Token);
+                if (!await CheckDoAccessAsync(requestCts.Token)) return;
 
                 if (_disposed || requestCts.IsCancellationRequested || sequence != _soSourceSearchSequence)
                 {
@@ -696,6 +763,7 @@ public partial class SaDo : PageBase, IDisposable
 
     private async Task ApplyCustomerDefaultsAsync(string? custCode, bool addressApply, int seq)
     {
+        if (!await CheckDoAccessAsync()) return;
         var code = NormCustCode(custCode);
         if (string.IsNullOrEmpty(code))
         {
@@ -711,7 +779,9 @@ public partial class SaDo : PageBase, IDisposable
             return;
         }
 
+        if (!await CheckDoAccessAsync()) return;
         var result = await Dos.GetCustomerDefaultsAsync(code, DoDate, _cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         // Stale check BEFORE any stamp
         if (seq != _customerApplySeq || _disposed)
         {
@@ -757,6 +827,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnCustCodeChanged(string? value)
     {
+        if (!await CheckDoAccessAsync()) return;
         if (_isApplyingDefaults || _disposed || !CanEditDocument)
         {
             return;
@@ -800,6 +871,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task ConfirmCustChangeAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         ConfirmCustChangeVisible = false;
         var next = _pendingCustCode;
         _pendingCustCode = null;
@@ -817,6 +889,7 @@ public partial class SaDo : PageBase, IDisposable
 
     private async Task ApplyCustomerAsync(string? custCode)
     {
+        if (!await CheckDoAccessAsync()) return;
         var next = string.IsNullOrEmpty(NormCustCode(custCode)) ? null : NormCustCode(custCode);
         var seq = Interlocked.Increment(ref _customerApplySeq);
         CustCode = next;
@@ -927,6 +1000,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnDoDateChanged(DateTime newDate)
     {
+        if (!await CheckDoAccessAsync()) return;
         if (!CanEditDocument)
         {
             return;
@@ -946,13 +1020,16 @@ public partial class SaDo : PageBase, IDisposable
 
     private async Task RefreshFxAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         if (string.IsNullOrWhiteSpace(Currency))
         {
             CurrRateValid = false;
             return;
         }
 
+        if (!await CheckDoAccessAsync()) return;
         var result = await Dos.ResolveCurrencyRateAsync(Currency, DoDate, _cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -1016,6 +1093,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OpenSoPickerAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         if (!CanOpenSoPicker)
         {
             return;
@@ -1027,6 +1105,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnSelectedSourceSoChangedAsync(string? soNo)
     {
+        if (!await CheckDoAccessAsync()) return;
         SelectedSourceSoNo = soNo;
         SelectedSoPickerLines = [];
         SoPickerLines = [];
@@ -1041,10 +1120,12 @@ public partial class SaDo : PageBase, IDisposable
         SoPickerLoading = true;
         try
         {
+            if (!await CheckDoAccessAsync()) return;
             var result = await Sos.GetRemainingLinesAsync(
                 requestedSoNo,
                 excludeDoNo: IsEditMode ? DoNo : null,
                 _cts.Token);
+            if (!await CheckDoAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1180,14 +1261,20 @@ public partial class SaDo : PageBase, IDisposable
             return Task.CompletedTask;
         }
 
+        Interlocked.Increment(ref _priceApplySeq);
         Popup.ICode = string.Empty;
         Popup.IDesc = null;
+        Popup.UnitPrice = 0m;
+        Popup.FrWarehouse = null;
         _priceHint = null;
+        _priceBlockMessage = null;
+        PopupError = null;
         return Task.CompletedTask;
     }
 
     protected async Task OnPopupItemSelectedAsync(IvStockMasterLookupRow item)
     {
+        if (!await CheckDoAccessAsync()) return;
         ArgumentNullException.ThrowIfNull(item);
         if (Popup.HasSource)
         {
@@ -1225,6 +1312,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnPopupQuantityChangedAsync(decimal qty)
     {
+        if (!await CheckDoAccessAsync()) return;
         Popup.Qty = qty;
         await ResolvePopupPriceOnQtyTaxOrBasisAsync(assignDiscountSlots: true);
     }
@@ -1254,6 +1342,7 @@ public partial class SaDo : PageBase, IDisposable
     /// </summary>
     private async Task ResolvePopupPriceAsync(bool assignDiscountSlots)
     {
+        if (!await CheckDoAccessAsync()) return;
         if (string.IsNullOrWhiteSpace(Popup.ICode) || string.IsNullOrWhiteSpace(CustCode))
         {
             return;
@@ -1261,6 +1350,7 @@ public partial class SaDo : PageBase, IDisposable
 
         var seq = Interlocked.Increment(ref _priceApplySeq);
 
+        if (!await CheckDoAccessAsync()) return;
         var result = await SalesRefService.ResolveLinePricingAsync(
             new SaLinePricingRequest
             {
@@ -1275,6 +1365,7 @@ public partial class SaDo : PageBase, IDisposable
                 DiscountMethod = _discountMethod
             },
             _cts.Token);
+        if (!await CheckDoAccessAsync()) return;
 
         if (seq != _priceApplySeq || _disposed)
         {
@@ -1354,6 +1445,12 @@ public partial class SaDo : PageBase, IDisposable
             return;
         }
 
+        if (Popup.StockControl && string.IsNullOrWhiteSpace(Popup.FrWarehouse))
+        {
+            PopupError = "Warehouse is required for stock-controlled items.";
+            return;
+        }
+
         // The engine refused to price this line. Saving it would persist a price the pricing rules
         // never produced (the legacy defect was RM 0.00).
         if (!string.IsNullOrWhiteSpace(_priceBlockMessage))
@@ -1393,6 +1490,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnSaveAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         if (!CanSave)
         {
             return;
@@ -1405,9 +1503,11 @@ public partial class SaDo : PageBase, IDisposable
         try
         {
             var request = ToRequest();
+            if (!await CheckDoAccessAsync()) return;
             var result = IsNewMode
                 ? await Dos.SaveNewAsync(request, _cts.Token)
                 : await Dos.UpdateAsync(DoNo!, request, _cts.Token);
+            if (!await CheckDoAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1448,6 +1548,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnDoNextAction()
     {
+        if (!await CheckDoAccessAsync()) return;
         if (CanCreateInvoice)
         {
             Navigation.NavigateTo($"/sales/invoices/new?sourceDo={Uri.EscapeDataString(DoNo!)}");
@@ -1474,6 +1575,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task ConfirmPostAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         ConfirmPostVisible = false;
         if (!CanPostDeliveryOrder || string.IsNullOrWhiteSpace(DoNo))
         {
@@ -1485,6 +1587,7 @@ public partial class SaDo : PageBase, IDisposable
         StatusMessage = null;
         try
         {
+            if (!await CheckDoAccessAsync()) return;
             var result = await Dos.PostAsync(
             [
                 new SaDoKeyedRequest
@@ -1493,6 +1596,7 @@ public partial class SaDo : PageBase, IDisposable
                     RowVersion = _rowVersion
                 }
             ], _cts.Token);
+            if (!await CheckDoAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1513,6 +1617,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task OnAddShipmentAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         if (IsNewMode || string.IsNullOrWhiteSpace(DoNo))
         {
             ErrorMessage = "Save the delivery order before adding shipment.";
@@ -1532,7 +1637,9 @@ public partial class SaDo : PageBase, IDisposable
         {
             if (_isDirty)
             {
+                if (!await CheckDoAccessAsync()) return;
                 var saved = await Dos.UpdateAsync(DoNo, ToRequest(), _cts.Token);
+                if (!await CheckDoAccessAsync()) return;
                 if (_disposed)
                 {
                     return;
@@ -1547,7 +1654,9 @@ public partial class SaDo : PageBase, IDisposable
                 _isDirty = false;
             }
 
+            if (!await CheckDoAccessAsync()) return;
             var ship = await Dos.AddShipmentAsync(DoNo, overwriteExisting: false, _rowVersion, _cts.Token);
+            if (!await CheckDoAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1587,6 +1696,7 @@ public partial class SaDo : PageBase, IDisposable
 
     protected async Task ConfirmShipOverwriteAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         ConfirmShipOverwriteVisible = false;
         if (string.IsNullOrWhiteSpace(DoNo) || IsSubmitting)
         {
@@ -1598,7 +1708,9 @@ public partial class SaDo : PageBase, IDisposable
         try
         {
             var token = _shipConfirmToken ?? _rowVersion;
+            if (!await CheckDoAccessAsync()) return;
             var ship = await Dos.AddShipmentAsync(DoNo, overwriteExisting: true, token, _cts.Token);
+            if (!await CheckDoAccessAsync()) return;
             if (_disposed)
             {
                 return;
@@ -1643,13 +1755,14 @@ public partial class SaDo : PageBase, IDisposable
         _shipEditLine = null;
     }
 
-    protected Task OnShipmentAppliedAsync(SaDoDocument document)
+    protected async Task OnShipmentAppliedAsync(SaDoDocument document)
     {
+        if (!await CheckDoAccessAsync()) return;
         ApplyDocument(document);
         ShipEditorVisible = false;
         _shipEditLine = null;
         StatusMessage = "Shipment line updated.";
-        return Task.CompletedTask;
+        return;
     }
 
     protected void OnShipmentApplyFailed((string Message, SaDoDocument? Document) args)
@@ -1661,6 +1774,7 @@ public partial class SaDo : PageBase, IDisposable
     {
         if (_isDirty)
         {
+            _pendingNavigationUrl = null;
             ConfirmDiscardVisible = true;
             return Task.CompletedTask;
         }
@@ -1669,26 +1783,99 @@ public partial class SaDo : PageBase, IDisposable
         return Task.CompletedTask;
     }
 
+    protected void OnBeforeInternalNavigation(LocationChangingContext context)
+    {
+        if (!HasUnsavedChanges)
+        {
+            return;
+        }
+
+        context.PreventNavigation();
+        _pendingNavigationUrl = context.TargetLocation;
+        ConfirmDiscardVisible = true;
+        StateHasChanged();
+    }
+
+    protected void KeepEditing()
+    {
+        ConfirmDiscardVisible = false;
+        _pendingNavigationUrl = null;
+    }
+
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/sales/delivery-orders");
 
-    protected void OnEditFromView() => Navigation.NavigateTo($"/sales/delivery-orders/edit/{DoNo}");
+    protected async Task OnEditFromView()
+    {
+        if (!await CheckDoAccessAsync()) return;
+        Navigation.NavigateTo($"/sales/delivery-orders/edit/{Uri.EscapeDataString(DoNo!)}");
+    }
+
+    protected async Task OnShipmentAccessDeniedAsync() => await CheckDoAccessAsync();
 
     protected void ConfirmDiscardAsync()
     {
         ConfirmDiscardVisible = false;
         _isDirty = false;
-        Navigation.NavigateTo("/sales/delivery-orders");
+        var target = string.IsNullOrWhiteSpace(_pendingNavigationUrl)
+            ? "/sales/delivery-orders"
+            : _pendingNavigationUrl;
+        _pendingNavigationUrl = null;
+        Navigation.NavigateTo(target);
+    }
+
+    private string BuildFooterHint()
+    {
+        var baseText = IsReadOnlyPresentation
+            ? LineCountLabel
+            : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
+
+        if (!CanEditDocument || IsSubmitting || CanSave)
+        {
+            return baseText;
+        }
+
+        var missing = new List<string>(5);
+        if (!HasCustomer)
+        {
+            missing.Add("Customer");
+        }
+        else if (!CurrRateValid)
+        {
+            missing.Add("Valid FX rate");
+        }
+
+        if (string.IsNullOrWhiteSpace(PayCode))
+        {
+            missing.Add("Payment term");
+        }
+
+        if (TaxGroupRequired && string.IsNullOrWhiteSpace(TaxGrCode))
+        {
+            missing.Add("Tax group");
+        }
+
+        if (Lines.Count == 0)
+        {
+            missing.Add("at least 1 item");
+        }
+
+        return missing.Count == 0
+            ? baseText
+            : $"{baseText} · Complete: {string.Join(", ", missing)}";
     }
 
     protected async Task ReloadLatestAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         ConcurrencyVisible = false;
         if (IsNewMode || string.IsNullOrWhiteSpace(DoNo))
         {
             return;
         }
 
+        if (!await CheckDoAccessAsync()) return;
         var result = await Dos.GetAsync(DoNo, _cts.Token);
+        if (!await CheckDoAccessAsync()) return;
         if (_disposed)
         {
             return;
@@ -1709,7 +1896,11 @@ public partial class SaDo : PageBase, IDisposable
     }
 
     protected void DismissStatus() => StatusMessage = null;
-    protected void DismissError() => ErrorMessage = null;
+    protected void DismissError()
+    {
+        ErrorMessage = null;
+        ValidationErrors.Clear();
+    }
 
     private bool HandleOperationResult(SaDoOperationResult result, bool stayOnPage)
     {
@@ -1861,6 +2052,7 @@ public partial class SaDo : PageBase, IDisposable
 
     private async Task LoadSoPickerOptionsAsync()
     {
+        if (!await CheckDoAccessAsync()) return;
         SoPickerLoading = true;
         SoPickerError = null;
         SelectedSourceSoNo = null;
@@ -1868,32 +2060,42 @@ public partial class SaDo : PageBase, IDisposable
         SelectedSoPickerLines = [];
         try
         {
-            var result = await Sos.SearchAsync(new SaSoListQuery
+            var found = new Dictionary<string, SaSoPickerOption>(StringComparer.OrdinalIgnoreCase);
+            foreach (var status in new[] { SaSoStatuses.New, SaSoStatuses.Shipped })
             {
-                SearchText = CustCode,
-                Skip = 0,
-                Take = 50,
-                SortDescending = true
-            }, _cts.Token);
+                if (!await CheckDoAccessAsync()) return;
+                var result = await Sos.SearchAsync(new SaSoListQuery
+                {
+                    SearchText = CustCode,
+                    Status = status,
+                    Skip = 0,
+                    Take = 50,
+                    SortDescending = true
+                }, _cts.Token);
+                if (!await CheckDoAccessAsync()) return;
 
-            if (_disposed)
-            {
-                return;
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (!result.Succeeded || result.ListPage is null)
+                {
+                    SoPickerOptions = [];
+                    SoPickerError = result.ErrorMessage ?? "Unable to search sales orders.";
+                    return;
+                }
+
+                foreach (var row in result.ListPage.Rows.Where(x =>
+                    string.Equals(x.CustCode, CustCode, StringComparison.OrdinalIgnoreCase)))
+                {
+                    found.TryAdd(row.SoNo, new SaSoPickerOption(row.SoNo, row.SoDate, row.Status, row.CustPo));
+                }
             }
 
-            if (!result.Succeeded || result.ListPage is null)
-            {
-                SoPickerOptions = [];
-                SoPickerError = result.ErrorMessage ?? "Unable to search sales orders.";
-                return;
-            }
-
-            SoPickerOptions = result.ListPage.Rows
-                .Where(x =>
-                    string.Equals(x.CustCode, CustCode, StringComparison.OrdinalIgnoreCase)
-                    && (string.Equals(x.Status, SaSoStatuses.New, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(x.Status, SaSoStatuses.Shipped, StringComparison.OrdinalIgnoreCase)))
-                .Select(x => new SaSoPickerOption(x.SoNo, x.SoDate, x.Status, x.CustPo))
+            SoPickerOptions = found.Values
+                .OrderByDescending(x => x.SoDate)
+                .ThenBy(x => x.SoNo, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             if (SoPickerOptions.Count == 0)

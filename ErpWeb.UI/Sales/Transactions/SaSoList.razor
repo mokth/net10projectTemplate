@@ -1,8 +1,14 @@
 @page "/sales/sales-orders"
-@inherits PageBase
+@inherits CommercialPageBase
 
 <PageTitle>Sales Order</PageTitle>
 
+@if (CommercialAccessDenied)
+{
+    <p role="alert">Access changed. Reopen this page to continue.</p>
+}
+else
+{
 <MenuAuthorize MenuCode="@MenuCodes.SalesOrder">
     <div class="iv-page">
         @if (!string.IsNullOrWhiteSpace(StatusMessage))
@@ -97,7 +103,10 @@
                                       OnGridInstance="@OnGridInstance"
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.SalesOrder"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Sales, ReportDocTypes.SalesOrder, MenuCodes.SalesOrder, row.SoNo, $"{row.SoNo} (Rev {row.CustRel})", Revision: row.CustRel))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">
@@ -189,3 +198,4 @@
         </Content>
     </DxPopup>
 </MenuAuthorize>
+}

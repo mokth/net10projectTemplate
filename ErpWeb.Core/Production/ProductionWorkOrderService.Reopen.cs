@@ -184,6 +184,13 @@ public sealed partial class ProductionWorkOrderService
                     && x.WorkOrderId == order.Uid
                     && x.SegmentStatus != ProductionMachineScheduleSegmentStatuses.Superseded)
                 .ToListAsync(cancellationToken);
+            if (MachineSchedulePinGuard.FindPinnedBlocker(reopenSegments, "Work Order Reopen") is { } pinBlocker)
+            {
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                    IvMasterErrorCode.InUse,
+                    pinBlocker);
+            }
+
             var hasAdvancedSegments = reopenSegments
                 .GroupBy(x => x.WorkOrderMachineId)
                 .Any(group => group.Count() > 1)

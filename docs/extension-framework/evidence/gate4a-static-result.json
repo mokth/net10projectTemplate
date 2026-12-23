@@ -1,0 +1,22 @@
+{
+  "scope": "Real local published host static assets only; no browser, IIS, customer database or activation.",
+  "checks": [
+    {
+      "basePath": "/",
+      "passed": true,
+      "log": "gate4a-static-root.log",
+      "status": 200,
+      "contentType": "text/css",
+      "exactBytes": true
+    },
+    {
+      "basePath": "/erpweb",
+      "passed": true,
+      "log": "gate4a-static-erpweb.log",
+      "status": 200,
+      "contentType": "text/css",
+      "exactBytes": true
+    }
+  ],
+  "all_passed": true
+}

@@ -1,0 +1,38 @@
+{
+    "schemaVersion":  3,
+    "hostContractVersion":  1,
+    "packages":  [
+                     {
+                         "extensionId":  "wincom.test",
+                         "packageVersion":  "1.3.0",
+                         "assemblyName":  "Fixture",
+                         "assemblyVersion":  "1.0.0.0",
+                         "assemblySha256":  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                         "hostContractVersion":  1,
+                         "settings":  [
+
+                                      ],
+                         "rules":  [
+                                       {
+                                           "ruleId":  "so.reference",
+                                           "label":  "Reference",
+                                           "behaviorVersion":  2,
+                                           "documentKind":  "SalesOrder",
+                                           "requiredHeaderField":  "Ref1"
+                                       }
+                                   ],
+                         "pages":  [
+                                       {
+                                           "pageId":  "so-entry",
+                                           "menuCode":  "SA_SO",
+                                           "label":  "Entry",
+                                           "behaviorVersion":  2,
+                                           "componentType":  "Fixture.Entry",
+                                           "screenKind":  "ENTRY"
+                                       }
+                                   ],
+                         "fieldCatalogueSha256":  "189FC6120DB63BA57EC62AFC06F636D5C7F1FBC8295446CD2D567D9A5AEE7888",
+                         "poFieldCatalogueSha256":  "A276E2337AC97344E4A31EF0D6EF25F07A470085B5C7D491D9C81EF77999E717"
+                     }
+                 ]
+}

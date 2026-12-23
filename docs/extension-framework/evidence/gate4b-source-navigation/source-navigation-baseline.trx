@@ -1,0 +1,94 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="4352a902-46a5-469b-b941-128fdf6e53e4" name="Mokth@MOKTH 2026-12-18 10:08:00" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-18T10:08:00.6369715+08:00" queuing="2026-12-18T10:08:00.6369725+08:00" start="2026-12-18T10:07:55.9450103+08:00" finish="2026-12-18T10:08:00.7351801+08:00" />
+  <TestSettings name="default" id="b3176d55-33f8-4344-914a-e2139451a2dc">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-18_10_08_00" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="42e9977d-5b45-41c4-a249-acf92ff211fb" testId="20f6ceac-f964-319a-37a4-22b6a0a0cf1b" testName="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.C08_inherited_qty_change_keeps_unit_price_and_recalcs_amount" computerName="MOKTH" duration="00:00:00.0050806" startTime="2026-12-18T10:08:00.5252886+08:00" endTime="2026-12-18T10:08:00.5278206+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="42e9977d-5b45-41c4-a249-acf92ff211fb" />
+    <UnitTestResult executionId="af1689f8-58de-4693-952b-3c9315688282" testId="25ff55f2-db8f-7b78-609e-607de5e2a3c9" testName="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.F2_FromSalesOrder_round_trips_order_type_and_source_display_on_do_and_invoice" computerName="MOKTH" duration="00:00:00.0162712" startTime="2026-12-18T10:08:00.5538915+08:00" endTime="2026-12-18T10:08:00.5539899+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="af1689f8-58de-4693-952b-3c9315688282" />
+    <UnitTestResult executionId="3522a68e-8c30-4abf-91cc-69c379bfd1fd" testId="62a506f1-f16d-a6af-186d-40062b01e6dd" testName="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.FromDto_round_trips_order_type_on_later_edit" computerName="MOKTH" duration="00:00:00.0033853" startTime="2026-12-18T10:08:00.5217099+08:00" endTime="2026-12-18T10:08:00.5244847+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3522a68e-8c30-4abf-91cc-69c379bfd1fd" />
+    <UnitTestResult executionId="4ecfcbaa-cb82-4267-8d5c-c80692d656f0" testId="3f5d3433-3cb8-e00b-de51-3b71dafa9eb6" testName="ErpWeb.Tests.Other.DocumentReturnNavigationTests.PreserveReturnUrl_CopiesQueryOntoEdit" computerName="MOKTH" duration="00:00:00.0006808" startTime="2026-12-18T10:08:00.5200392+08:00" endTime="2026-12-18T10:08:00.5202950+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4ecfcbaa-cb82-4267-8d5c-c80692d656f0" />
+    <UnitTestResult executionId="d334cfe6-5b37-4919-acfa-06adee0a47d5" testId="03ed626c-10a7-4179-79a4-95de88b6cc56" testName="ErpWeb.Tests.Other.DocumentReturnNavigationTests.WithReturnUrl_AppendsSafeInquiryPath" computerName="MOKTH" duration="00:00:00.0309135" startTime="2026-12-18T10:08:00.4822232+08:00" endTime="2026-12-18T10:08:00.4885826+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d334cfe6-5b37-4919-acfa-06adee0a47d5" />
+    <UnitTestResult executionId="28243ffc-b5f3-4102-9f4c-e29fbc8d426b" testId="49c22308-8808-d4ff-3c3b-73806cf73b55" testName="ErpWeb.Tests.Other.DocumentReturnNavigationTests.HasSafeInquiryReturn_DetectsQuery" computerName="MOKTH" duration="00:00:00.0010366" startTime="2026-12-18T10:08:00.5209143+08:00" endTime="2026-12-18T10:08:00.5209866+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="28243ffc-b5f3-4102-9f4c-e29fbc8d426b" />
+    <UnitTestResult executionId="400b6271-eacb-4933-828c-16ae88e478af" testId="34c8d4bc-c4cf-b0e4-0750-03558ec45e8d" testName="ErpWeb.Tests.Other.DocumentReturnNavigationTests.WithReturnUrl_AllowsCostingCenter" computerName="MOKTH" duration="00:00:00.0005736" startTime="2026-12-18T10:08:00.5206133+08:00" endTime="2026-12-18T10:08:00.5207128+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="400b6271-eacb-4933-828c-16ae88e478af" />
+    <UnitTestResult executionId="29554118-5bd1-42cf-afd8-415a087eddda" testId="38f52c83-02c7-41e9-7098-291700474003" testName="ErpWeb.Tests.Other.DocumentReturnNavigationTests.WithReturnUrl_RejectsOpenRedirectAndNonInquiry" computerName="MOKTH" duration="00:00:00.0003407" startTime="2026-12-18T10:08:00.5169688+08:00" endTime="2026-12-18T10:08:00.5196396+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="29554118-5bd1-42cf-afd8-415a087eddda" />
+    <UnitTestResult executionId="573fc36c-bb22-4963-997d-f4b06503d432" testId="ebbb42e3-3b6c-15f6-8a6c-7b3a080a61bf" testName="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.FromDeliveryOrder_copies_commercial_slots_and_drops_override_and_amounts" computerName="MOKTH" duration="00:00:00.0405979" startTime="2026-12-18T10:08:00.4864324+08:00" endTime="2026-12-18T10:08:00.5172406+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="573fc36c-bb22-4963-997d-f4b06503d432" />
+    <UnitTestResult executionId="c468f0dc-fa9a-4f61-8628-3f92426db886" testId="12034db9-d811-380a-6945-20319f4dc465" testName="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.C19_saved_direct_invoice_line_does_not_live_resolve_on_qty" computerName="MOKTH" duration="00:00:00.0057996" startTime="2026-12-18T10:08:00.5194745+08:00" endTime="2026-12-18T10:08:00.5211124+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c468f0dc-fa9a-4f61-8628-3f92426db886" />
+    <UnitTestResult executionId="19112c58-bcc9-4ddb-b89f-f665e3bcf9c2" testId="0aae20e0-3e77-3abd-99bb-40eae1ce6905" testName="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.FromDeliveryOrder_keeps_per_source_terms_on_mixed_dos" computerName="MOKTH" duration="00:00:00.0056410" startTime="2026-12-18T10:08:00.5533015+08:00" endTime="2026-12-18T10:08:00.5534914+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="19112c58-bcc9-4ddb-b89f-f665e3bcf9c2" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.FromDeliveryOrder_keeps_per_source_terms_on_mixed_dos" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="0aae20e0-3e77-3abd-99bb-40eae1ce6905">
+      <Execution id="19112c58-bcc9-4ddb-b89f-f665e3bcf9c2" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests" name="FromDeliveryOrder_keeps_per_source_terms_on_mixed_dos" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Other.DocumentReturnNavigationTests.PreserveReturnUrl_CopiesQueryOntoEdit" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="3f5d3433-3cb8-e00b-de51-3b71dafa9eb6">
+      <Execution id="4ecfcbaa-cb82-4267-8d5c-c80692d656f0" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Other.DocumentReturnNavigationTests" name="PreserveReturnUrl_CopiesQueryOntoEdit" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.FromDeliveryOrder_copies_commercial_slots_and_drops_override_and_amounts" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="ebbb42e3-3b6c-15f6-8a6c-7b3a080a61bf">
+      <Execution id="573fc36c-bb22-4963-997d-f4b06503d432" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests" name="FromDeliveryOrder_copies_commercial_slots_and_drops_override_and_amounts" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Other.DocumentReturnNavigationTests.WithReturnUrl_AppendsSafeInquiryPath" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="03ed626c-10a7-4179-79a4-95de88b6cc56">
+      <Execution id="d334cfe6-5b37-4919-acfa-06adee0a47d5" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Other.DocumentReturnNavigationTests" name="WithReturnUrl_AppendsSafeInquiryPath" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.FromDto_round_trips_order_type_on_later_edit" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="62a506f1-f16d-a6af-186d-40062b01e6dd">
+      <Execution id="3522a68e-8c30-4abf-91cc-69c379bfd1fd" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests" name="FromDto_round_trips_order_type_on_later_edit" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Other.DocumentReturnNavigationTests.WithReturnUrl_AllowsCostingCenter" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="34c8d4bc-c4cf-b0e4-0750-03558ec45e8d">
+      <Execution id="400b6271-eacb-4933-828c-16ae88e478af" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Other.DocumentReturnNavigationTests" name="WithReturnUrl_AllowsCostingCenter" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.C19_saved_direct_invoice_line_does_not_live_resolve_on_qty" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="12034db9-d811-380a-6945-20319f4dc465">
+      <Execution id="c468f0dc-fa9a-4f61-8628-3f92426db886" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests" name="C19_saved_direct_invoice_line_does_not_live_resolve_on_qty" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.C08_inherited_qty_change_keeps_unit_price_and_recalcs_amount" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="20f6ceac-f964-319a-37a4-22b6a0a0cf1b">
+      <Execution id="42e9977d-5b45-41c4-a249-acf92ff211fb" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests" name="C08_inherited_qty_change_keeps_unit_price_and_recalcs_amount" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Other.DocumentReturnNavigationTests.HasSafeInquiryReturn_DetectsQuery" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="49c22308-8808-d4ff-3c3b-73806cf73b55">
+      <Execution id="28243ffc-b5f3-4102-9f4c-e29fbc8d426b" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Other.DocumentReturnNavigationTests" name="HasSafeInquiryReturn_DetectsQuery" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Other.DocumentReturnNavigationTests.WithReturnUrl_RejectsOpenRedirectAndNonInquiry" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="38f52c83-02c7-41e9-7098-291700474003">
+      <Execution id="29554118-5bd1-42cf-afd8-415a087eddda" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Other.DocumentReturnNavigationTests" name="WithReturnUrl_RejectsOpenRedirectAndNonInquiry" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests.F2_FromSalesOrder_round_trips_order_type_and_source_display_on_do_and_invoice" storage="c:\wincom\net10projects\erpweb.tests\bin\release\net10.0\erpweb.tests.dll" id="25ff55f2-db8f-7b78-609e-607de5e2a3c9">
+      <Execution id="af1689f8-58de-4693-952b-3c9315688282" />
+      <TestMethod codeBase="C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Sales.Transaction.SaInvoiceFromDeliveryOrderTests" name="F2_FromSalesOrder_round_trips_order_type_and_source_display_on_do_and_invoice" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="20f6ceac-f964-319a-37a4-22b6a0a0cf1b" executionId="42e9977d-5b45-41c4-a249-acf92ff211fb" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="25ff55f2-db8f-7b78-609e-607de5e2a3c9" executionId="af1689f8-58de-4693-952b-3c9315688282" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="62a506f1-f16d-a6af-186d-40062b01e6dd" executionId="3522a68e-8c30-4abf-91cc-69c379bfd1fd" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3f5d3433-3cb8-e00b-de51-3b71dafa9eb6" executionId="4ecfcbaa-cb82-4267-8d5c-c80692d656f0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="03ed626c-10a7-4179-79a4-95de88b6cc56" executionId="d334cfe6-5b37-4919-acfa-06adee0a47d5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="49c22308-8808-d4ff-3c3b-73806cf73b55" executionId="28243ffc-b5f3-4102-9f4c-e29fbc8d426b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="34c8d4bc-c4cf-b0e4-0750-03558ec45e8d" executionId="400b6271-eacb-4933-828c-16ae88e478af" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="38f52c83-02c7-41e9-7098-291700474003" executionId="29554118-5bd1-42cf-afd8-415a087eddda" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ebbb42e3-3b6c-15f6-8a6c-7b3a080a61bf" executionId="573fc36c-bb22-4963-997d-f4b06503d432" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="12034db9-d811-380a-6945-20319f4dc465" executionId="c468f0dc-fa9a-4f61-8628-3f92426db886" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0aae20e0-3e77-3abd-99bb-40eae1ce6905" executionId="19112c58-bcc9-4ddb-b89f-f665e3bcf9c2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="11" executed="11" passed="11" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:00.83]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:03.40]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:03.51]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:03.70]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

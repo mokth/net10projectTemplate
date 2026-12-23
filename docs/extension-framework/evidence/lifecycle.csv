@@ -1,0 +1,250 @@
+path,line,source
+ErpWeb.UI/Components/Pages/PageBase.cs,30,protected override async Task OnInitializedAsync()
+ErpWeb.UI/Components/Pages/PageBase.cs,32,await OnPageInitializedAsync();
+ErpWeb.UI/Components/Pages/PageBase.cs,35,protected virtual Task OnPageInitializedAsync() => Task.CompletedTask;
+ErpWeb.UI/Components/Security/MenuAuthorize.razor.cs,8,public partial class MenuAuthorize
+ErpWeb.UI/Components/Security/MenuAuthorize.razor.cs,35,protected override async Task OnParametersSetAsync()
+ErpWeb.UI/Components/Security/MenuAuthorize.razor.cs,37,await base.OnParametersSetAsync();
+ErpWeb.UI/Planning/Masters/PrRefListPageBase.cs,50,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Purchase/Inquiry/PoInquiryPageBase.cs,64,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Purchase/Inquiry/PoOrderOutstandingInquiry.razor,7,"<MenuAuthorize MenuCode=""@MenuCodes.PurchaseOrderOutstanding"">"
+ErpWeb.UI/Purchase/Inquiry/PoOrderOutstandingInquiry.razor,276,</MenuAuthorize>
+ErpWeb.UI/Purchase/Masters/PoRefListPageBase.cs,112,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,9,"<MenuAuthorize MenuCode=""@MenuCodes.PurchaseOrder"">"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,505,"<div class=""sdoc-section-label"">Attachments</div>"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,506,@if (CanManageAttachments)
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,511,"@ref=""AttachmentInputRef"""
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,512,"@onchange=""OnAttachmentInputChanged"" />"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,516,"Click=""@OnBrowseAttachmentAsync"""
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,517,"Enabled=""@(!AttachmentUploadDisabled)"" />"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,519,"Text=""@(IsUploadingAttachment ? ""Uploading…"" : ""Upload"")"""
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,521,"Click=""@OnUploadAttachmentAsync"""
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,522,"Enabled=""@(!AttachmentUploadDisabled)"" />"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,523,"<span class=""poorder-attach-file"">@(SelectedAttachmentName ?? ""No file selected"")</span>"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,526,else if (string.IsNullOrWhiteSpace(AttachmentDocId))
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,528,"<p class=""sdoc-field-hint"">Attachments become available after the draft document id is ready.</p>"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,531,"<DxGrid ColumnResizeMode=""GridColumnResizeMode.ColumnsContainer"" Data=""@AttachmentRows"""
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,533,"KeyFieldName=""@nameof(PoOrderAttachmentRow.DocName)"""
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,540,@if (CanManageAttachments)
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,545,var row = (PoOrderAttachmentRow)context.DataItem;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,550,"Click=""@(() => OnDeleteAttachmentAsync(row))"""
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,551,"Enabled=""@(!IsSubmitting && !IsUploadingAttachment)"" />"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,555,"<DxGridDataColumn FieldName=""@nameof(PoOrderAttachmentRow.DocName)"" Caption=""File name"" MinWidth=""220"">"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,558,var row = (PoOrderAttachmentRow)context.DataItem;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,560,"<a class=""poorder-link"" href=""@BuildAttachmentDownloadUrl(row.DocName)"">@row.DocName</a>"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,563,"<DxGridDataColumn FieldName=""@nameof(PoOrderAttachmentRow.CreatedBy)"" Caption=""Uploaded by"" Width=""120px"" />"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,564,"<DxGridDataColumn FieldName=""@nameof(PoOrderAttachmentRow.CreatedDate)"" Caption=""Uploaded"" Width=""160px"">"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,567,var row = (PoOrderAttachmentRow)context.DataItem;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,576,"<p>@(CanManageAttachments ? ""Upload supporting documents for this purchase order."" : ""No files are attached."")</p>"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor,944,</MenuAuthorize>
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,23,[Inject] private IPoOrderAttachmentService Attachments { get; set; } = default!;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,34,protected bool IsUploadingAttachment;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,121,protected ElementReference AttachmentInputRef;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,122,protected string? SelectedAttachmentName;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,142,protected List<PoOrderAttachmentRow> AttachmentRows { get; set; } = [];
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,204,protected string? AttachmentDocId =>
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,209,protected bool CanManageAttachments =>
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,210,CanEditDocument && !string.IsNullOrWhiteSpace(AttachmentDocId) && !IsSubmitting;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,211,protected bool AttachmentUploadDisabled => !CanManageAttachments || IsUploadingAttachment;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,214,protected override Task OnPageInitializedAsync() => Task.CompletedTask;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,216,protected override async Task OnParametersSetAsync()
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,218,await base.OnParametersSetAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,227,await LoadAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,253,private async Task LoadAsync()
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,266,SelectedAttachmentName = null;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,267,AttachmentRows = [];
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,327,await LoadAttachmentsAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,397,AttachmentRows = [];
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1064,await LoadAttachmentsAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1070,protected async Task OnBrowseAttachmentAsync()
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1072,if (AttachmentUploadDisabled)
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1077,var module = await GetAttachmentModuleAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1078,"await module.InvokeVoidAsync(""openFilePicker"", AttachmentInputRef);"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1081,protected Task OnAttachmentInputChanged(ChangeEventArgs args)
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1083,SelectedAttachmentName = ExtractFileName(args.Value?.ToString());
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1087,protected async Task OnUploadAttachmentAsync()
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1089,if (AttachmentUploadDisabled || string.IsNullOrWhiteSpace(AttachmentDocId))
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1100,IsUploadingAttachment = true;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1105,var module = await GetAttachmentModuleAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1106,var result = await module.InvokeAsync<AttachmentUploadResult>(
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1107,"""uploadPoAttachmentFromInput"","
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1108,"AttachmentInputRef,"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1109,"AttachmentDocId,"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1114,await LoadAttachmentsAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1115,SelectedAttachmentName = null;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1116,"StatusMessage = result.Message ?? ""Attachment uploaded."";"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1125,IsUploadingAttachment = false;
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1129,protected async Task OnDeleteAttachmentAsync(PoOrderAttachmentRow row)
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1131,if (!CanManageAttachments || string.IsNullOrWhiteSpace(AttachmentDocId))
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1138,"var result = await Attachments.DeleteAsync(AttachmentDocId, row.DocName, _cts.Token);"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1145,await LoadAttachmentsAsync();
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1149,protected string BuildAttachmentDownloadUrl(string docName) =>
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1151,"$""/purchase/orders/attachments/{Uri.EscapeDataString(AttachmentDocId ?? string.Empty)}/file?docName={Uri.EscapeDataString(docName ?? string.Empty)}"");"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1157,private async Task LoadAttachmentsAsync()
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1159,if (string.IsNullOrWhiteSpace(AttachmentDocId))
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1161,AttachmentRows = [];
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1165,"var result = await Attachments.ListAsync(AttachmentDocId, _cts.Token);"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1171,AttachmentRows = result.Succeeded && result.Data is not null
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1185,"await Attachments.DiscardDraftAsync(TempDocId, CancellationToken.None);"
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1400,private async Task<IJSObjectReference> GetAttachmentModuleAsync()
+ErpWeb.UI/Purchase/Transactions/PoOrder.razor.cs,1428,private sealed class AttachmentUploadResult
+ErpWeb.UI/Purchase/Transactions/PoOrderList.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.PurchaseOrder"">"
+ErpWeb.UI/Purchase/Transactions/PoOrderList.razor,210,</MenuAuthorize>
+ErpWeb.UI/Purchase/Transactions/PoOrderList.razor.cs,100,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Sales/Analysis/SaAnalysisPageBase.cs,37,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Sales/Analysis/SaQtConversionAnalysis.razor,7,"<MenuAuthorize MenuCode=""@MenuCodes.SalesAnalysisQtConversion"">"
+ErpWeb.UI/Sales/Analysis/SaQtConversionAnalysis.razor,145,</MenuAuthorize>
+ErpWeb.UI/Sales/Inquiry/SaInquiryPageBase.cs,115,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Sales/Inquiry/SaInvoiceInquiry.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.SalesInvoiceInquiry"">"
+ErpWeb.UI/Sales/Inquiry/SaInvoiceInquiry.razor,153,</MenuAuthorize>
+ErpWeb.UI/Sales/Inquiry/SaInvoiceInquiry.razor.cs,47,"new() { Caption = ""e-Invoice"", FieldName = nameof(SaInvoiceInquiryRow.EInvoiceStatusLabel), Width = ""130px"", VisibleIndex = 14 },"
+ErpWeb.UI/Sales/Inquiry/SaInvoiceVsDocInquiry.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.SalesInvVsDoc"">"
+ErpWeb.UI/Sales/Inquiry/SaInvoiceVsDocInquiry.razor,131,</MenuAuthorize>
+ErpWeb.UI/Sales/Inquiry/SaQtStatusInquiry.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.SalesQtStatus"">"
+ErpWeb.UI/Sales/Inquiry/SaQtStatusInquiry.razor,139,</MenuAuthorize>
+ErpWeb.UI/Sales/Inquiry/SaSoOutstandingInquiry.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.SalesSoOutstanding"">"
+ErpWeb.UI/Sales/Inquiry/SaSoOutstandingInquiry.razor,149,</MenuAuthorize>
+ErpWeb.UI/Sales/Inquiry/SaSoTransactionInquiry.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.SalesSoTransactions"">"
+ErpWeb.UI/Sales/Inquiry/SaSoTransactionInquiry.razor,158,</MenuAuthorize>
+ErpWeb.UI/Sales/Monitor/SaQtExpiry.razor,8,"<MenuAuthorize MenuCode=""@MenuCodes.SalesQtExpiry"">"
+ErpWeb.UI/Sales/Monitor/SaQtExpiry.razor,183,</MenuAuthorize>
+ErpWeb.UI/Sales/Monitor/SaSoAgeing.razor,8,"<MenuAuthorize MenuCode=""@MenuCodes.SalesSoAgeing"">"
+ErpWeb.UI/Sales/Monitor/SaSoAgeing.razor,186,</MenuAuthorize>
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor,8,"<MenuAuthorize MenuCode=""@MenuCodes.SalesInvoice"">"
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor,577,"<SaEInvoicePanel DocType=""INV"""
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor,580,"Enabled=""@CanUseEInvoice"""
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor,581,"OnStateChanged=""@OnEInvoiceStateChangedAsync"" />"
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor,1128,</MenuAuthorize>
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,2,using ErpWeb.Core.EInvoice;
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,189,protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode && !EInvoiceLocked;
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,222,&& !EInvoiceLocked
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,231,/// is a convenience gate only - <c>SaEInvoiceService</c> re-checks every rule server-side.
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,233,protected bool CanUseEInvoice =>
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,245,protected bool EInvoiceLocked { get; private set; }
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,251,private Task OnEInvoiceStateChangedAsync(string? status)
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,253,EInvoiceLocked = EInvoiceStatuses.IsLocked(status);
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,397,protected override Task OnPageInitializedAsync() => Task.CompletedTask;
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,399,protected override async Task OnParametersSetAsync()
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,401,await base.OnParametersSetAsync();
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,409,await LoadAsync();
+ErpWeb.UI/Sales/Transactions/SaInvoice.razor.cs,425,private async Task LoadAsync()
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,7,"<MenuAuthorize MenuCode=""@MenuCodes.SalesInvoice"">"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,27,@if (!string.IsNullOrWhiteSpace(EInvoiceProgress))
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,32,<span>@EInvoiceProgress</span>
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,33,"<button type=""button"" class=""iv-einv-progress__stop"" @onclick=""StopEInvoiceRefresh"">Stop</button>"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,143,"@if (EInvoiceDetailLink.Resolve(row.IrbmStatus, row.IrbmUuid, CanAccessEInvoiceTin).Url is { } detailUrl)"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,209,"<DxTextBox @bind-Text=""@EInvoiceCancelReason"""
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,231,"<DxPopup HeaderText=""@EInvoiceResultsTitle"""
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,235,"@bind-Visible=""@EInvoiceResultsVisible"">"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,249,@foreach (var item in EInvoiceResults)
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,254,"<span class=""iv-einv-chip @EInvoiceResultClass(item)"">@EInvoiceResultOutcome(item)</span>"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,268,"Click=""@DismissEInvoiceResults"" />"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor,273,</MenuAuthorize>
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,4,using ErpWeb.Core.EInvoice;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,22,[Inject] private ISaEInvoiceService EInvoices { get; set; } = default!;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,54,/// <c>ISaEInvoiceService.GetDocumentDetailAsync</c>. Checked here so the row action is never
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,57,protected bool CanAccessEInvoiceTin;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,63,protected bool IsEInvoiceBusy;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,66,protected string EInvoiceCancelReason = string.Empty;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,72,protected string? EInvoiceProgress;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,74,protected bool EInvoiceResultsVisible;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,75,protected string EInvoiceResultsTitle = string.Empty;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,76,protected List<SaEInvoiceBatchItemResult> EInvoiceResults { get; set; } = [];
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,92,private static bool IsEInvoiceAction(string action) =>
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,97,!IsSubmitting && (!IsCancelAction || !string.IsNullOrWhiteSpace(EInvoiceCancelReason));
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,154,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,164,CanAccessEInvoiceTin = await AccessRights.CanAccessAsync(MenuCodes.SalesEInvoiceTin);
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,179,"new() { Text = ""LHDN"", IConClass = ""fa-solid fa-triangle-exclamation"", Style = ""primary"", ToolTip = ""View the LHDN validation detail (INVALID documents only)"", Enabled = CanAccessEInvoiceTin }"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,199,"if (IsEInvoiceBusy && mode is ""SUBMIT"" or ""E-STATUS"" or ""CANCEL"")"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,213,"case ""SUBMIT"": await BeginEInvoiceAsync(EInvSubmitAction); break;"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,214,"case ""E-STATUS"": await BeginEInvoiceAsync(EInvStatusAction); break;"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,215,"case ""CANCEL"": await BeginEInvoiceAsync(EInvCancelAction); break;"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,251,"// The gate lives in EInvoiceDetailLink: INVALID-only, because MyInvois directs that Get"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,253,"var (url, error) = EInvoiceDetailLink.Resolve("
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,254,"info.SelectedRow.IrbmStatus, info.SelectedRow.IrbmUuid, CanAccessEInvoiceTin);"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,360,if (IsEInvoiceAction(ConfirmAction))
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,362,await ExecuteEInvoiceBatchAsync();
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,450,"/// <see cref=""EInvoicePortalLinkOpener""/>, so the CN/DN and self-billed list screens reuse them"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,455,"/// (<see cref=""EInvoicePortalLinkOpener.HandleUuidClickAsync""/>) instead of the portal: MyInvois only"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,465,if (!EInvoicePortalLinkOpener.IsUuidColumn(info))
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,473,var outcome = await EInvoicePortalLinkOpener.HandleUuidClickAsync(
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,474,"EInvoices, JsRuntime, info, row?.IrbmStatus, CanAccessEInvoiceTin);"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,573,private async Task BeginEInvoiceAsync(string action)
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,575,if (IsEInvoiceBusy)
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,603,if (rows.Count > SaInvoiceLimits.MaxEInvoiceBatchSelection)
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,605,"ErrorMessage = $""Select at most {SaInvoiceLimits.MaxEInvoiceBatchSelection} invoices per e-Invoice action."";"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,611,var keys = rows.Select(ToEInvoiceKey).ToList();
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,612,IReadOnlyList<SaEInvoiceStatusView?> preview;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,615,preview = await EInvoices.GetStatusManyAsync(keys);
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,627,"var reason = EInvoiceIneligibleReason(rows[i], i < preview.Count ? preview[i] : null, action);"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,645,"ConfirmMessage = BuildEInvoiceConfirmMessage(action, eligible.Count, rows.Count, skipped);"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,646,EInvoiceCancelReason = string.Empty;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,650,private async Task ExecuteEInvoiceBatchAsync()
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,654,IsEInvoiceBusy = true;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,655,SetEInvoiceButtonsEnabled(false);
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,661,var keys = DistinctSelectedRows().Select(ToEInvoiceKey).ToList();
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,662,var reason = EInvoiceCancelReason;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,664,SaEInvoiceBatchResult result = action switch
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,666,"EInvSubmitAction => await EInvoices.SubmitManyAsync(keys),"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,667,"EInvStatusAction => await EInvoices.RefreshManyAsync(keys),"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,668,"_ => await EInvoices.CancelManyAsync(keys, reason)"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,672,EInvoiceCancelReason = string.Empty;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,680,EInvoiceResults = result.Items.ToList();
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,681,EInvoiceResultsTitle = action switch
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,687,EInvoiceResultsVisible = true;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,689,"StatusMessage = $""{EInvoiceResultsTitle}: {result.SucceededCount} succeeded, """
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,707,IsEInvoiceBusy = false;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,709,SetEInvoiceButtonsEnabled(true);
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,721,"/// Unlike <see cref=""ExecuteEInvoiceBatchAsync""/> there is no confirmation popup: a refresh is"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,729,IsEInvoiceBusy = true;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,730,SetEInvoiceButtonsEnabled(false);
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,733,EInvoiceProgress = null;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,738,var progress = new Progress<SaEInvoiceRefreshProgress>(p =>
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,740,"EInvoiceProgress = $""Refreshing e-Invoice status… {p.Done} of {p.Total} completed"";"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,744,"var result = await EInvoices.RefreshSubmittedAsync(DataSource.CurrentQuery, progress, _einvCts.Token);"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,758,EInvoiceResults = result.Items.ToList();
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,759,"EInvoiceResultsTitle = ""MyInvois status refresh"";"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,760,EInvoiceResultsVisible = true;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,761,"StatusMessage = $""{EInvoiceResultsTitle}: {result.SucceededCount} succeeded, """
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,772,EInvoiceProgress = null;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,773,IsEInvoiceBusy = false;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,775,SetEInvoiceButtonsEnabled(true);
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,784,protected void StopEInvoiceRefresh()
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,792,"EInvoiceProgress = ""Stopping…"";"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,797,"/// matches the <see cref=""IsEInvoiceBusy""/> guard that already rejects re-entry."
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,799,private void SetEInvoiceButtonsEnabled(bool enabled)
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,825,private static SaEInvoiceDocumentKey ToEInvoiceKey(SaInvoiceListRow row) =>
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,826,"new() { DocumentType = EInvoiceDocumentTypes.Invoice, DocumentNo = row.InvNo.Trim() };"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,829,"/// Why this row would be skipped, or null when it looks eligible. Mirrors <see cref=""SaEInvoiceStatusView""/>"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,832,"private static string? EInvoiceIneligibleReason(SaInvoiceListRow row, SaEInvoiceStatusView? view, string action)"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,870,"private static string BuildEInvoiceConfirmMessage(string action, int eligibleCount, int total, List<string> skipped)"
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,887,protected void DismissEInvoiceResults() => EInvoiceResultsVisible = false;
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,889,protected static string EInvoiceResultOutcome(SaEInvoiceBatchItemResult item) =>
+ErpWeb.UI/Sales/Transactions/SaInvoiceList.razor.cs,895,protected static string EInvoiceResultClass(SaEInvoiceBatchItemResult item) =>
+ErpWeb.UI/Sales/Transactions/SaQt.razor,9,"<MenuAuthorize MenuCode=""@MenuCodes.SalesQuotation"">"
+ErpWeb.UI/Sales/Transactions/SaQt.razor,915,</MenuAuthorize>
+ErpWeb.UI/Sales/Transactions/SaQt.razor.cs,238,protected override Task OnPageInitializedAsync() => Task.CompletedTask;
+ErpWeb.UI/Sales/Transactions/SaQt.razor.cs,240,protected override async Task OnParametersSetAsync()
+ErpWeb.UI/Sales/Transactions/SaQt.razor.cs,242,await base.OnParametersSetAsync();
+ErpWeb.UI/Sales/Transactions/SaQt.razor.cs,250,await LoadAsync();
+ErpWeb.UI/Sales/Transactions/SaQt.razor.cs,265,private async Task LoadAsync()
+ErpWeb.UI/Sales/Transactions/SaQtList.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.SalesQuotation"">"
+ErpWeb.UI/Sales/Transactions/SaQtList.razor,191,</MenuAuthorize>
+ErpWeb.UI/Sales/Transactions/SaQtList.razor.cs,87,protected override async Task OnPageInitializedAsync()
+ErpWeb.UI/Sales/Transactions/SaSo.razor,9,"<MenuAuthorize MenuCode=""@MenuCodes.SalesOrder"">"
+ErpWeb.UI/Sales/Transactions/SaSo.razor,938,</MenuAuthorize>
+ErpWeb.UI/Sales/Transactions/SaSo.razor.cs,254,protected override Task OnPageInitializedAsync() => Task.CompletedTask;
+ErpWeb.UI/Sales/Transactions/SaSo.razor.cs,256,protected override async Task OnParametersSetAsync()
+ErpWeb.UI/Sales/Transactions/SaSo.razor.cs,258,await base.OnParametersSetAsync();
+ErpWeb.UI/Sales/Transactions/SaSo.razor.cs,266,await LoadAsync();
+ErpWeb.UI/Sales/Transactions/SaSo.razor.cs,281,private async Task LoadAsync()
+ErpWeb.UI/Sales/Transactions/SaSoList.razor,6,"<MenuAuthorize MenuCode=""@MenuCodes.SalesOrder"">"
+ErpWeb.UI/Sales/Transactions/SaSoList.razor,191,</MenuAuthorize>
+ErpWeb.UI/Sales/Transactions/SaSoList.razor.cs,86,protected override async Task OnPageInitializedAsync()
+ErpWeb/Purchase/PoOrderAttachmentEndpoints.cs,7,public static class PoOrderAttachmentEndpoints
+ErpWeb/Purchase/PoOrderAttachmentEndpoints.cs,9,public static IEndpointRouteBuilder MapPoOrderAttachmentEndpoints(this IEndpointRouteBuilder endpoints)
+ErpWeb/Purchase/PoOrderAttachmentEndpoints.cs,25,"[FromServices] IPoOrderAttachmentService attachments,"
+ErpWeb/Purchase/PoOrderAttachmentEndpoints.cs,35,"[FromServices] IPoOrderAttachmentService attachments,"
+ErpWeb/Purchase/PoOrderAttachmentEndpoints.cs,64,"[FromServices] IPoOrderAttachmentService attachments,"
+ErpWeb/Purchase/PoOrderAttachmentEndpoints.cs,83,"[FromServices] IPoOrderAttachmentService attachments,"
+ErpWeb/Purchase/PoOrderAttachmentEndpoints.cs,94,"[FromServices] IPoOrderAttachmentService attachments,"

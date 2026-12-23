@@ -1,0 +1,52 @@
+# Phase 2A — SQL view data sources and external REPX layout proof (main only)
+
+## Approved design change
+
+Mok approved SQL reporting views + externally managed report files instead of recompiling each report. Target main only. Phase 1 feature-off synthetic storage/HTTP proof passed. This is the **source/layout acceptance gate**, not customer activation or a production migration. No actual ERP database is read or changed by the proof. Keep the previously approved conservative document statuses, monetary entitlement, saved-document semantics and scoped versioning.
+
+```text
+Authorized ERP user -> existing session/rights -> base document identity/owner/state
+                       -> one SQL SNAPSHOT transaction -> approved Header/Detail views
+                       -> compare financial fields/count/identity with base rows
+                       -> bounded detached report field tables (no connection/ownership internals)
+                       -> approved hash + restricted external REPX layout profile
+                       -> controlled DevExpress PDF engine (no native live viewer)
+```
+
+## Implemented source and decisions
+
+- `scripts/create-reporting-views-v1.sql`: four proposed, versioned, read-only view definitions (`vw_RptSaInvoiceHdr_v1`, `vw_RptSaInvoiceDtl_v1`, `vw_RptPoOrderHdr_v1`, `vw_RptPoOrderDtl_v1`). Current repository's actual column mappings, including physical PONo/PORelNo/PODt/POStat/IDes and invoice billing/ship-to legacy names. Schema is explicitly guarded for local scratch tests. No existing ERP deployment, grants, view changes or DB isolation setting changes. Customer DBA deployment and migration review remain separate.
+- `ErpWeb.Core/Reporting/ReportViewContracts.cs`: separate header/detail approved fields, types, exact scope and document key, null handling; field catalogue excludes TIN, contacts, unverified business registration, extension/private/internal values, costing and stock. The renderer receives detached in-memory data, not a live data source. No arbitrary SELECT *, view names from a request, SQL scripts in a report, or report-driven joins.
+- `ReportViewDataSource.cs`: reuse Phase 1 session and permission authority; independently verify live UID/ERP owner code; exact branch and company, exact PO revision, active/saved approved state, owner and existing approval-read guard. Base/header/detail/approval reads inside SQL Server SNAPSHOT; no NOLOCK or automatic isolation enablement. Bounded read deadline, 2,000 lines, type/length checks, no silent clipping of source fields, financial amounts and qty/UOM authoritative. Validate view line numbers, quantities, unit price, amount, net and tax against base snapshot; invoice totals from persisted header, PO totals via existing `PoOrderCalc.SumTotals`. A compatible view customization cannot silently change these financial values, omit/duplicate lines or expose an extra SQL column. Close read transaction before rendering. Shared `PoOrderReadPolicy` factors only the existing read-only SelfViewEdit/owner predicate out of PO GetCore; no save/post/rollback modification.
+- `RegisteredRepxLayout.cs`: pinned SHA-256, XML only, bounded and intentionally narrow DevExpress 26.1.4 layout interchange subset, not a general REPX deserializer. Inert parse then reconstruct approved XtraReport/XRLabel controls. Explicit allowed elements/attributes, direct field-name bindings, layout dimensions/margins, no unknown control types, DTD, scripts, CodeDOM, external assets, arbitrary expressions, arbitrary data sources or serialized types. Mandatory quantity/item/price/amount columns; server-owned status/document key per page and supplied totals. Arbitrary report designer output is not guaranteed compatible: unsupported designer controls/properties (including font/style extensions, report scripts, arbitrary tables, charts/images/subreports) are deliberately rejected. This first profile proves file-based layout edits, not unrestricted support designer imports.
+- `ErpWeb.Report/Reporting/Layouts/`: two external sample protected files and deployment-owned hash manifest. `ProtectedRepxCatalog` reads only the registered protected V1 artifact and verifies the SHA; no request-provided paths, layout names or hashes. Manifest is a trusted deployment artifact, not a customer-publishing API. Runtime customer layout publication still requires immutable scoped version catalog/audit integration. Changing an already-published version in place remains forbidden.
+- `SyntheticPdfRenderer.RenderViewAsync`: reuse bounded rendering engine/admission/byte stream, render compiled approved controls from detached table, preserve default classification/key/revision and source totals. A parallel-render regression reproduced a DevExpress 26.1.4 GDI+ font-cache error. Admission is process-wide (two per user/four overall), and the engine now serializes report construction, document creation, export and disposal across instances; waiting consumes the same 60-second cooperative render deadline. This intentionally limits throughput; re-evaluate against measured workloads before customer activation. No native interactive viewer and no automatic report submission.
+
+## What changes without a DLL rebuild?
+
+- Compatible view projection/presentation change within approved fields: update reviewed view SQL, validate and deploy versioned view contract; no recompilation.
+- Compatible report layout edit (existing approved field, label, orientation/placement): validate, approve hash and publish new immutable file version; no recompilation. Proof exercises changed file bytes at runtime.
+- Extra view columns are deliberately ignored. New approved field registration/schema version, new report code, new layout control profile, and scoped REPX publishing need a separately reviewed server-side catalogue extension. Do not expose all columns automatically. The first v1 pilot field catalogue remains compiled and frozen; a fully metadata-driven trusted catalogue and scoped custom file publishing are follow-up work, not claimed complete.
+- View SQL is a trusted DBA/deployment artifact, not an end-user customization capability. In addition to the numeric cross-checks, the provider rejects changed item codes, UOMs, currency and invoice exchange rate. Other approved display data (such as descriptions and addresses) remains dependent on reviewed scope-correct SQL. This is not a security sandbox for arbitrary SQL view authors.
+
+## Acceptance runner (no ERP business database)
+
+From repo root, use only approved local SQL Express scratch execution:
+
+    .\scripts\testing\ReportingSqlProof\Run-Phase2ViewProof.ps1 -ApprovedLocalScratch
+
+The opt-in xUnit proof creates one uniquely named synthetic SQL database with current-repo physical table names and synthetic records, enables SNAPSHOT only on that newly created database, installs the guarded views, checks the real provider/renderer with simulated permission state, then drops its own database. Fresh TRX counters must show exactly one executed/passed test. It checks live user identity, scoped duplicate document numbers, exact PO revisions, approval-reader permission, denied states, no materialization on rights denial, base quantity/money safeguards, compatible view change without rebuilding, extra field omission, financial/dropped-line denial, rowversion unchanged by reporting, coherent snapshot during a committed synthetic writer, and PDF output. Distinct fixture identity and guarded DDL keep existing ERP data untouched. User-run result log `artifacts/reporting-gate0/phase2-view-sql-result.log`.
+
+## STOP / remaining Phase 2 acceptance boundaries
+
+Do not map real-document HTTP routes or show UI buttons until this proof passes and a reviewed production-capable reporting-only store/audit/version registry is in place (Phase 1 store remains scratch-gated, and only supports typed quick settings). Phase 2B must integrate protected and scoped approved REPX publication/version pinning, actual ERP authorization and test grants, exact live document reauthorization after rendering and before audit/release, sanitized deny/error audit and feature-off real endpoint/UI wiring, deployment least privilege and schema/recovery acceptance. No live report release, customer enabling, native viewer, untrusted designer/import or production SQL authorized by this gate. No modification of costing/FIFO/CostLayer, inventory qty/WIP, sales/procurement posting/rollback, period close, stock ledger or e-Invoice behavior.
+
+## Verification record — 19 December 2026 (Malaysia)
+
+- Branch: main only; prior staged solution and unrelated changes preserved. No commit, push, production migration or feature activation.
+- Full test project graph build: PASS, 0 errors and 388 project warnings. `artifacts/reporting-gate0/phase2-tests-build-final2.log`.
+- Reporting suite: PASS, 44 passed, 0 failed, 2 opt-in SQL tests skipped. Concurrent-render regression passed with process-wide serialization. `artifacts/reporting-gate0/phase2-tests-final2.log`.
+- Existing PO service/calculation regression: PASS, 72 passed, 0 failed, 2 opt-in SQL tests skipped. `artifacts/reporting-gate0/phase2-po-regression.log`. Wider costing/inventory tests not rerun in this read-only gate.
+- Actual DevExpress PDF generation and extracted-text proof: all four Invoice/PO v1/v2 synthetic PDFs contain the expected classification, exact document/revision, item and amounts; the approved caption change appears only in v2. See `artifacts/reporting-gate0/phase2-pdf-proof/`.
+- Phase 2A SQL proof: **PASS — owner-run local SQL Express acceptance**. The earlier agent connection attempt failed opening master (SQL network error 26), before database creation; superseded by the owner-run proof. Result log: `artifacts/reporting-gate0/phase2-view-sql-result.log`. Verified exact saved TRX `artifacts/reporting-gate0/phase2-view-sql-2e2b46facb824fd9ab1aece4178d1208.trx`: 1 executed, 1 passed, 0 failed, 0 skipped/not executed, 0 errors/timeouts/aborts; process exit code 0, elapsed 5.6157 seconds. Fixture `RptGate0_54de7a5df38044ad9609267a367d9dc4` was created and explicitly cleaned up, with PASS evidence for the real view provider, scope/revision, owner/approval policy, view-only modification, drift denial, coherent snapshot and controlled external REPX PDF.
+- Phase 2A is accepted for the feature-off source/layout gate. This is synthetic-data acceptance with simulated grants, not a deployment, real-user permission or production DDL approval. Phase 2B and its separate acceptance remain outstanding.

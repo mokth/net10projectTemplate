@@ -1,0 +1,361 @@
+@using DevExpress.Blazor
+@using ErpWeb.Core.Production
+@using ErpWeb.Model.Entities.Production
+
+@if (Visible && Job is { } job)
+{
+    <div class="pr-ms-backdrop" role="presentation">
+        <aside class="pr-ms-drawer"
+               role="dialog"
+               aria-modal="true"
+               aria-labelledby="pr-ms-drawer-title"
+               aria-busy="@IsBusy">
+            <header class="pr-ms-drawer__header">
+                <div>
+                    <span class="pr-ms-eyebrow">Multi-slot machine planning · bounded windows</span>
+                    <h2 id="pr-ms-drawer-title">Plan Slots — @job.WorkOrderNo (@job.OperationCode)</h2>
+                    <p>@job.MachineCode · Planned @job.PlannedQuantity.ToString("n4") @job.OutputUom · Current @job.PlannedStart.ToString("dd MMM HH:mm") – @job.PlannedCompletion.ToString("dd MMM HH:mm")</p>
+                </div>
+                <button type="button"
+                        class="pr-ms-drawer__close"
+                        aria-label="Close Plan Slots drawer"
+                        title="Close"
+                        disabled="@IsBusy"
+                        @onclick="CancelAsync">×</button>
+            </header>
+
+            <div class="pr-ms-drawer__body">
+                <section class="pr-ms-notice" role="note">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <div>
+                        <strong>Pinned window policy</strong>
+                        <span>A pinned window defines allowed start/end boundaries, not an exclusive full-shift reservation. Lunch breaks and unused tail minutes remain available on @job.MachineCode.</span>
+                        <span>Phase 1 supports unexecuted operations only. Local edits stay unsaved until you Preview and Confirm.</span>
+                    </div>
+                </section>
+
+                @if (!string.IsNullOrWhiteSpace(LocalError))
+                {
+                    <div class="pr-ms-alert pr-ms-alert--error" role="alert">@LocalError</div>
+                }
+
+                <section class="pr-ms-slots" aria-label="Pinned slot windows">
+                    <div class="pr-ms-slots__head">
+                        <div>
+                            <h3>Pinned Windows (@ActiveSlotCount / @MachineScheduleMultiSlotRequest.MaxPinnedSlotsPerMachine)</h3>
+                            <small>Add one or more dates. Existing pinned slots stay preserved unless you edit or remove them.</small>
+                        </div>
+                        <DxButton Text="Add Date"
+                                  IconCssClass="fa-solid fa-plus"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Click="AddSlotRow"
+                                  Enabled="@(!IsBusy && ActiveSlotCount < MachineScheduleMultiSlotRequest.MaxPinnedSlotsPerMachine)" />
+                    </div>
+
+                    @if (Rows.Count == 0)
+                    {
+                        <div class="pr-ms-empty" role="status">
+                            No pinned windows yet. Click <strong>Add Date</strong> to pin one or more shift windows for @job.WorkOrderNo.
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="pr-ms-slot-list">
+                            @for (var i = 0; i < Rows.Count; i++)
+                            {
+                                var row = Rows[i];
+                                var rowNumber = i + 1;
+                                <article class="pr-ms-slot-card @(row.IsMarkedRemoved ? "pr-ms-slot-card--removed" : string.Empty)">
+                                    <div class="pr-ms-slot-card__head">
+                                        <div class="pr-ms-slot-card__badges">
+                                            <strong>Slot #@rowNumber</strong>
+                                            @if (row.IsMarkedRemoved)
+                                            {
+                                                <span class="pr-ms-chip pr-ms-chip--danger">Will unpin</span>
+                                            }
+                                            else if (row.IsExisting && !row.IsModified)
+                                            {
+                                                <span class="pr-ms-chip pr-ms-chip--preserved">Existing · preserved</span>
+                                            }
+                                            else if (row.IsExisting && row.IsModified)
+                                            {
+                                                <span class="pr-ms-chip pr-ms-chip--accent">Existing · edited</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="pr-ms-chip pr-ms-chip--accent">New pin</span>
+                                            }
+                                        </div>
+                                        <div class="pr-ms-slot-card__actions">
+                                            @if (row.IsExisting && row.IsMarkedRemoved)
+                                            {
+                                                <DxButton Text="Restore"
+                                                          RenderStyle="ButtonRenderStyle.Secondary"
+                                                          Click="@(() => ToggleRemoveRow(row))"
+                                                          Enabled="@(!IsBusy)" />
+                                            }
+                                            else
+                                            {
+                                                <DxButton Text="@(row.IsExisting ? "Unpin" : "Remove")"
+                                                          RenderStyle="ButtonRenderStyle.Danger"
+                                                          RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                                          Click="@(() => ToggleRemoveRow(row))"
+                                                          Enabled="@(!IsBusy)" />
+                                            }
+                                        </div>
+                                    </div>
+
+                                    @if (!row.IsMarkedRemoved)
+                                    {
+                                        <div class="pr-ms-slot-grid">
+                                            <label class="pr-ms-field">
+                                                <span>Date *</span>
+                                                <input type="date"
+                                                       class="required-field"
+                                                       value="@row.DateText"
+                                                       disabled="@IsBusy"
+                                                       @onchange="@(e => OnRowDateChanged(row, e))" />
+                                            </label>
+                                            <label class="pr-ms-field">
+                                                <span>Start time *</span>
+                                                <input type="time"
+                                                       class="required-field"
+                                                       step="60"
+                                                       value="@row.StartTimeText"
+                                                       disabled="@IsBusy"
+                                                       @onchange="@(e => OnRowStartTimeChanged(row, e))" />
+                                            </label>
+                                            <label class="pr-ms-field">
+                                                <span>End time *</span>
+                                                <input type="time"
+                                                       class="required-field"
+                                                       step="60"
+                                                       value="@row.EndTimeText"
+                                                       disabled="@IsBusy"
+                                                       @onchange="@(e => OnRowEndTimeChanged(row, e))" />
+                                            </label>
+                                            <label class="pr-ms-field">
+                                                <span>Sizing mode *</span>
+                                                <select class="required-field"
+                                                        value="@((int)row.Mode)"
+                                                        disabled="@IsBusy"
+                                                        @onchange="@(e => OnRowModeChanged(row, e))">
+                                                    <option value="@((int)MachineScheduleMultiSlotMode.FillWindow)">Fill Shift / Window</option>
+                                                    <option value="@((int)MachineScheduleMultiSlotMode.TargetQty)">Target Qty (@job.OutputUom)</option>
+                                                    <option value="@((int)MachineScheduleMultiSlotMode.TargetProductiveMinutes)">Target Productive Minutes</option>
+                                                </select>
+                                            </label>
+
+                                            @if (row.Mode == MachineScheduleMultiSlotMode.TargetQty)
+                                            {
+                                                <label class="pr-ms-field">
+                                                    <span>Target Qty (@job.OutputUom) *</span>
+                                                    <input type="number"
+                                                           class="required-field"
+                                                           min="0"
+                                                           step="any"
+                                                           value="@row.TargetQtyText"
+                                                           disabled="@IsBusy"
+                                                           @onchange="@(e => OnRowTargetQtyChanged(row, e))" />
+                                                </label>
+                                            }
+                                            else if (row.Mode == MachineScheduleMultiSlotMode.TargetProductiveMinutes)
+                                            {
+                                                <label class="pr-ms-field">
+                                                    <span>Target Minutes *</span>
+                                                    <input type="number"
+                                                           class="required-field"
+                                                           min="1"
+                                                           step="1"
+                                                           value="@row.TargetMinutesText"
+                                                           disabled="@IsBusy"
+                                                           @onchange="@(e => OnRowTargetMinutesChanged(row, e))" />
+                                                </label>
+                                            }
+
+                                            <label class="pr-ms-field pr-ms-field--wide">
+                                                <span>Note (optional)</span>
+                                                <input type="text"
+                                                       maxlength="200"
+                                                       value="@row.Note"
+                                                       placeholder="Optional slot label or shift note"
+                                                       disabled="@IsBusy"
+                                                       @onchange="@(e => OnRowNoteChanged(row, e))" />
+                                            </label>
+                                        </div>
+
+                                        <div class="pr-ms-slot-options">
+                                            <DxCheckBox Checked="row.AllowAdjustedStart"
+                                                        CheckedChanged="@((bool v) => OnRowAllowAdjustedStartChanged(row, v))"
+                                                        Enabled="@(!IsBusy)"
+                                                        AllowIndeterminateState="false">
+                                                Allow adjusted productive start if requested start time is non-working or occupied
+                                            </DxCheckBox>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <p class="pr-ms-slot-removed-note">
+                                            Existing pin (@row.DateText @row.StartTimeText–@row.EndTimeText) will be released back to the elastic schedule on confirm.
+                                        </p>
+                                    }
+                                </article>
+                            }
+                        </div>
+                    }
+                </section>
+
+                <section class="pr-ms-options" aria-label="Schedule options and reason">
+                    <label class="pr-ms-check">
+                        <DxCheckBox Checked="IncludeRestartSetup"
+                                    CheckedChanged="@((bool v) => { IncludeRestartSetup = v; InvalidatePreview(); })"
+                                    Enabled="@(!IsBusy)"
+                                    AllowIndeterminateState="false">
+                            Include restart setup and conversion on resumed / subsequent segments
+                        </DxCheckBox>
+                    </label>
+                    <label class="pr-ms-field">
+                        <span>Reason *</span>
+                        <textarea class="required-field"
+                                  rows="2"
+                                  maxlength="500"
+                                  value="@Reason"
+                                  disabled="@IsBusy"
+                                  placeholder="Why are these machine slots being pinned or released?"
+                                  @onchange="OnReasonChanged"></textarea>
+                    </label>
+                </section>
+
+                @if (Preview is { } preview)
+                {
+                    <section class="pr-ms-preview" aria-live="polite" aria-label="Server schedule preview">
+                        <h3>Server Preview</h3>
+                        <div class="pr-ms-kpis">
+                            <div class="pr-ms-kpi">
+                                <span>Operation required</span>
+                                <strong>@preview.TargetRequiredQty.ToString("n4") @preview.OutputUom</strong>
+                            </div>
+                            <div class="pr-ms-kpi">
+                                <span>Total pinned</span>
+                                <strong>@preview.TotalPinnedQty.ToString("n4") @preview.OutputUom</strong>
+                            </div>
+                            <div class="pr-ms-kpi">
+                                <span>Elastic remainder</span>
+                                <strong>@preview.ElasticRemainderQty.ToString("n4") @preview.OutputUom</strong>
+                            </div>
+                        </div>
+
+                        @if (preview.Slots.Count > 0)
+                        {
+                            <div class="pr-ms-preview-block">
+                                <strong>Pinned Slot Breakdown (@preview.Slots.Count)</strong>
+                                <ul class="pr-ms-preview-list">
+                                    @foreach (var slot in preview.Slots)
+                                    {
+                                        <li>
+                                            <div class="pr-ms-preview-list__row">
+                                                <span>
+                                                    <strong>@slot.RequestedStart.ToString("dd MMM yyyy HH:mm") – @slot.RequestedEnd.ToString("HH:mm")</strong>
+                                                    @if (slot.IsRemoved)
+                                                    {
+                                                        <span class="pr-ms-chip pr-ms-chip--danger">Unpinned</span>
+                                                    }
+                                                    else if (slot.IsExistingPreserved)
+                                                    {
+                                                        <span class="pr-ms-chip pr-ms-chip--preserved">Preserved</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="pr-ms-chip pr-ms-chip--accent">Pinned</span>
+                                                    }
+                                                </span>
+                                                <strong>@slot.PlannedOutputQty.ToString("n4") @slot.OutputUom</strong>
+                                            </div>
+                                            @if (!slot.IsRemoved)
+                                            {
+                                                <small>
+                                                    Productive: @(slot.EffectiveStart?.ToString("HH:mm") ?? "—")–@(slot.EffectiveEnd?.ToString("HH:mm") ?? "—")
+                                                    · @slot.OccupiedProductiveMinutes.ToString("0.##") / @slot.AvailableProductiveMinutes.ToString("0.##") min used
+                                                    · idle tail @slot.IdleTailMinutes.ToString("0.##") min
+                                                    · @slot.CycleCount.ToString("n0") cycles
+                                                    · overhead @slot.OverheadSeconds.ToString("n0") s
+                                                </small>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(slot.Explanation))
+                                            {
+                                                <small>@slot.Explanation</small>
+                                            }
+                                        </li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+
+                        @if (preview.AffectedWorkOrders.Count > 0)
+                        {
+                            <div class="pr-ms-preview-block">
+                                <strong>Affected Work Orders (@preview.AffectedWorkOrders.Count)</strong>
+                                <ul class="pr-ms-preview-list">
+                                    @foreach (var wo in preview.AffectedWorkOrders)
+                                    {
+                                        <li>
+                                            <div class="pr-ms-preview-list__row">
+                                                <strong>@wo.WorkOrderNo</strong>
+                                                <span>@wo.StartBefore.ToString("dd MMM HH:mm")–@wo.CompletionBefore.ToString("dd MMM HH:mm") → @(wo.StartAfter?.ToString("dd MMM HH:mm") ?? "—")–@(wo.CompletionAfter?.ToString("dd MMM HH:mm") ?? "—")</span>
+                                            </div>
+                                            @if (!string.IsNullOrWhiteSpace(wo.DrAdvisory))
+                                            {
+                                                <small>@wo.DrAdvisory</small>
+                                            }
+                                        </li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+
+                        @if (preview.Warnings.Count > 0)
+                        {
+                            <div class="pr-ms-alert pr-ms-alert--warning" role="status">
+                                <strong>Advisories / Warnings</strong>
+                                <ul>
+                                    @foreach (var w in preview.Warnings)
+                                    {
+                                        <li>@w</li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+
+                        @if (preview.Blockers.Count > 0)
+                        {
+                            <div class="pr-ms-alert pr-ms-alert--error" role="alert">
+                                <strong>Cannot commit</strong>
+                                <ul>
+                                    @foreach (var b in preview.Blockers)
+                                    {
+                                        <li>@b</li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+                    </section>
+                }
+            </div>
+
+            <footer class="pr-ms-drawer__footer">
+                <DxButton Text="Cancel"
+                          RenderStyle="ButtonRenderStyle.Secondary"
+                          Click="CancelAsync"
+                          Enabled="@(!IsBusy)" />
+                <DxButton Text="Preview Changes"
+                          RenderStyle="@(Preview is null ? ButtonRenderStyle.Primary : ButtonRenderStyle.Secondary)"
+                          Click="PreviewAsync"
+                          Enabled="@(!IsBusy && Rows.Count > 0)" />
+                <DxButton Text="Confirm Schedule"
+                          RenderStyle="ButtonRenderStyle.Primary"
+                          Click="ConfirmAsync"
+                          Enabled="@(!IsBusy && Preview?.CanCommit == true)" />
+            </footer>
+        </aside>
+    </div>
+}

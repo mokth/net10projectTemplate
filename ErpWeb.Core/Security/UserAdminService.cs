@@ -136,7 +136,9 @@ public sealed class UserAdminService : IUserAdminService
             active = user.Active,
             userlevel = roleCheck.RoleCode,
             Created = DateTime.Now,
-            UserID = Truncate(context.UserId!, 10),
+            // Leave UserID null so AuthService falls back to the unique login ID (user.id)
+            // instead of stamping the creating admin's UserID onto the new user's identity.
+            UserID = null,
             CompanyCode = context.CompanyCode!,
             BranchCode = _currentUser.BranchCode ?? string.Empty,
             LocationCode = _currentUser.LocationCode ?? string.Empty,

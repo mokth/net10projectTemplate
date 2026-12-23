@@ -1,0 +1,50 @@
+@using Microsoft.AspNetCore.Components
+@inject FixtureAuthority Authority
+@inject FixtureAudit Audit
+@inject Probe.Contracts.IProbeBusinessData Business
+@implements IDisposable
+<h1>Gate 0 local development fixture</h1>
+<p>This isolated test host contains no ERP data or transaction services.</p>
+<p data-testid="interactive">Interactive: @_interactive</p>
+<p data-testid="circuit">Circuit: @_circuit</p>
+<p data-testid="reads">Business reads: @Audit.Reads</p>
+<p data-testid="attempts">Business attempts: @Audit.Attempts</p>
+<p data-testid="policy">Policy version: @Authority.Version; ADMIN: @Authority.Admin</p>
+<nav>
+    <a href="">Standard home</a>
+    <a href="extension/company-a">Company A</a>
+    <a href="extension/company-a/second">Company A second document</a>
+    <a href="extension/company-b">Company B</a>
+    <a href="standard-entry">Standard alias</a>
+</nav>
+<div>
+    <button @onclick='()=>Preset("allow")'>Allow Company A</button>
+    <button @onclick='()=>Preset("revoke")'>Revoke package</button>
+    <button @onclick='()=>Preset("binding")'>Disable binding</button>
+    <button @onclick='()=>Preset("branch")'>Deny branch</button>
+    <button @onclick='()=>Preset("menu")'>Deny menu</button>
+    <button @onclick='()=>Preset("admin")'>Use ADMIN</button>
+    <button @onclick='()=>Preset("outage")'>Authority outage</button>
+    <button @onclick="ProtectedAction">Protected action</button>
+</div>
+<p data-testid="action">@_action</p>
+<Routes />
+@code {
+    bool _interactive;
+    string _circuit="prerender";
+    string _action="No action";
+    protected override void OnInitialized(){Authority.Changed+=Changed;Audit.Changed+=Changed;}
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if(firstRender){_interactive=true;_circuit=Guid.NewGuid().ToString("N");StateHasChanged();}
+        return Task.CompletedTask;
+    }
+    void Preset(string mode){Authority.Set(mode);_action="Preset: "+mode;}
+    void ProtectedAction()
+    {
+        try{_action=Business.Read("COMPA","protected-action");}
+        catch(InvalidOperationException){_action="Protected action denied";}
+    }
+    void Changed()=>_ = InvokeAsync(StateHasChanged);
+    public void Dispose(){Authority.Changed-=Changed;Audit.Changed-=Changed;}
+}

@@ -1,0 +1,5 @@
+Test run for C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+Results File: C:\wincom\net10projects\docs\extension-framework\evidence\focused-results\focused.trx
+
+Passed!  - Failed:     0, Passed:   195, Skipped:     0, Total:   195, Duration: 51 s - ErpWeb.Tests.dll (net10.0)

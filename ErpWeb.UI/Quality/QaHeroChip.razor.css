@@ -1,0 +1,34 @@
+.qa-hero-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.qa-pill--ok {
+    background: color-mix(in srgb, #17663a 15%, var(--surface, #fff));
+    color: #17663a;
+}
+
+.qa-pill--info {
+    background: color-mix(in srgb, var(--accent, #2f6fed) 15%, var(--surface, #fff));
+    color: var(--accent, #2f6fed);
+}
+
+.qa-pill--warn {
+    background: color-mix(in srgb, #b54708 15%, var(--surface, #fff));
+    color: #b54708;
+}
+
+.qa-pill--err {
+    background: color-mix(in srgb, var(--danger, #b42318) 15%, var(--surface, #fff));
+    color: var(--danger, #b42318);
+}
+
+.qa-pill--neutral {
+    background: color-mix(in srgb, var(--muted, #667085) 14%, var(--surface, #fff));
+    color: var(--muted, #667085);
+}

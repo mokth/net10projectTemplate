@@ -1,0 +1,236 @@
+[
+  {
+    "pageId": "so-comp-a-list",
+    "menuCode": "SA_SO",
+    "label": "Sales order A list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesOrder_CompAList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "so-comp-a-entry",
+    "menuCode": "SA_SO",
+    "label": "Sales order A entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesOrder_CompA",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "po-comp-a-list",
+    "menuCode": "PO_ORDER",
+    "label": "Purchase order A list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseOrder_CompAList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "po-comp-a-entry",
+    "menuCode": "PO_ORDER",
+    "label": "Purchase order A entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseOrder_CompA",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "so-comp-b-list",
+    "menuCode": "SA_SO",
+    "label": "Sales order B list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesOrder_CompBList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "so-comp-b-entry",
+    "menuCode": "SA_SO",
+    "label": "Sales order B entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesOrder_CompB",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "po-comp-b-list",
+    "menuCode": "PO_ORDER",
+    "label": "Purchase order B list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseOrder_CompBList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "po-comp-b-entry",
+    "menuCode": "PO_ORDER",
+    "label": "Purchase order B entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseOrder_CompB",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "so-comp-c-list",
+    "menuCode": "SA_SO",
+    "label": "Sales order C list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesOrder_CompCList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "so-comp-c-entry",
+    "menuCode": "SA_SO",
+    "label": "Sales order C entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesOrder_CompC",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "po-comp-c-list",
+    "menuCode": "PO_ORDER",
+    "label": "Purchase order C list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseOrder_CompCList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "po-comp-c-entry",
+    "menuCode": "PO_ORDER",
+    "label": "Purchase order C entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseOrder_CompC",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "si-comp-a-list",
+    "menuCode": "SA_INVOICE",
+    "label": "Sales Invoice A list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesInvoice_CompAList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "si-comp-a-entry",
+    "menuCode": "SA_INVOICE",
+    "label": "Sales Invoice A entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesInvoice_CompA",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "si-comp-b-list",
+    "menuCode": "SA_INVOICE",
+    "label": "Sales Invoice B list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesInvoice_CompBList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "si-comp-b-entry",
+    "menuCode": "SA_INVOICE",
+    "label": "Sales Invoice B entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.SalesInvoice_CompB",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "pi-comp-a-list",
+    "menuCode": "PO_INVOICE",
+    "label": "Purchase Invoice A list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseInvoice_CompAList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "pi-comp-a-entry",
+    "menuCode": "PO_INVOICE",
+    "label": "Purchase Invoice A entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseInvoice_CompA",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "pi-comp-b-list",
+    "menuCode": "PO_INVOICE",
+    "label": "Purchase Invoice B list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseInvoice_CompBList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "pi-comp-b-entry",
+    "menuCode": "PO_INVOICE",
+    "label": "Purchase Invoice B entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.PurchaseInvoice_CompB",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "do-comp-a-list",
+    "menuCode": "SA_DO",
+    "label": "Delivery order A list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.DeliveryOrder_CompAList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "do-comp-a-entry",
+    "menuCode": "SA_DO",
+    "label": "Delivery order A entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.DeliveryOrder_CompA",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "do-comp-b-list",
+    "menuCode": "SA_DO",
+    "label": "Delivery order B list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.DeliveryOrder_CompBList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "do-comp-b-entry",
+    "menuCode": "SA_DO",
+    "label": "Delivery order B entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.DeliveryOrder_CompB",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  },
+  {
+    "pageId": "do-comp-c-list",
+    "menuCode": "SA_DO",
+    "label": "Delivery order C list",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.DeliveryOrder_CompCList",
+    "sortOrder": 9000,
+    "screenKind": "LIST"
+  },
+  {
+    "pageId": "do-comp-c-entry",
+    "menuCode": "SA_DO",
+    "label": "Delivery order C entry",
+    "behaviorVersion": 1,
+    "componentType": "GroupABC.Customization.DeliveryOrder_CompC",
+    "sortOrder": 9000,
+    "screenKind": "ENTRY"
+  }
+]

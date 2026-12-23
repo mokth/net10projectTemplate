@@ -102,7 +102,10 @@
                                       OnGridInstance="@OnGridInstance"
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.InventoryStockAdjustment"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Inventory, ReportDocTypes.StockAdjustment, MenuCodes.InventoryStockAdjustment, row.BatchNo.ToString(), $"Batch #{row.BatchNo}", RecordId: row.Id))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">

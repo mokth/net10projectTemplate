@@ -1,0 +1,6 @@
+{
+    "reviewer":  "Synthetic release owner",
+    "reason":  "Reviewed a different prior manifest.",
+    "previousManifestSha256":  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "currentManifestSha256":  "C60F4573EE389A55CA7B0AA5B6381582B6911503BE1DD28E460A46F9C806C523"
+}

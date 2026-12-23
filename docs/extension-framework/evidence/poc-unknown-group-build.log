@@ -1,0 +1,12 @@
+COMMAND dotnet build C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj -c Release -m:1 /nr:false -p:UseSharedCompilation=false -p:NuGetAudit=false -p:MSBuildEnableWorkloadResolver=false --configfile C:\wincom\net10projects\docs\extension-framework\poc\NuGet.Config -v minimal -p:CustomerGroupPackage=Unapproved
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj(6,157): error : Unapproved customer group.
+
+Build FAILED.
+
+C:\wincom\net10projects\docs\extension-framework\poc\Probe.Host\Probe.Host.csproj(6,157): error : Unapproved customer group.
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:00.98

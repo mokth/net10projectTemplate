@@ -2494,6 +2494,7 @@ public sealed class SaCdnService : ISaCdnService
             DocNo = cdn.DocNo,
             DocDate = cdn.DocDate,
             Status = cdn.Status,
+            IsArchived = cdn.DeletedAtUtc is not null,
             Type = cdn.Type,
             InvNo = cdn.InvNo,
             DoNo = cdn.DoNo,

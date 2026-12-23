@@ -1,0 +1,6 @@
+
+Algorithm : SHA256
+Hash      : DDC7FF0A30387EFA7160463E273B59ED9F04A3D87829EE78716F5BB2C2C9F7C3
+Path      : C:\wincom\net10projects\ErpWeb.UI\Planning\Masters\PrProductDefQuickList.razor
+
+

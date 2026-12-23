@@ -2,10 +2,12 @@ using ErpWeb.Authentication;
 using ErpWeb.Components;
 using ErpWeb.Hosting;
 using ErpWeb.Core;
+using ErpWeb.Extensions.Host;
 using ErpWeb.Core.Authentication;
 using ErpWeb.Core.Menus;
 using ErpWeb.Inventory;
 using ErpWeb.Purchase;
+using ErpWeb.Reporting;
 using ErpWeb.Quality;
 using ErpWeb.Sales;
 using ErpWeb.Model;
@@ -63,6 +65,28 @@ try
 
     builder.Services.AddErpWebModel(connectionString);
     builder.Services.AddErpWebCore(builder.Configuration);
+    builder.AddErpReporting();
+    // Explicit publish-time package graph. Only validated, host-referenced assemblies enter routing.
+#if ERP_SAMPLE_GROUP
+    var compiledExtensionAssemblies = new[] { typeof(ErpWeb.Extensions.SampleGroup.SampleGroupAssemblyMarker).Assembly };
+    Func<IEnumerable<ErpWeb.Extensions.Abstractions.IExtensionRuleValidator>> compiledExtensionRules = ErpWeb.Extensions.SampleGroup.SampleGroupRules.Create;
+#elif ERP_GROUP_ABC
+    var compiledExtensionAssemblies = new[] { typeof(GroupABC.Customization.GroupABCAssemblyMarker).Assembly };
+    Func<IEnumerable<ErpWeb.Extensions.Abstractions.IExtensionRuleValidator>> compiledExtensionRules = () => [];
+#else
+    var compiledExtensionAssemblies = Array.Empty<System.Reflection.Assembly>();
+    Func<IEnumerable<ErpWeb.Extensions.Abstractions.IExtensionRuleValidator>> compiledExtensionRules = () => [];
+#endif
+    try
+    {
+        builder.Services.AddErpWebExtensions(builder.Configuration, builder.Environment.ContentRootPath, compiledExtensionAssemblies, compiledExtensionRules);
+    }
+    catch
+    {
+        // The outer startup logger catches exceptions. Preserve a failure exit code for release checks.
+        Environment.ExitCode = 1;
+        throw;
+    }
     builder.Services.AddScoped<ICookieSignInService, CookieSignInService>();
     builder.Services.AddScoped<CookieSecurityRevalidationEvents>();
     builder.Services.AddScoped<CookiesService>();
@@ -208,6 +232,7 @@ try
     app.MapIvStockSummaryExportEndpoints();
     app.MapIvStockCountVarianceExportEndpoints();
     app.MapIvStockValueExportEndpoints();
+    app.MapErpReportingEndpoints();
     app.MapIvStockMasterImageEndpoints();
     app.MapSaCustExportEndpoints();
     app.MapPoSupplierExportEndpoints();
@@ -227,7 +252,7 @@ try
     app.MapStaticAssets().AllowAnonymous();
     app.MapRazorComponents<App>()
         .AddInteractiveServerRenderMode()
-        .AddAdditionalAssemblies(typeof(UiAssemblyMarker).Assembly);
+        .AddAdditionalAssemblies(new[] { typeof(UiAssemblyMarker).Assembly }.Concat(app.Services.GetRequiredService<ExtensionPageCatalogue>().Assemblies).ToArray());
 
     var menusOptions = app.Services.GetRequiredService<IOptions<MenusOptions>>().Value;
     if (menusOptions.SyncOnStartup)

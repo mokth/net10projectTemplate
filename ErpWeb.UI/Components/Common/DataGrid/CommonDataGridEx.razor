@@ -59,6 +59,15 @@
                                    Click="@(() => OnButtonClick(btn))"
                                    BeginGroup="true" />
                 }
+                @if (ShowPrintButton)
+                {
+                    <DxToolbarItem IconCssClass="fa-solid fa-print"
+                                   Text="@(ShowToolbarText ? "PRINT" : null)"
+                                   Tooltip="Print selected record"
+                                   Alignment="ToolbarItemAlignment.Left"
+                                   Click="@OnPrintToolbarClickAsync"
+                                   BeginGroup="true" />
+                }
                 @if (ShowResetLayoutButton)
                 {
                     <DxToolbarItem IconCssClass="fa-solid fa-table"
@@ -86,6 +95,14 @@
             </Items>
         </DxToolbar>
     </div>
+
+    @if (!string.IsNullOrWhiteSpace(PrintNoticeMessage))
+    {
+        <div class="iv-toast iv-toast--err" role="alert" style="margin-bottom:8px">
+            <span>@PrintNoticeMessage</span>
+            <button type="button" class="iv-toast__close" @onclick="DismissPrintNotice" aria-label="Dismiss">×</button>
+        </div>
+    }
 
     @if (PreRendered)
     {
@@ -202,6 +219,11 @@
                 }
             </TotalSummary>
         </DxGrid>
+    }
+
+    @if (ShowPrintButton)
+    {
+        <ReportPrintDialog @ref="PrintDialog" OnNotification="@HandlePrintNotificationAsync" />
     }
 </div>
 

@@ -15,6 +15,11 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
         }
 
         var targetSegments = context.SegmentsForMachine(plan.TargetMachine.Uid);
+        if (MachineSchedulePinGuard.FindPinnedBlocker(targetSegments, "Insert / Split") is { } targetPinBlocker)
+        {
+            plan.Blockers.Add(targetPinBlocker);
+            return;
+        }
         var scheduledQty = targetSegments.Count > 0
             ? targetSegments.Sum(x => x.PlannedOutputQty)
             : RemainingQuantity(plan.TargetOperation);
@@ -119,6 +124,11 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             .OrderBy(x => x.PlannedStartDateTime)
             .ThenBy(x => x.Uid)
             .ToList();
+        if (MachineSchedulePinGuard.FindPinnedBlocker(victims, "Insert / Split") is { } victimPinBlocker)
+        {
+            plan.Blockers.Add(victimPinBlocker);
+            return;
+        }
         await SplitVictimsAsync(context, victims, victimOrderById, targetPlacement, occupied, cancellationToken);
         plan.ScheduledQty = qty;
         plan.EventType = ProductionAuditEventTypes.ScheduleJobInserted;
@@ -317,6 +327,11 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
         }
 
         var segments = context.SegmentsForMachine(plan.TargetMachine.Uid);
+        if (MachineSchedulePinGuard.FindPinnedBlocker(segments, "Hold") is { } holdPinBlocker)
+        {
+            plan.Blockers.Add(holdPinBlocker);
+            return;
+        }
         var qty = RemainingQuantity(plan.TargetOperation);
         if (qty <= 0m)
         {
@@ -492,6 +507,11 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             .AddRange(placement.Fragments);
 
         var current = context.SegmentsForMachine(plan.TargetMachine.Uid);
+        if (MachineSchedulePinGuard.FindPinnedBlocker(current, "Release Hold") is { } releasePinBlocker)
+        {
+            plan.Blockers.Add(releasePinBlocker);
+            return;
+        }
         context.Supersede(current);
         plan.SegmentsByMachine[plan.TargetMachine.Uid] =
         [
@@ -522,6 +542,11 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             [plan.TargetMachine.MachineCode], new HashSet<long> { plan.TargetMachine.Uid }, cancellationToken);
         var occupied = capacity.OccupiedByMachine;
         var current = context.SegmentsForMachine(plan.TargetMachine.Uid);
+        if (MachineSchedulePinGuard.FindPinnedBlocker(current, "Replan Remaining") is { } replanPinBlocker)
+        {
+            plan.Blockers.Add(replanPinBlocker);
+            return;
+        }
         context.Supersede(current);
         context.AddOrderPlan(plan.TargetOrder, plan.TargetStep, plan.TargetOperation);
         plan.AffectedMachineIds.Add(plan.TargetMachine.Uid);

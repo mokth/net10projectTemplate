@@ -1,0 +1,6 @@
+{
+  "status": "NOT COMPLETED / INTERRUPTED",
+  "reason": "Broad baseline still progressing after more than 32 minutes; cancelled with Ctrl+C before focused seam checks. No complete TRX summary; do not claim a full-suite pass.",
+  "last_observed_xunit_elapsed": "00:31:50.18",
+  "exit_code": 1
+}

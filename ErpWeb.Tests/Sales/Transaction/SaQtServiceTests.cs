@@ -25,7 +25,7 @@ namespace ErpWeb.Tests.Sales.Transaction;
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Sales)]
 [Trait(TestCategories.Name, TestCategories.SalesQt)]
-public class SaQtServiceTests : IAsyncLifetime
+public partial class SaQtServiceTests : IAsyncLifetime
 {
     private static readonly DateTime FixedToday = new(2026, 9, 2);
 
@@ -45,9 +45,11 @@ public class SaQtServiceTests : IAsyncLifetime
         db.Database.EnsureCreated();
     }
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => SeedExtensionCommercialMastersAsync(_factory);
+
+    internal static async Task SeedExtensionCommercialMastersAsync(IDbContextFactory<AppDbContext> factory)
     {
-        await using var db = await _factory.CreateDbContextAsync();
+        await using var db = await factory.CreateDbContextAsync();
 
         db.IvWarehouses.Add(new IvWarehouse
         {
@@ -813,7 +815,7 @@ public class SaQtServiceTests : IAsyncLifetime
 
         // The SO insert succeeds, then the close step is forced to fail: the whole conversion must
         // roll back, so a partially converted quotation can never be observed.
-        var converter = new SaQtService(
+        var converter = new SaQtService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
             Access().Object,
@@ -946,7 +948,7 @@ public class SaQtServiceTests : IAsyncLifetime
         var sut = CreateQtSut();
         var save = await sut.SaveNewAsync(QtRequest(qty: 1m, price: 10m));
 
-        var revising = new SaQtService(
+        var revising = new SaQtService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
             Access().Object,
@@ -1089,7 +1091,7 @@ public class SaQtServiceTests : IAsyncLifetime
         var save = await sut.SaveNewAsync(QtRequest(qty: 1m, price: 10m));
         Assert.True(save.Succeeded, save.ErrorMessage);
 
-        var otherTenant = new SaQtService(
+        var otherTenant = new SaQtService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             InventoryTenantTestHelper.CreateTenantContext(company: "OTHER", branch: "HQ", location: "SITE"),
             Access().Object,
@@ -1113,7 +1115,7 @@ public class SaQtServiceTests : IAsyncLifetime
     [Fact]
     public async Task Permission_is_required_for_every_write()
     {
-        var denied = new SaQtService(
+        var denied = new SaQtService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
             DenyPermission(PermissionCodes.Add).Object,
@@ -1221,32 +1223,38 @@ public class SaQtServiceTests : IAsyncLifetime
 
     private SaQtService CreateQtSut(
         Mock<IAccessRightService>? access = null,
-        ErpWeb.Core.Settings.IAppSettingService? settings = null)
+        ErpWeb.Core.Settings.IAppSettingService? settings = null,
+        ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher? extensions = null,
+        IDocumentNumberingService? numberingOverride = null,
+        IDbContextFactory<AppDbContext>? factory = null, IDbContextFactory<AppDbContext>? dependencyFactory = null)
     {
         var accessRights = (access ?? Access()).Object;
-        var numbering = new QtTestNumberingService();
-        return new SaQtService(
-            _factory,
+        var numbering = numberingOverride ?? new QtTestNumberingService();
+        return new SaQtService(extensions ?? ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
+            factory ?? _factory,
             InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
             accessRights,
             numbering,
             _clock,
             new SaQtRepository(),
-            new SaCustRepository(_factory),
-            CreateSoService(accessRights, numbering),
+            new SaCustRepository(dependencyFactory ?? _factory),
+            CreateSoService(accessRights, numbering, extensions, factory, dependencyFactory),
             settings ?? new FakeAppSettingService(),
             NullLogger<SaQtService>.Instance);
     }
 
-    private SaSoService CreateSoService(IAccessRightService access, IDocumentNumberingService numbering) =>
+    private SaSoService CreateSoService(IAccessRightService access, IDocumentNumberingService numbering,
+        ErpWeb.Extensions.Abstractions.IExtensionValidationDispatcher? extensions = null, IDbContextFactory<AppDbContext>? factory = null,
+        IDbContextFactory<AppDbContext>? dependencyFactory = null) =>
         new(
-            _factory,
+            extensions ?? ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
+            factory ?? _factory,
             InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
             access,
             numbering,
             _clock,
             new SaSoRepository(),
-            new SaCustRepository(_factory),
+            new SaCustRepository(dependencyFactory ?? _factory),
             new SaDocApplicationService(new SaSoRepository(), new SaDoRepository()),
             NullLogger<SaSoService>.Instance);
 

@@ -1,0 +1,2 @@
+Read-only owner-requested named-instance SQL-authentication probe. Exact connection options preserved; external time limit 30 seconds.
+BLOCKED: mokth\SQLExpress, connection cancelled after bounded timeout.

@@ -1,0 +1,21 @@
+  Determining projects to restore...
+  Restored C:\wincom\net10projects\ErpWeb\ErpWeb.csproj (in 666 ms).
+  11 of 12 projects are up-to-date for restore.
+  ErpWeb.Library -> C:\wincom\net10projects\ErpWeb.Library\bin\Release\net10.0\ErpWeb.Library.dll
+  ErpWeb.Model -> C:\wincom\net10projects\ErpWeb.Model\bin\Release\net10.0\ErpWeb.Model.dll
+  ErpWeb.Extensions.Abstractions -> C:\wincom\net10projects\ErpWeb.Extensions.Abstractions\bin\Release\net10.0\ErpWeb.Extensions.Abstractions.dll
+  ErpWeb.EInvoiceLib -> C:\wincom\net10projects\ErpWeb.EInvoiceLib\bin\Release\net10.0\ErpWeb.EInvoiceLib.dll
+  ErpWeb.Core -> C:\wincom\net10projects\ErpWeb.Core\bin\Release\net10.0\ErpWeb.Core.dll
+  ErpWeb.Extensions.Host -> C:\wincom\net10projects\ErpWeb.Extensions.Host\bin\Release\net10.0\ErpWeb.Extensions.Host.dll
+  ErpWeb.Extensions.SampleGroup -> C:\wincom\net10projects\ErpWeb.Extensions.SampleGroup\bin\Release\net10.0\ErpWeb.Extensions.SampleGroup.dll
+  ErpWeb.Extensions.TestFixtures.Unsafe -> C:\wincom\net10projects\ErpWeb.Extensions.TestFixtures.Unsafe\bin\Release\net10.0\ErpWeb.Extensions.TestFixtures.Unsafe.dll
+  ErpWeb.Report -> C:\wincom\net10projects\ErpWeb.Report\bin\Release\net10.0\ErpWeb.Report.dll
+  ErpWeb.UI -> C:\wincom\net10projects\ErpWeb.UI\bin\Release\net10.0\ErpWeb.UI.dll
+  ErpWeb -> C:\wincom\net10projects\ErpWeb\bin\Release\net10.0\ErpWeb.dll
+  ErpWeb.Tests -> C:\wincom\net10projects\ErpWeb.Tests\bin\Release\net10.0\ErpWeb.Tests.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:13.40

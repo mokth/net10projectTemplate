@@ -527,6 +527,7 @@
                                                 <tr>
                                                     <th scope="col">Part</th>
                                                     <th scope="col">Kind</th>
+                                                    <th scope="col">Pin</th>
                                                     <th scope="col">Qty</th>
                                                     <th scope="col">Cycles</th>
                                                     <th scope="col">Start</th>
@@ -540,6 +541,19 @@
                                                     <tr class="@(SelectedSegmentId == segment.SegmentId ? "pr-machine-schedule-segment--selected" : null)">
                                                         <td>@segment.SegmentSequence</td>
                                                         <td>@($"{segment.Label} ({segment.SegmentKind})".Trim())</td>
+                                                        <td>
+                                                            @if (segment.IsPinned)
+                                                            {
+                                                                <span class="pr-machine-schedule-pin-badge"
+                                                                      title="@(segment.RequestedWindowStart is { } pStart && segment.RequestedWindowEnd is { } pEnd ? $"Pinned window {pStart:dd MMM HH:mm}–{pEnd:HH:mm} (unused minutes remain available)" : "Pinned window")">
+                                                                    PINNED
+                                                                </span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span>AUTO</span>
+                                                            }
+                                                        </td>
                                                         <td>@segment.PlannedOutputQty.ToString("n4") @segment.OutputUom</td>
                                                         <td>@segment.Cycles.ToString("n0")</td>
                                                         <td>@segment.Start.ToString("dd MMM HH:mm")</td>
@@ -565,6 +579,9 @@
                                     }
                                 </div>
                                 <div class="pr-machine-schedule-details__actions" aria-label="Advanced schedule actions">
+                                    <DxButton Text="Plan Slots" RenderStyle="ButtonRenderStyle.Primary"
+                                              Click="OpenMultiSlotDrawer"
+                                              Enabled="@CanPlanMultiSlots" />
                                     <DxButton Text="Insert / Split Job" RenderStyle="ButtonRenderStyle.Secondary"
                                               Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.InsertSplit))"
                                               Enabled="@CanInsertSplit" />
@@ -592,6 +609,20 @@
                                     <p class="pr-machine-schedule-lock-reason">
                                         <i class="fa-solid fa-lock" aria-hidden="true"></i>
                                         Advanced split, hold and replan actions are disabled by the company setting or planner readiness.
+                                    </p>
+                                }
+                                else if (Board?.Readiness.PinSchemaReady != true)
+                                {
+                                    <p class="pr-machine-schedule-lock-reason">
+                                        <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                                        Plan Slots requires the pinned-window schedule schema migration to be applied.
+                                    </p>
+                                }
+                                else if (DraftWorkspace.IsActive)
+                                {
+                                    <p class="pr-machine-schedule-lock-reason">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                        Exit Draft Mode to use Plan Slots.
                                     </p>
                                 }
                             </div>
@@ -647,7 +678,9 @@
                     <div class="pr-machine-schedule-diagnostics__status">
                         <span>Runtime readiness: <strong>@(board.Readiness.IsWriteReady ? "Write ready" : "View only")</strong></span>
                         <span>Write setting: <strong>@(board.Readiness.WriteSettingEnabled ? "Enabled" : "Disabled")</strong></span>
+                        <span>Segment write setting: <strong>@(board.Readiness.SegmentWriteSettingEnabled ? "Enabled" : "Disabled")</strong></span>
                         <span>Allocation schema: <strong>@(board.Readiness.AllocationSchemaReady ? "Ready" : "Not ready")</strong></span>
+                        <span>Pin schema: <strong>@(board.Readiness.PinSchemaReady ? "Ready" : "Not ready")</strong></span>
                         <span>Missing allocations: <strong>@board.Readiness.UnverifiedActiveAllocations</strong></span>
                         <span>Stale provenance: <strong>@board.Readiness.StaleAllocations</strong></span>
                         <span>Unexplained overlaps: <strong>@board.Readiness.UnexplainedActiveMachineOverlaps</strong></span>
@@ -1144,6 +1177,14 @@
             </div>
         }
     </div>
+
+    <PrMachineMultiSlotDrawer Visible="@IsMultiSlotDrawerOpen"
+                              Job="@MultiSlotDrawerJob"
+                              MachineResource="@MultiSlotDrawerResource"
+                              ExistingSegments="@(Board?.Segments ?? [])"
+                              BoardBaseFingerprint="@Board?.BoardFingerprint"
+                              OnCancelled="CloseMultiSlotDrawer"
+                              OnCommitted="OnMultiSlotCommittedAsync" />
 
     <DxPopup HeaderText="More filters"
              CloseOnOutsideClick="false"

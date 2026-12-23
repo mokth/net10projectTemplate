@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DevExpress.Blazor.Reporting.JSBasedControls" Version="[26.1.4]" />
+    <PackageReference Include="DevExpress.AspNetCore.Reporting" Version="[26.1.4]" />
+    <Compile Include="../../../ErpWeb.Core/Reporting/ReportContracts.cs" Link="Actual/ReportContracts.cs" />
+    <Compile Include="../../../ErpWeb.Core/Reporting/ReportViewContracts.cs" Link="Actual/ReportViewContracts.cs" />
+    <Compile Include="../../../ErpWeb.Core/Reporting/RegisteredRepxLayout.cs" Link="Actual/RegisteredRepxLayout.cs" />
+    <Compile Include="../../../ErpWeb.Report/Reporting/ProtectedRepxCatalog.cs" Link="Actual/ProtectedRepxCatalog.cs" />
+    <None Include="../../../ErpWeb.Report/Reporting/Layouts/*.repx" Link="Layouts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../ErpWeb.Report/Reporting/Layouts/protected-layouts-v1.json" Link="Layouts/protected-layouts-v1.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

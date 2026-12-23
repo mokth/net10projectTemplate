@@ -387,7 +387,7 @@ public class PoOrderSqlServerConcurrencyTests
             NullLogger<PoOrderAttachmentService>.Instance,
             TestDisabledProcurementApprovalGuard.Instance);
 
-        return new PoOrderService(
+        return new PoOrderService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             factory,
             tenant,
             Access().Object,

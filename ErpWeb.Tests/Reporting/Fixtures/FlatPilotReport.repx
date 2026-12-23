@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<XtraReportsLayoutSerializer SerializerVersion="26.1.3.0" Ref="0" ControlType="DevExpress.XtraReports.UI.XtraReport, DevExpress.XtraReports.v26.1, Version=26.1.3.0, Culture=neutral, PublicKeyToken=b88d1754d700e49a" Name="FlatPilotReport" DisplayName="Dynamic Pilot Report" Margins="40, 40, 40, 40" PaperKind="A4" PageWidth="827" PageHeight="1169" Version="26.1" DataMember="Lines">
+  <Bands>
+    <Item1 Ref="1" ControlType="TopMarginBand" Name="TopMargin" HeightF="40" />
+    <Item2 Ref="2" ControlType="BottomMarginBand" Name="BottomMargin" HeightF="40" />
+    <Item3 Ref="3" ControlType="ReportHeaderBand" Name="ReportHeader" HeightF="40">
+      <Controls>
+        <Item1 Ref="4" ControlType="XRLabel" Name="lblTitle" Text="DYNAMIC PILOT REPORT" TextAlignment="TopLeft" SizeF="500,28" LocationFloat="0,4" Font="Arial, 14pt, style=Bold" />
+      </Controls>
+    </Item3>
+    <Item4 Ref="5" ControlType="PageHeaderBand" Name="PageHeader" HeightF="24">
+      <Controls>
+        <Item1 Ref="6" ControlType="XRLabel" Name="hdrDocNo" Text="Doc No" SizeF="140,20" LocationFloat="0,2" Font="Arial, 9pt, style=Bold" />
+        <Item2 Ref="7" ControlType="XRLabel" Name="hdrCust" Text="Customer" SizeF="120,20" LocationFloat="145,2" Font="Arial, 9pt, style=Bold" />
+        <Item3 Ref="8" ControlType="XRLabel" Name="hdrItem" Text="Item" SizeF="140,20" LocationFloat="270,2" Font="Arial, 9pt, style=Bold" />
+        <Item4 Ref="9" ControlType="XRLabel" Name="hdrQty" Text="Qty" TextAlignment="TopRight" SizeF="90,20" LocationFloat="415,2" Font="Arial, 9pt, style=Bold" />
+        <Item5 Ref="10" ControlType="XRLabel" Name="hdrAmt" Text="Amount" TextAlignment="TopRight" SizeF="110,20" LocationFloat="510,2" Font="Arial, 9pt, style=Bold" />
+      </Controls>
+    </Item4>
+    <Item5 Ref="11" ControlType="DetailBand" Name="Detail" HeightF="22">
+      <Controls>
+        <Item1 Ref="12" ControlType="XRLabel" Name="lblDocNo" SizeF="140,18" LocationFloat="0,2" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="13" EventName="BeforePrint" PropertyName="Text" Expression="[DocNo]" />
+          </ExpressionBindings>
+        </Item1>
+        <Item2 Ref="14" ControlType="XRLabel" Name="lblCust" SizeF="120,18" LocationFloat="145,2" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="15" EventName="BeforePrint" PropertyName="Text" Expression="[CustCode]" />
+          </ExpressionBindings>
+        </Item2>
+        <Item3 Ref="16" ControlType="XRLabel" Name="lblItem" SizeF="140,18" LocationFloat="270,2" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="17" EventName="BeforePrint" PropertyName="Text" Expression="[ItemCode]" />
+          </ExpressionBindings>
+        </Item3>
+        <Item4 Ref="18" ControlType="XRLabel" Name="lblQty" TextAlignment="TopRight" TextFormatString="{0:N2}" SizeF="90,18" LocationFloat="415,2" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="19" EventName="BeforePrint" PropertyName="Text" Expression="[Qty]" />
+          </ExpressionBindings>
+        </Item4>
+        <Item5 Ref="20" ControlType="XRLabel" Name="lblAmt" TextAlignment="TopRight" TextFormatString="{0:N2}" SizeF="110,18" LocationFloat="510,2" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="21" EventName="BeforePrint" PropertyName="Text" Expression="[Amount]" />
+          </ExpressionBindings>
+        </Item5>
+      </Controls>
+    </Item5>
+  </Bands>
+</XtraReportsLayoutSerializer>

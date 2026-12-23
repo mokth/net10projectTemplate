@@ -108,7 +108,10 @@
                                       OnSelectionsEventHandle="@OnSelectionsEvent"
                                       OnButtonEventHandle="@OnButtonClick"
                                       OnActionEventHandle="@OnActionClick"
-                                      OnSelectedColumnHandle="@OnSelectedColumnHandle" />
+                                      OnSelectedColumnHandle="@OnSelectedColumnHandle"
+                                      PrintMenuCode="@MenuCodes.PurchaseSbInvoice"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Procurement, ReportDocTypes.SelfBilledInvoice, MenuCodes.PurchaseSbInvoice, row.DocNo, row.DocNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">

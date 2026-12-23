@@ -190,6 +190,139 @@ public static class MachineScheduleDateRangeProjector
         order.PlannedCompletionDateTime = projection.WorkOrderCompletion;
     }
 
+    /// <summary>
+    /// Validates fixed (unmoved) downstream operations against the revised prerequisite completion
+    /// times produced by <see cref="ProjectForward"/>. Mirrors the canonical stage, process-group,
+    /// and <c>INTERNAL_ROUTE_WIP</c> dependency rules without serializing parallel stages or
+    /// parallel processes. Blocks only newly introduced or worsened dependency violations so
+    /// legitimate pre-existing partial-handoff schedules are not falsely rejected.
+    /// </summary>
+    public static IReadOnlyList<string> ValidateFixedDateDependencies(
+        ProductionWorkOrder order,
+        MachineScheduleDateRangeProjection projection,
+        IReadOnlySet<long> movedOperationIds,
+        IReadOnlyDictionary<long, MachineScheduleOperationDates> beforeDates)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        ArgumentNullException.ThrowIfNull(projection);
+        ArgumentNullException.ThrowIfNull(movedOperationIds);
+        ArgumentNullException.ThrowIfNull(beforeDates);
+
+        if (!projection.Succeeded)
+            return [];
+
+        var blockers = new List<string>();
+        var beforeCompletionByStep = new Dictionary<long, DateTime>();
+        var afterCompletionByStep = new Dictionary<long, DateTime>();
+        DateTime? beforeStageAnchor = null;
+        DateTime? afterStageAnchor = null;
+
+        foreach (var stage in order.RouteSteps
+                     .GroupBy(step => step.StageSequence)
+                     .OrderBy(group => group.Key))
+        {
+            DateTime? beforeSlowestStep = null;
+            DateTime? afterSlowestStep = null;
+
+            foreach (var step in DeterministicStepOrder(stage))
+            {
+                DateTime? beforeEarliest = beforeStageAnchor;
+                DateTime? afterEarliest = afterStageAnchor;
+
+                foreach (var predecessor in InternalRouteWipPredecessors(step))
+                {
+                    if (beforeCompletionByStep.TryGetValue(predecessor.Uid, out var bComp)
+                        && (beforeEarliest is null || bComp > beforeEarliest.Value))
+                        beforeEarliest = bComp;
+                    if (afterCompletionByStep.TryGetValue(predecessor.Uid, out var aComp)
+                        && (afterEarliest is null || aComp > afterEarliest.Value))
+                        afterEarliest = aComp;
+                }
+
+                var beforeCursor = beforeEarliest;
+                var afterCursor = afterEarliest;
+                DateTime? beforeStepCompletion = null;
+                DateTime? afterStepCompletion = null;
+
+                foreach (var processGroup in step.Operations
+                             .GroupBy(operation => operation.ProcessSequence)
+                             .OrderBy(group => group.Key))
+                {
+                    DateTime? beforeSlowestOp = null;
+                    DateTime? afterSlowestOp = null;
+
+                    foreach (var operation in DeterministicOperationOrder(processGroup))
+                    {
+                        var hasBefore = beforeDates.TryGetValue(operation.Uid, out var bDates);
+                        var hasAfter = projection.ByOperation.TryGetValue(operation.Uid, out var aDates);
+                        if (!hasAfter)
+                            continue;
+
+                        if (!movedOperationIds.Contains(operation.Uid) && afterCursor is DateTime requiredAfter)
+                        {
+                            var violatedAfter = aDates.Start < requiredAfter;
+                            var wasAlreadyViolated = hasBefore && beforeCursor is DateTime requiredBefore
+                                && bDates.Start < requiredBefore;
+                            var prerequisiteWorsened = beforeCursor is null || requiredAfter > beforeCursor.Value;
+
+                            if (violatedAfter && (!wasAlreadyViolated || prerequisiteWorsened))
+                            {
+                                blockers.Add(
+                                    $"Operation {operation.OperationCode} (fixed start {aDates.Start:dd MMM yyyy HH:mm}) "
+                                    + $"on Work Order {order.WorkOrderNo} would start before its upstream prerequisite completes "
+                                    + $"at {requiredAfter:dd MMM yyyy HH:mm}. Replan the downstream operation separately.");
+                            }
+                        }
+
+                        if (hasBefore)
+                        {
+                            beforeStepCompletion = beforeStepCompletion is null || bDates.Completion > beforeStepCompletion
+                                ? bDates.Completion
+                                : beforeStepCompletion;
+                            beforeSlowestOp = beforeSlowestOp is null || bDates.Completion > beforeSlowestOp
+                                ? bDates.Completion
+                                : beforeSlowestOp;
+                        }
+
+                        afterStepCompletion = afterStepCompletion is null || aDates.Completion > afterStepCompletion
+                            ? aDates.Completion
+                            : afterStepCompletion;
+                        afterSlowestOp = afterSlowestOp is null || aDates.Completion > afterSlowestOp
+                            ? aDates.Completion
+                            : afterSlowestOp;
+                    }
+
+                    if (beforeSlowestOp is not null && (beforeCursor is null || beforeSlowestOp.Value > beforeCursor.Value))
+                        beforeCursor = beforeSlowestOp.Value;
+                    if (afterSlowestOp is not null && (afterCursor is null || afterSlowestOp.Value > afterCursor.Value))
+                        afterCursor = afterSlowestOp.Value;
+                }
+
+                if (beforeStepCompletion is not null)
+                {
+                    beforeCompletionByStep[step.Uid] = beforeStepCompletion.Value;
+                    beforeSlowestStep = beforeSlowestStep is null || beforeStepCompletion.Value > beforeSlowestStep
+                        ? beforeStepCompletion.Value
+                        : beforeSlowestStep;
+                }
+                if (afterStepCompletion is not null)
+                {
+                    afterCompletionByStep[step.Uid] = afterStepCompletion.Value;
+                    afterSlowestStep = afterSlowestStep is null || afterStepCompletion.Value > afterSlowestStep
+                        ? afterStepCompletion.Value
+                        : afterSlowestStep;
+                }
+            }
+
+            if (beforeSlowestStep is not null && (beforeStageAnchor is null || beforeSlowestStep.Value > beforeStageAnchor.Value))
+                beforeStageAnchor = beforeSlowestStep.Value;
+            if (afterSlowestStep is not null && (afterStageAnchor is null || afterSlowestStep.Value > afterStageAnchor.Value))
+                afterStageAnchor = afterSlowestStep.Value;
+        }
+
+        return blockers;
+    }
+
     public static IEnumerable<ProductionWorkOrderRouteStep> DeterministicStepOrder(
         IEnumerable<ProductionWorkOrderRouteStep> steps) =>
         steps.OrderBy(step => step.WorkCentreCode, StringComparer.Ordinal)

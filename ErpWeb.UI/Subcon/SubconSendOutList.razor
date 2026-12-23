@@ -55,8 +55,11 @@
                                       ShowFilterRow="false"
                                       ShowGroupPanel="false"
                                       allowSelect="false"
+                                      GridSelectionMode="GridSelectionMode.Single"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.SubconSendOut"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.SubCon, ReportDocTypes.SendOut, MenuCodes.SubconSendOut, row.DocNo, row.DocNo))" />
                 </div>
                 <div class="iv-list-compact">
                     @foreach (var row in CompactRows)

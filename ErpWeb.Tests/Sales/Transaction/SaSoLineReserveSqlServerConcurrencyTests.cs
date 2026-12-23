@@ -628,7 +628,7 @@ public class SaSoLineReserveSqlServerConcurrencyTests
     private static SaSoService CreateSo(IDbContextFactory<AppDbContext> factory)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "SITE");
-        return new SaSoService(
+        return new SaSoService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             factory,
             tenant,
             Access().Object,

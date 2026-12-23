@@ -1767,6 +1767,7 @@ public class SaDocApplicationTests : IAsyncLifetime
 
     private SaSoService CreateSo(IDocumentNumberingService numbering) =>
         new(
+            ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
             Access().Object,

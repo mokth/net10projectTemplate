@@ -777,7 +777,7 @@ public sealed class PoSourcingTests : IAsyncLifetime
             NullLogger<PoOrderAttachmentService>.Instance,
             TestDisabledProcurementApprovalGuard.Instance);
 
-        var poService = new PoOrderService(
+        var poService = new PoOrderService(ErpWeb.Extensions.Abstractions.KnownEmptyExtensionValidationDispatcher.Instance,
             _factory,
             tenant,
             access.Object,

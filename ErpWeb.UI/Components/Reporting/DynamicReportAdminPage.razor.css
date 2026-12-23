@@ -1,0 +1,245 @@
+.dra-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 0.9rem;
+}
+
+.dra-toolbar__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.dra-section-title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.dra-subsection-title {
+    margin: 0 0 0.4rem;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.dra-subtitle,
+.dra-hint {
+    margin: 0.25rem 0 0.6rem;
+    font-size: 0.8125rem;
+    color: var(--muted);
+}
+
+.dra-empty {
+    padding: 1rem 0.25rem;
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+
+.dra-form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0.85rem 1rem;
+    margin-bottom: 1rem;
+}
+
+.dra-field-wide {
+    grid-column: 1 / -1;
+}
+
+.dra-repx-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.dra-field-hint {
+    display: block;
+    margin-top: 0.25rem;
+    font-size: 0.78rem;
+    color: var(--muted);
+    line-height: 1.35;
+}
+
+.dra-grants-box {
+    padding: 0.9rem 1rem;
+    margin-bottom: 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+}
+
+.dra-grants-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.5rem 1rem;
+    margin-bottom: 0.5rem;
+}
+
+.dra-grant-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    align-items: center;
+}
+
+.dra-grant-menu {
+    flex: 1 1 360px;
+    min-width: 260px;
+}
+
+.dra-grant-checks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    margin-top: 0.65rem;
+    padding-top: 0.6rem;
+    border-top: 1px dashed var(--line);
+    font-size: 0.85rem;
+}
+
+.dra-grant-checks__label {
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.dra-grants-empty {
+    margin-top: 0.75rem;
+    padding: 0.65rem 0.85rem;
+    border: 1px dashed var(--line);
+    border-radius: 6px;
+    font-size: 0.85rem;
+    color: var(--muted);
+}
+
+.dra-grant-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-top: 0.75rem;
+}
+
+.dra-grant-item {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface, #fff);
+}
+
+.dra-grant-item__info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 220px;
+}
+
+.dra-grant-item__name {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.dra-grant-item__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.dra-tag {
+    display: inline-block;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    background: var(--bg);
+}
+
+.dra-tag--accent {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.dra-policy-warn {
+    margin: 0.6rem 0 0;
+    font-size: 0.82rem;
+    color: var(--danger);
+}
+
+.dra-advanced-box {
+    margin-bottom: 0.85rem;
+}
+
+.dra-policy-field {
+    margin-top: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.dra-editor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--line);
+}
+
+.dra-validation-panel {
+    margin-top: 1.15rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--line);
+}
+
+.dra-valid-ok {
+    color: var(--accent);
+}
+
+.dra-valid-err {
+    color: var(--danger);
+}
+
+.dra-error-list {
+    margin: 0.5rem 0 0.75rem;
+    padding-left: 1.25rem;
+    color: var(--danger);
+    font-size: 0.85rem;
+}
+
+.dra-status {
+    display: inline-block;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.dra-status--enabled {
+    background: var(--bg);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+}
+
+.dra-status--draft {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    color: var(--muted);
+}
+
+.dra-popup-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}

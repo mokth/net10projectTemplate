@@ -33,9 +33,12 @@ public partial class SaCdn : PageBase, IDisposable
     protected bool InvoicePickerLoading;
     protected string? PopupError;
     protected string? InvoicePickerError;
+    protected bool CanAddPermission;
     protected bool CanEditPermission;
+    protected bool IsArchived;
     protected string DocNoDisplay = "AUTO";
     protected string StatusDisplay = "NEW";
+    protected string StatusBadgeText => IsArchived ? "ARCHIVED" : StatusDisplay;
     protected DateTime DocDate;
     protected string? CustCode;
     protected string? CustName;
@@ -76,6 +79,7 @@ public partial class SaCdn : PageBase, IDisposable
     protected Dictionary<string, string> ValidationErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     protected List<SaCdnInvoicePickerRow> InvoicePickerRows { get; set; } = [];
+    protected SaCdnInvoicePickerRow? SelectedInvoiceRow { get; set; }
 
     private SaCdnLineVm? _editingLine;
     private string? _loadedKey;
@@ -146,6 +150,7 @@ public partial class SaCdn : PageBase, IDisposable
     /// </summary>
     protected bool CanUseEInvoice =>
         !IsNewMode
+        && !IsArchived
         && !string.IsNullOrWhiteSpace(DocNo)
         && !_isDirty
         && !IsSubmitting
@@ -170,7 +175,7 @@ public partial class SaCdn : PageBase, IDisposable
 
 
     protected string HeroIcon =>
-        IsCreditNote ? "fa-solid fa-file-minus" : "fa-solid fa-file-plus";
+        IsCreditNote ? "fa-solid fa-file-circle-minus" : "fa-solid fa-file-circle-plus";
 
     protected string ListRoute =>
         IsCreditNote ? "/sales/credit-notes" : "/sales/debit-notes";
@@ -181,7 +186,15 @@ public partial class SaCdn : PageBase, IDisposable
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode && !EInvoiceLocked;
+    protected bool CanEditDocument =>
+        !IsViewMode
+        && !EInvoiceLocked
+        && !IsArchived
+        && (IsNewMode
+            ? CanAddPermission
+            : IsEditMode
+              && CanEditPermission
+              && string.Equals(StatusDisplay, SaCdnStatuses.New, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Phase 4: may this user move a line price away from the price the engine resolved? Without it the
@@ -196,6 +209,7 @@ public partial class SaCdn : PageBase, IDisposable
         IsViewMode
         && CanEditPermission
         && !EInvoiceLocked
+        && !IsArchived
         && string.Equals(StatusDisplay, "NEW", StringComparison.OrdinalIgnoreCase)
         && !string.IsNullOrWhiteSpace(DocNo);
 
@@ -218,6 +232,23 @@ public partial class SaCdn : PageBase, IDisposable
         && HasCustomer
         && CurrRateValid
         && !string.IsNullOrWhiteSpace(SalesmanCode);
+    protected string FooterHint
+    {
+        get
+        {
+            if (!CanEditDocument || CanSave)
+            {
+                return $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
+            }
+
+            if (IsSubmitting) return "Saving…";
+            if (!HasCustomer) return "Select a customer";
+            if (!CurrRateValid) return "Valid FX rate is required";
+            if (string.IsNullOrWhiteSpace(SalesmanCode)) return "Salesman is required";
+            if (Lines.Count == 0) return "Add at least one line";
+            return $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
+        }
+    }
     protected bool IsEditingLine => _editingLine is not null;
     protected string PopupTitle => IsEditingLine ? "Edit line" : "Add line";
     protected string PopupPrimaryText => IsEditingLine ? "Update item" : "Add item";
@@ -274,6 +305,7 @@ public partial class SaCdn : PageBase, IDisposable
         _pendingCustCode = null;
         PopupVisible = false;
 
+        CanAddPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Add);
         CanEditPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Edit);
         // Phase 4: governs what the operator can ATTEMPT; the server enforces what is accepted.
         CanOverridePrice = await AccessRights.CanAsync(MenuCode, PermissionCodes.PriceOverride);
@@ -301,6 +333,11 @@ public partial class SaCdn : PageBase, IDisposable
         if (IsNewMode)
         {
             ResetNewDocument();
+            if (!CanAddPermission)
+            {
+                ErrorMessage = "You do not have permission to create this document.";
+            }
+
             IsLoading = false;
             return;
         }
@@ -320,7 +357,32 @@ public partial class SaCdn : PageBase, IDisposable
             return;
         }
 
+        var priorType = _type;
         ApplyDocument(result.Document);
+        if (!string.Equals(priorType, _type, StringComparison.OrdinalIgnoreCase))
+        {
+            CanAddPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Add);
+            CanEditPermission = await AccessRights.CanAsync(MenuCode, PermissionCodes.Edit);
+            CanOverridePrice = await AccessRights.CanAsync(MenuCode, PermissionCodes.PriceOverride);
+            if (_disposed) return;
+        }
+
+        if (IsEditMode)
+        {
+            if (IsArchived)
+            {
+                ErrorMessage = "This document has been archived and cannot be edited. Showing read-only view.";
+            }
+            else if (!string.Equals(StatusDisplay, SaCdnStatuses.New, StringComparison.OrdinalIgnoreCase))
+            {
+                ErrorMessage = "Only NEW documents can be edited. Showing read-only view.";
+            }
+            else if (!CanEditPermission)
+            {
+                ErrorMessage = "You do not have permission to edit this document. Showing read-only view.";
+            }
+        }
+
         await ApplyCustomerDefaultsAsync(result.Document.CustCode, addressApply: false, seq: _customerApplySeq);
         RecalcDocument();
         await RefreshReservationIndicatorAsync();
@@ -332,6 +394,8 @@ public partial class SaCdn : PageBase, IDisposable
         DocNo = null;
         DocNoDisplay = "AUTO";
         StatusDisplay = "NEW";
+        IsArchived = false;
+        EInvoiceLocked = false;
         DocDate = Dates.Today.Date;
         CustCode = null;
         CustName = null;
@@ -393,6 +457,8 @@ public partial class SaCdn : PageBase, IDisposable
         DocNoDisplay = doc.DocNo;
         DocDate = doc.DocDate;
         StatusDisplay = doc.Status;
+        IsArchived = doc.IsArchived;
+        EInvoiceLocked = false;
         _type = doc.Type;
         CustCode = doc.CustCode;
         CustName = doc.CustName;
@@ -672,6 +738,7 @@ public partial class SaCdn : PageBase, IDisposable
             // Left unset on purpose: the selected item's IvStockMaster.DefWarehouse must win, with the
             // first active warehouse as the fallback (applied in OnPopupItemSelectedAsync).
             FrWarehouse = null,
+            IStatus = IsCreditNote && ReturnStock ? IvItemStatuses.Active : null,
             IsInclusive = Lines.FirstOrDefault()?.IsInclusive ?? false
         };
         PopupDiscountIsAmount = false;
@@ -688,6 +755,10 @@ public partial class SaCdn : PageBase, IDisposable
         _editingLine = line;
         Interlocked.Increment(ref _priceApplySeq);
         Popup = line.Clone();
+        if (IsCreditNote && ReturnStock && Popup.StockControl && string.IsNullOrWhiteSpace(Popup.IStatus))
+        {
+            Popup.IStatus = IvItemStatuses.Active;
+        }
 
         // Phase 4: as SaSo — adopt the loaded price as the override baseline when no engine price was ever
         // recorded, so a manual change on a reopened line is still governed. `??=` preserves a real
@@ -716,8 +787,17 @@ public partial class SaCdn : PageBase, IDisposable
 
     protected Task OnPopupItemClearedAsync()
     {
+        Interlocked.Increment(ref _priceApplySeq);
         Popup.ICode = string.Empty;
         Popup.IDesc = null;
+        Popup.ItemGlCode = null;
+        Popup.Classification = null;
+        Popup.UnitPrice = 0m;
+        Popup.OriginalUnitPrice = null;
+        Popup.OverrideReason = null;
+        Popup.PricingSource = null;
+        Popup.PricingRef = null;
+        _priceBlockMessage = null;
         return Task.CompletedTask;
     }
 
@@ -730,6 +810,7 @@ public partial class SaCdn : PageBase, IDisposable
         Popup.StdUom = item.StdUom;
         Popup.SellingUom = item.SellingUom;
         Popup.StockControl = item.StockControl;
+        Popup.ItemGlCode = item.SellingGlCode;
         Popup.Classification = item.Classification;
         if (!string.IsNullOrWhiteSpace(item.TaxGroup)
             && TaxGroups.Any(x => string.Equals(x.TaxGrCode, item.TaxGroup, StringComparison.OrdinalIgnoreCase)))
@@ -740,6 +821,10 @@ public partial class SaCdn : PageBase, IDisposable
         // The item's own default warehouse always wins on an item change; the first active warehouse is
         // only a fallback, so a stock-controlled line without a DefWarehouse can still be saved.
         Popup.FrWarehouse = item.DefWarehouse ?? Warehouses.FirstOrDefault()?.WarehouseCode;
+        if (IsCreditNote && ReturnStock && item.StockControl && string.IsNullOrWhiteSpace(Popup.IStatus))
+        {
+            Popup.IStatus = IvItemStatuses.Active;
+        }
 
         // A new item means new discount rules.
         _autoDiscountSlots = null;
@@ -912,6 +997,24 @@ public partial class SaCdn : PageBase, IDisposable
             return;
         }
 
+        if (string.IsNullOrWhiteSpace(Popup.ItemGlCode))
+        {
+            PopupError = "GL code is required.";
+            return;
+        }
+
+        if (IsCreditNote && ReturnStock && Popup.StockControl && string.IsNullOrWhiteSpace(Popup.FrWarehouse))
+        {
+            PopupError = "Warehouse is required for stock return.";
+            return;
+        }
+
+        if (IsCreditNote && ReturnStock && Popup.StockControl && string.IsNullOrWhiteSpace(Popup.IStatus))
+        {
+            PopupError = "Item status is required for stock return.";
+            return;
+        }
+
         // The engine refused to price this line. Saving it would persist a price the pricing rules
         // never produced (the legacy defect was RM 0.00).
         if (!string.IsNullOrWhiteSpace(_priceBlockMessage))
@@ -1040,6 +1143,7 @@ public partial class SaCdn : PageBase, IDisposable
         InvoicePickerLoading = true;
         InvoicePickerError = null;
         InvoicePickerRows = [];
+        SelectedInvoiceRow = null;
         try
         {
             var result = await Cdns.SearchPostedInvoicesAsync(CustCode, null, _cts.Token);
@@ -1052,14 +1156,24 @@ public partial class SaCdn : PageBase, IDisposable
             }
 
             InvoicePickerRows = result.InvoicePickerRows.ToList();
-            if (InvoicePickerRows.Count == 0)
-            {
-                InvoicePickerError = "No posted invoices found for this customer.";
-            }
+            SelectedInvoiceRow = InvoicePickerRows.FirstOrDefault();
         }
         finally
         {
             InvoicePickerLoading = false;
+        }
+    }
+
+    protected void OnInvoiceFocusedRowChanged(GridFocusedRowChangedEventArgs args)
+    {
+        SelectedInvoiceRow = args.DataItem as SaCdnInvoicePickerRow;
+    }
+
+    protected async Task CopySelectedInvoiceAsync()
+    {
+        if (SelectedInvoiceRow is not null)
+        {
+            await OnInvoicePickerSelected(SelectedInvoiceRow);
         }
     }
 
@@ -1073,6 +1187,7 @@ public partial class SaCdn : PageBase, IDisposable
 
     protected async Task OnInvoicePickerSelected(SaCdnInvoicePickerRow row)
     {
+        if (InvoicePickerLoading) return;
 
         InvoicePickerVisible = false;
         InvoicePickerLoading = true;
@@ -1090,11 +1205,28 @@ public partial class SaCdn : PageBase, IDisposable
             // Apply invoice data to the form (do not save)
             var doc = result.Document;
             InvNo = doc.InvNo;
-            DoNo = doc.DoNo;
+            if (!string.IsNullOrWhiteSpace(doc.DoNo))
+            {
+                DoNo = doc.DoNo;
+            }
+            if (string.IsNullOrWhiteSpace(PayCode)) PayCode = doc.PayCode;
+            if (string.IsNullOrWhiteSpace(TaxGrCode)) TaxGrCode = doc.TaxGrCode;
+            if (string.IsNullOrWhiteSpace(SalesmanCode)) SalesmanCode = doc.SalesmanCode;
             Lines = doc.Lines.Select(SaCdnLineVm.FromDto).ToList();
+            if (IsCreditNote && ReturnStock)
+            {
+                foreach (var copiedLine in Lines)
+                {
+                    if (copiedLine.StockControl && string.IsNullOrWhiteSpace(copiedLine.IStatus))
+                    {
+                        copiedLine.IStatus = IvItemStatuses.Active;
+                    }
+                }
+            }
             Renumber();
             RecalcDocument();
             Interlocked.Increment(ref _priceApplySeq);
+            await RefreshReservationIndicatorAsync();
             MarkDirty();
             StatusMessage = string.IsNullOrWhiteSpace(result.WarningMessage)
                 ? $"Copied {Lines.Count} line(s) from invoice {row.InvNo}. Review and save to confirm."
@@ -1196,9 +1328,9 @@ public partial class SaCdn : PageBase, IDisposable
         SaInvoiceCalc.ApplyTaxAdaptiveRounding(states);
         for (var i = 0; i < Lines.Count; i++)
         {
-            Lines[i].Amount = states[i].Amount;
-            Lines[i].TaxAmt = states[i].TaxAmt;
             Lines[i].NetAmount = states[i].NetAmount;
+            Lines[i].TaxAmt = states[i].TaxAmt;
+            Lines[i].Amount = states[i].NetAmount + states[i].TaxAmt;
         }
 
         var header = SaInvoiceCalc.CalculateHeader(states, _decPoint);

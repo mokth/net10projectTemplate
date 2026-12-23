@@ -1,0 +1,8 @@
+/* UX only: fail closed visually, while server authorization remains authoritative.
+   Keep layout dimensions while checking so the native viewer can initialize. */
+.spike-view-content { visibility: hidden; pointer-events: none; }
+.spike-view-unavailable { display: none; }
+html[data-spike-view-state="allowed"] .spike-view-content { visibility: visible; pointer-events: auto; }
+html[data-spike-view-state="allowed"] .spike-view-checking,
+html[data-spike-view-state="denied"] .spike-view-checking { display: none; }
+html[data-spike-view-state="denied"] .spike-view-unavailable { display: block; }

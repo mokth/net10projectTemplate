@@ -1,0 +1,20 @@
+{
+  "surfaces": [
+    {
+      "label": "root",
+      "base_url": "http://127.0.0.1:53287",
+      "pid": 40360,
+      "log": "C:\\wincom\\net10projects\\docs\\extension-framework\\poc\\artifacts\\browser-20261215-085308\\root.log"
+    },
+    {
+      "label": "subpath",
+      "base_url": "http://127.0.0.1:53295/erpweb",
+      "pid": 20076,
+      "log": "C:\\wincom\\net10projects\\docs\\extension-framework\\poc\\artifacts\\browser-20261215-085308\\subpath.log"
+    }
+  ],
+  "stop_file": "C:\\wincom\\net10projects\\docs\\extension-framework\\poc\\artifacts\\browser-20261215-085308\\stop",
+  "published": "C:\\wincom\\net10projects\\docs\\extension-framework\\poc\\artifacts\\run-20261215-085043\\publish-group",
+  "manifest": "C:\\wincom\\net10projects\\docs\\extension-framework\\poc\\artifacts\\run-20261215-085043\\manifest.json",
+  "source": "isolated prototype, no ERP services or SQL"
+}

@@ -1,3 +1,4 @@
+using ErpWeb.UI.Components.Pages;
 using ErpWeb.Core.Lookups;
 using ErpWeb.Core.Purchase;
 using ErpWeb.UI.Components.Common.Lookups;
@@ -13,6 +14,7 @@ public partial class PoPurchasingItemPicker
     private string? _secondaryText;
     private string? _lastResolvedCode;
 
+    [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private IPoPurchasingItemLookupService Lookups { get; set; } = default!;
 
     [Parameter] public string? ICode { get; set; }
@@ -39,10 +41,13 @@ public partial class PoPurchasingItemPicker
         }
     }
 
-    private Task<LargeLookupResolveResult<PoPurchasingItemLookupRow>> ResolveItemAsync(
+    private async Task<LargeLookupResolveResult<PoPurchasingItemLookupRow>> ResolveItemAsync(
         string text,
-        CancellationToken cancellationToken) =>
-        Lookups.ResolveAsync(text, MenuCode, IncludeIndirect, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync(cancellationToken)) return LargeLookupResolveResult<PoPurchasingItemLookupRow>.Fail("Page access changed. Reopen the document.");
+        return await Lookups.ResolveAsync(text, MenuCode, IncludeIndirect, cancellationToken);
+    }
 
     private async Task CommitSelectionAsync(PoPurchasingItemLookupRow row)
     {

@@ -7,13 +7,17 @@ using ErpWeb.Core.Security;
 using ErpWeb.UI.Components.Common.DataGrid;
 using ErpWeb.UI.Components.Common.OperatorError;
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.Extensions.Abstractions;
 using Microsoft.AspNetCore.Components;
 using Timer = System.Timers.Timer;
 
 namespace ErpWeb.UI.Purchase.Transactions;
 
-public partial class PoInvoiceList : PageBase, IDisposable
+public partial class PoInvoiceList : CommercialPageBase, IDisposable
 {
+    private Task<bool> CheckInvoiceAccessAsync(CancellationToken cancellationToken = default) =>
+        CheckInvoicePageAsync(ExtensionPageRoute.PurchaseInvoiceMenu, ExtensionPageRoute.ListScreenKind, cancellationToken);
+
     [Inject] private IPoInvoiceService Invoices { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
 
@@ -94,12 +98,19 @@ public partial class PoInvoiceList : PageBase, IDisposable
 
     protected override async Task OnPageInitializedAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         DataSource = new PoInvoiceGridDataSource(SearchPageAsync);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanAdd = await AccessRights.CanAsync(MenuCodes.PurchaseInvoice, PermissionCodes.Add);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanEdit = await AccessRights.CanAsync(MenuCodes.PurchaseInvoice, PermissionCodes.Edit);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanDelete = await AccessRights.CanAsync(MenuCodes.PurchaseInvoice, PermissionCodes.Delete);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanPost = await AccessRights.CanAsync(MenuCodes.PurchaseInvoice, PermissionCodes.Post);
+        if (!await CheckInvoiceAccessAsync()) return;
         CanRollback = await AccessRights.CanAsync(MenuCodes.PurchaseInvoice, PermissionCodes.Rollback);
+        if (!await CheckInvoiceAccessAsync()) return;
         Buttons =
         [
             new() { Text = "NEW", IConClass = "fas fa-plus", Style = "primary", Enabled = CanAdd },
@@ -126,6 +137,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
 
     protected async Task OnButtonClick(SelectedButtonInfo<PoInvoiceListRow> info)
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         var mode = (info.SelectedButton.Text ?? string.Empty).ToUpperInvariant();
         switch (mode)
         {
@@ -139,12 +151,13 @@ public partial class PoInvoiceList : PageBase, IDisposable
         }
     }
 
-    protected Task OnActionClick(SelectedButtonInfo<PoInvoiceListRow> info)
+    protected async Task OnActionClick(SelectedButtonInfo<PoInvoiceListRow> info)
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         if (info.SelectedRow is null)
         {
             ErrorMessage = "No record selected.";
-            return Task.CompletedTask;
+            return;
         }
 
         var mode = (info.SelectedButton.Text ?? string.Empty).ToUpperInvariant();
@@ -157,19 +170,20 @@ public partial class PoInvoiceList : PageBase, IDisposable
             if (!CanEdit || !info.SelectedRow.CanEdit)
             {
                 ErrorMessage = $"Document {info.SelectedRow.DocNo} cannot be edited.";
-                return Task.CompletedTask;
+                return;
             }
 
             Navigation.NavigateTo($"/purchase/invoices/edit/{info.SelectedRow.DocNo}");
         }
 
-        return Task.CompletedTask;
+        return;
     }
 
     protected async Task SetTypeAsync(string? type)
     {
         AppliedType = type;
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -193,6 +207,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
     protected async Task ApplySearchAsync()
     {
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -201,6 +216,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
     {
         SearchText = text ?? string.Empty;
         CancelPendingSearch();
+        ClearSelection();
         _searchDebounce = new Timer(400) { AutoReset = false };
         var version = Volatile.Read(ref _searchVersion);
         _searchDebounce.Elapsed += async (_, _) =>
@@ -250,6 +266,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
         AppliedDateTo = DraftDateTo;
         FilterPopupVisible = false;
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -264,6 +281,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
         AppliedDateTo = null;
         FilterPopupVisible = false;
         CancelPendingSearch();
+        ClearSelection();
         SyncDataSourceFilters();
         await ReloadGridAsync();
     }
@@ -293,6 +311,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
 
     protected async Task ConfirmActionAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         if (IsSubmitting || _selectedRows.Count == 0)
         {
             ConfirmVisible = false;
@@ -311,12 +330,14 @@ public partial class PoInvoiceList : PageBase, IDisposable
                 RowVersion = x.RowVersion
             }).ToList();
 
+            if (!await CheckInvoiceAccessAsync()) return;
             var result = ConfirmAction switch
             {
                 "POST" => await Invoices.PostAsync(keys),
                 "ROLLBACK" => await Invoices.RollbackAsync(keys),
                 _ => await Invoices.DeleteAsync(keys)
             };
+            if (!await CheckInvoiceAccessAsync()) return;
 
             if (!string.IsNullOrWhiteSpace(result.ErrorMessage) && !result.Succeeded)
             {
@@ -334,6 +355,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
             }
 
             ConfirmVisible = false;
+            ClearSelection();
             await ReloadGridAsync();
         }
         finally
@@ -347,6 +369,12 @@ public partial class PoInvoiceList : PageBase, IDisposable
     {
         ErrorMessage = null;
         OperatorFailure = null;
+    }
+
+    private void ClearSelection()
+    {
+        _selectedRows.Clear();
+        _grid?.ClearSelection();
     }
 
     private void SyncDataSourceFilters()
@@ -364,6 +392,7 @@ public partial class PoInvoiceList : PageBase, IDisposable
 
     private async Task ReloadGridAsync()
     {
+        if (!await CheckInvoiceAccessAsync()) return;
         _grid?.Reload();
         await InvokeAsync(StateHasChanged);
     }
@@ -373,7 +402,9 @@ public partial class PoInvoiceList : PageBase, IDisposable
         CancellationToken cancellationToken)
     {
         var generation = Volatile.Read(ref _searchVersion);
+        if (!await CheckInvoiceAccessAsync(cancellationToken)) return ([], 0);
         var result = await Invoices.SearchAsync(query, cancellationToken);
+        if (!await CheckInvoiceAccessAsync(cancellationToken)) return ([], 0);
 
         // Publish UI state only if this response still belongs to the current search generation.
         // The guard runs inside the dispatched callback so a filter change queued after this
@@ -390,10 +421,12 @@ public partial class PoInvoiceList : PageBase, IDisposable
             {
                 ErrorMessage = result.ErrorMessage ?? "Unable to load documents.";
                 TotalCount = 0;
+                StateHasChanged();
                 return;
             }
 
             TotalCount = result.ListPage.TotalCount;
+            StateHasChanged();
         });
 
         if (!result.Succeeded || result.ListPage is null) return ([], 0);

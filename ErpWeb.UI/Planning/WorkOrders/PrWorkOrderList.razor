@@ -94,9 +94,13 @@
                                       ShowFilterRow="false"
                                       ShowGroupPanel="false"
                                       allowSelect="false"
+                                      GridSelectionMode="GridSelectionMode.Single"
                                       OnGridInstance="@OnGridInstance"
                                       OnButtonEventHandle="@OnButtonClick"
-                                      OnActionEventHandle="@OnActionClick" />
+                                      OnActionEventHandle="@OnActionClick"
+                                      PrintMenuCode="@MenuCodes.PlanningWorkOrder"
+                                      PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.Production, ReportDocTypes.WorkOrder, MenuCodes.PlanningWorkOrder, row.WorkOrderNo, row.WorkOrderNo))"
+                                      OnPrintNotification="@(msg => ErrorMessage = msg)" />
                 </div>
 
                 <div class="iv-list-compact">
@@ -189,6 +193,10 @@
                 @if (ReopenTarget is not null)
                 {
                     <div class="iv-popup-body">
+                        @if (!string.IsNullOrWhiteSpace(PopupErrorMessage))
+                        {
+                            <div class="alert alert-danger py-2 px-3 small mb-2" role="alert">@PopupErrorMessage</div>
+                        }
                         <p class="iv-confirm__copy">
                             This Work Order is Released. Reopening returns it to Draft so quantity, schedule,
                             Product Definition, machine or material settings can be edited. This is allowed only
@@ -237,6 +245,10 @@
                 @if (DeleteTarget is not null)
                 {
                     <div class="iv-popup-body">
+                        @if (!string.IsNullOrWhiteSpace(PopupErrorMessage))
+                        {
+                            <div class="alert alert-danger py-2 px-3 small mb-2" role="alert">@PopupErrorMessage</div>
+                        }
                         <p class="iv-confirm__copy">
                             Delete @DeleteTarget.WorkOrderNo? This permanently removes this never-executed Draft and its planning snapshot.
                             Use Cancel Draft instead when the Work Order is a valid business record that should remain in history.

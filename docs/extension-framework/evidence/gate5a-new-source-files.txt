@@ -1,0 +1,17 @@
+ErpWeb.Core/Sales/SaSoService.Fields.cs
+ErpWeb.Extensions.Abstractions/SoExtensionFields.cs
+ErpWeb.Extensions.Host/SoExtensionFieldCatalogue.cs
+ErpWeb.Extensions.TestFixtures.Fields/ErpWeb.Extensions.TestFixtures.Fields.csproj
+ErpWeb.Extensions.TestFixtures.Fields/fields.json
+ErpWeb.Extensions.TestFixtures.Fields/Package.cs
+ErpWeb.Model/Configurations/Extensions/AdSoExtensionFieldValueConfiguration.cs
+ErpWeb.Model/Entities/Extensions/AdSoExtensionFieldValue.cs
+ErpWeb.Tests/Extensions/ExtensionGate5AFieldCatalogueTests.cs
+ErpWeb.Tests/Sales/Transaction/SaSoGate5AFieldTests.cs
+ErpWeb.UI/Planning/Masters/PrProductDefQuickHelper.cs
+ErpWeb.UI/Planning/Masters/PrProductDefQuickList.razor
+ErpWeb.UI/Planning/Masters/PrProductDefQuickList.razor.cs
+ErpWeb.UI/Planning/Masters/PrProductDefQuickList.razor.css
+ErpWeb.UI/Sales/Transactions/SaSo.Fields.cs
+scripts/create-extension-so-fields.sql
+scripts/rollback-extension-so-fields-empty.sql

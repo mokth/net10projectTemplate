@@ -1,0 +1,15 @@
+Checking the source baseline...
+{
+  "head": "0a2817fa17a7eb99dbc8a3caf3119584c77d9120",
+  "branch": "main",
+  "inventory_counts": {
+    "callers": 41,
+    "navigation": 499,
+    "lifecycle": 249
+  },
+  "protected_files": 2698,
+  "production_bytes_unchanged": true,
+  "scope": "Tracked source text; dynamic/computed URLs require manual review."
+}
+Building the isolated SQL proof runner (no full regression suite)...
+PASS: scratch-name, ownership/ID, local-host and three-table mapping self-tests. No SQL connection opened.

@@ -11,7 +11,7 @@ using Timer = System.Timers.Timer;
 
 namespace ErpWeb.UI.Purchase.Transactions;
 
-public partial class PoOrderList : PageBase, IDisposable
+public partial class PoOrderList : CommercialPageBase, IDisposable
 {
     [Inject] private IPoOrderService Orders { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
@@ -99,6 +99,7 @@ public partial class PoOrderList : PageBase, IDisposable
 
     protected override async Task OnPageInitializedAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         DataSource = new PoOrderGridDataSource(SearchPageAsync);
         CanAdd = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Add);
         CanEdit = await AccessRights.CanAsync(MenuCodes.PurchaseOrder, PermissionCodes.Edit);
@@ -300,6 +301,7 @@ public partial class PoOrderList : PageBase, IDisposable
 
     protected async Task ConfirmActionAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         if (IsSubmitting || _selectedRows.Count == 0)
         {
             ConfirmVisible = false;
@@ -322,6 +324,7 @@ public partial class PoOrderList : PageBase, IDisposable
             var completed = 0;
             foreach (var row in _selectedRows.ToList())
             {
+                if (!await CheckCommercialPageAsync()) return;
                 var request = new PoOrderKeyedRequest
                 {
                     PoNo = row.PoNo,
@@ -486,6 +489,7 @@ public partial class PoOrderList : PageBase, IDisposable
 
     private async Task RefreshCompactPreviewAsync()
     {
+        if (!await CheckCommercialPageAsync()) return;
         var searchGeneration = Volatile.Read(ref _searchVersion);
         var query = DataSource.CurrentQuery;
         query.Skip = 0;
@@ -510,6 +514,7 @@ public partial class PoOrderList : PageBase, IDisposable
         PoOrderListQuery query,
         CancellationToken cancellationToken)
     {
+        if (!await CheckCommercialPageAsync(cancellationToken)) return ([], 0);
         var result = await Orders.SearchAsync(query, cancellationToken);
         if (!result.Succeeded || result.ListPage is null)
         {
