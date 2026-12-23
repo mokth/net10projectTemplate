@@ -26,8 +26,14 @@ public static class QaReadinessMessages
     public const string NonGoodFrozen =
         "Quality cannot authorize Daily Production scrap/reject/hold qty yet. Inspection is record-only until this gate is released.";
 
+    public const string QuickEntryDailyRequiresStandard =
+        "Quality control is enabled for this company. Use standard Daily Production so QA approval can be verified for non-good quantities.";
+
+    public const string QuickEntryFgRequiresStandard =
+        "Quality control is enabled for this company. Use standard Finished-Good Receipt so QA approval can be verified.";
+
     public const string CannotTurnOffWithObligations =
-        "Quality gates cannot be turned off while posted allocations or active holds exist.";
+        "Quality control cannot be turned off while posted allocations or active holds exist.";
 
     public static string FrozenEnablement(string gate) =>
         $"Cannot enable {gate}. Quality posting gates are frozen. Inspection stays record-only.";

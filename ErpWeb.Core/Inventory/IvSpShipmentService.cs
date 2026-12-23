@@ -400,7 +400,26 @@ public sealed class IvSpShipmentService : IIvSpShipmentService
             CurrentAvailableQty = lots.Count > 0 ? lots[0].CurrentAvailableQty : null
         };
 
-        return IvSpShipmentResult.Ok(batch?.Id ?? 0, batch?.BatchNo ?? 0, [line], lots);
+        var needsReplanning = lots.Any(x =>
+            x.FrStdQty > 0m
+            && x.CurrentAvailableQty is decimal avail
+            && IvQty.Round(x.FrStdQty) > IvQty.Round(avail));
+        var replanningReason = needsReplanning
+            ? "Available stock on one or more reserved lots fell below the shipment quantity (for example, due to an active quality hold). Replan this shipment before posting."
+            : null;
+        return new IvSpShipmentResult
+        {
+            Succeeded = true,
+            ErrorKind = IvSpShipmentErrorKind.None,
+            BatchId = batch?.Id ?? 0,
+            BatchNo = batch?.BatchNo ?? 0,
+            Lines = [line],
+            Lots = lots,
+            HasIncompleteLines = line.Status is IvSpLineStatus.Incomplete or IvSpLineStatus.NoStock or IvSpLineStatus.Insufficient
+                || IvQty.Round(line.AllocatedStdQty) != IvQty.Round(line.RequestedStdQty),
+            NeedsReplanning = needsReplanning,
+            ReplanningReason = replanningReason
+        };
     }
 
     public async Task<IvSpShipmentResult> ReplaceShipmentLineAsync(
@@ -740,8 +759,10 @@ public sealed class IvSpShipmentService : IIvSpShipmentService
                     $"Source balance Id {balLocId} was not found for this company/branch.");
             }
 
-            var other = await SumOtherNewSpReservationsAsync(
-                db, company, branch, location, balLocId, thisBatchDetailIds, cancellationToken);
+            var reservedMap = await _softReservations.GetReservedByBalanceAsync(
+                db, company, branch, location, [balLocId], thisBatchDetailIds, cancellationToken: cancellationToken);
+            var amounts = reservedMap.GetValueOrDefault(balLocId) ?? new InventorySoftReservationAmounts(0m, 0m, 0m);
+            var other = amounts.TotalReservedQty;
             var own = details
                 .Where(x => x.FromBalLocId == balLocId
                     && x.SoLineNo is short lineNo
@@ -752,6 +773,12 @@ public sealed class IvSpShipmentService : IIvSpShipmentService
             var available = IvQty.Round(lockedRow.StdQty - other + own);
             if (thisQty > available)
             {
+                if (amounts.QaPhysicalHoldReservedQty > 0m)
+                {
+                    return IvSpValidatePostResult.Fail(
+                        $"Quality hold reserves {amounts.QaPhysicalHoldReservedQty:0.####} on balance Id {balLocId}. Only {Math.Max(0m, available):0.####} is available for shipment (required {thisQty:0.####}). Replan this shipment before posting.");
+                }
+
                 return IvSpValidatePostResult.Fail(
                     $"Insufficient quantity on balance Id {balLocId} (on hand {lockedRow.StdQty}, reserved by others {other}, required {thisQty}).");
             }

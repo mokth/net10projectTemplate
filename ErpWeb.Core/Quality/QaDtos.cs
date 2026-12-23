@@ -176,6 +176,8 @@ public sealed class QaCaseLineDto
     public string? LocationCode { get; init; }
     public string? ItemStatus { get; init; }
     public long? SourceLineId { get; init; }
+    public string? PoNo { get; init; }
+    public short? PoRelNo { get; init; }
     public short? PoLineNo { get; init; }
     public string? SourceIdentity { get; init; }
     public string? LineEligibilityNote { get; init; }
@@ -247,6 +249,8 @@ public sealed class QaCaseLineSaveCommand
     public string? LocationCode { get; init; }
     public string? ItemStatus { get; init; }
     public long? SourceLineId { get; init; }
+    public string? PoNo { get; init; }
+    public short? PoRelNo { get; init; }
     public short? PoLineNo { get; init; }
     public string? SourceIdentity { get; init; }
     public string? Remarks { get; init; }

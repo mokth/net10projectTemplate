@@ -39,6 +39,11 @@
                     <h1 class="mr-title">@PageHeading</h1>
                     <div class="mr-chips">
                         <span class="mr-chip">@ModeChip</span>
+                        <span class="mr-chip">@CaseNoDisplay</span>
+                        <span class="mr-chip">@StatusDisplay</span>
+                        @if (!string.IsNullOrWhiteSpace(PhaseChip))
+                        {
+                            <span class="mr-chip">@PhaseChip</span>
                         <span class="mr-chip code-style">@CaseNoDisplay</span>
                         @if (CurrentOutcome is not null)
                         {
@@ -183,7 +188,7 @@
                     <DxFormLayoutItem Caption="Source document" ColSpanMd="6">
                         <Template Context="field">
                             <div class="qa-source-row">
-                                <DxTextBox Text="@Header.SourceDocNo"
+                                <DxTextBox Text="@SourceDocumentDisplay"
                                            ReadOnly="true"
                                            ValidationEnabled="false"
                                            NullText="Use Lookup to pick the source document" />
@@ -193,7 +198,7 @@
                                               Text="Lookup"
                                               Click="@OpenSourceLookupAsync" />
                                 }
-                                @if (!string.IsNullOrWhiteSpace(Header.SourceHref))
+                                @if (!HasMultiplePurchaseOrders && SourceLinkMatchesLines && !string.IsNullOrWhiteSpace(Header.SourceHref))
                                 {
                                     <a href="@Header.SourceHref">Open source</a>
                                 }
@@ -210,6 +215,7 @@
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="PO / Rel" ColSpanMd="3">
                         <Template Context="field">
+                            <DxTextBox Text="@PurchaseOrderDisplay"
                             <DxTextBox Text="@Header.PoNo"
                                        ReadOnly="true"
                                        ValidationEnabled="false"
@@ -398,6 +404,10 @@
                                             <td>
                                                 <strong class="code-style">@line.ItemCode</strong>
                                                 <span class="qa-muted">@line.ItemName</span>
+                                                @if (LinePurchaseOrder(line) is { } poReference)
+                                                {
+                                                    <span class="qa-muted">@poReference</span>
+                                                }
                                                 @if (!string.IsNullOrWhiteSpace(line.LotNo))
                                                 {
                                                     <span class="qa-muted">Lot @line.LotNo</span>
@@ -494,6 +504,10 @@
                                 <div>
                                     <strong class="code-style">@line.ItemCode</strong>
                                     <span class="qa-muted"> · Line @line.LineNo · @line.Qty.ToString("n4") @line.Uom</span>
+                                    @if (LinePurchaseOrder(line) is { } poReference)
+                                    {
+                                        <p class="qa-muted mb-0">@poReference</p>
+                                    }
                                     @if (!string.IsNullOrWhiteSpace(line.LotNo))
                                     {
                                         <p class="qa-muted mb-0">Lot @line.LotNo</p>
@@ -589,6 +603,10 @@
                                         <td>
                                             <strong class="code-style">@line.ItemCode</strong>
                                             <span class="qa-muted">@line.ItemName</span>
+                                            @if (LinePurchaseOrder(line) is { } poReference)
+                                            {
+                                                <span class="qa-muted">@poReference</span>
+                                            }
                                             @if (!string.IsNullOrWhiteSpace(line.LotNo))
                                             {
                                                 <span class="qa-muted">Lot @line.LotNo</span>
@@ -632,6 +650,11 @@
                                 <div>
                                     <strong class="code-style">@line.ItemCode</strong>
                                     <span class="qa-muted"> · Line @line.LineNo</span>
+                                    @if (LinePurchaseOrder(line) is { } poReference)
+                                    {
+                                        <p class="qa-muted mb-0">@poReference</p>
+                                    }
+                                    <p class="qa-muted mb-0">@line.Qty.ToString("n4") @line.Uom · Inspected @line.InspectedQty.ToString("n4") · Pending @PendingQty(line).ToString("n4")</p>
                                     <p class="qa-muted mb-0">@line.Qty.ToString("n4") @line.Uom · Evaluated @line.InspectedQty.ToString("n4")</p>
                                     <p class="qa-muted mb-0">@QaLabels.Result(line.Inspection?.Result) · @DispositionSummary(line)</p>
                                     @if (CanEditIncomingQty)
@@ -1010,6 +1033,10 @@
              ShowFooter="true"
              @bind-Visible="@SourcePopupVisible">
         <BodyContentTemplate>
+            @if (!string.IsNullOrWhiteSpace(SourcePopupError))
+            {
+                <p class="mr-popup-error" role="alert">@SourcePopupError</p>
+            }
             <div class="erp-inline-search erp-inline-search--popup">
                 <label class="erp-inline-search__caption" for="qa-source-search">Search</label>
                 <div class="erp-inline-search__editor">

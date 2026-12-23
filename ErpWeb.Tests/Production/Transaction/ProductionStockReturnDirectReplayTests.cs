@@ -48,6 +48,41 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
         _factory = factory;
     }
 
+    [Fact]
+    public async Task Ordinary_production_stock_return_rollback_blocks_when_remaining_drops_below_active_physical_quality_hold()
+    {
+        var today = new DateTime(2026, 12, 15);
+        var wo = await SeedMasterAndWorkOrderAsync(StockCostMethods.MovingAverage, "WO-PRTN-QA-GAP");
+        await PostMiscReceiptAsync(new DateTime(2026, 10, 1, 9, 0, 0), 10m, 10m, today);
+        var binAId = await GetBinAIdAsync();
+        var poolId = await PostMaterialIssueAsync(wo, binAId, 6m, new DateTime(2026, 10, 2, 9, 0, 0), today);
+
+        var returnService = CreateReturnService(today, enableReplay: false, qaPhysical: new QaPhysicalHoldAuthorizationService());
+        var draft = await SaveReturnDraftAsync(returnService, wo, poolId, 4m, new DateTime(2026, 10, 3, 9, 0, 0));
+        var posted = await returnService.PostAsync(new ProductionStockReturnCommand(draft.Id, draft.RowVersion, Guid.NewGuid()));
+        Assert.True(posted.Succeeded, posted.Message);
+
+        // BinA now has 8 units (10 - 6 + 4). Place an active physical QA hold of 6 units on BinA.
+        // Rolling back 4 units would leave 4 < 6 held and must fail closed.
+        await SeedQaPhysicalHoldAsync(binAId, 6m);
+
+        var loaded = await returnService.GetAsync(draft.Id);
+        Assert.True(loaded.Succeeded, loaded.Message);
+        var rollback = await returnService.RollbackAsync(new ProductionStockReturnCommand(
+            loaded.Data!.Id, loaded.Data.RowVersion, Guid.NewGuid(), "Ordinary PRTN rollback must respect active physical QA hold"));
+
+        Assert.False(rollback.Succeeded);
+        Assert.Contains("reservation", rollback.Message ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using var db = await _factory.CreateDbContextAsync();
+        var binA = await db.IvBalLocs.SingleAsync(x => x.Id == binAId);
+        var hold = await db.QaPhysicalHolds.SingleAsync();
+        var batch = await db.IvTrxBatches.SingleAsync(x => x.BatchNo == draft.BatchNo);
+        Assert.Equal(8m, binA.StdQty);
+        Assert.Equal(6m, hold.ReservedBaseQty);
+        Assert.Equal(QaLogicalHoldStatuses.Active, hold.Status);
+        Assert.Equal(IvBatchStatuses.Posted, batch.BatchStatus);
+    }
+
     [Theory]
     [InlineData(StockCostMethods.MovingAverage)]
     [InlineData(StockCostMethods.Standard)]
@@ -1429,7 +1464,7 @@ public sealed class ProductionStockReturnDirectReplayTests : IAsyncDisposable
             _factory, tenant, access, clock,
             new RunningNumberService(), new BranchStockTransactionLock(),
             coordinator, new IvStockPostingRepository(), new ProductionStockWriter(new StockMovementRegistry()),
-            new IvInventoryHistoryWriter(), posting);
+            new IvInventoryHistoryWriter(), posting, qaPhysical: qaPhysical);
     }
 
     private static IAccessRightService AllowAll()

@@ -105,6 +105,7 @@ public static class QaSchemaReadiness
         "QaAuditEvent",
         "QaReceiptGrant",
         "QaReceiptAllocation",
+        "QaReceiptBatchLink",
         "QaFgGrant",
         "QaFgAllocation",
         "QaLogicalHold",
@@ -137,18 +138,32 @@ public static class QaSchemaReadiness
         ("QaCase", "CaseNo"),
         ("QaCase", "Status"),
         ("QaCase", "DeliveryInstanceId"),
+        ("QaCaseLine", "PoNo"),
+        ("QaCaseLine", "PoRelNo"),
         ("QaReceiptGrant", "CompanyCode"),
         ("QaReceiptGrant", "BranchCode"),
         ("QaReceiptGrant", "Status"),
         ("QaReceiptGrant", "AcceptedQty"),
         ("QaReceiptGrant", "CaseLineId"),
+        ("QaReceiptGrant", "SourceUom"),
+        ("QaReceiptGrant", "SourceAcceptedQty"),
+        ("QaReceiptGrant", "ConversionFactor"),
         ("QaReceiptAllocation", "CompanyCode"),
         ("QaReceiptAllocation", "BranchCode"),
         ("QaReceiptAllocation", "Status"),
         ("QaReceiptAllocation", "Qty"),
+        ("QaReceiptAllocation", "SourceQty"),
+        ("QaReceiptAllocation", "RoundingDeltaQty"),
         ("QaReceiptAllocation", "BatchNo"),
         ("QaReceiptAllocation", "BatchDetailId"),
+        ("QaReceiptAllocation", "DocumentRevision"),
         ("QaReceiptAllocation", "GrantId"),
+        ("QaReceiptBatchLink", "CompanyCode"),
+        ("QaReceiptBatchLink", "BranchCode"),
+        ("QaReceiptBatchLink", "BatchId"),
+        ("QaReceiptBatchLink", "BatchNo"),
+        ("QaReceiptBatchLink", "DeliveryInstanceId"),
+        ("QaReceiptBatchLink", "CaseId"),
         ("QaFgGrant", "CompanyCode"),
         ("QaFgGrant", "BranchCode"),
         ("QaFgGrant", "Status"),
@@ -176,11 +191,16 @@ public static class QaSchemaReadiness
         ("QaPhysicalAllocation", "Status"),
         ("QaPhysicalAllocation", "Qty"),
         ("QaPhysicalAllocation", "BatchNo"),
+        ("QaPhysicalAllocation", "DocumentRevision"),
         ("QaPhysicalAllocation", "HoldId"),
         ("QaNonGoodGrant", "CompanyCode"),
         ("QaNonGoodGrant", "BranchCode"),
         ("QaNonGoodGrant", "Status"),
         ("QaNonGoodGrant", "AcceptedQty"),
+        ("QaNonGoodGrant", "DocumentRevision"),
+        ("QaNonGoodGrant", "ScrapQty"),
+        ("QaNonGoodGrant", "RejectQty"),
+        ("QaNonGoodGrant", "HoldQty"),
         ("QaNonGoodGrant", "ProductionOutputId"),
         ("QaNonGoodAllocation", "CompanyCode"),
         ("QaNonGoodAllocation", "BranchCode"),
@@ -193,6 +213,7 @@ public static class QaSchemaReadiness
         ("QaCorrectiveAction", "ActionNo"),
         ("QaCorrectiveAction", "ActionType"),
         ("QaCorrectiveAction", "Status"),
+        ("QaCorrectiveAction", "RequestId"),
         ("QaInspectionAttempt", "CaseId"),
         ("QaInspectionAttempt", "CaseLineId"),
         ("QaInspectionAttempt", "AttemptNo"),
@@ -213,6 +234,9 @@ public static class QaSchemaReadiness
         ("IX_QaAuditEvent_Case_At", "QaAuditEvent"),
         ("UX_QaReceiptGrant_CaseLine", "QaReceiptGrant"),
         ("UX_QaReceiptAllocation_Posted_Grant_Detail", "QaReceiptAllocation"),
+        ("IX_QaReceiptAllocation_Batch_Rev", "QaReceiptAllocation"),
+        ("UX_QaReceiptBatchLink_Batch", "QaReceiptBatchLink"),
+        ("IX_QaReceiptBatchLink_Delivery", "QaReceiptBatchLink"),
         ("UX_QaFgGrant_CaseLine", "QaFgGrant"),
         ("UX_QaFgAllocation_Posted_Grant_Source", "QaFgAllocation"),
         ("UX_QaLogicalHold_CaseLine", "QaLogicalHold"),
@@ -221,6 +245,7 @@ public static class QaSchemaReadiness
         ("UX_QaNonGoodGrant_CaseLine", "QaNonGoodGrant"),
         ("UX_QaNonGoodAllocation_Posted_Grant_Output", "QaNonGoodAllocation"),
         ("UX_QaCorrectiveAction_Case_No", "QaCorrectiveAction"),
+        ("UX_QaCorrectiveAction_RequestId", "QaCorrectiveAction"),
         ("UX_QaInspectionAttempt_Line_No", "QaInspectionAttempt")
     ];
 
@@ -395,9 +420,9 @@ public static class QaSchemaReadiness
             Table, Column, Index);
         var incoming = Pair(
             "incoming",
-            [("QaReceiptGrant", true), ("QaReceiptAllocation", true)],
-            RequiredColumns.Where(x => x.Table is "QaReceiptGrant" or "QaReceiptAllocation").ToArray(),
-            RequiredIndexes.Where(x => x.Table is "QaReceiptGrant" or "QaReceiptAllocation").ToArray(),
+            [("QaReceiptGrant", true), ("QaReceiptAllocation", true), ("QaReceiptBatchLink", true)],
+            RequiredColumns.Where(x => x.Table is "QaReceiptGrant" or "QaReceiptAllocation" or "QaReceiptBatchLink").ToArray(),
+            RequiredIndexes.Where(x => x.Table is "QaReceiptGrant" or "QaReceiptAllocation" or "QaReceiptBatchLink").ToArray(),
             Table, Column, Index);
         var fg = Pair(
             "finished-goods",
@@ -516,7 +541,25 @@ public static class QaSchemaReadiness
                 .Append(index)
                 .Append("' AND object_id = OBJECT_ID(N'dbo.")
                 .Append(table)
-                .Append("')) THEN CONVERT(int, 1) ELSE CONVERT(int, 0) END");
+                .Append("') AND is_disabled = 0");
+
+            if (index.StartsWith("UX_", StringComparison.Ordinal))
+            {
+                sql.Append(" AND is_unique = 1");
+            }
+
+            if (index is "UX_QaPolicy_Company_Published"
+                or "UX_QaCase_DeliveryInstance"
+                or "UX_QaReceiptAllocation_Posted_Grant_Detail"
+                or "UX_QaFgAllocation_Posted_Grant_Source"
+                or "UX_QaPhysicalAllocation_Posted_Hold_Detail"
+                or "UX_QaNonGoodAllocation_Posted_Grant_Output"
+                or "UX_QaCorrectiveAction_RequestId")
+            {
+                sql.Append(" AND has_filter = 1");
+            }
+
+            sql.Append(") THEN CONVERT(int, 1) ELSE CONVERT(int, 0) END");
         }
 
         sql.AppendLine();

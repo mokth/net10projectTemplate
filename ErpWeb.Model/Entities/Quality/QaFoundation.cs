@@ -71,6 +71,7 @@ public class QaCase
     public ICollection<QaNonGoodGrant> NonGoodGrants { get; set; } = [];
     public ICollection<QaCorrectiveAction> CorrectiveActions { get; set; } = [];
     public ICollection<QaInspectionAttempt> InspectionAttempts { get; set; } = [];
+    public ICollection<QaReceiptBatchLink> ReceiptBatchLinks { get; set; } = [];
 }
 
 public class QaCaseLine
@@ -88,6 +89,8 @@ public class QaCaseLine
     public string? LocationCode { get; set; }
     public string? ItemStatus { get; set; }
     public long? SourceLineId { get; set; }
+    public string? PoNo { get; set; }
+    public short? PoRelNo { get; set; }
     public short? PoLineNo { get; set; }
     public string? SourceIdentity { get; set; }
     public string? LineEligibilityNote { get; set; }
@@ -162,6 +165,9 @@ public class QaReceiptGrant
     public string? LotNo { get; set; }
     public decimal AcceptedQty { get; set; }
     public decimal RejectedQty { get; set; }
+    public string? SourceUom { get; set; }
+    public decimal? SourceAcceptedQty { get; set; }
+    public decimal? ConversionFactor { get; set; }
     public int PolicyVersion { get; set; }
     public string Status { get; set; } = "OPEN";
     public DateTime ApprovedAtUtc { get; set; }
@@ -179,6 +185,8 @@ public class QaReceiptAllocation
     public string CompanyCode { get; set; } = string.Empty;
     public string BranchCode { get; set; } = string.Empty;
     public decimal Qty { get; set; }
+    public decimal? SourceQty { get; set; }
+    public decimal RoundingDeltaQty { get; set; }
     public string Status { get; set; } = "POSTED";
     public int BatchNo { get; set; }
     public int BatchDetailId { get; set; }
@@ -189,6 +197,23 @@ public class QaReceiptAllocation
     public byte[] RowVersion { get; set; } = [];
 
     public QaReceiptGrant Grant { get; set; } = null!;
+}
+
+/// <summary>Authoritative QA-owned link binding one Goods Receipt batch to one approved QA delivery.</summary>
+public class QaReceiptBatchLink
+{
+    public long Uid { get; set; }
+    public string CompanyCode { get; set; } = string.Empty;
+    public string BranchCode { get; set; } = string.Empty;
+    public int BatchId { get; set; }
+    public int BatchNo { get; set; }
+    public Guid DeliveryInstanceId { get; set; }
+    public long CaseId { get; set; }
+    public DateTime LinkedAtUtc { get; set; }
+    public string LinkedBy { get; set; } = string.Empty;
+    public byte[] RowVersion { get; set; } = [];
+
+    public QaCase Case { get; set; } = null!;
 }
 
 public class QaFgGrant
@@ -290,6 +315,7 @@ public class QaPhysicalAllocation
     public string TrxType { get; set; } = string.Empty;
     public int BatchNo { get; set; }
     public int BatchDetailId { get; set; }
+    public int DocumentRevision { get; set; }
     public Guid? PostingOperationId { get; set; }
     public DateTime PostedAtUtc { get; set; }
     public DateTime? ReversedAtUtc { get; set; }
@@ -314,6 +340,10 @@ public class QaNonGoodGrant
     public string? LotNo { get; set; }
     public decimal AcceptedQty { get; set; }
     public decimal RejectedQty { get; set; }
+    public int DocumentRevision { get; set; }
+    public decimal ScrapQty { get; set; }
+    public decimal RejectQty { get; set; }
+    public decimal HoldQty { get; set; }
     public int PolicyVersion { get; set; }
     public string Status { get; set; } = "OPEN";
     public DateTime ApprovedAtUtc { get; set; }

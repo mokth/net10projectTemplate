@@ -108,6 +108,7 @@ public sealed class QaCaseService : IQaCaseService
                 || (x.SupplierName != null && x.SupplierName.Contains(text))
                 || (x.WorkOrderNo != null && x.WorkOrderNo.Contains(text))
                 || (x.DeliveryNote != null && x.DeliveryNote.Contains(text))
+                || x.Lines.Any(line => line.PoNo != null && line.PoNo.Contains(text))
                 || (x.Remarks != null && x.Remarks.Contains(text)));
         }
 
@@ -1162,20 +1163,25 @@ public sealed class QaCaseService : IQaCaseService
         }
 
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (_branchLock is not null && !string.IsNullOrWhiteSpace(scope.BranchCode))
+        {
+            await _branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode, cancellationToken);
+        }
+
         var entity = await LoadCaseAsync(db, scope, command.CaseNo, cancellationToken);
         if (entity is null)
         {
             return QaResult.Fail("Quality case was not found.");
         }
 
-        if (!string.Equals(entity.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase))
-        {
-            return QaResult.Fail("Only cases pending review can be approved.");
-        }
-
         if (Stale(entity, command.RowVersion))
         {
             return QaResult.Fail(QaCaseMessages.ChangedReload);
+        }
+
+        if (!string.Equals(entity.Status, QaCaseStatuses.PendingReview, StringComparison.OrdinalIgnoreCase))
+        {
+            return QaResult.Fail("Only cases pending review can be approved.");
         }
 
         var policy = await QaPolicyService.LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
@@ -1184,15 +1190,19 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail("The inspector cannot approve this case. Another user must review it.");
         }
 
-        if (_branchLock is not null && !string.IsNullOrWhiteSpace(scope.BranchCode))
-        {
-            await _branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode, cancellationToken);
-        }
-
         var sourceError = await QaSourceResolver.RevalidateCaseAsync(db, entity, cancellationToken);
         if (sourceError is not null)
         {
             return QaResult.Fail(sourceError);
+        }
+
+        var followUp = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        if (!followUp.CanQueryFollowUp && entity.Dispositions.Any(x => x.Qty > 0m
+                && (string.Equals(x.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(x.Kind, QaDispositionKinds.Rework, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(x.Kind, QaDispositionKinds.Hold, StringComparison.OrdinalIgnoreCase))))
+        {
+            return QaResult.Fail(QaCaseMessages.FollowUpNotInstalled);
         }
 
         entity.Status = QaCaseStatuses.Approved;
@@ -1208,7 +1218,70 @@ public sealed class QaCaseService : IQaCaseService
         }
 
         entity.EligibilityNote = QaEligibilityNotes.ForSource(entity.SourceType);
-        var followUp = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        if (string.Equals(entity.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase)
+            && policy?.IncomingInspectionEnabled == true)
+        {
+            var incomingDecision = followUp.ForFeature(followUp.Incoming);
+            if (incomingDecision.Error is not null || incomingDecision.Skip)
+            {
+                return QaResult.Fail(incomingDecision.Error ?? QaReadinessMessages.Incomplete);
+            }
+
+            var issued = await IssueIncomingGrantsAsync(db, entity, policy.Version, cancellationToken);
+            if (issued.Error is not null)
+            {
+                return QaResult.Fail(issued.Error);
+            }
+
+            if (issued.Count > 0)
+            {
+                entity.EligibilityNote = QaEligibilityNotes.IncomingGrant;
+                AddAudit(entity, QaAuditEvents.GrantIssued, scope.UserId, QaEligibilityNotes.IncomingGrant);
+            }
+        }
+        else if (string.Equals(entity.SourceType, QaSourceTypes.FgStagingLot, StringComparison.OrdinalIgnoreCase)
+            && policy?.FinalFgInspectionEnabled == true)
+        {
+            var fgDecision = followUp.ForFeature(followUp.FinalFg);
+            if (fgDecision.Error is not null || fgDecision.Skip)
+            {
+                return QaResult.Fail(fgDecision.Error ?? QaReadinessMessages.Incomplete);
+            }
+
+            var issued = await IssueFgGrantsAsync(db, entity, policy.Version, cancellationToken);
+            if (issued.Error is not null)
+            {
+                return QaResult.Fail(issued.Error);
+            }
+
+            if (issued.Count > 0)
+            {
+                entity.EligibilityNote = QaEligibilityNotes.FgGrant;
+                AddAudit(entity, QaAuditEvents.GrantIssued, scope.UserId, QaEligibilityNotes.FgGrant);
+            }
+        }
+        else if (string.Equals(entity.SourceType, QaSourceTypes.ProductionOutputNonGood, StringComparison.OrdinalIgnoreCase)
+            && policy?.NonGoodEnabled == true)
+        {
+            var nonGoodDecision = followUp.ForFeature(followUp.NonGood);
+            if (nonGoodDecision.Error is not null || nonGoodDecision.Skip)
+            {
+                return QaResult.Fail(nonGoodDecision.Error ?? QaReadinessMessages.Incomplete);
+            }
+
+            var issued = await IssueNonGoodGrantsAsync(db, entity, policy.Version, cancellationToken);
+            if (issued.Error is not null)
+            {
+                return QaResult.Fail(issued.Error);
+            }
+
+            if (issued.Count > 0)
+            {
+                entity.EligibilityNote = QaEligibilityNotes.NonGoodGrant;
+                AddAudit(entity, QaAuditEvents.GrantIssued, scope.UserId, issued.AuditNote ?? QaEligibilityNotes.NonGoodGrant);
+            }
+        }
+
         if (followUp.CanQueryFollowUp)
         {
             QaFollowUp.EnsureApprovedActions(entity, TruncateUser(scope.UserId));
@@ -1234,6 +1307,7 @@ public sealed class QaCaseService : IQaCaseService
             }
         }
 
+        string? replanningNotice = null;
         if (_physicalHolds is not null)
         {
             var physicalError = await _physicalHolds.PlaceFromApprovedCaseAsync(
@@ -1247,11 +1321,22 @@ public sealed class QaCaseService : IQaCaseService
                     string.Equals(x.Status, QaLogicalHoldStatuses.Active, StringComparison.OrdinalIgnoreCase)))
             {
                 AddAudit(entity, QaAuditEvents.HoldPlaced, scope.UserId, QaEligibilityNotes.PhysicalReserved);
+                var impacted = await QaPhysicalHoldAuthorizationService.FindOverReservedShipmentsAsync(
+                    db, scope.CompanyCode, scope.BranchCode!, entity.PhysicalHolds, cancellationToken);
+                if (impacted.Count > 0)
+                {
+                    replanningNotice =
+                        $"Quality hold kept. Open shipment(s) require replanning: {string.Join(", ", impacted)}.";
+                    AddAudit(entity, QaAuditEvents.HoldPlaced, scope.UserId, replanningNotice);
+                }
             }
         }
 
         AddAudit(entity, QaAuditEvents.Approved, scope.UserId, entity.EligibilityNote);
-        return await CommitCaseAsync(db, entity, cancellationToken, tx);
+        var committed = await CommitCaseAsync(db, entity, cancellationToken, tx);
+        return committed.Succeeded && replanningNotice is not null
+            ? new QaResult { Succeeded = true, Case = committed.Case, InfoMessage = replanningNotice }
+            : committed;
     }
 
     public async Task<QaResult> ReleaseHoldAsync(QaReviewCommand command, CancellationToken cancellationToken = default)
@@ -1279,6 +1364,11 @@ public sealed class QaCaseService : IQaCaseService
         }
 
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (_branchLock is not null && !string.IsNullOrWhiteSpace(scope.BranchCode))
+        {
+            await _branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode, cancellationToken);
+        }
+
         var entity = await LoadCaseAsync(db, scope, command.CaseNo, cancellationToken);
         if (entity is null)
         {
@@ -1293,11 +1383,6 @@ public sealed class QaCaseService : IQaCaseService
         if (Stale(entity, command.RowVersion))
         {
             return QaResult.Fail(QaCaseMessages.ChangedReload);
-        }
-
-        if (_branchLock is not null && !string.IsNullOrWhiteSpace(scope.BranchCode))
-        {
-            await _branchLock.AcquireAsync(db, scope.CompanyCode, scope.BranchCode, cancellationToken);
         }
 
         var released = false;
@@ -1427,6 +1512,14 @@ public sealed class QaCaseService : IQaCaseService
             var existing = entity.CorrectiveActions.FirstOrDefault(x => x.RequestId == requestId);
             if (existing is not null)
             {
+                var existingLine = entity.Lines.FirstOrDefault(x => x.Uid == existing.CaseLineId);
+                if (existingLine?.LineNo != command.LineNo
+                    || !string.Equals(existing.ActionType, command.ActionType?.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || IvQty.Round(existing.Qty) != IvQty.Round(command.Qty))
+                {
+                    return QaResult.Fail(QaCaseMessages.FollowUpRequestChanged);
+                }
+
                 return QaResult.OkCase(Map(entity, followUpReady: true));
             }
         }
@@ -1442,7 +1535,36 @@ public sealed class QaCaseService : IQaCaseService
             return QaResult.Fail($"Line {command.LineNo} was not found.");
         }
 
-        var qtyError = QaFollowUp.ValidateNewQty(entity, line, command.ActionType, command.Qty);
+        decimal? existingOutputHoldQty = null;
+        if (string.Equals(entity.SourceType, QaSourceTypes.ProductionOutputNonGood, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(command.ActionType, QaActionTypes.Rework, StringComparison.OrdinalIgnoreCase))
+        {
+            var grantHold = entity.NonGoodGrants
+                .Where(x => string.Equals(x.Status, QaReceiptGrantStatuses.Open, StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.HoldQty)
+                .DefaultIfEmpty(0m)
+                .Max();
+            if (grantHold > 0m)
+            {
+                existingOutputHoldQty = grantHold;
+            }
+            else if (entity.SourceHeaderId is > 0)
+            {
+                var outputHold = await db.ProductionOutputs.AsNoTracking()
+                    .Where(x => x.Uid == entity.SourceHeaderId
+                                && x.CompanyCode == scope.CompanyCode
+                                && x.BranchCode == scope.BranchCode
+                                && x.DeletedAtUtc == null)
+                    .Select(x => (decimal?)x.HoldQty)
+                    .SingleOrDefaultAsync(cancellationToken);
+                if (outputHold is > 0m)
+                {
+                    existingOutputHoldQty = outputHold.Value;
+                }
+            }
+        }
+
+        var qtyError = QaFollowUp.ValidateNewQty(entity, line, command.ActionType, command.Qty, existingOutputHoldQty);
         if (qtyError is not null)
         {
             return QaResult.Fail(qtyError);
@@ -1772,13 +1894,13 @@ public sealed class QaCaseService : IQaCaseService
             .Select(x => new QaSourceRow
             {
                 SourceType = QaSourceTypes.IncomingPreGrn,
-                DisplayText = x.line.PoNo + " / " + x.line.Line + " · " + (x.line.ICode ?? ""),
+                DisplayText = x.line.PoNo + " / " + x.line.PoRelNo + " / " + x.line.Line + " · " + (x.line.ICode ?? ""),
                 SourceDocType = "PO",
                 SourceDocNo = x.line.PoNo,
                 ItemCode = x.line.ICode,
                 ItemName = x.line.IDesc,
                 Uom = x.line.PurchaseUom ?? x.line.StdUom,
-                Qty = x.line.PoQty,
+                Qty = !string.IsNullOrEmpty(x.line.PurchaseUom) && x.line.PoPurQty > 0m ? x.line.PoPurQty : x.line.PoQty,
                 SupplierCode = x.hdr.VendCode,
                 SupplierName = x.hdr.VendName,
                 PoNo = x.line.PoNo,
@@ -2394,6 +2516,11 @@ public sealed class QaCaseService : IQaCaseService
             return "Select a quality source type.";
         }
 
+        if (command.SupplierCode?.Trim().Length > 20)
+        {
+            return QaCaseMessages.SupplierCodeTooLong;
+        }
+
         if (command.Lines.Count == 0)
         {
             return "Add at least one line.";
@@ -2425,6 +2552,7 @@ public sealed class QaCaseService : IQaCaseService
 
         if (string.Equals(command.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase)
             && string.IsNullOrWhiteSpace(command.PoNo)
+            && command.Lines.All(x => string.IsNullOrWhiteSpace(x.PoNo))
             && string.IsNullOrWhiteSpace(command.DeliveryNote))
         {
             return "Incoming cases need a PO number or a delivery note (the note is not a server identity).";
@@ -2512,6 +2640,8 @@ public sealed class QaCaseService : IQaCaseService
                 LocationCode = TrimTo(line.LocationCode, 10),
                 ItemStatus = TrimTo(line.ItemStatus, 10),
                 SourceLineId = line.SourceLineId,
+                PoNo = TrimTo(line.PoNo, 30),
+                PoRelNo = line.PoRelNo,
                 PoLineNo = line.PoLineNo,
                 SourceIdentity = TrimTo(line.SourceIdentity, 200),
                 LineEligibilityNote = QaEligibilityNotes.ForSource(entity.SourceType),
@@ -2574,10 +2704,53 @@ public sealed class QaCaseService : IQaCaseService
         }
     }
 
-    private static void IssueIncomingGrants(QaCase entity, int policyVersion)
+    private static async Task<(int Count, string? Error)> IssueIncomingGrantsAsync(
+        AppDbContext db,
+        QaCase entity,
+        int policyVersion,
+        CancellationToken cancellationToken)
     {
         var deliveryId = entity.DeliveryInstanceId ?? Guid.NewGuid();
         entity.DeliveryInstanceId = deliveryId;
+        var hasAnyPo = !string.IsNullOrWhiteSpace(entity.PoNo)
+            || entity.Lines.Any(x => !string.IsNullOrWhiteSpace(x.PoNo));
+        if (!hasAnyPo)
+        {
+            return (0, null);
+        }
+
+        var poKeys = entity.Lines
+            .Select(line => (
+                PoNo: (string.IsNullOrWhiteSpace(line.PoNo) ? entity.PoNo : line.PoNo)?.Trim() ?? string.Empty,
+                PoRelNo: string.IsNullOrWhiteSpace(line.PoNo) ? (entity.PoRelNo ?? (short)0) : (line.PoRelNo ?? (short)0)))
+            .Where(x => x.PoNo.Length > 0 && x.PoRelNo > 0)
+            .Distinct()
+            .ToList();
+
+        var poNos = poKeys.Select(x => x.PoNo).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var poDetails = poNos.Count == 0
+            ? []
+            : await db.PoOrderDetails.AsNoTracking()
+                .Where(x => x.CompanyCode == entity.CompanyCode
+                            && x.BranchCode == entity.BranchCode
+                            && poNos.Contains(x.PoNo))
+                .ToListAsync(cancellationToken);
+
+        var itemCodes = entity.Lines
+            .Select(x => (x.ItemCode ?? string.Empty).Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var stockByCode = itemCodes.Count == 0
+            ? new Dictionary<string, (bool StockControl, string? StdUom)>(StringComparer.OrdinalIgnoreCase)
+            : (await db.IvStockMasters.AsNoTracking()
+                .Where(x => x.CompanyCode == entity.CompanyCode && itemCodes.Contains(x.ICode))
+                .Select(x => new { x.ICode, x.StockControl, x.StdUom })
+                .ToListAsync(cancellationToken))
+                .ToDictionary(x => x.ICode, x => (x.StockControl, x.StdUom), StringComparer.OrdinalIgnoreCase);
+
+        var created = 0;
+        var now = DateTime.UtcNow;
         foreach (var line in entity.Lines.OrderBy(x => x.LineNo))
         {
             if (entity.Grants.Any(x => x.CaseLineId == line.Uid || ReferenceEquals(x.CaseLine, line)))
@@ -2585,12 +2758,79 @@ public sealed class QaCaseService : IQaCaseService
                 continue;
             }
 
-            var accepted = IvQty.Round(line.Dispositions
+            var linePo = (string.IsNullOrWhiteSpace(line.PoNo) ? entity.PoNo : line.PoNo)?.Trim() ?? string.Empty;
+            var linePoRel = string.IsNullOrWhiteSpace(line.PoNo) ? (entity.PoRelNo ?? (short)0) : (line.PoRelNo ?? (short)0);
+            if (linePo.Length == 0 || linePoRel <= 0 || line.PoLineNo is not > 0)
+            {
+                continue;
+            }
+
+            var poDetail = poDetails.FirstOrDefault(x =>
+                string.Equals(x.PoNo, linePo, StringComparison.OrdinalIgnoreCase)
+                && x.PoRelNo == linePoRel
+                && x.Line == line.PoLineNo.Value);
+            if (poDetail is null)
+            {
+                return (0, $"PO line {linePo}/{linePoRel} line {line.PoLineNo} was not found.");
+            }
+
+            var itemCode = (line.ItemCode ?? string.Empty).Trim();
+            stockByCode.TryGetValue(itemCode, out var stock);
+            var lineUom = (line.Uom ?? string.Empty).Trim();
+            var stdUom = !string.IsNullOrWhiteSpace(poDetail.StdUom)
+                ? poDetail.StdUom.Trim()
+                : !string.IsNullOrWhiteSpace(stock.StdUom)
+                    ? stock.StdUom.Trim()
+                    : lineUom;
+            var purchaseUom = !string.IsNullOrWhiteSpace(poDetail.PurchaseUom)
+                ? poDetail.PurchaseUom.Trim()
+                : stdUom;
+            var packFactor = ErpWeb.Core.Purchase.PoOrderCalc.EffectivePackSize(poDetail.PackSz);
+
+            var acceptedRaw = IvQty.Round(line.Dispositions
                 .Where(x => string.Equals(x.Kind, QaDispositionKinds.Accept, StringComparison.OrdinalIgnoreCase))
                 .Sum(x => x.Qty));
-            var rejected = IvQty.Round(line.Dispositions
+            var rejectedRaw = IvQty.Round(line.Dispositions
                 .Where(x => string.Equals(x.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase))
                 .Sum(x => x.Qty));
+
+            string sourceUom;
+            decimal? sourceAcceptedQty;
+            decimal conversionFactor;
+            decimal baseAcceptedQty;
+            decimal baseRejectedQty;
+
+            if (string.Equals(lineUom, stdUom, StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(purchaseUom, stdUom, StringComparison.OrdinalIgnoreCase) && packFactor == 1m)
+                {
+                    sourceUom = purchaseUom;
+                    sourceAcceptedQty = acceptedRaw;
+                    conversionFactor = 1m;
+                }
+                else
+                {
+                    sourceUom = stdUom;
+                    sourceAcceptedQty = null;
+                    conversionFactor = 1m;
+                }
+
+                baseAcceptedQty = acceptedRaw;
+                baseRejectedQty = rejectedRaw;
+            }
+            else if (string.Equals(lineUom, purchaseUom, StringComparison.OrdinalIgnoreCase))
+            {
+                sourceUom = purchaseUom;
+                sourceAcceptedQty = acceptedRaw;
+                conversionFactor = packFactor;
+                baseAcceptedQty = ErpWeb.Core.Purchase.PoOrderCalc.ComputeStdQty(acceptedRaw, packFactor);
+                baseRejectedQty = ErpWeb.Core.Purchase.PoOrderCalc.ComputeStdQty(rejectedRaw, packFactor);
+            }
+            else
+            {
+                return (0, $"Line {line.LineNo} UOM '{lineUom}' does not match PO UOM '{purchaseUom}' or base UOM '{stdUom}'.");
+            }
+
             entity.Grants.Add(new QaReceiptGrant
             {
                 CompanyCode = entity.CompanyCode,
@@ -2599,25 +2839,75 @@ public sealed class QaCaseService : IQaCaseService
                 CaseLine = line,
                 DeliveryInstanceId = deliveryId,
                 LineKey = line.LineNo,
-                PoNo = entity.PoNo,
-                PoRelNo = entity.PoRelNo,
+                PoNo = linePo,
+                PoRelNo = linePoRel,
                 PoLineNo = line.PoLineNo,
                 SupplierCode = entity.SupplierCode,
                 DeliveryNote = entity.DeliveryNote,
-                ItemCode = line.ItemCode,
-                Uom = line.Uom,
+                ItemCode = itemCode,
+                Uom = stdUom,
+                SourceUom = sourceUom,
+                SourceAcceptedQty = sourceAcceptedQty,
+                ConversionFactor = conversionFactor,
                 LotNo = line.LotNo,
-                AcceptedQty = accepted,
-                RejectedQty = rejected,
+                AcceptedQty = baseAcceptedQty,
+                RejectedQty = baseRejectedQty,
                 PolicyVersion = policyVersion,
                 Status = QaReceiptGrantStatuses.Open,
-                ApprovedAtUtc = DateTime.UtcNow
+                ApprovedAtUtc = now
             });
+            created++;
         }
+
+        return (created, null);
     }
 
-    private static void IssueFgGrants(QaCase entity, int policyVersion)
+    private static async Task<(int Count, string? Error)> IssueFgGrantsAsync(
+        AppDbContext db,
+        QaCase entity,
+        int policyVersion,
+        CancellationToken cancellationToken)
     {
+        if (entity.ProductionBalLotId is not > 0)
+        {
+            return (0, "Select a finished-goods staging lot before approving.");
+        }
+
+        var lot = await db.ProductionBalLots.AsNoTracking()
+            .SingleOrDefaultAsync(
+                x => x.Uid == entity.ProductionBalLotId.Value
+                     && x.CompanyCode == entity.CompanyCode
+                     && x.BranchCode == entity.BranchCode,
+                cancellationToken);
+        if (lot is null)
+        {
+            return (0, "Finished-goods staging lot was not found.");
+        }
+
+        if (!string.Equals(lot.BalanceStage, QaFgAuthorizationService.FgStagingStage, StringComparison.OrdinalIgnoreCase))
+        {
+            return (0, "Only FG_STAGING lots can issue finished-goods quality grants.");
+        }
+
+        var existingOpenGrants = await db.QaFgGrants.AsNoTracking()
+            .Where(x => x.CompanyCode == entity.CompanyCode
+                        && x.BranchCode == entity.BranchCode
+                        && x.ProductionBalLotId == lot.Uid
+                        && x.Status == QaReceiptGrantStatuses.Open)
+            .Select(x => new
+            {
+                x.AcceptedQty,
+                Posted = x.Allocations
+                    .Where(a => a.Status == QaReceiptAllocationStatuses.Posted)
+                    .Sum(a => a.Qty)
+            })
+            .ToListAsync(cancellationToken);
+        var existingRemaining = IvQty.Round(existingOpenGrants.Sum(x => Math.Max(0m, x.AcceptedQty - x.Posted)));
+
+        var baseUom = (lot.BaseUom ?? lot.Uom ?? string.Empty).Trim();
+        var poolUom = (lot.Uom ?? baseUom).Trim();
+        var factor = lot.ConversionFactorToBase > 0m ? lot.ConversionFactorToBase : 1m;
+        var staged = new List<(QaCaseLine Line, decimal BaseAccepted, decimal BaseRejected)>();
         foreach (var line in entity.Lines.OrderBy(x => x.LineNo))
         {
             if (entity.FgGrants.Any(x => x.CaseLineId == line.Uid || ReferenceEquals(x.CaseLine, line)))
@@ -2625,35 +2915,105 @@ public sealed class QaCaseService : IQaCaseService
                 continue;
             }
 
-            var accepted = IvQty.Round(line.Dispositions
+            var acceptedRaw = IvQty.Round(line.Dispositions
                 .Where(x => string.Equals(x.Kind, QaDispositionKinds.Accept, StringComparison.OrdinalIgnoreCase))
                 .Sum(x => x.Qty));
-            var rejected = IvQty.Round(line.Dispositions
+            var rejectedRaw = IvQty.Round(line.Dispositions
                 .Where(x => string.Equals(x.Kind, QaDispositionKinds.Reject, StringComparison.OrdinalIgnoreCase))
                 .Sum(x => x.Qty));
+            var lineUom = (line.Uom ?? string.Empty).Trim();
+            decimal baseAccepted;
+            decimal baseRejected;
+            if (string.Equals(lineUom, baseUom, StringComparison.OrdinalIgnoreCase))
+            {
+                baseAccepted = acceptedRaw;
+                baseRejected = rejectedRaw;
+            }
+            else if (string.Equals(lineUom, poolUom, StringComparison.OrdinalIgnoreCase))
+            {
+                baseAccepted = IvQty.Round(acceptedRaw * factor);
+                baseRejected = IvQty.Round(rejectedRaw * factor);
+            }
+            else
+            {
+                return (0, $"Line {line.LineNo} UOM '{lineUom}' does not match staging lot UOM '{poolUom}' or base UOM '{baseUom}'.");
+            }
+
+            staged.Add((line, baseAccepted, baseRejected));
+        }
+
+        var newlyAccepted = IvQty.Round(staged.Sum(x => x.BaseAccepted));
+        if (IvQty.Round(existingRemaining + newlyAccepted) > IvQty.Round(lot.BaseQty))
+        {
+            return (0, $"Approved finished-goods quantity ({IvQty.Round(existingRemaining + newlyAccepted):0.####} {baseUom}) exceeds staging lot balance ({IvQty.Round(lot.BaseQty):0.####} {baseUom}).");
+        }
+
+        var now = DateTime.UtcNow;
+        var lotNo = !string.IsNullOrWhiteSpace(lot.PhysicalLotNo) ? lot.PhysicalLotNo : lot.LotNo;
+        foreach (var (line, baseAccepted, baseRejected) in staged)
+        {
             entity.FgGrants.Add(new QaFgGrant
             {
                 CompanyCode = entity.CompanyCode,
                 BranchCode = entity.BranchCode,
                 Case = entity,
                 CaseLine = line,
-                ProductionBalLotId = entity.ProductionBalLotId ?? 0,
+                ProductionBalLotId = lot.Uid,
                 LineKey = line.LineNo,
-                WorkOrderNo = entity.WorkOrderNo,
-                ItemCode = line.ItemCode,
-                Uom = line.Uom,
-                LotNo = line.LotNo,
-                AcceptedQty = accepted,
-                RejectedQty = rejected,
+                WorkOrderNo = !string.IsNullOrWhiteSpace(lot.WorkOrderNo) ? lot.WorkOrderNo : entity.WorkOrderNo,
+                ItemCode = lot.ItemCode,
+                Uom = baseUom,
+                LotNo = !string.IsNullOrWhiteSpace(line.LotNo) ? line.LotNo.Trim() : lotNo,
+                AcceptedQty = baseAccepted,
+                RejectedQty = baseRejected,
                 PolicyVersion = policyVersion,
                 Status = QaReceiptGrantStatuses.Open,
-                ApprovedAtUtc = DateTime.UtcNow
+                ApprovedAtUtc = now
             });
         }
+
+        return (staged.Count, null);
     }
 
-    private static void IssueNonGoodGrants(QaCase entity, int policyVersion)
+    private static async Task<(int Count, string? AuditNote, string? Error)> IssueNonGoodGrantsAsync(
+        AppDbContext db,
+        QaCase entity,
+        int policyVersion,
+        CancellationToken cancellationToken)
     {
+        if (entity.SourceHeaderId is not > 0)
+        {
+            return (0, null, "Select a Daily Production document before approving.");
+        }
+
+        var output = await db.ProductionOutputs.AsNoTracking()
+            .SingleOrDefaultAsync(
+                x => x.Uid == entity.SourceHeaderId.Value
+                     && x.CompanyCode == entity.CompanyCode
+                     && x.BranchCode == entity.BranchCode
+                     && x.DeletedAtUtc == null,
+                cancellationToken);
+        if (output is null)
+        {
+            return (0, null, QaSourceMessages.OutputNotFound);
+        }
+
+        if (entity.SourceDocumentRevision is int expectedRev && output.DocumentRevision != expectedRev)
+        {
+            return (0, null, QaSourceMessages.OutputChanged);
+        }
+
+        var totalNonGood = QaNonGoodAuthorizationService.NonGoodQty(output);
+        if (totalNonGood <= 0m)
+        {
+            return (0, null, "This Daily Production document has no scrap, reject, or hold quantity to approve.");
+        }
+
+        var scrapQty = IvQty.Round(output.ScrapQty);
+        var rejectQty = IvQty.Round(output.RejectQty);
+        var holdQty = IvQty.Round(output.HoldQty);
+        var now = DateTime.UtcNow;
+        var created = 0;
         foreach (var line in entity.Lines.OrderBy(x => x.LineNo))
         {
             if (entity.NonGoodGrants.Any(x => x.CaseLineId == line.Uid || ReferenceEquals(x.CaseLine, line)))
@@ -2673,20 +3033,28 @@ public sealed class QaCaseService : IQaCaseService
                 BranchCode = entity.BranchCode,
                 Case = entity,
                 CaseLine = line,
-                ProductionOutputId = entity.SourceHeaderId ?? 0,
+                ProductionOutputId = output.Uid,
+                DocumentRevision = output.DocumentRevision,
+                ScrapQty = scrapQty,
+                RejectQty = rejectQty,
+                HoldQty = holdQty,
                 LineKey = line.LineNo,
                 WorkOrderNo = entity.WorkOrderNo,
-                DocumentNo = entity.SourceDocNo,
-                ItemCode = line.ItemCode,
-                Uom = line.Uom,
-                LotNo = line.LotNo,
+                DocumentNo = output.DocumentNo,
+                ItemCode = output.OutputItemCode,
+                Uom = output.OutputUom,
+                LotNo = !string.IsNullOrWhiteSpace(line.LotNo) ? line.LotNo.Trim() : output.OutputLotNo,
                 AcceptedQty = accepted,
                 RejectedQty = rejected,
                 PolicyVersion = policyVersion,
                 Status = QaReceiptGrantStatuses.Open,
-                ApprovedAtUtc = DateTime.UtcNow
+                ApprovedAtUtc = now
             });
+            created++;
         }
+
+        var note = $"{QaEligibilityNotes.NonGoodGrant} (rev {output.DocumentRevision}: Scrap={scrapQty:0.####}, Reject={rejectQty:0.####}, Hold={holdQty:0.####})";
+        return (created, note, null);
     }
 
     private static void AddAudit(QaCase entity, string eventType, string user, string? payload)
@@ -2872,6 +3240,11 @@ public sealed class QaCaseService : IQaCaseService
                     : IvQty.Round(nonGoodGrant.Allocations
                         .Where(x => x.Status == QaReceiptAllocationStatuses.Posted)
                         .Sum(x => x.Qty));
+        var roundingDelta = grant is not null
+            ? IvQty.Round(grant.Allocations
+                .Where(x => x.Status == QaReceiptAllocationStatuses.Posted)
+                .Sum(x => x.RoundingDeltaQty))
+            : 0m;
         return new QaCaseLineDto
         {
             Uid = line.Uid,
@@ -2886,6 +3259,8 @@ public sealed class QaCaseService : IQaCaseService
             LocationCode = line.LocationCode,
             ItemStatus = line.ItemStatus,
             SourceLineId = line.SourceLineId,
+            PoNo = line.PoNo,
+            PoRelNo = line.PoRelNo,
             PoLineNo = line.PoLineNo,
             SourceIdentity = line.SourceIdentity,
             LineEligibilityNote = line.LineEligibilityNote,
@@ -2893,7 +3268,7 @@ public sealed class QaCaseService : IQaCaseService
             AcceptedQty = accepted,
             RejectedQty = rejected,
             PostedQty = posted,
-            RemainingQty = IvQty.Round(accepted - posted),
+            RemainingQty = Math.Max(0m, IvQty.Round(accepted + roundingDelta - posted)),
             Inspection = inspection is null
                 ? null
                 : new QaInspectionDto

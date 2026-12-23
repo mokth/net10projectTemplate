@@ -133,7 +133,658 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
+    [Fact]
+    public async Task Sealed_receipt_retry_returns_sealed_success_without_reclaiming_qa_grant()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        }
+        int claims = 0;
+        Mock<IQaReceiptAuthorization> qa = new Mock<IQaReceiptAuthorization>();
+        qa.Setup((IQaReceiptAuthorization x) => x.ClaimGoodsReceiptAsync(It.IsAny<AppDbContext>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IvTrxBatch>(), It.IsAny<IReadOnlyList<IvTrxBatchDetail>>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => (++claims == 1) ? null : "Simulated exhausted QA grant.");
+        (string PoNo, short PoRelNo, short PoLineNo) po = await CreatePoAsync(30m, "MAIN", "A100", 10m);
+        IvGoodsReceiptServiceTests ivGoodsReceiptServiceTests = this;
+        IQaReceiptAuthorization qaReceipt = qa.Object;
+        IvGoodsReceiptService receipt = ivGoodsReceiptServiceTests.CreateGrSut(withLedger: true, null, enableBackdatedReplay: false, null, null, null, qaReceipt);
+        IvGoodsReceiptOperationResult draft = await receipt.SaveNewAsync(GrRequest(po, 10m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        IvGoodsReceiptOperationResult first = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        IvGoodsReceiptOperationResult retry = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(retry.Succeeded, retry.ErrorMessage);
+        Assert.Equal(1, claims);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        IvTrxBatch batch = await verify.IvTrxBatches.SingleAsync((IvTrxBatch x) => x.BatchNo == draft.BatchNo);
+        StockCostState state = await verify.StockCostStates.SingleAsync((StockCostState x) => x.ItemCode == "A100");
+        Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal(10m, (await verify.IvBalLocs.SingleAsync()).StdQty);
+        Assert.Equal(10m, (await verify.PoOrderDetails.SingleAsync((PoOrderDetail x) => x.PoNo == po.PoNo)).RecvQty);
+        Assert.Equal(1, batch.PostedCount);
+        Assert.Single(await verify.IvTrxHistories.Where((IvTrxHistory x) => x.BatchNo == draft.BatchNo).ToListAsync());
+        Assert.Single(await verify.StockPostings.Where((StockPosting x) => x.SourceModule == "INVENTORY" && x.SourceDocumentType == "GR" && x.SourceDocumentId == batch.Id.ToString()).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Sealed_receipt_retry_after_fully_receiving_po_returns_sealed_success()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        }
+        (string PoNo, short PoRelNo, short PoLineNo) po = await CreatePoAsync(10m, "MAIN", "A100", 10m);
+        IvGoodsReceiptServiceTests ivGoodsReceiptServiceTests = this;
+        IQaReceiptAuthorization qaReceipt = new QaReceiptAuthorizationService();
+        IvGoodsReceiptService receipt = ivGoodsReceiptServiceTests.CreateGrSut(withLedger: true, null, enableBackdatedReplay: false, null, null, null, qaReceipt);
+        IvGoodsReceiptOperationResult draft = await receipt.SaveNewAsync(GrRequest(po, 10m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        IvGoodsReceiptOperationResult first = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        IvGoodsReceiptOperationResult retry = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(retry.Succeeded, retry.ErrorMessage);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        IvTrxBatch batch = await verify.IvTrxBatches.SingleAsync((IvTrxBatch x) => x.BatchNo == draft.BatchNo);
+        StockCostState state = await verify.StockCostStates.SingleAsync((StockCostState x) => x.ItemCode == "A100");
+        Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal(10m, (await verify.IvBalLocs.SingleAsync()).StdQty);
+        Assert.Equal(10m, (await verify.PoOrderDetails.SingleAsync((PoOrderDetail x) => x.PoNo == po.PoNo)).RecvQty);
+        Assert.Equal(1, batch.PostedCount);
+        Assert.Empty(await verify.QaReceiptAllocations.ToListAsync());
+        Assert.Single(await verify.IvTrxHistories.Where((IvTrxHistory x) => x.BatchNo == draft.BatchNo).ToListAsync());
+        Assert.Single(await verify.StockPostings.Where((StockPosting x) => x.SourceModule == "INVENTORY" && x.SourceDocumentType == "GR" && x.SourceDocumentId == batch.Id.ToString()).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Sealed_receipt_retry_refuses_changed_stock_quantity_snapshot()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        }
+        (string PoNo, short PoRelNo, short PoLineNo) po = await CreatePoAsync(30m, "MAIN", "A100", 10m);
+        IvGoodsReceiptServiceTests ivGoodsReceiptServiceTests = this;
+        IQaReceiptAuthorization qaReceipt = new QaReceiptAuthorizationService();
+        IvGoodsReceiptService receipt = ivGoodsReceiptServiceTests.CreateGrSut(withLedger: true, null, enableBackdatedReplay: false, null, null, null, qaReceipt);
+        IvGoodsReceiptOperationResult draft = await receipt.SaveNewAsync(GrRequest(po, 10m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        IvGoodsReceiptOperationResult first = await receipt.PostAsync([draft.BatchNo]);
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        await using (AppDbContext tamper = await _factory.CreateDbContextAsync())
+        {
+            (await tamper.IvTrxBatchDetails.SingleAsync((IvTrxBatchDetail x) => x.BatchNo == draft.BatchNo)).ToStdQty = 9m;
+            await tamper.SaveChangesAsync();
+        }
+        IvGoodsReceiptOperationResult retry = await receipt.PostAsync([draft.BatchNo]);
+        Assert.False(retry.Succeeded);
+        Assert.Contains("different semantic input", retry.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        IvTrxBatch batch = await verify.IvTrxBatches.SingleAsync((IvTrxBatch x) => x.BatchNo == draft.BatchNo);
+        StockCostState state = await verify.StockCostStates.SingleAsync((StockCostState x) => x.ItemCode == "A100");
+        Assert.Equal(9m, (await verify.IvTrxBatchDetails.SingleAsync((IvTrxBatchDetail x) => x.BatchNo == draft.BatchNo)).ToStdQty);
+        Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal(10m, (await verify.IvBalLocs.SingleAsync()).StdQty);
+        Assert.Equal(10m, (await verify.PoOrderDetails.SingleAsync((PoOrderDetail x) => x.PoNo == po.PoNo)).RecvQty);
+        Assert.Equal(1, batch.PostedCount);
+        Assert.Single(await verify.IvTrxHistories.Where((IvTrxHistory x) => x.BatchNo == draft.BatchNo).ToListAsync());
+        Assert.Single(await verify.StockPostings.Where((StockPosting x) => x.SourceModule == "INVENTORY" && x.SourceDocumentType == "GR" && x.SourceDocumentId == batch.Id.ToString()).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Goods_receipt_rollback_preserves_another_receipts_qa_allocation_and_existing_audit()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        }
+        (string PoNo, short PoRelNo, short PoLineNo) po = await CreatePoAsync(30m, "MAIN", "A100", 10m);
+        IvGoodsReceiptServiceTests ivGoodsReceiptServiceTests = this;
+        IQaReceiptAuthorization qaReceipt = new QaReceiptAuthorizationService();
+        IvGoodsReceiptService receipt = ivGoodsReceiptServiceTests.CreateGrSut(withLedger: true, null, enableBackdatedReplay: false, null, null, null, qaReceipt);
+        IvGoodsReceiptOperationResult first = await receipt.SaveNewAsync(GrRequest(po, 4m));
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        Assert.True((await receipt.PostAsync([first.BatchNo])).Succeeded);
+        IvGoodsReceiptOperationResult second = await receipt.SaveNewAsync(GrRequest(po, 6m));
+        Assert.True(second.Succeeded, second.ErrorMessage);
+        Assert.True((await receipt.PostAsync([second.BatchNo])).Succeeded);
+        long originalAuditId;
+        await using (AppDbContext db2 = await _factory.CreateDbContextAsync())
+        {
+            IvTrxBatchDetail firstDetail = await db2.IvTrxBatchDetails.SingleAsync((IvTrxBatchDetail x) => x.BatchNo == first.BatchNo);
+            IvTrxBatchDetail secondDetail = await db2.IvTrxBatchDetails.SingleAsync((IvTrxBatchDetail x) => x.BatchNo == second.BatchNo);
+            Guid deliveryId = Guid.NewGuid();
+            QaCaseLine line = new QaCaseLine
+            {
+                LineNo = 1,
+                ItemCode = "A100",
+                Uom = "EA",
+                Qty = 10m
+            };
+            QaCase qa = new QaCase
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseNo = "QA-PARTIAL-RESTORE",
+                CaseDate = FixedToday,
+                Status = "CLOSED",
+                SourceType = "INCOMING_PRE_GRN",
+                DeliveryInstanceId = deliveryId,
+                PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "TEST",
+                Lines = new List<QaCaseLine>(1) { line }
+            };
+            QaAuditEvent audit = new QaAuditEvent
+            {
+                Case = qa,
+                EventType = "APPROVED",
+                AtUtc = DateTime.UtcNow,
+                ByUser = "TEST",
+                Payload = "Original inspection approval"
+            };
+            QaReceiptGrant grant = new QaReceiptGrant
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseLine = line,
+                DeliveryInstanceId = deliveryId,
+                LineKey = 1,
+                PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo,
+                PoLineNo = po.PoLineNo,
+                ItemCode = "A100",
+                Uom = "EA",
+                AcceptedQty = 10m,
+                Status = "OPEN",
+                ApprovedAtUtc = DateTime.UtcNow
+            };
+            grant.Allocations.Add(new QaReceiptAllocation
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                BatchNo = first.BatchNo,
+                BatchDetailId = firstDetail.Id,
+                DocumentRevision = firstDetail.DocumentRevision,
+                Qty = 4m,
+                Status = "POSTED",
+                PostedAtUtc = DateTime.UtcNow
+            });
+            grant.Allocations.Add(new QaReceiptAllocation
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                BatchNo = second.BatchNo,
+                BatchDetailId = secondDetail.Id,
+                DocumentRevision = secondDetail.DocumentRevision,
+                Qty = 6m,
+                Status = "POSTED",
+                PostedAtUtc = DateTime.UtcNow
+            });
+            qa.Grants.Add(grant);
+            db2.QaCases.Add(qa);
+            db2.QaAuditEvents.Add(audit);
+            await db2.SaveChangesAsync();
+            originalAuditId = audit.Uid;
+        }
+        IvGoodsReceiptOperationResult rollback = await receipt.RollbackAsync([second.BatchNo]);
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        List<QaReceiptAllocation> allocations = await verify.QaReceiptAllocations.OrderBy((QaReceiptAllocation x) => x.BatchNo).ToListAsync();
+        Assert.Equal(2, allocations.Count);
+        QaReceiptAllocation preserved = Assert.Single(allocations, (QaReceiptAllocation x) => x.BatchNo == first.BatchNo);
+        Assert.Equal<(decimal, string)>((4m, "POSTED"), (preserved.Qty, preserved.Status));
+        Assert.Null(preserved.ReversedAtUtc);
+        QaReceiptAllocation reversed = Assert.Single(allocations, (QaReceiptAllocation x) => x.BatchNo == second.BatchNo);
+        Assert.Equal<(decimal, string)>((6m, "REVERSED"), (reversed.Qty, reversed.Status));
+        Assert.NotNull(reversed.ReversedAtUtc);
+        List<QaAuditEvent> auditEvents = await verify.QaAuditEvents.OrderBy((QaAuditEvent x) => x.Uid).ToListAsync();
+        Assert.Equal(2, auditEvents.Count);
+        Assert.Contains(auditEvents, (QaAuditEvent x) => x.Uid == originalAuditId && x.Payload == "Original inspection approval");
+        Assert.Single(auditEvents, (QaAuditEvent x) => x.EventType == "REOPENED_FOR_REISSUE");
+        Assert.Equal("APPROVED", (await verify.QaCases.SingleAsync()).Status);
+        decimal expected = 4m;
+        Assert.Equal(expected, (await verify.PoOrderDetails.SingleAsync((PoOrderDetail x) => x.PoNo == po.PoNo)).RecvQty);
+        decimal expected2 = 4m;
+        Assert.Equal(expected2, (await verify.IvBalLocs.SingleAsync()).StdQty);
+        StockCostState state = await verify.StockCostStates.SingleAsync((StockCostState x) => x.ItemCode == "A100");
+        Assert.Equal((4m, 40m), (state.OnHandBaseQty, state.InventoryValue));
+        Assert.Equal("POSTED", (await verify.IvTrxBatches.SingleAsync((IvTrxBatch x) => x.BatchNo == first.BatchNo)).BatchStatus);
+        Assert.Equal("NEW", (await verify.IvTrxBatches.SingleAsync((IvTrxBatch x) => x.BatchNo == second.BatchNo)).BatchStatus);
+    }
+
+    [Fact]
+    public async Task Cycle_guarded_goods_receipt_rollback_refuses_stale_cycle_after_repost()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        }
+        (string PoNo, short PoRelNo, short PoLineNo) po = await CreatePoAsync(30m, "MAIN", "A100", 10m);
+        IQaReceiptAuthorization qaReceipt = new QaReceiptAuthorizationService();
+        IvGoodsReceiptService receipt = CreateGrSut(withLedger: true, null, enableBackdatedReplay: false, null, null, null, qaReceipt);
+        IvGoodsReceiptOperationResult draft = await receipt.SaveNewAsync(GrRequest(po, 10m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        Assert.True((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        var cycle1Doc = await receipt.GetAsync(draft.BatchNo);
+        Assert.True(cycle1Doc.Succeeded, cycle1Doc.ErrorMessage);
+        int firstRevision = cycle1Doc.Document!.DocumentRevision;
+        Guid? firstOpId = cycle1Doc.Document.PostingOperationId;
+        Assert.NotNull(firstOpId);
+        long grantId;
+        await using (AppDbContext db2 = await _factory.CreateDbContextAsync())
+        {
+            IvTrxBatchDetail detail = await db2.IvTrxBatchDetails.SingleAsync((IvTrxBatchDetail x) => x.BatchNo == draft.BatchNo);
+            Guid deliveryId = Guid.NewGuid();
+            QaCaseLine line = new QaCaseLine
+            {
+                LineNo = 1,
+                ItemCode = "A100",
+                Uom = "EA",
+                Qty = 10m
+            };
+            QaCase qa = new QaCase
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseNo = "QA-REPOST-CYCLE",
+                CaseDate = FixedToday,
+                Status = "CLOSED",
+                SourceType = "INCOMING_PRE_GRN",
+                DeliveryInstanceId = deliveryId,
+                PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "TEST",
+                Lines = new List<QaCaseLine>(1) { line }
+            };
+            QaReceiptGrant grant = new QaReceiptGrant
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseLine = line,
+                DeliveryInstanceId = deliveryId,
+                LineKey = 1,
+                PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo,
+                PoLineNo = po.PoLineNo,
+                ItemCode = "A100",
+                Uom = "EA",
+                AcceptedQty = 10m,
+                Status = "OPEN",
+                ApprovedAtUtc = DateTime.UtcNow
+            };
+            grant.Allocations.Add(new QaReceiptAllocation
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                BatchNo = draft.BatchNo,
+                BatchDetailId = detail.Id,
+                DocumentRevision = firstRevision,
+                Qty = 10m,
+                Status = "POSTED",
+                PostedAtUtc = DateTime.UtcNow
+            });
+            qa.Grants.Add(grant);
+            db2.QaCases.Add(qa);
+            await db2.SaveChangesAsync();
+            grantId = grant.Uid;
+        }
+        Assert.True((await receipt.RollbackAsync([new IvGoodsReceiptRollbackTarget(draft.BatchNo, firstRevision, firstOpId)])).Succeeded);
+        Assert.True((await receipt.PostAsync([draft.BatchNo])).Succeeded);
+        var cycle2Doc = await receipt.GetAsync(draft.BatchNo);
+        Assert.True(cycle2Doc.Succeeded, cycle2Doc.ErrorMessage);
+        int repostRevision = cycle2Doc.Document!.DocumentRevision;
+        Assert.True(repostRevision > firstRevision);
+        await using (AppDbContext db3 = await _factory.CreateDbContextAsync())
+        {
+            IvTrxBatchDetail detail2 = await db3.IvTrxBatchDetails.SingleAsync((IvTrxBatchDetail x) => x.BatchNo == draft.BatchNo);
+            db3.QaReceiptAllocations.Add(new QaReceiptAllocation
+            {
+                GrantId = grantId,
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                BatchNo = draft.BatchNo,
+                BatchDetailId = detail2.Id,
+                DocumentRevision = repostRevision,
+                Qty = 10m,
+                Status = "POSTED",
+                PostedAtUtc = DateTime.UtcNow
+            });
+            await db3.SaveChangesAsync();
+        }
+        IvGoodsReceiptOperationResult staleCycleRollback = await receipt.RollbackAsync([
+            new IvGoodsReceiptRollbackTarget(draft.BatchNo, firstRevision, firstOpId)]);
+        Assert.False(staleCycleRollback.Succeeded);
+        Assert.Contains("reposted", staleCycleRollback.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        await using (AppDbContext stillPosted = await _factory.CreateDbContextAsync())
+        {
+            var allocations = await stillPosted.QaReceiptAllocations.OrderBy(x => x.DocumentRevision).ToListAsync();
+            Assert.Equal(2, allocations.Count);
+            Assert.Equal("REVERSED", allocations[0].Status);
+            Assert.Equal("POSTED", allocations[1].Status);
+            Assert.Equal(10m, (await stillPosted.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo)).RecvQty);
+            Assert.Equal(10m, (await stillPosted.IvBalLocs.SingleAsync()).StdQty);
+            var state = await stillPosted.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+            Assert.Equal((10m, 100m), (state.OnHandBaseQty, state.InventoryValue));
+            var batch = await stillPosted.IvTrxBatches.SingleAsync(x => x.BatchNo == draft.BatchNo);
+            Assert.Equal("POSTED", batch.BatchStatus);
+            Assert.Equal(1, batch.RollbackCount);
+        }
+
+        IvGoodsReceiptOperationResult currentCycleRollback = await receipt.RollbackAsync([
+            new IvGoodsReceiptRollbackTarget(draft.BatchNo, repostRevision, cycle2Doc.Document.PostingOperationId)]);
+        Assert.True(currentCycleRollback.Succeeded, currentCycleRollback.ErrorMessage);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        var afterAll = await verify.QaReceiptAllocations.OrderBy(x => x.DocumentRevision).ToListAsync();
+        Assert.Equal(2, afterAll.Count);
+        Assert.All(afterAll, x => Assert.Equal("REVERSED", x.Status));
+        Assert.Equal(0m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo)).RecvQty);
+        Assert.Equal(0m, (await verify.IvBalLocs.SingleAsync()).StdQty);
+        StockCostState finalState = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((0m, 0m), (finalState.OnHandBaseQty, finalState.InventoryValue));
+        IvTrxBatch finalBatch = await verify.IvTrxBatches.SingleAsync(x => x.BatchNo == draft.BatchNo);
+        Assert.Equal("NEW", finalBatch.BatchStatus);
+        Assert.Equal(2, finalBatch.RollbackCount);
+    }
+
     public async Task DisposeAsync() => await _connection.DisposeAsync();
+
+    [Fact]
+    public async Task Partial_goods_receipts_with_fractional_pack_size_accumulate_expected_base_rounding_difference()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.MsUoms.AddRange(
+                new MsUom { CompanyCode = "DEMO", UomCode = "DRUM", IsActive = true },
+                new MsUom { CompanyCode = "DEMO", UomCode = "TON", IsActive = true });
+            db.IvStockMasters.Add(new IvStockMaster
+            {
+                CompanyCode = "DEMO",
+                ICode = "CHEM1",
+                IDesc = "Chemical Drum",
+                IClassCode = "RAW",
+                StdUom = "TON",
+                PurUom = "DRUM",
+                PurStdPackSize = 0.3333m,
+                PurchasePrice = 100m,
+                PurchaseTaxGroup = "SR",
+                StockControl = true,
+                LotControl = false,
+                IsActive = true,
+                DefWarehouse = "MAIN"
+            });
+            db.PoVendorByItems.Add(new PoVendorByItem
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                Vendor = "SUP01",
+                ICode = "CHEM1",
+                PurUom = "DRUM",
+                UnitPrice = 100m,
+                Tolerance = 0m,
+                OrdLevel = 0m,
+                Status = "A",
+                RowVersion = Guid.NewGuid().ToByteArray()
+            });
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "CHEM1", 0m, 0m);
+            await db.SaveChangesAsync();
+        }
+
+        var poSut = CreatePoSut();
+        var poSave = await poSut.SaveNewAsync(new PoOrderSaveRequest
+        {
+            PoDate = FixedToday,
+            VendCode = "SUP01",
+            VendName = "Alpha Supplier",
+            CurCode = "MYR",
+            Lines =
+            [
+                new PoOrderLineDto
+                {
+                    ICode = "CHEM1",
+                    PoPurQty = 1m,
+                    PoQty = 0.3333m,
+                    PoUnitPrice = 100m,
+                    PurchaseUom = "DRUM",
+                    StdUom = "TON",
+                    PackSz = 0.3333m,
+                    CurCode = "MYR",
+                    TaxGroup = "SR",
+                    ToWarehouse = "MAIN"
+                }
+            ]
+        });
+        Assert.True(poSave.Succeeded, poSave.ErrorMessage);
+        var po = (PoNo: poSave.PoNo!, poSave.Document!.PoRelNo, poSave.Document.Lines[0].Line);
+
+        var receipt = CreateGrSut(withLedger: true);
+        var firstDraft = await receipt.SaveNewAsync(GrRequest(po, 0.5m));
+        Assert.True(firstDraft.Succeeded, firstDraft.ErrorMessage);
+        var firstPost = await receipt.PostAsync([firstDraft.BatchNo]);
+        Assert.True(firstPost.Succeeded, firstPost.ErrorMessage);
+
+        var secondDraft = await receipt.SaveNewAsync(GrRequest(po, 0.5m));
+        Assert.True(secondDraft.Succeeded, secondDraft.ErrorMessage);
+        var secondPost = await receipt.PostAsync([secondDraft.BatchNo]);
+        Assert.True(secondPost.Succeeded, secondPost.ErrorMessage);
+
+        await using var verify = await _factory.CreateDbContextAsync();
+        var poLine = await verify.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo && x.Line == po.Line);
+        var bal = await verify.IvBalLocs.SingleAsync(x => x.ICode == "CHEM1");
+        var details = await verify.IvTrxBatchDetails
+            .Where(x => x.ICode == "CHEM1")
+            .OrderBy(x => x.BatchNo)
+            .ToListAsync();
+
+        // Each 0.5 DRUM partial rounds to 0.1667 TON; two partials total 0.3334 TON vs aggregate 0.3333 TON (+0.0001).
+        Assert.Equal(2, details.Count);
+        Assert.All(details, d =>
+        {
+            Assert.Equal(0.5m, d.ToPurQty);
+            Assert.Equal(0.1667m, d.ToStdQty);
+        });
+        Assert.Equal(1.0m, poLine.RecvQty);
+        Assert.Equal(0m, poLine.BalanceQty);
+        Assert.Equal(0.3334m, bal.StdQty);
+        var aggregateBase = PoOrderCalc.ComputeStdQty(details.Sum(d => d.ToPurQty ?? 0m), poLine.PackSz);
+        Assert.Equal(0.3333m, aggregateBase);
+        Assert.Equal(0.0001m, IvQty.Round(bal.StdQty - aggregateBase));
+
+        // A genuine 0.0001 DRUM overclaim beyond the PO line is rejected.
+        var overclaim = await receipt.SaveNewAsync(GrRequest(po, 0.0001m));
+        Assert.False(overclaim.Succeeded);
+    }
+
+    [Fact]
+    public async Task Backdated_mr_replay_preserves_existing_goods_receipt_qa_allocation_and_audit_under_policy_drift()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        }
+
+        var day1 = new DateTime(2026, 10, 1);
+        var day2 = new DateTime(2026, 10, 2);
+        var po = await CreatePoAsync(qty: 10m, warehouse: "MAIN", iCode: "A100", unitPrice: 12m);
+        var grSut = CreateGrSut(withLedger: true, postingToday: day2, enableBackdatedReplay: true, qaReceipt: new QaReceiptAuthorizationService());
+        var grBatchNo = await PostGrAsync(grSut, po, day2, 6m);
+
+        long grantId;
+        int auditCountBefore;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var grDetail = await db.IvTrxBatchDetails.SingleAsync(x => x.BatchNo == grBatchNo);
+            var qaCase = new QaCase
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                CaseNo = "QC-REPLAY-DRIFT",
+                CaseDate = day2,
+                Status = QaCaseStatuses.Approved,
+                SourceType = QaSourceTypes.IncomingPreGrn,
+                PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo,
+                DeliveryInstanceId = Guid.NewGuid(),
+                EligibilityNote = QaEligibilityNotes.IncomingPreGrn,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "tester"
+            };
+            var qaLine = new QaCaseLine
+            {
+                Case = qaCase,
+                LineNo = 1,
+                ItemCode = "A100",
+                Uom = "EA",
+                Qty = 6m,
+                PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo,
+                PoLineNo = po.PoLineNo
+            };
+            qaCase.Lines.Add(qaLine);
+            qaCase.AuditEvents.Add(new QaAuditEvent
+            {
+                Case = qaCase,
+                EventType = QaAuditEvents.Approved,
+                AtUtc = DateTime.UtcNow,
+                ByUser = "approver",
+                Payload = "Approved before policy drift"
+            });
+            var grant = new QaReceiptGrant
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                Case = qaCase,
+                CaseLine = qaLine,
+                DeliveryInstanceId = qaCase.DeliveryInstanceId.Value,
+                LineKey = 1,
+                PoNo = po.PoNo,
+                PoRelNo = po.PoRelNo,
+                PoLineNo = po.PoLineNo,
+                ItemCode = "A100",
+                Uom = "EA",
+                AcceptedQty = 6m,
+                Status = QaReceiptGrantStatuses.Open,
+                ApprovedAtUtc = DateTime.UtcNow
+            };
+            grant.Allocations.Add(new QaReceiptAllocation
+            {
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                Qty = 6m,
+                Status = QaReceiptAllocationStatuses.Posted,
+                BatchNo = grBatchNo,
+                BatchDetailId = grDetail.Id,
+                DocumentRevision = grDetail.DocumentRevision,
+                PostedAtUtc = DateTime.UtcNow
+            });
+            qaCase.Grants.Add(grant);
+            db.QaCases.Add(qaCase);
+
+            // Policy drift: enable IncomingInspectionEnabled AFTER the historical GRN was posted.
+            db.QaPolicies.Add(new QaPolicy
+            {
+                CompanyCode = "DEMO",
+                Version = 1,
+                Enabled = true,
+                IncomingInspectionEnabled = true,
+                IsPublished = true,
+                CreatedDate = DateTime.UtcNow,
+                CreatedBy = "admin"
+            });
+            await db.SaveChangesAsync();
+            grantId = grant.Uid;
+            auditCountBefore = await db.QaAuditEvents.CountAsync();
+        }
+
+        // Now create and post a backdated MR on Day 1 that replays the Day 2 GRN's WAC valuation tail.
+        var mrService = InventoryLedgerTestFixture.CreateMiscReceipt(_factory, day2, enableBackdatedReplay: true);
+        var mrDraft = await mrService.SaveNewAsync(new IvMiscReceiptSaveRequest
+        {
+            TrxDate = day1,
+            RefNo = "MR-BACKDATED",
+            Lines =
+            [
+                new IvMiscReceiptLineRequest
+                {
+                    ICode = "A100",
+                    ToWarehouse = "MAIN",
+                    ToLocation = "BIN1",
+                    Quantity = 10m,
+                    UnitPrice = 10m,
+                    PriceConfirmed = true,
+                    Uom = "EA",
+                    IClassCode = "RAW",
+                    IStatus = IvItemStatuses.Active,
+                    Reason = "ADJ"
+                }
+            ]
+        });
+        Assert.True(mrDraft.Succeeded, mrDraft.ErrorMessage);
+
+        var postingService = InventoryLedgerTestFixture.CreateInventoryPosting(
+            _factory,
+            enableBackdatedReplay: true,
+            qaReceipt: new QaReceiptAuthorizationService());
+        var mrPost = await postingService.PostAsync(IvTrxTypes.MiscellaneousReceipt, [mrDraft.BatchNo]);
+        Assert.True(mrPost.Succeeded, mrPost.ErrorMessage);
+
+        await using var after = await _factory.CreateDbContextAsync();
+        var state = await after.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((16m, 172m), (state.OnHandBaseQty, state.InventoryValue));
+        var alloc = Assert.Single(await after.QaReceiptAllocations.Where(x => x.GrantId == grantId).ToListAsync());
+        Assert.Equal(QaReceiptAllocationStatuses.Posted, alloc.Status);
+        Assert.Equal(6m, alloc.Qty);
+        Assert.Equal(auditCountBefore, await after.QaAuditEvents.CountAsync());
+    }
+
+    [Fact]
+    public async Task Goods_receipt_can_post_lines_from_two_purchase_orders()
+    {
+        await EnsureActiveStockLedgerAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            await InventoryLedgerTestFixture.SeedCostStateAsync(db, "A100", 0m, 0m);
+        }
+        var firstPo = await CreatePoAsync(qty: 10m, unitPrice: 10m);
+        var secondPo = await CreatePoAsync(qty: 10m, unitPrice: 15m);
+        var receipt = CreateGrSut(withLedger: true);
+        var saved = await receipt.SaveNewAsync(new IvGoodsReceiptSaveRequest
+        {
+            TrxType = IvTrxTypes.GoodsReceive,
+            TrxDate = FixedToday,
+            RefNo = "DELIVERY-1",
+            Lines =
+            [
+                new IvGoodsReceiptLineRequest
+                {
+                    PoNo = firstPo.PoNo, PoRelNo = firstPo.PoRelNo, PoLineNo = firstPo.PoLineNo,
+                    ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = 4m
+                },
+                new IvGoodsReceiptLineRequest
+                {
+                    PoNo = secondPo.PoNo, PoRelNo = secondPo.PoRelNo, PoLineNo = secondPo.PoLineNo,
+                    ToWarehouse = "MAIN", ToLocation = "BIN1", ToRecvQty = 5m
+                }
+            ]
+        });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var posted = await receipt.PostAsync([saved.BatchNo]);
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        await using var verify = await _factory.CreateDbContextAsync();
+        Assert.Equal(4m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == firstPo.PoNo)).RecvQty);
+        Assert.Equal(5m, (await verify.PoOrderDetails.SingleAsync(x => x.PoNo == secondPo.PoNo)).RecvQty);
+        Assert.Equal(9m, await verify.IvBalLocs.SumAsync(x => x.StdQty));
+        var cost = await verify.StockCostStates.SingleAsync(x => x.ItemCode == "A100");
+        Assert.Equal((9m, 115m), (cost.OnHandBaseQty, cost.InventoryValue));
+    }
 
     [Theory]
     [InlineData("rate", StockCostMethods.MovingAverage, 200)]
@@ -4491,7 +5142,7 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
         var beforeIncomingGate = await SnapshotAsync();
         var blockedIncoming = await goods.PostAsync([earlier.BatchNo]);
         Assert.False(blockedIncoming.Succeeded);
-        Assert.Contains(QaReadinessMessages.IncomingFrozen, blockedIncoming.ErrorMessage ?? string.Empty);
+        Assert.Contains("approved incoming quality inspection delivery", blockedIncoming.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(beforeIncomingGate, await SnapshotAsync());
         await AssertIncomingAllocationAsync(reversed: true);
     }

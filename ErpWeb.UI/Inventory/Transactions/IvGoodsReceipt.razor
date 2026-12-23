@@ -95,7 +95,19 @@
                                        CssClass="erp-form-control--md" />
                         </Template>
                     </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Remark" ColSpanMd="12">
+                    @if (IsStockGr)
+                    {
+                        <DxFormLayoutItem Caption="QA Case" ColSpanMd="3">
+                            <Template>
+                                <DxTextBox @bind-Text="@Header.QaCaseNo"
+                                           NullText="Optional incoming QA case"
+                                           maxlength="30"
+                                           ReadOnly="@(!CanEditDocument)"
+                                           CssClass="erp-form-control--md" />
+                            </Template>
+                        </DxFormLayoutItem>
+                    }
+                    <DxFormLayoutItem Caption="Remark" ColSpanMd="@(IsStockGr ? 9 : 12)">
                         <Template>
                             <DxMemo @bind-Text="@Header.Remark"
                                     Rows="2"

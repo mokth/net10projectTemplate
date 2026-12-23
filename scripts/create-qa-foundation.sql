@@ -117,6 +117,8 @@ BEGIN
         LocationCode nvarchar(10) NULL,
         ItemStatus nvarchar(10) NULL,
         SourceLineId bigint NULL,
+        PoNo nvarchar(30) NULL,
+        PoRelNo smallint NULL,
         PoLineNo smallint NULL,
         SourceIdentity nvarchar(200) NULL,
         LineEligibilityNote nvarchar(250) NULL,

@@ -4951,7 +4951,7 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
         if (consumeAt is 98 or 139)
         {
             Assert.False(posted.Succeeded);
-            Assert.Contains(QaReadinessMessages.IncomingFrozen, posted.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("approved incoming quality inspection delivery", posted.Error, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(beforeRejectedReceipt, await CaptureReplayCountsAsync());
             await AssertWacNeutralReversedIssueStateAsync(receiptBatchNo, goodsReceipt, posted: false);
             await AssertReversedIssueCostsAsync(issue.Data.BatchNo, 8m);
@@ -10443,7 +10443,7 @@ public sealed class ProductionMaterialIssueSequenceOverlapTests : IAsyncDisposab
         Func<Task<(bool Succeeded, string? Error)>> rollbackReceipt)
     {
         Assert.False(initial.Succeeded);
-        Assert.Contains(QaReadinessMessages.IncomingFrozen, initial.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("approved incoming quality inspection delivery", initial.Error, StringComparison.OrdinalIgnoreCase);
         await using (var db = await _factory.CreateDbContextAsync())
         {
             var stock = await db.StockCostStates.SingleAsync(s => s.ItemCode == "RM001");

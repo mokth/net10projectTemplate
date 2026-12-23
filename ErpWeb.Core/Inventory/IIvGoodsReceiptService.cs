@@ -51,6 +51,8 @@ public sealed class IvGoodsReceiptListRow
 {
     public int Id { get; init; }
     public int BatchNo { get; init; }
+    public int DocumentRevision { get; init; }
+    public Guid? PostingOperationId { get; init; }
     public string TrxType { get; init; } = string.Empty;
     public DateTime TrxDate { get; init; }
     public string BatchStatus { get; init; } = string.Empty;
@@ -74,6 +76,10 @@ public sealed class IvGoodsReceiptDocument
 {
     public int Id { get; init; }
     public int BatchNo { get; init; }
+    public int DocumentRevision { get; init; }
+    public Guid? PostingOperationId { get; init; }
+    public string? QaCaseNo { get; set; }
+    public Guid? QaDeliveryInstanceId { get; set; }
     public string TrxType { get; init; } = IvTrxTypes.GoodsReceive;
     public DateTime TrxDate { get; set; }
     public string BatchStatus { get; init; } = string.Empty;
@@ -114,8 +120,15 @@ public sealed class IvGoodsReceiptSaveRequest
     public DateTime TrxDate { get; set; }
     public string? RefNo { get; set; }
     public string? Remark { get; set; }
+    public string? QaCaseNo { get; set; }
+    public Guid? QaDeliveryInstanceId { get; set; }
     public IReadOnlyList<IvGoodsReceiptLineRequest>? Lines { get; set; }
 }
+
+public sealed record IvGoodsReceiptRollbackTarget(
+    int BatchNo,
+    int? ExpectedDocumentRevision = null,
+    Guid? ExpectedPostingOperationId = null);
 
 public sealed class IvGoodsReceiptLineRequest
 {
@@ -175,4 +188,8 @@ public interface IIvGoodsReceiptService
     Task<IvGoodsReceiptOperationResult> DeleteAsync(IReadOnlyList<int> batchNos, CancellationToken cancellationToken = default);
     Task<IvGoodsReceiptOperationResult> PostAsync(IReadOnlyList<int> batchNos, CancellationToken cancellationToken = default);
     Task<IvGoodsReceiptOperationResult> RollbackAsync(IReadOnlyList<int> batchNos, CancellationToken cancellationToken = default);
+    Task<IvGoodsReceiptOperationResult> RollbackAsync(
+        IReadOnlyList<IvGoodsReceiptRollbackTarget> targets,
+        CancellationToken cancellationToken = default) =>
+        RollbackAsync(targets.Select(x => x.BatchNo).ToList(), cancellationToken);
 }

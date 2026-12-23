@@ -30,7 +30,7 @@
             <h1 class="iv-title">Quality Settings</h1>
             <div class="iv-chips">
                 <span class="iv-chip">@(Policy.Version == 0 ? "No saved policy yet" : $"Saved policy · version {Policy.Version}")</span>
-                <span class="iv-chip">Record-only</span>
+                <span class="iv-chip">@(Policy.Enabled ? "QA control active" : "Record-only")</span>
             </div>
         </div>
         <DxButton RenderStyle="ButtonRenderStyle.Secondary"
@@ -40,7 +40,7 @@
     </header>
 
     <section class="iv-card">
-        <QaRecordOnlyBanner />
+        <QaRecordOnlyBanner PolicyEnabled="@Policy.Enabled" />
         @if (!string.IsNullOrWhiteSpace(InfoMessage))
         {
             <p class="qa-settings-info" role="status">@InfoMessage</p>
@@ -55,46 +55,37 @@
         }
         else
         {
-            <section class="qa-settings-group" aria-labelledby="qa-settings-how">
-                <h2 id="qa-settings-how" class="iv-card__title">How QA works</h2>
-                <p class="qa-settings-group__hint">Inspection records only. Stock posting stays on the original documents.</p>
-                <QaHowToUseContent />
-            </section>
-
-            <section class="qa-settings-group" aria-labelledby="qa-settings-support">
-                <h2 id="qa-settings-support" class="iv-card__title">Support and schema</h2>
-                <p class="qa-settings-group__hint">Optional follow-up tables do not change stock, WIP, or costing.</p>
-                <ul class="qa-settings-help">
-                    <li>Record-only release: enable menus QA_WORKBENCH, QA_INQUIRY, and QA_SETTINGS plus the matching rights (ACCESS, ADD, EDIT, SUBMIT, APPROVE, REJECT, DELETE, EXPORT). Do not turn posting gates on.</li>
-                    <li>Companies without Quality menus are unchanged. Enabling QA is menu and role setup only.</li>
-                    <li>Run <code>scripts/create-qa-followup.sql</code> on SQL Server tenants that need corrective-action tracking. Inspection records still save if those tables are absent.</li>
-                    <li>Rollback: remove Quality menus from roles. Do not drop QaCase, follow-up, or audit tables. Inspection history stays.</li>
-                    <li>Frozen posting gates cannot be turned on here. A tenant that already had a gate on keeps that historical obligation.</li>
-                    <li>Attachments stay deferred until secure storage is approved.</li>
-                </ul>
-            </section>
-
-            <section class="qa-settings-group" aria-labelledby="qa-settings-inspection">
-                <h2 id="qa-settings-inspection" class="iv-card__title">Posting gates</h2>
-                <p class="qa-settings-group__hint">Not available yet. These switches cannot authorize posting from Settings. Frozen gates that were already on stay on for those tenants and cannot be turned on here.</p>
+            <section class="qa-settings-group" aria-labelledby="qa-settings-control">
+                <h2 id="qa-settings-control" class="iv-card__title">Company Quality Control</h2>
+                <p class="qa-settings-group__hint">One company-level switch controls all QA posting gates and holds. Companies that leave this off continue unchanged.</p>
                 <div class="qa-settings-list">
-                    @foreach (var gate in FrozenGates)
-                    {
-                        <div class="qa-setting qa-setting--frozen">
-                            <div class="qa-setting__copy">
-                                <p class="qa-setting__title">@gate.Title</p>
-                                <p class="qa-setting__help">@gate.Help</p>
-                            </div>
-                            <div class="qa-setting__control">
-                                <span class="qa-setting__state @(gate.Enabled ? "is-on" : "is-off")">@(gate.Enabled ? "On" : "Off")</span>
-                                <span class="qa-setting__frozen">@(gate.Enabled ? "Persisted outside Settings" : "Not available yet")</span>
-                            </div>
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-company-enabled">Enable Quality Control for this company</label>
+                            <p class="qa-setting__help">
+                                Applies QA approval to stock goods receipts (GR), finished-goods receipts (FG), Daily Production with scrap/reject/hold quantities, WIP holds, and warehouse holds.
+                                Non-stock receipts and good-only Daily Production stay exempt. Cannot be turned off while posted QA allocations or active holds exist.
+                            </p>
                         </div>
-                    }
+                        <div class="qa-setting__control">
+                            <span class="qa-setting__state @(QaEnabled ? "is-on" : "is-off")">@(QaEnabled ? "On" : "Off")</span>
+                            <DxCheckBox InputId="qa-company-enabled"
+                                        @bind-Checked="@QaEnabled"
+                                        AllowIndeterminateState="false"
+                                        Enabled="@CanEdit" />
+                        </div>
+                    </div>
                 </div>
             </section>
 
             <section class="qa-settings-group" aria-labelledby="qa-settings-approvals">
+                <h2 id="qa-settings-approvals" class="iv-card__title">Approvals</h2>
+                <p class="qa-settings-group__hint">Controls who can approve or reject an inspection case.</p>
+                <div class="qa-settings-list">
+                    <div class="qa-setting">
+                        <div class="qa-setting__copy">
+                            <label class="qa-setting__title" for="qa-separation">Inspector cannot approve own case</label>
+                            <p class="qa-setting__help">The person who inspected a case cannot approve or reject it. Another user with review rights must do that.</p>
                 <h2 id="qa-settings-approvals" class="iv-card__title">QC Approval Workflow</h2>
                 <p class="qa-settings-group__hint">Choose whether QC inspections finish in 1 click or require a separate QC reviewer to approve. Applies to inspection records only.</p>
                 <div class="qa-settings-list">
@@ -117,8 +108,14 @@
                 </div>
             </section>
 
+            <section class="qa-settings-group" aria-labelledby="qa-settings-how">
+                <h2 id="qa-settings-how" class="iv-card__title">How QA works</h2>
+                <p class="qa-settings-group__hint">Stock, WIP, and costing always stay owned by Inventory and Production.</p>
+                <QaHowToUseContent />
+            </section>
+
             <footer class="mr-footer">
-                <p class="mr-footer__hint">Save updates inspector-approval rules. Posting gates stay frozen.</p>
+                <p class="mr-footer__hint">Save updates Quality Control and approval settings for this company.</p>
                 <div class="mr-footer__actions">
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                               Text="Close"

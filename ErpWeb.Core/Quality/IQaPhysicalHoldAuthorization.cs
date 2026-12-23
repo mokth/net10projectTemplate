@@ -52,4 +52,13 @@ public interface IQaPhysicalHoldAuthorization
         string branchCode,
         int batchNo,
         CancellationToken cancellationToken = default);
+
+    Task<string?> RestoreStockOutAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        int batchNo,
+        int? documentRevision,
+        CancellationToken cancellationToken = default) =>
+        RestoreStockOutAsync(db, companyCode, branchCode, batchNo, cancellationToken);
 }

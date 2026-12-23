@@ -69,7 +69,7 @@ public sealed partial class ProductionOutputService
             if (output.Status != ProductionOutputStatuses.Posted)
                 return Fail("Only POSTED Daily Production documents can be rolled back.");
             var qaRestore = await _qaNonGood.RestoreDailyProductionAsync(
-                db, scope.CompanyCode, scope.BranchCode!, output.Uid, cancellationToken);
+                db, scope.CompanyCode, scope.BranchCode!, output.Uid, output.DocumentRevision, cancellationToken);
             if (qaRestore is not null)
                 return Fail(qaRestore);
             if (output.PostingId is not long originalPostingId)

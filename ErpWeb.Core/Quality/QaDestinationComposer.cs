@@ -435,7 +435,10 @@ public static class QaDestinationComposer
         }
         else if (entity.Grants.Count > 0)
         {
-            accepted = IvQty.Round(entity.Grants.Sum(x => x.AcceptedQty));
+            accepted = IvQty.Round(entity.Grants.Sum(x => x.AcceptedQty)
+                + entity.Grants.SelectMany(x => x.Allocations)
+                    .Where(x => x.Status == QaReceiptAllocationStatuses.Posted)
+                    .Sum(x => x.RoundingDeltaQty));
             posted = IvQty.Round(entity.Grants.SelectMany(x => x.Allocations)
                 .Where(x => x.Status == QaReceiptAllocationStatuses.Posted)
                 .Sum(x => x.Qty));

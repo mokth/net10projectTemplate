@@ -109,6 +109,105 @@ public sealed class IvStockCountLedgerAuthorityTests : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
+    [Theory]
+    [InlineData(new object[] { 15, false })]
+    [InlineData(new object[] { 20, true })]
+    public async Task Public_count_respects_twenty_unit_quality_hold(decimal physicalQty, bool allowed)
+    {
+        await SeedWacOpeningEvidenceAsync();
+        IvStockCountService service = InventoryLedgerTestFixture.CreateStockCount(_factory, FixedToday, "DEMO", "HQ", enableBackdatedReplay: true, new QaPhysicalHoldAuthorizationService());
+        IvStockCountOperationResult saved = await service.SaveAsync(new IvStockCountSaveRequest
+        {
+            CountDate = FixedToday,
+            WHCode = "MAIN",
+            IncludeZeroQty = true
+        });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        IvStockCountOperationResult generated = await service.GenerateAsync(saved.Id, discardCounts: false);
+        Assert.True(generated.Succeeded, generated.ErrorMessage);
+        IvStockCountOperationResult document = await service.GetAsync(saved.CountNo);
+        Assert.True(document.Succeeded, document.ErrorMessage);
+        IvStockCountLineDto line = Assert.Single(document.Document.Lines);
+        IvStockCountOperationResult counted = await service.SaveCountsAsync(saved.Id, [new IvStockCountLineCountRequest
+        {
+            BalLocId = line.BalLocId,
+            PhysicalQty = physicalQty
+        }], null);
+        Assert.True(counted.Succeeded, counted.ErrorMessage);
+        await SeedCountQaHoldAsync(line.BalLocId, 20m);
+        int postingsBefore;
+        int historiesBefore;
+        int factsBefore;
+        await using (AppDbContext db = await _factory.CreateDbContextAsync())
+        {
+            if (!allowed)
+            {
+                IvTrxBatch shipment = new IvTrxBatch
+                {
+                    CompanyCode = "DEMO",
+                    BranchCode = "HQ",
+                    BatchNo = 901,
+                    TrxDtTime = FixedToday,
+                    TrxType = "SP",
+                    BatchStatus = "NEW",
+                    LocationCode = "MAIN"
+                };
+                shipment.Details.Add(new IvTrxBatchDetail
+                {
+                    CompanyCode = "DEMO",
+                    BranchCode = "HQ",
+                    BatchNo = 901,
+                    TrxLineNo = 1,
+                    TrxType = "SP",
+                    ICode = "A100",
+                    FromBalLocId = line.BalLocId,
+                    FrWarehouse = "MAIN",
+                    FrLocation = "BIN1",
+                    FrStdQty = 5m,
+                    FrStdUom = "EA",
+                    IStatus = "ACTIVE",
+                    LocationCode = "MAIN"
+                });
+                db.IvTrxBatches.Add(shipment);
+                await db.SaveChangesAsync();
+            }
+            postingsBefore = await db.StockPostings.CountAsync();
+            historiesBefore = await db.IvTrxHistories.CountAsync();
+            factsBefore = await db.StockValuationFacts.CountAsync();
+        }
+        IvStockCountOperationResult posted = await service.PostAsync(saved.Id);
+        Assert.Equal(allowed, posted.Succeeded);
+        await using AppDbContext verify = await _factory.CreateDbContextAsync();
+        StockCostState state = await verify.StockCostStates.SingleAsync();
+        QaPhysicalHold hold = await verify.QaPhysicalHolds.SingleAsync();
+        Assert.Equal(20m, hold.ReservedBaseQty);
+        Assert.Equal("ACTIVE", hold.Status);
+        if (allowed)
+        {
+            decimal expected = 20m;
+            Assert.Equal(expected, (await verify.IvBalLocs.SingleAsync()).StdQty);
+            Assert.Equal((20m, 40m), (state.OnHandBaseQty, state.InventoryValue));
+            Assert.Equal("POSTED", (await verify.IvStockCountHdrs.SingleAsync()).Status);
+            return;
+        }
+        Assert.Contains("quality hold", posted.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        decimal expected2 = 100m;
+        Assert.Equal(expected2, (await verify.IvBalLocs.SingleAsync()).StdQty);
+        Assert.Equal((100m, 200m), (state.OnHandBaseQty, state.InventoryValue));
+        int expected3 = postingsBefore;
+        Assert.Equal(expected3, await verify.StockPostings.CountAsync());
+        int expected4 = historiesBefore;
+        Assert.Equal(expected4, await verify.IvTrxHistories.CountAsync());
+        int expected5 = factsBefore;
+        Assert.Equal(expected5, await verify.StockValuationFacts.CountAsync());
+        Assert.Equal("COUNTED", (await verify.IvStockCountHdrs.SingleAsync()).Status);
+        IvTrxBatch shipment2 = await verify.IvTrxBatches.Include((IvTrxBatch x) => x.Details).SingleAsync((IvTrxBatch x) => x.BatchNo == 901);
+        Assert.Equal("NEW", shipment2.BatchStatus);
+        IvTrxBatchDetail reservation = Assert.Single(shipment2.Details);
+        Assert.Equal(line.BalLocId, reservation.FromBalLocId);
+        Assert.Equal(5m, reservation.FrStdQty);
+    }
+
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Theory]

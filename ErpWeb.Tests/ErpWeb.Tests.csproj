@@ -40,6 +40,12 @@
     <None Include="..\scripts\create-qa-followup.sql"
           Link="scripts\create-qa-followup.sql"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\scripts\upgrade-qa-case-line-po.sql"
+          Link="scripts\upgrade-qa-case-line-po.sql"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\scripts\upgrade-qa-posting-phase1-4.sql"
+          Link="scripts\upgrade-qa-posting-phase1-4.sql"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

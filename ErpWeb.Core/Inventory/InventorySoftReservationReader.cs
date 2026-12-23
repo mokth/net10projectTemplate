@@ -1,3 +1,4 @@
+using ErpWeb.Core.Quality;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Sales;
@@ -99,6 +100,26 @@ public sealed class InventorySoftReservationReader : IInventorySoftReservationRe
         {
             var prior = result[row.BalLocId];
             result[row.BalLocId] = prior with { DrReservedQty = IvQty.Round(row.Qty) };
+        }
+
+        var ready = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        var physical = ready.ForFeature(ready.Physical);
+        if (physical.Error is not null)
+        {
+            throw new InvalidOperationException(physical.Error);
+        }
+
+        if (physical.CanQuery)
+        {
+            var qaHolds = await QaPhysicalHoldAuthorizationService.ActiveRemainingByBalanceAsync(
+                db, companyCode, branchCode, ids, cancellationToken);
+            foreach (var (balLocId, heldQty) in qaHolds)
+            {
+                if (heldQty > 0m && result.TryGetValue(balLocId, out var prior))
+                {
+                    result[balLocId] = prior with { QaPhysicalHoldReservedQty = heldQty };
+                }
+            }
         }
 
         return result;

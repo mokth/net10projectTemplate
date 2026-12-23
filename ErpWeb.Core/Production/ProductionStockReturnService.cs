@@ -3,6 +3,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Lookups;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.StockLedger.Costing;
@@ -22,7 +23,8 @@ public sealed partial class ProductionStockReturnService(
     ICurrentDateService clock, IRunningNumberService numbers, IBranchStockTransactionLock branchLock,
     IStockPostingCoordinator coordinator, IIvStockPostingRepository stock, IProductionStockWriter production,
     IIvInventoryHistoryWriter historyWriter, IIvInventoryPostingService inventoryPosting,
-    ILogger<ProductionStockReturnService>? logger = null) : IProductionStockReturnService
+    ILogger<ProductionStockReturnService>? logger = null,
+    IQaPhysicalHoldAuthorization? qaPhysical = null) : IProductionStockReturnService
 {
     private const string Menu = MenuCodes.PlanningStockReturn;
     private static IvMasterOperationResult<T> Fail<T>(string message, IvMasterErrorCode code = IvMasterErrorCode.Validation,

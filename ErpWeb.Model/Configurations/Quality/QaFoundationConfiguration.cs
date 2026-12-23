@@ -116,6 +116,10 @@ public sealed class QaCaseConfiguration : IEntityTypeConfiguration<QaCase>
             .WithOne(x => x.Case)
             .HasForeignKey(x => x.CaseId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.HasMany(x => x.ReceiptBatchLinks)
+            .WithOne(x => x.Case)
+            .HasForeignKey(x => x.CaseId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }
 
@@ -135,6 +139,7 @@ public sealed class QaCaseLineConfiguration : IEntityTypeConfiguration<QaCaseLin
         builder.Property(x => x.WarehouseCode).HasMaxLength(10);
         builder.Property(x => x.LocationCode).HasMaxLength(10);
         builder.Property(x => x.ItemStatus).HasMaxLength(10);
+        builder.Property(x => x.PoNo).HasMaxLength(30);
         builder.Property(x => x.SourceIdentity).HasMaxLength(200);
         builder.Property(x => x.LineEligibilityNote).HasMaxLength(250);
         builder.Property(x => x.Remarks).HasMaxLength(500);
@@ -236,6 +241,9 @@ public sealed class QaReceiptGrantConfiguration : IEntityTypeConfiguration<QaRec
         builder.Property(x => x.LotNo).HasMaxLength(50);
         builder.Property(x => x.AcceptedQty).HasColumnType("decimal(18,4)");
         builder.Property(x => x.RejectedQty).HasColumnType("decimal(18,4)");
+        builder.Property(x => x.SourceUom).HasMaxLength(10);
+        builder.Property(x => x.SourceAcceptedQty).HasColumnType("decimal(18,4)");
+        builder.Property(x => x.ConversionFactor).HasColumnType("decimal(18,6)");
         builder.Property(x => x.Status).HasMaxLength(20).IsRequired();
         builder.Property(x => x.ApprovedAtUtc).HasColumnType("datetime2").IsRequired();
         builder.Property(x => x.RowVersion).IsRowVersion();
@@ -261,6 +269,8 @@ public sealed class QaReceiptAllocationConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.CompanyCode).HasMaxLength(5).IsRequired();
         builder.Property(x => x.BranchCode).HasMaxLength(5).IsRequired();
         builder.Property(x => x.Qty).HasColumnType("decimal(18,4)");
+        builder.Property(x => x.SourceQty).HasColumnType("decimal(18,4)");
+        builder.Property(x => x.RoundingDeltaQty).HasColumnType("decimal(18,4)");
         builder.Property(x => x.Status).HasMaxLength(20).IsRequired();
         builder.Property(x => x.PostedAtUtc).HasColumnType("datetime2").IsRequired();
         builder.Property(x => x.ReversedAtUtc).HasColumnType("datetime2");
@@ -271,6 +281,28 @@ public sealed class QaReceiptAllocationConfiguration : IEntityTypeConfiguration<
             .HasDatabaseName("UX_QaReceiptAllocation_Posted_Grant_Detail");
         builder.HasIndex(x => new { x.CompanyCode, x.BranchCode, x.BatchNo, x.Status })
             .HasDatabaseName("IX_QaReceiptAllocation_Batch");
+        builder.HasIndex(x => new { x.CompanyCode, x.BranchCode, x.BatchNo, x.DocumentRevision, x.Status })
+            .HasDatabaseName("IX_QaReceiptAllocation_Batch_Rev");
+    }
+}
+
+public sealed class QaReceiptBatchLinkConfiguration : IEntityTypeConfiguration<QaReceiptBatchLink>
+{
+    public void Configure(EntityTypeBuilder<QaReceiptBatchLink> builder)
+    {
+        builder.ToTable("QaReceiptBatchLink");
+        builder.HasKey(x => x.Uid);
+        builder.Property(x => x.Uid).HasColumnName("UID").ValueGeneratedOnAdd();
+        builder.Property(x => x.CompanyCode).HasMaxLength(5).IsRequired();
+        builder.Property(x => x.BranchCode).HasMaxLength(5).IsRequired();
+        builder.Property(x => x.LinkedBy).HasMaxLength(20).IsRequired();
+        builder.Property(x => x.LinkedAtUtc).HasColumnType("datetime2").IsRequired();
+        builder.Property(x => x.RowVersion).IsRowVersion();
+        builder.HasIndex(x => new { x.CompanyCode, x.BranchCode, x.BatchNo })
+            .IsUnique()
+            .HasDatabaseName("UX_QaReceiptBatchLink_Batch");
+        builder.HasIndex(x => new { x.CompanyCode, x.BranchCode, x.DeliveryInstanceId })
+            .HasDatabaseName("IX_QaReceiptBatchLink_Delivery");
     }
 }
 
@@ -430,6 +462,9 @@ public sealed class QaNonGoodGrantConfiguration : IEntityTypeConfiguration<QaNon
         builder.Property(x => x.LotNo).HasMaxLength(50);
         builder.Property(x => x.AcceptedQty).HasColumnType("decimal(18,4)");
         builder.Property(x => x.RejectedQty).HasColumnType("decimal(18,4)");
+        builder.Property(x => x.ScrapQty).HasColumnType("decimal(18,4)");
+        builder.Property(x => x.RejectQty).HasColumnType("decimal(18,4)");
+        builder.Property(x => x.HoldQty).HasColumnType("decimal(18,4)");
         builder.Property(x => x.Status).HasMaxLength(20).IsRequired();
         builder.Property(x => x.ApprovedAtUtc).HasColumnType("datetime2").IsRequired();
         builder.Property(x => x.RowVersion).IsRowVersion();

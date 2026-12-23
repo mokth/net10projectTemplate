@@ -388,6 +388,7 @@ public class AppDbContext : DbContext
     public DbSet<QaAuditEvent> QaAuditEvents => Set<QaAuditEvent>();
     public DbSet<QaReceiptGrant> QaReceiptGrants => Set<QaReceiptGrant>();
     public DbSet<QaReceiptAllocation> QaReceiptAllocations => Set<QaReceiptAllocation>();
+    public DbSet<QaReceiptBatchLink> QaReceiptBatchLinks => Set<QaReceiptBatchLink>();
     public DbSet<QaFgGrant> QaFgGrants => Set<QaFgGrant>();
     public DbSet<QaFgAllocation> QaFgAllocations => Set<QaFgAllocation>();
     public DbSet<QaLogicalHold> QaLogicalHolds => Set<QaLogicalHold>();

@@ -1,12 +1,14 @@
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Purchase;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.Transactions;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
+using ErpWeb.Model.Entities.Quality;
 using ErpWeb.Model.Repositories.Inventory;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -146,6 +148,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             {
                 x.Id,
                 x.BatchNo,
+                x.PostingOperationId,
                 x.TrxType,
                 x.TrxDtTime,
                 x.BatchStatus,
@@ -160,14 +163,16 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             .ToListAsync(cancellationToken);
 
         var ids = page.Select(x => x.Id).ToList();
-        var totals = ids.Count == 0
-            ? new Dictionary<int, decimal>()
+        var detailSummary = ids.Count == 0
+            ? new Dictionary<int, (decimal Total, int Revision)>()
             : (await db.IvTrxBatchDetails.AsNoTracking()
                 .Where(d => ids.Contains(d.BatchId))
-                .Select(d => new { d.BatchId, d.ToPurQty, d.UnitPrice })
+                .Select(d => new { d.BatchId, d.ToPurQty, d.UnitPrice, d.DocumentRevision })
                 .ToListAsync(cancellationToken))
                 .GroupBy(d => d.BatchId)
-                .ToDictionary(g => g.Key, g => g.Sum(d => (d.ToPurQty ?? 0m) * (d.UnitPrice ?? 0m)));
+                .ToDictionary(g => g.Key, g => (
+                    Total: g.Sum(d => (d.ToPurQty ?? 0m) * (d.UnitPrice ?? 0m)),
+                    Revision: g.Max(d => d.DocumentRevision)));
 
         return IvGoodsReceiptOperationResult.OkList(new IvGoodsReceiptListPage
         {
@@ -175,13 +180,15 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             {
                 Id = x.Id,
                 BatchNo = x.BatchNo,
+                DocumentRevision = detailSummary.GetValueOrDefault(x.Id).Revision,
+                PostingOperationId = x.PostingOperationId,
                 TrxType = x.TrxType,
                 TrxDate = x.TrxDtTime,
                 BatchStatus = x.BatchStatus,
                 RefNo = x.RefNo,
                 Remarks = x.Remarks,
                 LineCount = x.LineCount,
-                TotalAmount = decimal.Round(totals.GetValueOrDefault(x.Id), 2),
+                TotalAmount = decimal.Round(detailSummary.GetValueOrDefault(x.Id).Total, 2),
                 CreatedDate = x.CreatedDate,
                 CreatedBy = x.CreatedBy,
                 ModifiedDate = x.ModifiedDate,
@@ -497,10 +504,36 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             }
         }
 
+        string? qaCaseNo = null;
+        Guid? qaDeliveryInstanceId = null;
+        if (string.Equals(batch.TrxType, IvTrxTypes.GoodsReceive, StringComparison.OrdinalIgnoreCase))
+        {
+            var qaReady = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+            if (qaReady.ForFeature(qaReady.Incoming).CanQuery)
+            {
+                var qaLink = await db.QaReceiptBatchLinks.AsNoTracking()
+                    .Include(x => x.Case)
+                    .SingleOrDefaultAsync(
+                        x => x.CompanyCode == context.CompanyCode
+                             && x.BranchCode == context.BranchCode
+                             && x.BatchNo == batch.BatchNo,
+                        cancellationToken);
+                if (qaLink is not null)
+                {
+                    qaCaseNo = qaLink.Case.CaseNo;
+                    qaDeliveryInstanceId = qaLink.DeliveryInstanceId;
+                }
+            }
+        }
+
         return IvGoodsReceiptOperationResult.OkDocument(new IvGoodsReceiptDocument
         {
             Id = batch.Id,
             BatchNo = batch.BatchNo,
+            DocumentRevision = batch.Details.Count == 0 ? 0 : batch.Details.Max(x => x.DocumentRevision),
+            PostingOperationId = batch.PostingOperationId,
+            QaCaseNo = qaCaseNo,
+            QaDeliveryInstanceId = qaDeliveryInstanceId,
             TrxType = batch.TrxType,
             TrxDate = batch.TrxDtTime,
             BatchStatus = batch.BatchStatus,
@@ -621,6 +654,23 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         AddDetails(batch, validated.Lines!, costEvidence!, context.CompanyCode!, context.BranchCode!, context.LocationCode, batchNo, trxType);
         await _transactions.InsertAsync(db, batch, cancellationToken);
+        var qaLinkError = await SyncQaBatchLinkAsync(
+            db,
+            context.CompanyCode!,
+            context.BranchCode!,
+            userId,
+            batchNo,
+            trxType,
+            validated.Lines!,
+            request.QaCaseNo,
+            request.QaDeliveryInstanceId,
+            isUpdate: false,
+            cancellationToken);
+        if (qaLinkError is not null)
+        {
+            return IvGoodsReceiptOperationResult.Fail(qaLinkError);
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -726,6 +776,23 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         }
 
         AddDetails(batch, validated.Lines!, costEvidence!, context.CompanyCode!, context.BranchCode!, context.LocationCode, batch.BatchNo, trxType, documentRevision);
+        var qaLinkError = await SyncQaBatchLinkAsync(
+            db,
+            context.CompanyCode!,
+            context.BranchCode!,
+            userId,
+            batch.BatchNo,
+            trxType,
+            validated.Lines!,
+            request.QaCaseNo,
+            request.QaDeliveryInstanceId,
+            isUpdate: true,
+            cancellationToken);
+        if (qaLinkError is not null)
+        {
+            return IvGoodsReceiptOperationResult.Fail(qaLinkError);
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
@@ -800,6 +867,182 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
 
         var posting = await _posting.RollbackAsync(firstType.TrxType!, batchNos, cancellationToken);
         return IvGoodsReceiptOperationResult.OkPosting(posting);
+    }
+
+    public async Task<IvGoodsReceiptOperationResult> RollbackAsync(
+        IReadOnlyList<IvGoodsReceiptRollbackTarget> targets,
+        CancellationToken cancellationToken = default)
+    {
+        if (targets is null || targets.Count == 0)
+        {
+            return IvGoodsReceiptOperationResult.Fail("Select at least one goods receipt.");
+        }
+
+        var firstType = await ResolvePostingTrxTypeAsync(targets.Select(x => x.BatchNo).ToList(), cancellationToken);
+        if (firstType.Error is not null)
+        {
+            return IvGoodsReceiptOperationResult.Fail(firstType.Error);
+        }
+
+        var posting = await _posting.RollbackAsync(firstType.TrxType!, targets, cancellationToken);
+        return IvGoodsReceiptOperationResult.OkPosting(posting);
+    }
+
+    private static async Task<string?> SyncQaBatchLinkAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string userId,
+        int batchNo,
+        string trxType,
+        IReadOnlyList<ValidatedLine> lines,
+        string? qaCaseNo,
+        Guid? qaDeliveryInstanceId,
+        bool isUpdate,
+        CancellationToken cancellationToken)
+    {
+        var normalizedCaseNo = string.IsNullOrWhiteSpace(qaCaseNo) ? null : qaCaseNo.Trim().ToUpperInvariant();
+        var hasInput = normalizedCaseNo is not null || qaDeliveryInstanceId.HasValue;
+
+        if (string.Equals(trxType, IvTrxTypes.NonStockGoodsReceive, StringComparison.OrdinalIgnoreCase))
+        {
+            if (isUpdate)
+            {
+                var readyNg = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+                if (readyNg.ForFeature(readyNg.Incoming).CanQuery)
+                {
+                    var existingNg = await db.QaReceiptBatchLinks.SingleOrDefaultAsync(
+                        x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo,
+                        cancellationToken);
+                    if (existingNg is not null)
+                    {
+                        db.QaReceiptBatchLinks.Remove(existingNg);
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        if (!hasInput && !isUpdate)
+        {
+            return null;
+        }
+
+        var ready = await QaSchemaReadiness.EvaluateAsync(db, cancellationToken);
+        var decision = ready.ForFeature(ready.Incoming);
+
+        if (!hasInput)
+        {
+            if (decision.CanQuery)
+            {
+                var existing = await db.QaReceiptBatchLinks.SingleOrDefaultAsync(
+                    x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo,
+                    cancellationToken);
+                if (existing is not null)
+                {
+                    db.QaReceiptBatchLinks.Remove(existing);
+                }
+            }
+
+            return null;
+        }
+
+        if (decision.Skip)
+        {
+            return QaReadinessMessages.NotInstalled;
+        }
+
+        if (decision.Error is not null)
+        {
+            return decision.Error;
+        }
+
+        QaCase? qaCase;
+        if (qaDeliveryInstanceId.HasValue)
+        {
+            qaCase = await db.QaCases.AsNoTracking()
+                .SingleOrDefaultAsync(
+                    x => x.CompanyCode == companyCode
+                         && x.BranchCode == branchCode
+                         && x.DeliveryInstanceId == qaDeliveryInstanceId.Value,
+                    cancellationToken);
+            if (qaCase is not null
+                && normalizedCaseNo is not null
+                && !string.Equals(qaCase.CaseNo, normalizedCaseNo, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"Quality case '{normalizedCaseNo}' does not match the selected delivery.";
+            }
+        }
+        else
+        {
+            qaCase = await db.QaCases.AsNoTracking()
+                .SingleOrDefaultAsync(
+                    x => x.CompanyCode == companyCode
+                         && x.BranchCode == branchCode
+                         && x.CaseNo == normalizedCaseNo,
+                    cancellationToken);
+        }
+
+        if (qaCase is null
+            || !string.Equals(qaCase.SourceType, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase))
+        {
+            return "The selected incoming quality case was not found.";
+        }
+
+        if (qaCase.DeliveryInstanceId is not Guid deliveryId)
+        {
+            return $"Quality case {qaCase.CaseNo} has not been approved with a delivery identity yet.";
+        }
+
+        string? supplier = null;
+        foreach (var line in lines)
+        {
+            var vend = (line.Po.VendCode ?? string.Empty).Trim();
+            if (supplier is null)
+            {
+                supplier = vend;
+            }
+            else if (!string.Equals(supplier, vend, StringComparison.OrdinalIgnoreCase))
+            {
+                return "A quality-linked goods receipt cannot combine purchase orders from different suppliers.";
+            }
+
+            if (!string.IsNullOrWhiteSpace(qaCase.SupplierCode)
+                && !string.Equals(qaCase.SupplierCode.Trim(), vend, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"PO {line.Po.PoNo} supplier does not match quality case {qaCase.CaseNo}.";
+            }
+        }
+
+        var link = isUpdate
+            ? await db.QaReceiptBatchLinks.SingleOrDefaultAsync(
+                x => x.CompanyCode == companyCode && x.BranchCode == branchCode && x.BatchNo == batchNo,
+                cancellationToken)
+            : null;
+        var now = DateTime.UtcNow;
+        if (link is null)
+        {
+            db.QaReceiptBatchLinks.Add(new QaReceiptBatchLink
+            {
+                CompanyCode = companyCode,
+                BranchCode = branchCode,
+                BatchNo = batchNo,
+                CaseId = qaCase.Uid,
+                DeliveryInstanceId = deliveryId,
+                LinkedAtUtc = now,
+                LinkedBy = userId
+            });
+        }
+        else
+        {
+            link.CaseId = qaCase.Uid;
+            link.DeliveryInstanceId = deliveryId;
+            link.LinkedAtUtc = now;
+            link.LinkedBy = userId;
+        }
+
+        return null;
     }
 
     private static async Task<string?> LockRequestedPurchaseOrdersAsync(

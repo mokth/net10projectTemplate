@@ -20,6 +20,15 @@ public interface IQaFgAuthorization
         int batchId,
         CancellationToken cancellationToken = default);
 
+    Task<string?> RestoreFinishedGoodAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        int batchId,
+        int? documentRevision,
+        CancellationToken cancellationToken = default) =>
+        RestoreFinishedGoodAsync(db, companyCode, branchCode, batchId, cancellationToken);
+
     Task<string?> AssertWipAdjustmentAllowedAsync(
         AppDbContext db,
         string companyCode,

@@ -78,13 +78,15 @@ public sealed class QaPolicyService : IQaPolicyService
         }
 
         var published = await LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
-        var enableError = RejectNewEnablement(published, command);
-        if (enableError is not null)
+        var (incoming, finalFg, logical, physical, nonGood) = ResolveTargetFlags(command);
+        var anyEnabled = incoming || finalFg || logical || physical || nonGood;
+
+        if (anyEnabled && !IsPostingSchemaReady(ready))
         {
-            return QaResult.Fail(enableError);
+            return QaResult.Fail(ready.UserMessage ?? QaReadinessMessages.Incomplete);
         }
 
-        if (WouldTurnOffGate(published, command)
+        if (WouldTurnOffGate(published, incoming, finalFg, logical, physical, nonGood)
             && await HasStockObligationsAsync(db, scope.CompanyCode, ready, cancellationToken))
         {
             return QaResult.Fail(QaReadinessMessages.CannotTurnOffWithObligations);
@@ -109,16 +111,12 @@ public sealed class QaPolicyService : IQaPolicyService
             return QaResult.Fail(QaCaseMessages.PolicyChangedReload);
         }
 
-        published.IncomingInspectionEnabled = KeepExistingOnly(published.IncomingInspectionEnabled, command.IncomingInspectionEnabled);
-        published.FinalFgInspectionEnabled = KeepExistingOnly(published.FinalFgInspectionEnabled, command.FinalFgInspectionEnabled);
-        published.LogicalHoldEnabled = KeepExistingOnly(published.LogicalHoldEnabled, command.LogicalHoldEnabled);
-        published.PhysicalHoldEnabled = KeepExistingOnly(published.PhysicalHoldEnabled, command.PhysicalHoldEnabled);
-        published.NonGoodEnabled = KeepExistingOnly(published.NonGoodEnabled, command.NonGoodEnabled);
-        published.Enabled = published.IncomingInspectionEnabled
-            || published.FinalFgInspectionEnabled
-            || published.LogicalHoldEnabled
-            || published.PhysicalHoldEnabled
-            || published.NonGoodEnabled;
+        published.IncomingInspectionEnabled = incoming;
+        published.FinalFgInspectionEnabled = finalFg;
+        published.LogicalHoldEnabled = logical;
+        published.PhysicalHoldEnabled = physical;
+        published.NonGoodEnabled = nonGood;
+        published.Enabled = anyEnabled;
         published.InspectorApproverSeparation = command.InspectorApproverSeparation;
         published.IsPublished = true;
         published.ModifiedDate = DateTime.UtcNow;
@@ -181,45 +179,43 @@ public sealed class QaPolicyService : IQaPolicyService
         RowVersion = policy.RowVersion
     };
 
-    internal static string? RejectNewEnablement(QaPolicy? published, QaPolicySaveCommand command)
+    internal static (bool Incoming, bool FinalFg, bool Logical, bool Physical, bool NonGood) ResolveTargetFlags(
+        QaPolicySaveCommand command)
     {
-        if (command.IncomingInspectionEnabled && published?.IncomingInspectionEnabled != true)
+        if (command.Enabled)
         {
-            return QaReadinessMessages.FrozenEnablement("incoming inspection");
+            return (true, true, true, true, true);
         }
 
-        if (command.FinalFgInspectionEnabled && published?.FinalFgInspectionEnabled != true)
-        {
-            return QaReadinessMessages.FrozenEnablement("finished-goods inspection");
-        }
-
-        if (command.LogicalHoldEnabled && published?.LogicalHoldEnabled != true)
-        {
-            return QaReadinessMessages.FrozenEnablement("logical hold");
-        }
-
-        if (command.PhysicalHoldEnabled && published?.PhysicalHoldEnabled != true)
-        {
-            return QaReadinessMessages.FrozenEnablement("physical hold");
-        }
-
-        if (command.NonGoodEnabled && published?.NonGoodEnabled != true)
-        {
-            return QaReadinessMessages.FrozenEnablement("non-good Daily Production");
-        }
-
-        return null;
+        return (
+            command.IncomingInspectionEnabled,
+            command.FinalFgInspectionEnabled,
+            command.LogicalHoldEnabled,
+            command.PhysicalHoldEnabled,
+            command.NonGoodEnabled);
     }
 
-    private static bool WouldTurnOffGate(QaPolicy? published, QaPolicySaveCommand command) =>
-        published is not null
-        && ((published.IncomingInspectionEnabled && !command.IncomingInspectionEnabled)
-            || (published.FinalFgInspectionEnabled && !command.FinalFgInspectionEnabled)
-            || (published.LogicalHoldEnabled && !command.LogicalHoldEnabled)
-            || (published.PhysicalHoldEnabled && !command.PhysicalHoldEnabled)
-            || (published.NonGoodEnabled && !command.NonGoodEnabled));
+    private static bool IsPostingSchemaReady(QaSchemaReadinessResult ready) =>
+        ready.CanQueryCaseGraph
+        && ready.Incoming.IsReady
+        && ready.FinalFg.IsReady
+        && ready.Logical.IsReady
+        && ready.Physical.IsReady
+        && ready.NonGood.IsReady;
 
-    private static bool KeepExistingOnly(bool current, bool requested) => current && requested;
+    private static bool WouldTurnOffGate(
+        QaPolicy? published,
+        bool incoming,
+        bool finalFg,
+        bool logical,
+        bool physical,
+        bool nonGood) =>
+        published is not null
+        && ((published.IncomingInspectionEnabled && !incoming)
+            || (published.FinalFgInspectionEnabled && !finalFg)
+            || (published.LogicalHoldEnabled && !logical)
+            || (published.PhysicalHoldEnabled && !physical)
+            || (published.NonGoodEnabled && !nonGood));
 
     private static async Task<bool> HasStockObligationsAsync(
         AppDbContext db,

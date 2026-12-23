@@ -428,8 +428,8 @@ public sealed class ProductionQuickEntryServiceTests : IAsyncDisposable
         Assert.True(caps.Succeeded);
         Assert.True(caps.Data!.DailyQaGateBlocked);
         Assert.True(caps.Data.FgQaGateBlocked);
-        Assert.Equal(QaReadinessMessages.NonGoodFrozen, caps.Data.DailyQaGateMessage);
-        Assert.Equal(QaReadinessMessages.FinalFgFrozen, caps.Data.FgQaGateMessage);
+        Assert.Equal(QaReadinessMessages.QuickEntryDailyRequiresStandard, caps.Data.DailyQaGateMessage);
+        Assert.Equal(QaReadinessMessages.QuickEntryFgRequiresStandard, caps.Data.FgQaGateMessage);
     }
 
     [Fact]

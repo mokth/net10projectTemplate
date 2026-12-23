@@ -14,8 +14,11 @@ public static class QaSourceMessages
     public const string SelectLot = "Select one production lot for this case.";
     public const string PoNotFound = "Purchase order was not found for this company and branch.";
     public const string PoCancelled = "This purchase order cannot be inspected.";
+    public const string SupplierMismatch = "The supplier does not match the purchase order. Reload the source and try again.";
+    public const string SupplierRequiredForMultiplePo = "Select a supplier when inspecting more than one purchase order.";
     public const string LotNotFound = "Production lot was not found for this company and branch.";
     public const string OutputNotFound = "Daily Production document was not found for this company and branch.";
+    public const string OutputChanged = "The Daily Production document has changed. Reload the source and try again.";
     public const string BatchNotFound = "Posted inventory document was not found for this company and branch.";
     public const string PileNotFound = "Warehouse pile was not found for this company and branch.";
     public const string WrongLotStage = "This production lot is not the source type selected on the case.";
@@ -34,8 +37,17 @@ public static class QaSourceMessages
     public static string UomMismatch(int lineNo) =>
         $"UOM on line {lineNo} does not match the source document.";
 
+    public static string LotMismatch(int lineNo) =>
+        $"Lot on line {lineNo} does not match the Daily Production document. Reload the source and try again.";
+
     public static string NeedPoLine(int lineNo) =>
         $"Incoming line {lineNo} needs a PO line number.";
+
+    public static string NeedPoIdentity(int lineNo) =>
+        $"Incoming line {lineNo} needs both a purchase order number and release.";
+
+    public static string PoNumberTooLong(int lineNo) =>
+        $"Purchase order number on line {lineNo} is too long.";
 }
 
 public static class QaSourceResolver
@@ -45,7 +57,15 @@ public static class QaSourceResolver
         var source = (command.SourceType ?? string.Empty).Trim();
         if (string.Equals(source, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase))
         {
-            var poLines = command.Lines.Where(x => x.PoLineNo is > 0).Select(x => x.PoLineNo!.Value).ToList();
+            foreach (var line in command.Lines)
+            {
+                if (IncomingIdentityError(line) is { } identityError) return identityError;
+            }
+
+            var poLines = command.Lines.Where(x => x.PoLineNo is > 0)
+                .Select(x => (PoNo: EffectivePo(x, command.PoNo).ToUpperInvariant(),
+                    PoRelNo: EffectivePoRelease(x, command.PoRelNo), PoLineNo: x.PoLineNo!.Value))
+                .ToList();
             if (poLines.Count != poLines.Distinct().Count())
             {
                 return QaSourceMessages.DuplicatePoLine;
@@ -90,7 +110,8 @@ public static class QaSourceResolver
         if (string.Equals(source, QaSourceTypes.IncomingPreGrn, StringComparison.OrdinalIgnoreCase))
         {
             return await RevalidateIncomingAsync(
-                db, scope.CompanyCode, scope.BranchCode!, command.PoNo, command.PoRelNo, command.Lines, cancellationToken);
+                db, scope.CompanyCode, scope.BranchCode!, command.PoNo, command.PoRelNo,
+                command.SupplierCode, command.Lines, cancellationToken);
         }
 
         if (IsLotSource(source))
@@ -112,7 +133,8 @@ public static class QaSourceResolver
             || string.Equals(source, QaSourceTypes.ProductionOutputNonGood, StringComparison.OrdinalIgnoreCase))
         {
             return await RevalidateOutputAsync(
-                db, scope.CompanyCode, scope.BranchCode!, source, command.SourceHeaderId, command.Lines, cancellationToken);
+                db, scope.CompanyCode, scope.BranchCode!, source, command.SourceHeaderId,
+                command.SourceDocumentRevision, command.Lines, cancellationToken);
         }
 
         return null;
@@ -136,6 +158,7 @@ public static class QaSourceResolver
             SourceType = command.SourceType,
             SourceHeaderId = command.SourceHeaderId,
             SourceDocumentRevision = command.SourceDocumentRevision,
+            SupplierCode = command.SupplierCode,
             PoNo = command.PoNo,
             PoRelNo = command.PoRelNo,
             WorkOrderNo = command.WorkOrderNo,
@@ -156,6 +179,8 @@ public static class QaSourceResolver
                         LocationCode = line.LocationCode,
                         ItemStatus = line.ItemStatus,
                         SourceLineId = line.SourceLineId,
+                        PoNo = line.PoNo,
+                        PoRelNo = line.PoRelNo,
                         PoLineNo = line.PoLineNo
                     };
             }).ToList()
@@ -169,69 +194,107 @@ public static class QaSourceResolver
         string branch,
         string? poNo,
         short? poRelNo,
+        string? supplierCode,
         IReadOnlyList<QaCaseLineSaveCommand> lines,
         CancellationToken cancellationToken)
     {
-        var po = (poNo ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(po))
-        {
-            return null;
-        }
-
-        var rel = poRelNo ?? 0;
-        var header = await db.PoOrders.AsNoTracking()
-            .SingleOrDefaultAsync(
-                x => x.CompanyCode == company && x.BranchCode == branch && x.PoNo == po && x.PoRelNo == rel,
-                cancellationToken);
-        if (header is null)
-        {
-            return QaSourceMessages.PoNotFound;
-        }
-
-        if (string.Equals(header.Status, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
-        {
-            return QaSourceMessages.PoCancelled;
-        }
-
-        var details = await db.PoOrderDetails.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.PoNo == po && x.PoRelNo == rel)
-            .ToListAsync(cancellationToken);
-
+        var resolved = new List<(QaCaseLineSaveCommand Line, string PoNo, short PoRelNo)>();
+        var hasAnyPo = !string.IsNullOrWhiteSpace(poNo) || lines.Any(x => !string.IsNullOrWhiteSpace(x.PoNo));
         foreach (var line in lines)
         {
-            if (line.PoLineNo is not > 0)
+            if (IncomingIdentityError(line) is { } identityError) return identityError;
+            var linePo = EffectivePo(line, poNo);
+            if (linePo.Length == 0)
             {
-                return QaSourceMessages.NeedPoLine(line.LineNo);
+                if (hasAnyPo) return QaSourceMessages.NeedPoIdentity(line.LineNo);
+                continue;
             }
 
-            var detail = details.FirstOrDefault(x => x.Line == line.PoLineNo);
-            if (detail is null)
-            {
-                return QaSourceMessages.Injected(line.LineNo);
-            }
-
-            if (!SameText(line.ItemCode, detail.ICode))
-            {
-                return QaSourceMessages.ItemMismatch(line.LineNo);
-            }
-
-            var uom = detail.PurchaseUom ?? detail.StdUom;
-            if (!SameText(line.Uom, uom) && !SameText(line.Uom, detail.StdUom))
-            {
-                return QaSourceMessages.UomMismatch(line.LineNo);
-            }
-
-            if (IvQty.Round(line.Qty) > IvQty.Round(detail.PoQty))
-            {
-                return QaSourceMessages.StaleQty(line.LineNo);
-            }
+            if (line.PoLineNo is not > 0) return QaSourceMessages.NeedPoLine(line.LineNo);
+            resolved.Add((line, linePo, EffectivePoRelease(line, poRelNo)));
         }
 
-        return ExceedsAggregated(
-            lines,
-            line => line.PoLineNo?.ToString(),
-            line => details.FirstOrDefault(x => x.Line == line.PoLineNo)?.PoQty ?? 0m);
+        // Legacy cases identified only by delivery note remain record-only.
+        if (resolved.Count == 0) return null;
+        var groups = resolved.GroupBy(x => (PoNo: x.PoNo.ToUpperInvariant(), x.PoRelNo)).ToList();
+        if (groups.Count > 1 && string.IsNullOrWhiteSpace(supplierCode))
+            return QaSourceMessages.SupplierRequiredForMultiplePo;
+
+        foreach (var group in groups)
+        {
+            var po = group.First().PoNo;
+            var rel = group.Key.PoRelNo;
+            var header = await db.PoOrders.AsNoTracking()
+                .SingleOrDefaultAsync(
+                    x => x.CompanyCode == company && x.BranchCode == branch && x.PoNo == po && x.PoRelNo == rel,
+                    cancellationToken);
+            if (header is null) return QaSourceMessages.PoNotFound;
+            if (string.Equals(header.Status, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
+                return QaSourceMessages.PoCancelled;
+            if (!string.IsNullOrWhiteSpace(supplierCode) && !SameText(supplierCode, header.VendCode))
+                return QaSourceMessages.SupplierMismatch;
+
+            var details = await db.PoOrderDetails.AsNoTracking()
+                .Where(x => x.CompanyCode == company && x.BranchCode == branch && x.PoNo == po && x.PoRelNo == rel)
+                .ToListAsync(cancellationToken);
+            var sourceLines = group.Select(x => x.Line).ToList();
+            if (sourceLines.Select(x => x.PoLineNo).Distinct().Count() != sourceLines.Count)
+                return QaSourceMessages.DuplicatePoLine;
+
+            foreach (var line in sourceLines)
+            {
+                var detail = details.FirstOrDefault(x => x.Line == line.PoLineNo);
+                if (detail is null) return QaSourceMessages.Injected(line.LineNo);
+                if (!SameText(line.ItemCode, detail.ICode)) return QaSourceMessages.ItemMismatch(line.LineNo);
+
+                var uom = detail.PurchaseUom ?? detail.StdUom;
+                if (!SameText(line.Uom, uom) && !SameText(line.Uom, detail.StdUom))
+                    return QaSourceMessages.UomMismatch(line.LineNo);
+
+                var liveQty = ResolveIncomingPoQty(detail, line.Uom);
+                if (IvQty.Round(line.Qty) > IvQty.Round(liveQty))
+                    return QaSourceMessages.StaleQty(line.LineNo);
+            }
+
+            var quantityError = ExceedsAggregated(sourceLines, line => line.PoLineNo?.ToString(),
+                line =>
+                {
+                    var detail = details.FirstOrDefault(x => x.Line == line.PoLineNo);
+                    return detail is null ? 0m : ResolveIncomingPoQty(detail, line.Uom);
+                });
+            if (quantityError is not null) return quantityError;
+        }
+
+        return null;
     }
+
+    private static decimal ResolveIncomingPoQty(ErpWeb.Model.Entities.Purchase.PoOrderDetail detail, string? lineUom)
+    {
+        if (!string.IsNullOrWhiteSpace(detail.StdUom) && SameText(lineUom, detail.StdUom))
+        {
+            return detail.PoQty > 0m ? detail.PoQty : detail.PoPurQty;
+        }
+
+        if (!string.IsNullOrWhiteSpace(detail.PurchaseUom) && SameText(lineUom, detail.PurchaseUom))
+        {
+            return detail.PoPurQty > 0m ? detail.PoPurQty : detail.PoQty;
+        }
+
+        return detail.PoQty;
+    }
+
+    private static string? IncomingIdentityError(QaCaseLineSaveCommand line)
+    {
+        var hasPo = !string.IsNullOrWhiteSpace(line.PoNo);
+        if (hasPo && line.PoNo!.Trim().Length > 30) return QaSourceMessages.PoNumberTooLong(line.LineNo);
+        return hasPo != line.PoRelNo.HasValue ? QaSourceMessages.NeedPoIdentity(line.LineNo) : null;
+    }
+
+    private static string EffectivePo(QaCaseLineSaveCommand line, string? headerPo) =>
+        (string.IsNullOrWhiteSpace(line.PoNo) ? headerPo : line.PoNo)?.Trim() ?? string.Empty;
+
+    private static short EffectivePoRelease(QaCaseLineSaveCommand line, short? headerRelease) =>
+        string.IsNullOrWhiteSpace(line.PoNo) ? headerRelease ?? 0 : line.PoRelNo ?? 0;
 
     private static async Task<string?> RevalidateLotAsync(
         AppDbContext db,
@@ -451,6 +514,7 @@ public static class QaSourceResolver
         string branch,
         string sourceType,
         long? sourceHeaderId,
+        int? sourceDocumentRevision,
         IReadOnlyList<QaCaseLineSaveCommand> lines,
         CancellationToken cancellationToken)
     {
@@ -468,6 +532,13 @@ public static class QaSourceResolver
             return QaSourceMessages.OutputNotFound;
         }
 
+        if (string.Equals(sourceType, QaSourceTypes.ProductionOutputNonGood, StringComparison.OrdinalIgnoreCase)
+            && sourceDocumentRevision is not null
+            && sourceDocumentRevision != output.DocumentRevision)
+        {
+            return QaSourceMessages.OutputChanged;
+        }
+
         var liveQty = string.Equals(sourceType, QaSourceTypes.ProductionOutputGood, StringComparison.OrdinalIgnoreCase)
             ? output.GoodQty
             : output.ScrapQty + output.RejectQty + output.HoldQty;
@@ -481,6 +552,13 @@ public static class QaSourceResolver
             if (!SameText(line.Uom, output.OutputUom))
             {
                 return QaSourceMessages.UomMismatch(line.LineNo);
+            }
+
+            if (string.Equals(sourceType, QaSourceTypes.ProductionOutputNonGood, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(line.LotNo)
+                && !SameText(line.LotNo, output.OutputLotNo))
+            {
+                return QaSourceMessages.LotMismatch(line.LineNo);
             }
 
             if (IvQty.Round(line.Qty) > IvQty.Round(liveQty))
@@ -533,6 +611,7 @@ public static class QaSourceResolver
         SourceType = entity.SourceType,
         SourceHeaderId = entity.SourceHeaderId,
         SourceDocumentRevision = entity.SourceDocumentRevision,
+        SupplierCode = entity.SupplierCode,
         PoNo = entity.PoNo,
         PoRelNo = entity.PoRelNo,
         WorkOrderNo = entity.WorkOrderNo,
@@ -548,6 +627,8 @@ public static class QaSourceResolver
             LocationCode = x.LocationCode,
             ItemStatus = x.ItemStatus,
             SourceLineId = x.SourceLineId,
+            PoNo = x.PoNo,
+            PoRelNo = x.PoRelNo,
             PoLineNo = x.PoLineNo
         }).ToList()
     };

@@ -1,5 +1,6 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Quality;
 using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Core.StockLedger.Costing;
@@ -637,6 +638,12 @@ public sealed partial class ProductionStockReturnService
                                 || (p.EffectiveAt == originalPosting.EffectiveAt && p.PostingSequence > originalPosting.PostingSequence)))))
                     .AnyAsync(ct);
                 if (laterHistory) throw new ReturnException("Reverse later active Inventory movements on the PRTN destination first.", IvMasterErrorCode.InUse);
+                var qaHoldError = await (qaPhysical ?? DisabledQaPhysicalHoldAuthorization.Instance)
+                    .AssertRemainingCoversHoldsAsync(
+                        db, scope.CompanyCode, scope.BranchCode!, balance.Id,
+                        IvQty.Round(balance.StdQty - quantity), ct);
+                if (qaHoldError is not null)
+                    throw new ReturnException(qaHoldError, IvMasterErrorCode.InUse);
                 balance.StdQty = IvQty.Round(balance.StdQty - quantity); balance.TransDate = context.Posting.EffectiveAt;
                 if (matchesPostedSnapshot)
                 {

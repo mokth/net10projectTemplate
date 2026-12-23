@@ -55,6 +55,7 @@ public partial class IvGoodsReceipt : PageBase
     private string? _loadedKey;
     private bool _isDirty;
     private int? _batchId;
+    private string? _loadedQaCaseNo;
 
     protected IvGoodsReceiptHeaderVm Header { get; set; } = CreateHeader();
     protected List<IvGoodsReceiptLineVm> Lines { get; set; } = [];
@@ -148,7 +149,12 @@ public partial class IvGoodsReceipt : PageBase
             if (IsNewMode)
             {
                 _batchId = null;
+                _loadedQaCaseNo = null;
                 Header = CreateHeader();
+                if (!string.IsNullOrWhiteSpace(QueryQaCase))
+                {
+                    Header.QaCaseNo = QueryQaCase.Trim().ToUpperInvariant();
+                }
                 Lines = [];
                 BatchStatusDisplay = IvBatchStatuses.New;
                 TrxTypeDisplay = Header.TrxType;
@@ -193,6 +199,7 @@ public partial class IvGoodsReceipt : PageBase
     private void ApplyDocument(IvGoodsReceiptDocument doc)
     {
         _batchId = doc.Id;
+        _loadedQaCaseNo = doc.QaCaseNo;
         BatchNoDisplay = doc.BatchNo.ToString();
         BatchStatusDisplay = doc.BatchStatus;
         TrxTypeDisplay = doc.TrxType;
@@ -201,7 +208,9 @@ public partial class IvGoodsReceipt : PageBase
             TrxDate = doc.TrxDate == default ? DateTime.Today : doc.TrxDate.Date,
             TrxType = doc.TrxType,
             RefNo = doc.RefNo ?? string.Empty,
-            Remark = doc.Remark
+            Remark = doc.Remark,
+            QaCaseNo = doc.QaCaseNo ?? string.Empty,
+            QaDeliveryInstanceId = doc.QaDeliveryInstanceId
         };
         Lines = doc.Lines.Select(x => new IvGoodsReceiptLineVm
         {
@@ -707,12 +716,20 @@ public partial class IvGoodsReceipt : PageBase
 
         try
         {
+            var normalizedQaCase = string.IsNullOrWhiteSpace(Header.QaCaseNo)
+                ? null
+                : Header.QaCaseNo.Trim().ToUpperInvariant();
+            var qaDeliveryId = string.Equals(normalizedQaCase, _loadedQaCaseNo, StringComparison.OrdinalIgnoreCase)
+                ? Header.QaDeliveryInstanceId
+                : null;
             var request = new IvGoodsReceiptSaveRequest
             {
                 TrxType = Header.TrxType,
                 TrxDate = Header.TrxDate,
                 RefNo = Header.RefNo,
                 Remark = Header.Remark,
+                QaCaseNo = IsStockGr ? normalizedQaCase : null,
+                QaDeliveryInstanceId = IsStockGr ? qaDeliveryId : null,
                 Lines = Lines.Select(x => new IvGoodsReceiptLineRequest
                 {
                     PoNo = x.PoNo,
@@ -999,6 +1016,8 @@ public sealed class IvGoodsReceiptHeaderVm
     public string TrxType { get; set; } = IvTrxTypes.GoodsReceive;
     public string RefNo { get; set; } = string.Empty;
     public string? Remark { get; set; }
+    public string QaCaseNo { get; set; } = string.Empty;
+    public Guid? QaDeliveryInstanceId { get; set; }
 }
 
 public sealed class IvGoodsReceiptLineVm

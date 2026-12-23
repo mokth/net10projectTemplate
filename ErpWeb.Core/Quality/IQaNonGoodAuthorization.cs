@@ -18,4 +18,13 @@ public interface IQaNonGoodAuthorization
         string branchCode,
         long productionOutputId,
         CancellationToken cancellationToken = default);
+
+    Task<string?> RestoreDailyProductionAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        long productionOutputId,
+        int? documentRevision,
+        CancellationToken cancellationToken = default) =>
+        RestoreDailyProductionAsync(db, companyCode, branchCode, productionOutputId, cancellationToken);
 }

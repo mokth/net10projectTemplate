@@ -35,17 +35,83 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
             return null;
         }
 
-        _ = branchCode;
-        _ = receipt;
-        _ = pools;
-        return QaReadinessMessages.FinalFgFrozen;
+        var activeSources = receipt.DocumentRevision > 0
+            ? receipt.Sources.Where(x => x.DocumentRevision == receipt.DocumentRevision).ToList()
+            : receipt.Sources.ToList();
+        if (activeSources.Count == 0)
+        {
+            return null;
+        }
+
+        var needs = new List<FgNeed>();
+        foreach (var source in activeSources
+            .OrderBy(x => x.ProductionBalLotId)
+            .ThenBy(x => x.Id))
+        {
+            if (!pools.TryGetValue(source.ProductionBalLotId, out var pool))
+            {
+                return $"Source staging lot {source.ProductionBalLotId} was not found for quality validation.";
+            }
+
+            var qty = IvQty.Round(source.BaseQty);
+            if (qty <= 0m)
+            {
+                return $"Source staging lot {source.ProductionBalLotId} has a non-positive base quantity.";
+            }
+
+            needs.Add(new FgNeed(source, pool, qty));
+        }
+
+        var lockedGrants = new Dictionary<long, QaFgGrant>();
+        var touchedCases = new Dictionary<long, QaCase>();
+        var now = DateTime.UtcNow;
+        foreach (var need in needs)
+        {
+            var error = await ClaimLineAsync(
+                db,
+                companyCode,
+                branchCode,
+                receipt,
+                need,
+                lockedGrants,
+                touchedCases,
+                now,
+                cancellationToken);
+            if (error is not null)
+            {
+                return error;
+            }
+        }
+
+        foreach (var qaCase in touchedCases.Values.OrderBy(x => x.Uid))
+        {
+            db.QaAuditEvents.Add(new QaAuditEvent
+            {
+                CaseId = qaCase.Uid,
+                EventType = QaAuditEvents.AllocationPosted,
+                AtUtc = now,
+                ByUser = "SYSTEM",
+                Payload = $"Finished-good receipt {receipt.BatchId} (rev {receipt.DocumentRevision}) posted against quality case {qaCase.CaseNo}."
+            });
+        }
+
+        return null;
     }
+
+    public Task<string?> RestoreFinishedGoodAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        int batchId,
+        CancellationToken cancellationToken = default) =>
+        RestoreFinishedGoodAsync(db, companyCode, branchCode, batchId, documentRevision: null, cancellationToken);
 
     public async Task<string?> RestoreFinishedGoodAsync(
         AppDbContext db,
         string companyCode,
         string branchCode,
         int batchId,
+        int? documentRevision,
         CancellationToken cancellationToken = default)
     {
         var fg = await PrepareFgAsync(db, cancellationToken);
@@ -59,13 +125,19 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
             return fg.Error;
         }
 
-        var posted = await db.QaFgAllocations
+        var query = db.QaFgAllocations
             .Include(x => x.Grant)
             .ThenInclude(x => x.Case)
             .Where(x => x.CompanyCode == companyCode
                         && x.BranchCode == branchCode
                         && x.BatchId == batchId
-                        && x.Status == QaReceiptAllocationStatuses.Posted)
+                        && x.Status == QaReceiptAllocationStatuses.Posted);
+        if (documentRevision is int rev)
+        {
+            query = query.Where(x => x.DocumentRevision == rev || x.DocumentRevision == 0);
+        }
+
+        var posted = await query
             .OrderBy(x => x.Uid)
             .ToListAsync(cancellationToken);
         if (posted.Count == 0)
@@ -139,7 +211,7 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
             return null;
         }
 
-        return QaReadinessMessages.FinalFgFrozen;
+        return $"WIP adjustments on FG staging lot {blocked.Uid} ({blocked.ItemCode}) are blocked while finished-goods quality inspection is enabled.";
     }
 
     private static async Task<QaFeatureDecision> PrepareFgAsync(
@@ -150,18 +222,23 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
         return ready.ForFeature(ready.FinalFg);
     }
 
-    private async Task<string?> ClaimLineAsync(
+    private static async Task<string?> ClaimLineAsync(
         AppDbContext db,
         string companyCode,
         string branchCode,
         ProductionFinishedGoodReceipt receipt,
         FgNeed need,
+        Dictionary<long, QaFgGrant> lockedGrants,
+        Dictionary<long, QaCase> touchedCases,
+        DateTime now,
         CancellationToken cancellationToken)
     {
         var itemCode = (need.Pool.ItemCode ?? string.Empty).Trim();
-        var uom = (need.Source.BaseUom ?? need.Pool.BaseUom ?? string.Empty).Trim();
-        var lotNo = (need.Pool.PhysicalLotNo ?? need.Pool.LotNo ?? string.Empty).Trim();
+        var uom = (!string.IsNullOrWhiteSpace(need.Source.BaseUom) ? need.Source.BaseUom : need.Pool.BaseUom ?? string.Empty).Trim();
+        var poolPhysicalLot = (need.Pool.PhysicalLotNo ?? string.Empty).Trim();
+        var poolLot = (need.Pool.LotNo ?? string.Empty).Trim();
         var candidates = await db.QaFgGrants
+            .AsNoTracking()
             .Where(x => x.CompanyCode == companyCode
                         && x.BranchCode == branchCode
                         && x.Status == QaReceiptGrantStatuses.Open
@@ -173,7 +250,6 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
             .ToListAsync(cancellationToken);
 
         var remainingNeeded = need.Qty;
-        var now = DateTime.UtcNow;
         foreach (var grantId in candidates)
         {
             if (remainingNeeded <= 0m)
@@ -181,16 +257,23 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
                 break;
             }
 
-            var grant = await LockGrantAsync(db, grantId, cancellationToken);
-            if (grant is null || !string.Equals(grant.Status, QaReceiptGrantStatuses.Open, StringComparison.OrdinalIgnoreCase))
+            var grant = await LockGrantAsync(db, grantId, lockedGrants, cancellationToken);
+            if (grant is null
+                || !string.Equals(grant.Status, QaReceiptGrantStatuses.Open, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(grant.Case.Status, QaCaseStatuses.Approved, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(grant.LotNo)
-                && !string.Equals(grant.LotNo.Trim(), lotNo, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(grant.LotNo))
             {
-                continue;
+                var grantLot = grant.LotNo.Trim();
+                var matchesLot = (poolPhysicalLot.Length > 0 && string.Equals(grantLot, poolPhysicalLot, StringComparison.OrdinalIgnoreCase))
+                    || (poolLot.Length > 0 && string.Equals(grantLot, poolLot, StringComparison.OrdinalIgnoreCase));
+                if (!matchesLot)
+                {
+                    continue;
+                }
             }
 
             var posted = IvQty.Round(grant.Allocations
@@ -214,6 +297,7 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
                 DocumentRevision = need.Source.DocumentRevision,
                 PostedAtUtc = now
             });
+            touchedCases[grant.Case.Uid] = grant.Case;
             remainingNeeded = IvQty.Round(remainingNeeded - take);
         }
 
@@ -226,8 +310,16 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
     }
 
     private static async Task<QaFgGrant?> LockGrantAsync(
-        AppDbContext db, long id, CancellationToken cancellationToken)
+        AppDbContext db,
+        long id,
+        Dictionary<long, QaFgGrant> lockedGrants,
+        CancellationToken cancellationToken)
     {
+        if (lockedGrants.TryGetValue(id, out var cached))
+        {
+            return cached;
+        }
+
         QaFgGrant? grant;
         if (db.Database.IsSqlServer())
         {
@@ -243,7 +335,9 @@ public sealed class QaFgAuthorizationService : IQaFgAuthorization
 
         if (grant is not null)
         {
+            await db.Entry(grant).Reference(x => x.Case).LoadAsync(cancellationToken);
             await db.Entry(grant).Collection(x => x.Allocations).LoadAsync(cancellationToken);
+            lockedGrants[id] = grant;
         }
 
         return grant;

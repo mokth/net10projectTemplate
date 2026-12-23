@@ -47,28 +47,68 @@ public class QaFgGrantTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Claim_fails_closed_when_gate_is_on()
+    public async Task Claim_fails_closed_when_gate_is_on_without_approved_grant()
     {
         await EnableFgAsync();
         var (receipt, pools) = SeedReceipt(qty: 4m);
         await using var db = await _factory.CreateDbContextAsync();
         var error = await new QaFgAuthorizationService().ClaimFinishedGoodAsync(
             db, "DEMO", "HQ", receipt, pools);
-        Assert.Equal(QaReadinessMessages.FinalFgFrozen, error);
+        Assert.NotNull(error);
+        Assert.Contains("approved quality inspection", error, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, await db.QaFgAllocations.CountAsync());
     }
 
     [Fact]
-    public async Task Claim_does_not_consume_grant_while_fg_is_frozen()
+    public async Task Claim_consumes_approved_grant_rejects_overclaim_and_restores_by_revision()
     {
         await EnableFgAsync();
         await SeedGrantAsync(accepted: 6m, rejected: 2m);
-        var first = SeedReceipt(qty: 6m, sourceId: 11, batchId: 10);
-        await using var db = await _factory.CreateDbContextAsync();
-        var error = await new QaFgAuthorizationService().ClaimFinishedGoodAsync(
-            db, "DEMO", "HQ", first.Receipt, first.Pools);
-        Assert.Equal(QaReadinessMessages.FinalFgFrozen, error);
-        Assert.Equal(0, await db.QaFgAllocations.CountAsync());
+        var first = SeedReceipt(qty: 4m, sourceId: 11, batchId: 10, revision: 1);
+        var second = SeedReceipt(qty: 2m, sourceId: 12, batchId: 11, revision: 1);
+        var excess = SeedReceipt(qty: 0.0001m, sourceId: 13, batchId: 12, revision: 1);
+
+        var auth = new QaFgAuthorizationService();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Null(await auth.ClaimFinishedGoodAsync(db, "DEMO", "HQ", first.Receipt, first.Pools));
+            await db.SaveChangesAsync();
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Null(await auth.ClaimFinishedGoodAsync(db, "DEMO", "HQ", second.Receipt, second.Pools));
+            await db.SaveChangesAsync();
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var err = await auth.ClaimFinishedGoodAsync(db, "DEMO", "HQ", excess.Receipt, excess.Pools);
+            Assert.NotNull(err);
+            Assert.Contains("short 0.0001", err, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Rollback batch 10 (rev 1), repost as rev 2, and confirm stale rev 1 restore leaves rev 2 intact.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Null(await auth.RestoreFinishedGoodAsync(db, "DEMO", "HQ", batchId: 10, documentRevision: 1));
+            await db.SaveChangesAsync();
+        }
+        var repost = SeedReceipt(qty: 4m, sourceId: 21, batchId: 10, revision: 2);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Null(await auth.ClaimFinishedGoodAsync(db, "DEMO", "HQ", repost.Receipt, repost.Pools));
+            await db.SaveChangesAsync();
+        }
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            Assert.Null(await auth.RestoreFinishedGoodAsync(db, "DEMO", "HQ", batchId: 10, documentRevision: 1));
+            await db.SaveChangesAsync();
+            var posted = await db.QaFgAllocations
+                .Where(x => x.BatchId == 10 && x.Status == QaReceiptAllocationStatuses.Posted)
+                .ToListAsync();
+            var active = Assert.Single(posted);
+            Assert.Equal(2, active.DocumentRevision);
+            Assert.Equal(4m, active.Qty);
+        }
     }
 
     [Fact]
@@ -113,7 +153,8 @@ public class QaFgGrantTests : IAsyncLifetime
         await using var db = await _factory.CreateDbContextAsync();
         var auth = new QaFgAuthorizationService();
         var blocked = await auth.AssertWipAdjustmentAllowedAsync(db, "DEMO", [staging]);
-        Assert.Equal(QaReadinessMessages.FinalFgFrozen, blocked);
+        Assert.NotNull(blocked);
+        Assert.Contains("FG staging", blocked, StringComparison.OrdinalIgnoreCase);
         Assert.Null(await auth.AssertWipAdjustmentAllowedAsync(db, "DEMO", [wip]));
     }
 
@@ -187,7 +228,7 @@ public class QaFgGrantTests : IAsyncLifetime
         var draft = await fixture.Service.GetAsync(saved.Data.Id);
         var posted = await fixture.Service.PostAsync(new(saved.Data.Id, draft.Data!.RowVersion, Guid.NewGuid()));
         Assert.False(posted.Succeeded);
-        Assert.Contains("record-only", posted.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("approved quality inspection", posted.Message, StringComparison.OrdinalIgnoreCase);
         await using var db = await ((IDbContextFactory<AppDbContext>)factory).CreateDbContextAsync();
         Assert.Equal(0, await db.QaFgAllocations.CountAsync());
         Assert.Equal("NEW", (await fixture.Service.GetAsync(saved.Data.Id)).Data!.Status);

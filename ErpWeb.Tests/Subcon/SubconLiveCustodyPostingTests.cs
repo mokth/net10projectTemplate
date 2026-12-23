@@ -2873,7 +2873,7 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
         var result = await gr.PostAsync([batchNo]);
         Assert.False(result.Succeeded);
         if (damage == "incoming")
-            Assert.Contains(QaReadinessMessages.IncomingFrozen, result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("approved incoming quality inspection delivery", result.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(before, await SnapshotAsync());
     }
 
