@@ -959,7 +959,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         }
 
         await DiscardDraftIfNeededAsync();
-        Navigation.NavigateTo("/purchase/orders");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/orders");
     }
 
     protected void OnClose() => DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/orders");
@@ -1055,7 +1055,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         ConfirmDiscardVisible = false;
         _isDirty = false;
         await DiscardDraftIfNeededAsync();
-        Navigation.NavigateTo("/purchase/orders");
+        DocumentReturnNavigation.NavigateBack(Navigation, "/purchase/orders");
     }
 
     protected async Task ReloadLatestAsync()

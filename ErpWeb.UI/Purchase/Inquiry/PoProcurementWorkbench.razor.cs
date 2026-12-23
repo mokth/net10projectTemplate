@@ -14,16 +14,21 @@ namespace ErpWeb.UI.Purchase.Inquiry;
 
 public partial class PoProcurementWorkbench : PoInquiryPageBase
 {
+    public const string WorkbenchRoute = "/purchase/inquiry/workbench";
+
     [Inject] private IConfiguration Configuration { get; set; } = default!;
+    [Inject] private IAccessRightService AccessRights { get; set; } = default!;
 
     protected bool IsFeatureEnabled { get; private set; }
     protected bool SummaryLoading { get; private set; }
+    protected bool QuickNavBusy { get; private set; }
     protected DateTime AsOfDate { get; private set; }
     protected DateTime? LastRefreshed { get; private set; }
     protected string? DraftSupplier { get; set; }
     protected string? DraftBuyer { get; set; }
     protected string? SelectedMetric { get; private set; }
     protected string? GridErrorMessage { get; private set; }
+    protected IReadOnlyList<WorkbenchQuickLink> AuthorizedQuickLinks { get; private set; } = [];
     protected int? SelectedCount => Cards.FirstOrDefault(x => x.Key == SelectedMetric)?.Count;
 
     protected PoInquiryGridDataSource<PoPrStatusRow> PrDataSource { get; private set; } = default!;
@@ -109,7 +114,62 @@ public partial class PoProcurementWorkbench : PoInquiryPageBase
         DueSoonDataSource = new(SearchDueSoonAsync, OnGridError);
         RniDataSource = new(SearchRniAsync, OnGridError);
         UpdateGridFilters();
+        await RefreshQuickLinksAsync();
         await LoadSummaryAsync();
+    }
+
+    protected Task OnSupplierFilterSelected(PoSupplierLookupRow row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        DraftSupplier = row.SuppCode;
+        return Task.CompletedTask;
+    }
+
+    protected Task OnSupplierFilterCleared()
+    {
+        DraftSupplier = null;
+        return Task.CompletedTask;
+    }
+
+    protected async Task OpenQuickLinkAsync(WorkbenchQuickLink link)
+    {
+        if (QuickNavBusy || !IsFeatureEnabled)
+        {
+            return;
+        }
+
+        QuickNavBusy = true;
+        try
+        {
+            var allowed = await PoProcurementWorkbenchQuickLinks.IsAuthorizedAsync(AccessRights, link.MenuCode);
+            if (!allowed)
+            {
+                await RefreshQuickLinksAsync();
+                ErrorMessage = $"Access denied for {link.Label}.";
+                return;
+            }
+
+            ErrorMessage = null;
+            Navigation.NavigateTo(PoProcurementWorkbenchQuickLinks.BuildTargetUrl(link.Route));
+        }
+        finally
+        {
+            QuickNavBusy = false;
+        }
+    }
+
+    private async Task RefreshQuickLinksAsync()
+    {
+        var visible = new List<WorkbenchQuickLink>();
+        foreach (var link in PoProcurementWorkbenchQuickLinks.All)
+        {
+            if (await PoProcurementWorkbenchQuickLinks.IsAuthorizedAsync(AccessRights, link.MenuCode))
+            {
+                visible.Add(link);
+            }
+        }
+
+        AuthorizedQuickLinks = visible;
     }
 
     protected async Task ApplyWorkbenchFiltersAsync()
@@ -321,4 +381,35 @@ public partial class PoProcurementWorkbench : PoInquiryPageBase
         string Definition,
         int? Count = null,
         string? UnavailableReason = null);
+}
+
+public sealed record WorkbenchQuickLink(
+    string Key,
+    string Label,
+    string Route,
+    string MenuCode,
+    string IconCssClass);
+
+public static class PoProcurementWorkbenchQuickLinks
+{
+    public static IReadOnlyList<WorkbenchQuickLink> All { get; } =
+    [
+        new("pr", "New PR", "/purchase/requisitions/new", MenuCodes.PurchaseRequisition, "fa-solid fa-file-circle-plus"),
+        new("po", "New PO", "/purchase/orders/new", MenuCodes.PurchaseOrder, "fa-solid fa-cart-plus"),
+        new("gr", "New Goods Receipt", "/inventory/goods-receipts/new", MenuCodes.InventoryGoodsReceipt, "fa-solid fa-truck-ramp-box"),
+        new("pi", "New Purchase Invoice", "/purchase/invoices/new", MenuCodes.PurchaseInvoice, "fa-solid fa-file-invoice-dollar")
+    ];
+
+    public static async Task<bool> IsAuthorizedAsync(
+        IAccessRightService accessRights,
+        string menuCode,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(accessRights);
+        return await accessRights.CanAsync(menuCode, PermissionCodes.Access, cancellationToken)
+            && await accessRights.CanAsync(menuCode, PermissionCodes.Add, cancellationToken);
+    }
+
+    public static string BuildTargetUrl(string targetRoute) =>
+        DocumentReturnNavigation.WithReturnUrl(targetRoute, PoProcurementWorkbench.WorkbenchRoute);
 }

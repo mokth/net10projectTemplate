@@ -4,6 +4,7 @@
 @using ErpWeb.Core.Purchase
 @using ErpWeb.UI.Components.Common.DataGrid
 @using ErpWeb.UI.Components.Security
+@using ErpWeb.UI.Purchase.Lookups
 
 <PageTitle>Procurement Workbench</PageTitle>
 
@@ -43,6 +44,23 @@
                 </div>
             </header>
 
+            @if (AuthorizedQuickLinks.Count > 0)
+            {
+                <section class="proc-workbench-quicklinks" aria-label="Create procurement documents">
+                    <span class="proc-workbench-quicklinks__label">Quick create</span>
+                    <div class="proc-workbench-quicklinks__actions">
+                        @foreach (var link in AuthorizedQuickLinks)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="@link.Label"
+                                      IconCssClass="@link.IconCssClass"
+                                      Click="@(() => OpenQuickLinkAsync(link))"
+                                      Enabled="@(!QuickNavBusy)" />
+                        }
+                    </div>
+                </section>
+            }
+
             <section class="proc-workbench-cards" aria-label="Procurement action counts">
                 @foreach (var card in Cards)
                 {
@@ -77,9 +95,12 @@
 
             <section class="iv-card">
                 <div class="iv-toolbar-row proc-workbench-filters">
-                    <DxTextBox @bind-Text="DraftSupplier"
-                               NullText="Supplier code · all suppliers"
-                               ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                    <div class="proc-workbench-filters__supplier">
+                        <PoSupplierPicker SuppCode="@DraftSupplier"
+                                          Selected="@OnSupplierFilterSelected"
+                                          Cleared="@OnSupplierFilterCleared"
+                                          NullText="Supplier · all suppliers" />
+                    </div>
                     <DxTextBox @bind-Text="DraftBuyer"
                                NullText="Buyer code · all buyers"
                                ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
