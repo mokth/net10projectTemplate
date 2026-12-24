@@ -45,12 +45,20 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected bool CanEditPermission;
     protected bool CanSubmitPermission;
     protected ProcurementApprovalInstanceDto? ApprovalInstance { get; set; }
-    protected string? ApprovalBadge => ApprovalInstance is null ? null : $"Approval: {ApprovalInstance.Status}";
+    protected string? ApprovalBadge => ApprovalInstance is null
+        ? null
+        : $"Approval: {ProcurementApprovalListingHelper.FormatDisplayStatus(ApprovalInstance.Status, policyEnabled: false, isEditableDocumentStatus: false)}";
     protected bool ApprovalLocksEdits =>
         ApprovalInstance is not null
-        && (string.Equals(ApprovalInstance.Status, ErpWeb.Model.Entities.Purchase.ProcurementApprovalStatuses.Pending, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(ApprovalInstance.Status, ErpWeb.Model.Entities.Purchase.ProcurementApprovalStatuses.Approved, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(ApprovalInstance.Status, ErpWeb.Model.Entities.Purchase.ProcurementApprovalStatuses.NotRequired, StringComparison.OrdinalIgnoreCase));
+        && ProcurementApprovalListingHelper.IsEditLockedStatus(ApprovalInstance.Status);
+    protected string FooterHint =>
+        ApprovalLocksEdits
+            ? $"{ApprovalBadge} — read-only · {LineCountLabel}"
+            : IsReadOnlyPresentation
+                ? LineCountLabel
+                : IsCleanEditMode
+                    ? $"No unsaved changes · {LineCountLabel}"
+                    : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
     protected bool CanSubmitApproval =>
         !IsNewMode
         && !IsCopyMode
@@ -169,7 +177,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected bool IsClosedStatus => string.Equals(StatusDisplay, PoOrderStatuses.Closed, StringComparison.OrdinalIgnoreCase);
     protected bool IsCancelledStatus => string.Equals(StatusDisplay, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
     protected bool IsHistoricalRevision => !IsLatest || (PoRelNo is not null && PoRelNoDisplay != 0);
-    protected bool IsReadOnlyPresentation => IsViewMode || IsClosedStatus || IsCancelledStatus || IsHistoricalRevision;
+    protected bool IsReadOnlyPresentation => IsViewMode || IsClosedStatus || IsCancelledStatus || IsHistoricalRevision || ApprovalLocksEdits;
     protected bool CanEditDocument =>
         (IsNewMode || IsEditMode || IsCopyMode || IsReviseMode)
         && !IsViewMode
@@ -189,6 +197,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         && !IsClosedStatus
         && !IsCancelledStatus
         && !IsHistoricalRevision
+        && !ApprovalLocksEdits
         && !string.IsNullOrWhiteSpace(PoNo);
     protected string PageHeading =>
         IsNewMode ? "New purchase order"

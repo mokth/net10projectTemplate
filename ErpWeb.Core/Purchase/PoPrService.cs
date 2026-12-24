@@ -222,7 +222,8 @@ public sealed class PoPrService : IPoPrService
                 SortField: query.SortField,
                 SortDescending: query.SortDescending,
                 Skip: query.Skip,
-                Take: query.Take),
+                Take: query.Take,
+                ApprovalStatus: string.IsNullOrWhiteSpace(query.ApprovalStatus) ? null : query.ApprovalStatus.Trim()),
             cancellationToken);
 
         var prNos = rows.Select(x => x.PrNo).ToList();
@@ -254,6 +255,31 @@ public sealed class PoPrService : IPoPrService
                 prNos,
                 cancellationToken);
 
+        var approvalPolicyEnabled = await db.ProcurementApprovalPolicies.AsNoTracking()
+            .AnyAsync(x =>
+                x.CompanyCode == context.CompanyCode
+                && x.DocType == ProcurementApprovalDocTypes.Pr
+                && x.IsPublished
+                && x.Enabled,
+                cancellationToken);
+
+        var approvalByPr = prNos.Count == 0
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : (await db.ProcurementApprovalInstances.AsNoTracking()
+                .Where(x =>
+                    x.CompanyCode == context.CompanyCode
+                    && x.BranchCode == context.BranchCode
+                    && x.DocType == ProcurementApprovalDocTypes.Pr
+                    && x.DocRev == 0
+                    && prNos.Contains(x.DocNo))
+                .Select(x => new { x.DocNo, x.Cycle, x.Status })
+                .ToListAsync(cancellationToken))
+                .GroupBy(x => x.DocNo, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.OrderByDescending(x => x.Cycle).First().Status,
+                    StringComparer.OrdinalIgnoreCase);
+
         var statsByPr = detailStats.ToDictionary(x => x.PrNo, StringComparer.OrdinalIgnoreCase);
         var canEdit = await CanAsync(PermissionCodes.Edit, cancellationToken);
         var canDelete = await CanAsync(PermissionCodes.Delete, cancellationToken);
@@ -267,6 +293,16 @@ public sealed class PoPrService : IPoPrService
                 statsByPr.TryGetValue(x.PrNo, out var stats);
                 var hasAnyPo = !string.IsNullOrWhiteSpace(x.PoNo) || (stats?.HasConsumed ?? false);
                 var editable = IsEditableStatus(x.Status);
+                approvalByPr.TryGetValue(x.PrNo, out var rawApprovalStatus);
+                var effectiveApprovalStatus = rawApprovalStatus
+                    ?? (string.Equals(x.Status, PoPrStatuses.Approved, StringComparison.OrdinalIgnoreCase)
+                        ? ProcurementApprovalStatuses.Approved
+                        : null);
+                var isApprovalLocked = ProcurementApprovalListingHelper.IsEditLockedStatus(rawApprovalStatus);
+                var approvalDisplay = ProcurementApprovalListingHelper.FormatDisplayStatus(
+                    effectiveApprovalStatus,
+                    approvalPolicyEnabled,
+                    editable);
                 var gross = PoPrCalc.RoundMoney(stats?.Gross ?? 0m);
                 var taxes = PoPrCalc.RoundMoney(stats?.Taxes ?? 0m);
                 return new PoPrListRow
@@ -274,6 +310,9 @@ public sealed class PoPrService : IPoPrService
                     PrNo = x.PrNo,
                     CreateDt = x.CreateDt,
                     Status = x.Status,
+                    ApprovalStatus = effectiveApprovalStatus,
+                    ApprovalStatusDisplay = approvalDisplay,
+                    IsApprovalLocked = isApprovalLocked,
                     Requester = x.Requester,
                     DeptCode = x.DeptCode,
                     PrType = x.PrType,
@@ -291,7 +330,7 @@ public sealed class PoPrService : IPoPrService
                     ModifiedDate = x.ModifiedDate,
                     ModifiedBy = x.ModifiedBy,
                     RowVersion = x.RowVersion ?? [],
-                    CanEdit = canEdit && editable,
+                    CanEdit = canEdit && editable && !isApprovalLocked,
                     CanDelete = canDelete && editable && !hasAnyPo,
                     CanCancel = canCancel && editable && !hasAnyPo
                 };

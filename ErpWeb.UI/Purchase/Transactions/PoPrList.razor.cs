@@ -4,6 +4,7 @@ using DevExpress.Blazor;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Security;
+using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.UI.Components.Common.DataGrid;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
@@ -38,9 +39,11 @@ public partial class PoPrList : PageBase, IDisposable
     protected bool CanCancel;
 
     protected string? AppliedStatus;
+    protected string? AppliedApprovalStatus;
     protected DateTime? AppliedDateFrom;
     protected DateTime? AppliedDateTo;
     protected string DraftStatusKey = "all";
+    protected string DraftApprovalStatusKey = "all";
     protected DateTime? DraftDateFrom;
     protected DateTime? DraftDateTo;
 
@@ -52,6 +55,7 @@ public partial class PoPrList : PageBase, IDisposable
     protected bool HasActiveFilters =>
         !string.IsNullOrWhiteSpace(SearchText)
         || !string.IsNullOrWhiteSpace(AppliedStatus)
+        || !string.IsNullOrWhiteSpace(AppliedApprovalStatus)
         || AppliedDateFrom is not null
         || AppliedDateTo is not null;
 
@@ -66,21 +70,34 @@ public partial class PoPrList : PageBase, IDisposable
         new(PoPrStatuses.Cancelled, "CANCELLED")
     ];
 
+    protected IReadOnlyList<StatusFilterOption> ApprovalFilterOptions { get; } =
+    [
+        new("all", "All"),
+        new(ProcurementApprovalListingHelper.NotSubmittedFilterKey, "NOT SUBMITTED"),
+        new(ProcurementApprovalStatuses.Pending, "PENDING"),
+        new(ProcurementApprovalStatuses.Approved, "APPROVED"),
+        new(ProcurementApprovalStatuses.NotRequired, "NOT REQUIRED"),
+        new(ProcurementApprovalStatuses.Returned, "RETURNED"),
+        new(ProcurementApprovalStatuses.Rejected, "REJECTED"),
+        new(ProcurementApprovalStatuses.Withdrawn, "WITHDRAWN")
+    ];
+
     protected List<GridColumnData> Columns { get; } =
     [
         new() { Caption = "PR No.", FieldName = nameof(PoPrListRow.PrNo), SortIndex = 0, VisibleIndex = 1, Size = GridColumnSize.DocumentNo },
         new() { Caption = "Date", FieldName = nameof(PoPrListRow.CreateDt), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
         new() { Caption = "Status", FieldName = nameof(PoPrListRow.Status), Width = "140px", VisibleIndex = 3, Size = GridColumnSize.Status },
-        new() { Caption = "Requester", FieldName = nameof(PoPrListRow.Requester), VisibleIndex = 4, Size = GridColumnSize.Name },
-        new() { Caption = "Dept", FieldName = nameof(PoPrListRow.DeptCode), VisibleIndex = 5, Size = GridColumnSize.Code },
-        new() { Caption = "Type", FieldName = nameof(PoPrListRow.PrType), Width = "110px", VisibleIndex = 6, Size = GridColumnSize.Tiny },
-        new() { Caption = "Remaining", FieldName = nameof(PoPrListRow.RemainingQty), DisplayFormat = "n4", VisibleIndex = 7, Size = GridColumnSize.Quantity },
-        new() { Caption = "Currency", FieldName = nameof(PoPrListRow.Currency), VisibleIndex = 8, Size = GridColumnSize.Code },
-        new() { Caption = "Total", FieldName = nameof(PoPrListRow.Total), VisibleIndex = 9, DisplayFormat = "n2", Size = GridColumnSize.Amount },
-        new() { Caption = "Lines", FieldName = nameof(PoPrListRow.LineCount), Width = "80px", VisibleIndex = 10, Size = GridColumnSize.Tiny },
-        new() { Caption = "PO No.", FieldName = nameof(PoPrListRow.PoNo), VisibleIndex = 11, Size = GridColumnSize.DocumentNo },
-        new() { Caption = "Remarks", FieldName = nameof(PoPrListRow.Remarks), VisibleIndex = 12, Size = GridColumnSize.LongText },
-        ..AuditColumns.For(startVisibleIndex: 13)
+        new() { Caption = "Approval", FieldName = nameof(PoPrListRow.ApprovalStatusDisplay), Width = "145px", MinWidth = 120, VisibleIndex = 4, Size = GridColumnSize.Status, AllowSort = false },
+        new() { Caption = "Requester", FieldName = nameof(PoPrListRow.Requester), VisibleIndex = 5, Size = GridColumnSize.Name },
+        new() { Caption = "Dept", FieldName = nameof(PoPrListRow.DeptCode), VisibleIndex = 6, Size = GridColumnSize.Code },
+        new() { Caption = "Type", FieldName = nameof(PoPrListRow.PrType), Width = "110px", VisibleIndex = 7, Size = GridColumnSize.Tiny },
+        new() { Caption = "Remaining", FieldName = nameof(PoPrListRow.RemainingQty), DisplayFormat = "n4", VisibleIndex = 8, Size = GridColumnSize.Quantity },
+        new() { Caption = "Currency", FieldName = nameof(PoPrListRow.Currency), VisibleIndex = 9, Size = GridColumnSize.Code },
+        new() { Caption = "Total", FieldName = nameof(PoPrListRow.Total), VisibleIndex = 10, DisplayFormat = "n2", Size = GridColumnSize.Amount },
+        new() { Caption = "Lines", FieldName = nameof(PoPrListRow.LineCount), Width = "80px", VisibleIndex = 11, Size = GridColumnSize.Tiny },
+        new() { Caption = "PO No.", FieldName = nameof(PoPrListRow.PoNo), VisibleIndex = 12, Size = GridColumnSize.DocumentNo },
+        new() { Caption = "Remarks", FieldName = nameof(PoPrListRow.Remarks), VisibleIndex = 13, Size = GridColumnSize.LongText },
+        ..AuditColumns.For(startVisibleIndex: 14)
     ];
 
     protected List<ButtonInfo> Buttons { get; set; } = [];
@@ -171,6 +188,30 @@ public partial class PoPrList : PageBase, IDisposable
         }
     }
 
+    protected bool IsRowActionEnabled(PoPrListRow row, ButtonInfo button)
+    {
+        var mode = (button.Text ?? string.Empty).ToUpperInvariant();
+        if (mode == "EDIT")
+        {
+            return CanEdit && row.CanEdit;
+        }
+
+        return true;
+    }
+
+    protected string? GetRowActionTooltip(PoPrListRow row, ButtonInfo button)
+    {
+        var mode = (button.Text ?? string.Empty).ToUpperInvariant();
+        if (mode == "EDIT" && !row.CanEdit)
+        {
+            return row.IsApprovalLocked
+                ? $"Cannot edit: approval is {row.ApprovalStatusDisplay}"
+                : $"Cannot edit: status is {row.Status}";
+        }
+
+        return button.ToolTip ?? button.Text;
+    }
+
     protected Task OnActionClick(SelectedButtonInfo<PoPrListRow> info)
     {
         if (info.SelectedRow is null)
@@ -194,7 +235,9 @@ public partial class PoPrList : PageBase, IDisposable
 
             if (!info.SelectedRow.CanEdit)
             {
-                ErrorMessage = $"Purchase requisition {info.SelectedRow.PrNo} cannot be edited ({info.SelectedRow.Status}).";
+                ErrorMessage = info.SelectedRow.IsApprovalLocked
+                    ? $"Purchase requisition {info.SelectedRow.PrNo} cannot be edited (Approval: {info.SelectedRow.ApprovalStatusDisplay})."
+                    : $"Purchase requisition {info.SelectedRow.PrNo} cannot be edited ({info.SelectedRow.Status}).";
                 return Task.CompletedTask;
             }
 
@@ -257,6 +300,7 @@ public partial class PoPrList : PageBase, IDisposable
     protected void OpenFilterPopup()
     {
         DraftStatusKey = string.IsNullOrWhiteSpace(AppliedStatus) ? "all" : AppliedStatus;
+        DraftApprovalStatusKey = string.IsNullOrWhiteSpace(AppliedApprovalStatus) ? "all" : AppliedApprovalStatus;
         DraftDateFrom = AppliedDateFrom;
         DraftDateTo = AppliedDateTo;
         FilterPopupVisible = true;
@@ -266,6 +310,7 @@ public partial class PoPrList : PageBase, IDisposable
     {
         CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
+        AppliedApprovalStatus = string.Equals(DraftApprovalStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftApprovalStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
         FilterPopupVisible = false;
@@ -277,9 +322,11 @@ public partial class PoPrList : PageBase, IDisposable
     {
         CancelPendingSearch();
         DraftStatusKey = "all";
+        DraftApprovalStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
         AppliedStatus = null;
+        AppliedApprovalStatus = null;
         AppliedDateFrom = null;
         AppliedDateTo = null;
         FilterPopupVisible = false;
@@ -422,6 +469,12 @@ public partial class PoPrList : PageBase, IDisposable
         string.Equals(status, PoPrStatuses.Cancelled, StringComparison.OrdinalIgnoreCase) ? "is-off" :
         string.Equals(status, PoPrStatuses.PartiallyOrdered, StringComparison.OrdinalIgnoreCase) ? "is-hold" : "is-hold";
 
+    protected static string ApprovalChipClass(string? status) =>
+        string.Equals(status, ProcurementApprovalStatuses.Approved, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, ProcurementApprovalStatuses.NotRequired, StringComparison.OrdinalIgnoreCase) ? "is-on" :
+        string.Equals(status, ProcurementApprovalStatuses.Rejected, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, ProcurementApprovalStatuses.Cancelled, StringComparison.OrdinalIgnoreCase) ? "is-off" : "is-hold";
+
     private Task BeginDeleteAsync()
     {
         if (!CanDelete) { StatusMessage = "Access Denied!!"; return Task.CompletedTask; }
@@ -506,6 +559,7 @@ public partial class PoPrList : PageBase, IDisposable
         {
             SearchText = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim(),
             Status = AppliedStatus,
+            ApprovalStatus = AppliedApprovalStatus,
             DateFrom = AppliedDateFrom,
             DateTo = AppliedDateTo,
             SortDescending = true
@@ -600,6 +654,7 @@ public sealed class PoPrGridDataSource : GridCustomDataSource
         {
             SearchText = source.SearchText,
             Status = source.Status,
+            ApprovalStatus = source.ApprovalStatus,
             DateFrom = source.DateFrom,
             DateTo = source.DateTo,
             SortField = source.SortField,

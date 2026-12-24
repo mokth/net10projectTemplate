@@ -425,11 +425,22 @@ public sealed partial class PoOrderService : IPoOrderService
 		PoOrderOperationResult result;
 		await using (AppDbContext db = await _dbFactory.CreateDbContextAsync(cancellationToken))
 		{
-			(IReadOnlyList<PoOrder> Rows, int TotalCount) tuple = await _repository.SearchLatestPagedAsync(db, context.CompanyCode, context.BranchCode, new PoOrderSearchArgs(string.IsNullOrWhiteSpace(query.SearchText) ? null : query.SearchText.Trim(), string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim(), query.DateFrom, query.DateTo, _options.SelfViewEdit ? uid : null, query.SortField, query.SortDescending, query.Skip, query.Take), cancellationToken);
+			(IReadOnlyList<PoOrder> Rows, int TotalCount) tuple = await _repository.SearchLatestPagedAsync(db, context.CompanyCode, context.BranchCode, new PoOrderSearchArgs(string.IsNullOrWhiteSpace(query.SearchText) ? null : query.SearchText.Trim(), string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim(), query.DateFrom, query.DateTo, _options.SelfViewEdit ? uid : null, query.SortField, query.SortDescending, query.Skip, query.Take, string.IsNullOrWhiteSpace(query.ApprovalStatus) ? null : query.ApprovalStatus.Trim()), cancellationToken);
 			IReadOnlyList<PoOrder> rows = tuple.Rows;
 			int total = tuple.TotalCount;
 			IReadOnlyDictionary<string, string?> itemTypes = await LoadItemTypesAsync(db, context.CompanyCode, from x in rows.SelectMany((PoOrder x) => x.Details)
 				select x.ICode, cancellationToken);
+			bool approvalPolicyEnabled = await db.ProcurementApprovalPolicies.AsNoTracking()
+				.AnyAsync(x => x.CompanyCode == context.CompanyCode && x.DocType == ProcurementApprovalDocTypes.Po && x.IsPublished && x.Enabled, cancellationToken);
+			List<string> poNos = rows.Select(x => x.PoNo).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+			Dictionary<(string PoNo, short PoRelNo), string> approvalByPo = poNos.Count == 0
+				? new Dictionary<(string PoNo, short PoRelNo), string>()
+				: (await db.ProcurementApprovalInstances.AsNoTracking()
+					.Where(x => x.CompanyCode == context.CompanyCode && x.BranchCode == context.BranchCode && x.DocType == ProcurementApprovalDocTypes.Po && poNos.Contains(x.DocNo))
+					.Select(x => new { x.DocNo, x.DocRev, x.Cycle, x.Status })
+					.ToListAsync(cancellationToken))
+					.GroupBy(x => (PoNo: x.DocNo.ToUpperInvariant(), PoRelNo: x.DocRev))
+					.ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Cycle).First().Status);
 			bool canEdit = await CanAsync("EDIT", cancellationToken);
 			bool canDelete = await CanAsync("DELETE", cancellationToken);
 			bool canCancel = await CanAsync("CANCEL", cancellationToken);
@@ -439,7 +450,11 @@ public sealed partial class PoOrderService : IPoOrderService
 			result = PoOrderOperationResult.OkList(new PoOrderListPage
 			{
 				TotalCount = total,
-				Rows = rows.Select((PoOrder x) => MapListRow(x, itemTypes, canEdit, canDelete, canCancel, canRevise, canClose, canReopen)).ToList()
+				Rows = rows.Select((PoOrder x) =>
+				{
+					approvalByPo.TryGetValue((x.PoNo.ToUpperInvariant(), x.PoRelNo), out var rawApprovalStatus);
+					return MapListRow(x, itemTypes, canEdit, canDelete, canCancel, canRevise, canClose, canReopen, rawApprovalStatus, approvalPolicyEnabled);
+				}).ToList()
 			});
 		}
 		return result;
@@ -466,6 +481,21 @@ public sealed partial class PoOrderService : IPoOrderService
 		if (!source.IsLatest || !string.Equals(source.Status, "NEW", StringComparison.OrdinalIgnoreCase))
 		{
 			return PoOrderOperationResult.Fail("Only the latest NEW Purchase Order can be revised.");
+		}
+		UserContext context = ValidateUserContext();
+		if (context.Error == null)
+		{
+			await using AppDbContext db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+			string? approvalStatus = await db.ProcurementApprovalInstances.AsNoTracking()
+				.Where(x => x.CompanyCode == context.CompanyCode && x.BranchCode == context.BranchCode && x.DocType == ProcurementApprovalDocTypes.Po && x.DocNo == source.PoNo && x.DocRev == source.PoRelNo)
+				.OrderByDescending(x => x.Cycle)
+				.Select(x => x.Status)
+				.FirstOrDefaultAsync(cancellationToken);
+			if (ProcurementApprovalListingHelper.IsEditLockedStatus(approvalStatus))
+			{
+				string display = ProcurementApprovalListingHelper.FormatDisplayStatus(approvalStatus, policyEnabled: true, isEditableDocumentStatus: true);
+				return PoOrderOperationResult.Fail($"Purchase Order {source.PoNo} cannot be revised (Approval: {display}).");
+			}
 		}
 		return PoOrderOperationResult.OkDocument(CloneDraft(source, source.PoNo, (short)(source.PoRelNo + 1), resetPrAndReceive: false));
 	}
@@ -2562,12 +2592,14 @@ public sealed partial class PoOrderService : IPoOrderService
 		detail.Requester = line.Requester;
 	}
 
-	private PoOrderListRow MapListRow(PoOrder header, IReadOnlyDictionary<string, string?> itemTypes, bool canEdit, bool canDelete, bool canCancel, bool canRevise, bool canClose, bool canReopen)
+	private PoOrderListRow MapListRow(PoOrder header, IReadOnlyDictionary<string, string?> itemTypes, bool canEdit, bool canDelete, bool canCancel, bool canRevise, bool canClose, bool canReopen, string? rawApprovalStatus, bool approvalPolicyEnabled)
 	{
 		(decimal, decimal, decimal) tuple = PoOrderCalc.SumTotals(header.Details.Select((PoOrderDetail x) => (NetAmount: x.NetAmount, TaxAmount: x.TaxAmount)));
 		bool flag = IsForceClosed(header, itemTypes);
 		bool flag2 = header.Details.Any((PoOrderDetail x) => x.RecvQty > 0m);
 		bool flag3 = (header.Status == "NEW" || header.Status == "OPEN" || header.Status == "RECEIVED") && !flag;
+		bool isApprovalLocked = ProcurementApprovalListingHelper.IsEditLockedStatus(rawApprovalStatus);
+		string approvalDisplay = ProcurementApprovalListingHelper.FormatDisplayStatus(rawApprovalStatus, approvalPolicyEnabled, flag3);
 		bool canDelete2 = canDelete && (header.Status == "NEW" || header.Status == "OPEN") && !flag2;
 		bool canCancel2 = canCancel && !IsTerminal(header.Status) && !flag2 && !flag;
 		bool canForceClose = canClose && !IsTerminal(header.Status) && PoOrderCalc.HasRemainingBalance(header.Details, (PoOrderDetail d) => IsServiceLine(d, itemTypes));
@@ -2578,6 +2610,9 @@ public sealed partial class PoOrderService : IPoOrderService
 			PoRelNo = header.PoRelNo,
 			PoDate = header.PoDate,
 			Status = header.Status,
+			ApprovalStatus = rawApprovalStatus,
+			ApprovalStatusDisplay = approvalDisplay,
+			IsApprovalLocked = isApprovalLocked,
 			VendCode = header.VendCode,
 			VendName = header.VendName,
 			Buyer = header.Buyer,
@@ -2594,10 +2629,10 @@ public sealed partial class PoOrderService : IPoOrderService
 			ModifiedDate = header.ModifiedDate,
 			ModifiedBy = header.ModifiedBy,
 			RowVersion = (header.RowVersion ?? Array.Empty<byte>()),
-			CanEdit = (canEdit && flag3),
+			CanEdit = (canEdit && flag3 && !isApprovalLocked),
 			CanDelete = canDelete2,
 			CanCancel = canCancel2,
-			CanRevise = (canRevise && header.Status == "NEW"),
+			CanRevise = (canRevise && header.Status == "NEW" && !isApprovalLocked),
 			CanForceClose = canForceClose,
 			CanReopen = canReopen2,
 			IsForceClosed = flag

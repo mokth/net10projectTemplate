@@ -668,7 +668,7 @@ else
             </section>
 
             <footer class="sdoc-footer">
-                <p class="sdoc-footer__hint">@(IsReadOnlyPresentation ? LineCountLabel : IsCleanEditMode ? $"No unsaved changes · {LineCountLabel}" : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}")</p>
+                <p class="sdoc-footer__hint">@FooterHint</p>
                 <div class="sdoc-footer__actions">
                     @if (IsReadOnlyPresentation)
                     {

@@ -105,14 +105,22 @@ public partial class PoPr : PageBase, IAsyncDisposable
     protected bool IsViewMode => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
     protected bool IsCancelledStatus => string.Equals(StatusDisplay, PoPrStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
     protected bool IsApprovedStatus => string.Equals(StatusDisplay, PoPrStatuses.Approved, StringComparison.OrdinalIgnoreCase);
-    protected bool IsReadOnlyPresentation => IsViewMode || IsCancelledStatus || IsApprovedStatus;
+    protected bool IsReadOnlyPresentation => IsViewMode || IsCancelledStatus || IsApprovedStatus || ApprovalLocksEdits;
     protected ProcurementApprovalInstanceDto? ApprovalInstance { get; set; }
-    protected string? ApprovalBadge => ApprovalInstance is null ? null : $"Approval: {ApprovalInstance.Status}";
+    protected string? ApprovalBadge => ApprovalInstance is null
+        ? null
+        : $"Approval: {ProcurementApprovalListingHelper.FormatDisplayStatus(ApprovalInstance.Status, policyEnabled: false, isEditableDocumentStatus: false)}";
     protected bool ApprovalLocksEdits =>
         ApprovalInstance is not null
-        && (string.Equals(ApprovalInstance.Status, ErpWeb.Model.Entities.Purchase.ProcurementApprovalStatuses.Pending, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(ApprovalInstance.Status, ErpWeb.Model.Entities.Purchase.ProcurementApprovalStatuses.Approved, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(ApprovalInstance.Status, ErpWeb.Model.Entities.Purchase.ProcurementApprovalStatuses.NotRequired, StringComparison.OrdinalIgnoreCase));
+        && ProcurementApprovalListingHelper.IsEditLockedStatus(ApprovalInstance.Status);
+    protected string FooterHint =>
+        ApprovalLocksEdits
+            ? $"{ApprovalBadge} — read-only · {LineCountLabel}"
+            : IsReadOnlyPresentation
+                ? LineCountLabel
+                : IsCleanEditMode
+                    ? $"No unsaved changes · {LineCountLabel}"
+                    : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
     protected bool CanSubmitApproval =>
         !IsNewMode
         && !IsCopyMode
@@ -134,6 +142,7 @@ public partial class PoPr : PageBase, IAsyncDisposable
         && CanEditPermission
         && !IsCancelledStatus
         && !IsApprovedStatus
+        && !ApprovalLocksEdits
         && !string.IsNullOrWhiteSpace(PrNo);
     protected bool IsRepairType =>
         string.Equals(PrType, PoPrTypes.Repair, StringComparison.OrdinalIgnoreCase);

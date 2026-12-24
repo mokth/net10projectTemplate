@@ -170,8 +170,8 @@
                                                            "info" => ButtonRenderStyle.Info,
                                                            _ => ButtonRenderStyle.Info
                                                        })"
-                                                       Tooltip="@(but.ToolTip ?? but.Text)"
-                                                       Enabled="@but.Enabled"
+                                                       Tooltip="@GetRowActionTooltip(context.DataItem, but)"
+                                                       Enabled="@IsRowActionEnabled(context.DataItem, but)"
                                                        Alignment="ToolbarItemAlignment.Left"
                                                        Click="@(() => OnEditClick(context, but))" />
                                     }

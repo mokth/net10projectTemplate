@@ -121,6 +121,57 @@ WHERE CompanyCode = {company}
             query = query.Where(x => x.Status == status);
         }
 
+        if (!string.IsNullOrWhiteSpace(args.ApprovalStatus))
+        {
+            var approvalStatus = args.ApprovalStatus.Trim().ToUpperInvariant();
+            if (approvalStatus == "NOT_SUBMITTED")
+            {
+                query = query.Where(x =>
+                    x.Status != "APPROVED"
+                    && !db.ProcurementApprovalInstances.Any(a =>
+                        a.CompanyCode == company
+                        && a.BranchCode == branch
+                        && a.DocType == ProcurementApprovalDocTypes.Pr
+                        && a.DocNo == x.PrNo
+                        && a.DocRev == 0));
+            }
+            else if (approvalStatus == ProcurementApprovalStatuses.Approved)
+            {
+                query = query.Where(x =>
+                    db.ProcurementApprovalInstances
+                        .Where(a =>
+                            a.CompanyCode == company
+                            && a.BranchCode == branch
+                            && a.DocType == ProcurementApprovalDocTypes.Pr
+                            && a.DocNo == x.PrNo
+                            && a.DocRev == 0)
+                        .OrderByDescending(a => a.Cycle)
+                        .Select(a => a.Status)
+                        .FirstOrDefault() == ProcurementApprovalStatuses.Approved
+                    || (x.Status == "APPROVED"
+                        && !db.ProcurementApprovalInstances.Any(a =>
+                            a.CompanyCode == company
+                            && a.BranchCode == branch
+                            && a.DocType == ProcurementApprovalDocTypes.Pr
+                            && a.DocNo == x.PrNo
+                            && a.DocRev == 0)));
+            }
+            else
+            {
+                query = query.Where(x =>
+                    db.ProcurementApprovalInstances
+                        .Where(a =>
+                            a.CompanyCode == company
+                            && a.BranchCode == branch
+                            && a.DocType == ProcurementApprovalDocTypes.Pr
+                            && a.DocNo == x.PrNo
+                            && a.DocRev == 0)
+                        .OrderByDescending(a => a.Cycle)
+                        .Select(a => a.Status)
+                        .FirstOrDefault() == approvalStatus);
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(args.CreatedBy))
         {
             var createdBy = args.CreatedBy.Trim();

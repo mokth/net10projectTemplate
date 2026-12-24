@@ -39,6 +39,8 @@ public class CommonDataGridExBase<T> : ComponentBase
     [Parameter] public List<GridColumnData> Columns { get; set; } = new();
     [Parameter] public List<ButtonInfo> Buttons { get; set; } = new();
     [Parameter] public List<ButtonInfo> ActionButtons { get; set; } = new();
+    [Parameter] public Func<T, ButtonInfo, bool>? ActionButtonEnabled { get; set; }
+    [Parameter] public Func<T, ButtonInfo, string?>? ActionButtonTooltip { get; set; }
     [Parameter] public EventCallback<SelectedButtonInfo<T>> OnButtonEventHandle { get; set; }
     [Parameter] public EventCallback<SelectedButtonInfo<T>> OnActionEventHandle { get; set; }
     [Parameter] public EventCallback<SelectedColumnInfo> OnSelectedColumnHandle { get; set; }
@@ -318,6 +320,40 @@ public class CommonDataGridExBase<T> : ComponentBase
         await InvokeAsync(StateHasChanged);
         PreRendered = true;
         await InvokeAsync(StateHasChanged);
+    }
+
+    protected bool IsRowActionEnabled(object? dataItem, ButtonInfo btn)
+    {
+        if (!btn.Enabled)
+        {
+            return false;
+        }
+
+        if (ActionButtonEnabled is null || dataItem is null)
+        {
+            return true;
+        }
+
+        var row = UnwrapRow(dataItem);
+        return row is null || ActionButtonEnabled(row, btn);
+    }
+
+    protected string GetRowActionTooltip(object? dataItem, ButtonInfo btn)
+    {
+        if (ActionButtonTooltip is not null && dataItem is not null)
+        {
+            var row = UnwrapRow(dataItem);
+            if (row is not null)
+            {
+                var custom = ActionButtonTooltip(row, btn);
+                if (!string.IsNullOrWhiteSpace(custom))
+                {
+                    return custom;
+                }
+            }
+        }
+
+        return btn.ToolTip ?? btn.Text;
     }
 
     public async Task OnEditClick(GridCommandColumnCellDisplayTemplateContext context, ButtonInfo btn)

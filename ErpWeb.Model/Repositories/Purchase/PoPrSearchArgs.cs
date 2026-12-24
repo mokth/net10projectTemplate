@@ -9,4 +9,5 @@ public sealed record PoPrSearchArgs(
     string? SortField,
     bool SortDescending,
     int Skip,
-    int Take);
+    int Take,
+    string? ApprovalStatus = null);

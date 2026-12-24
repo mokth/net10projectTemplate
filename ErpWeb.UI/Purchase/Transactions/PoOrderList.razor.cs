@@ -4,6 +4,7 @@ using DevExpress.Blazor;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Security;
+using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.UI.Components.Common.DataGrid;
 using ErpWeb.UI.Components.Pages;
 using Microsoft.AspNetCore.Components;
@@ -39,9 +40,11 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
     protected bool CanReopen;
 
     protected string? AppliedStatus;
+    protected string? AppliedApprovalStatus;
     protected DateTime? AppliedDateFrom;
     protected DateTime? AppliedDateTo;
     protected string DraftStatusKey = "all";
+    protected string DraftApprovalStatusKey = "all";
     protected DateTime? DraftDateFrom;
     protected DateTime? DraftDateTo;
 
@@ -64,6 +67,7 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
     protected bool HasActiveFilters =>
         !string.IsNullOrWhiteSpace(SearchText)
         || !string.IsNullOrWhiteSpace(AppliedStatus)
+        || !string.IsNullOrWhiteSpace(AppliedApprovalStatus)
         || AppliedDateFrom is not null
         || AppliedDateTo is not null;
 
@@ -79,6 +83,18 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
         new(PoOrderStatuses.Checked, "CHECKED")
     ];
 
+    protected IReadOnlyList<StatusFilterOption> ApprovalFilterOptions { get; } =
+    [
+        new("all", "All"),
+        new(ProcurementApprovalListingHelper.NotSubmittedFilterKey, "NOT SUBMITTED"),
+        new(ProcurementApprovalStatuses.Pending, "PENDING"),
+        new(ProcurementApprovalStatuses.Approved, "APPROVED"),
+        new(ProcurementApprovalStatuses.NotRequired, "NOT REQUIRED"),
+        new(ProcurementApprovalStatuses.Returned, "RETURNED"),
+        new(ProcurementApprovalStatuses.Rejected, "REJECTED"),
+        new(ProcurementApprovalStatuses.Withdrawn, "WITHDRAWN")
+    ];
+
     protected List<GridColumnData> Columns { get; } =
     [
         new() { Caption = "Date", FieldName = nameof(PoOrderListRow.PoDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 1, Size = GridColumnSize.Date },
@@ -89,9 +105,10 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
         new() { Caption = "Amount", FieldName = nameof(PoOrderListRow.Total), DisplayFormat = "n2", VisibleIndex = 6, Size = GridColumnSize.Amount },
         new() { Caption = "Buyer", FieldName = nameof(PoOrderListRow.Buyer), VisibleIndex = 7, Size = GridColumnSize.Name },
         new() { Caption = "Status", FieldName = nameof(PoOrderListRow.Status), VisibleIndex = 8, Size = GridColumnSize.Status },
-        new() { Caption = "ETA", FieldName = nameof(PoOrderListRow.EtaDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 9, Size = GridColumnSize.Date },
-        new() { Caption = "Currency", FieldName = nameof(PoOrderListRow.CurCode), VisibleIndex = 10, Size = GridColumnSize.Code },
-        ..AuditColumns.For(startVisibleIndex: 11)
+        new() { Caption = "Approval", FieldName = nameof(PoOrderListRow.ApprovalStatusDisplay), Width = "145px", MinWidth = 120, VisibleIndex = 9, Size = GridColumnSize.Status, AllowSort = false },
+        new() { Caption = "ETA", FieldName = nameof(PoOrderListRow.EtaDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 10, Size = GridColumnSize.Date },
+        new() { Caption = "Currency", FieldName = nameof(PoOrderListRow.CurCode), VisibleIndex = 11, Size = GridColumnSize.Code },
+        ..AuditColumns.For(startVisibleIndex: 12)
     ];
 
     protected List<ButtonInfo> Buttons { get; set; } = [];
@@ -183,6 +200,30 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
         }
     }
 
+    protected bool IsRowActionEnabled(PoOrderListRow row, ButtonInfo button)
+    {
+        var mode = (button.Text ?? string.Empty).ToUpperInvariant();
+        if (mode == "EDIT")
+        {
+            return CanEdit && row.CanEdit;
+        }
+
+        return true;
+    }
+
+    protected string? GetRowActionTooltip(PoOrderListRow row, ButtonInfo button)
+    {
+        var mode = (button.Text ?? string.Empty).ToUpperInvariant();
+        if (mode == "EDIT" && !row.CanEdit)
+        {
+            return row.IsApprovalLocked
+                ? $"Cannot edit: approval is {row.ApprovalStatusDisplay}"
+                : $"Cannot edit: status is {row.Status}";
+        }
+
+        return button.ToolTip ?? button.Text;
+    }
+
     protected Task OnActionClick(SelectedButtonInfo<PoOrderListRow> info)
     {
         if (info.SelectedRow is null)
@@ -206,7 +247,9 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
 
             if (!info.SelectedRow.CanEdit)
             {
-                ErrorMessage = $"Purchase order {info.SelectedRow.PoNo} cannot be edited ({info.SelectedRow.Status}).";
+                ErrorMessage = info.SelectedRow.IsApprovalLocked
+                    ? $"Purchase order {info.SelectedRow.PoNo} cannot be edited (Approval: {info.SelectedRow.ApprovalStatusDisplay})."
+                    : $"Purchase order {info.SelectedRow.PoNo} cannot be edited ({info.SelectedRow.Status}).";
                 return Task.CompletedTask;
             }
 
@@ -269,6 +312,7 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
     protected void OpenFilterPopup()
     {
         DraftStatusKey = string.IsNullOrWhiteSpace(AppliedStatus) ? "all" : AppliedStatus;
+        DraftApprovalStatusKey = string.IsNullOrWhiteSpace(AppliedApprovalStatus) ? "all" : AppliedApprovalStatus;
         DraftDateFrom = AppliedDateFrom;
         DraftDateTo = AppliedDateTo;
         FilterPopupVisible = true;
@@ -278,6 +322,7 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
     {
         CancelPendingSearch();
         AppliedStatus = string.Equals(DraftStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftStatusKey;
+        AppliedApprovalStatus = string.Equals(DraftApprovalStatusKey, "all", StringComparison.OrdinalIgnoreCase) ? null : DraftApprovalStatusKey;
         AppliedDateFrom = DraftDateFrom;
         AppliedDateTo = DraftDateTo;
         FilterPopupVisible = false;
@@ -289,9 +334,11 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
     {
         CancelPendingSearch();
         DraftStatusKey = "all";
+        DraftApprovalStatusKey = "all";
         DraftDateFrom = null;
         DraftDateTo = null;
         AppliedStatus = null;
+        AppliedApprovalStatus = null;
         AppliedDateFrom = null;
         AppliedDateTo = null;
         FilterPopupVisible = false;
@@ -387,6 +434,12 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
         string.Equals(status, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase) ? "is-off" :
         string.Equals(status, PoOrderStatuses.Received, StringComparison.OrdinalIgnoreCase) ? "is-on" : "is-hold";
 
+    protected static string ApprovalChipClass(string? status) =>
+        string.Equals(status, ProcurementApprovalStatuses.Approved, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, ProcurementApprovalStatuses.NotRequired, StringComparison.OrdinalIgnoreCase) ? "is-on" :
+        string.Equals(status, ProcurementApprovalStatuses.Rejected, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, ProcurementApprovalStatuses.Cancelled, StringComparison.OrdinalIgnoreCase) ? "is-off" : "is-hold";
+
     private void BeginCopy()
     {
         if (!CanAdd) { StatusMessage = "Access Denied!!"; return; }
@@ -407,7 +460,9 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
         if (_selectedRows.Count != 1) { ErrorMessage = "Select exactly one purchase order to revise."; return; }
         if (!_selectedRows[0].CanRevise)
         {
-            ErrorMessage = $"Purchase order {_selectedRows[0].PoNo} cannot be revised ({_selectedRows[0].Status}).";
+            ErrorMessage = _selectedRows[0].IsApprovalLocked
+                ? $"Purchase order {_selectedRows[0].PoNo} cannot be revised (Approval: {_selectedRows[0].ApprovalStatusDisplay})."
+                : $"Purchase order {_selectedRows[0].PoNo} cannot be revised ({_selectedRows[0].Status}).";
             return;
         }
 
@@ -481,6 +536,7 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
         {
             SearchText = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim(),
             Status = AppliedStatus,
+            ApprovalStatus = AppliedApprovalStatus,
             DateFrom = AppliedDateFrom,
             DateTo = AppliedDateTo,
             SortDescending = true
@@ -577,6 +633,7 @@ public sealed class PoOrderGridDataSource : GridCustomDataSource
         {
             SearchText = source.SearchText,
             Status = source.Status,
+            ApprovalStatus = source.ApprovalStatus,
             DateFrom = source.DateFrom,
             DateTo = source.DateTo,
             SortField = source.SortField,

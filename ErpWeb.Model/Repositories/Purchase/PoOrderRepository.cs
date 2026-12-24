@@ -426,6 +426,35 @@ WHERE CompanyCode = {company}
             query = query.Where(x => x.Status == status);
         }
 
+        if (!string.IsNullOrWhiteSpace(args.ApprovalStatus))
+        {
+            var approvalStatus = args.ApprovalStatus.Trim().ToUpperInvariant();
+            if (approvalStatus == "NOT_SUBMITTED")
+            {
+                query = query.Where(x =>
+                    !db.ProcurementApprovalInstances.Any(a =>
+                        a.CompanyCode == company
+                        && a.BranchCode == branch
+                        && a.DocType == ProcurementApprovalDocTypes.Po
+                        && a.DocNo == x.PoNo
+                        && a.DocRev == x.PoRelNo));
+            }
+            else
+            {
+                query = query.Where(x =>
+                    db.ProcurementApprovalInstances
+                        .Where(a =>
+                            a.CompanyCode == company
+                            && a.BranchCode == branch
+                            && a.DocType == ProcurementApprovalDocTypes.Po
+                            && a.DocNo == x.PoNo
+                            && a.DocRev == x.PoRelNo)
+                        .OrderByDescending(a => a.Cycle)
+                        .Select(a => a.Status)
+                        .FirstOrDefault() == approvalStatus);
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(args.CreatedBy))
         {
             var createdBy = args.CreatedBy.Trim();

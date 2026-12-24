@@ -83,6 +83,8 @@
                                       Columns="@Columns"
                                       Buttons="@Buttons"
                                       ActionButtons="@ActionButtons"
+                                      ActionButtonEnabled="@IsRowActionEnabled"
+                                      ActionButtonTooltip="@GetRowActionTooltip"
                                       KeyName="@nameof(PoPrListRow.PrNo)"
                                       GridKey="po-pr-list"
                                       Title="Purchase Requisitions"
@@ -121,6 +123,10 @@
                                 </span>
                                 <div class="iv-list-compact__meta">
                                     <span class="iv-status @StatusChipClass(row.Status)">@row.Status</span>
+                                    @if (!string.IsNullOrWhiteSpace(row.ApprovalStatusDisplay) && row.ApprovalStatusDisplay != ProcurementApprovalListingHelper.NoneDisplay)
+                                    {
+                                        <span class="iv-status @ApprovalChipClass(row.ApprovalStatus)">@row.ApprovalStatusDisplay</span>
+                                    }
                                     <span class="iv-chip">Rem @row.RemainingQty.ToString("n4")</span>
                                 </div>
                             </button>
@@ -145,6 +151,15 @@
                                         TextFieldName="@nameof(StatusFilterOption.Name)"
                                         ValueFieldName="@nameof(StatusFilterOption.Key)"
                                         @bind-Value="@DraftStatusKey"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Approval" ColSpanMd="12">
+                        <Template>
+                            <DxComboBox Data="@ApprovalFilterOptions"
+                                        TextFieldName="@nameof(StatusFilterOption.Name)"
+                                        ValueFieldName="@nameof(StatusFilterOption.Key)"
+                                        @bind-Value="@DraftApprovalStatusKey"
                                         ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
                         </Template>
                     </DxFormLayoutItem>

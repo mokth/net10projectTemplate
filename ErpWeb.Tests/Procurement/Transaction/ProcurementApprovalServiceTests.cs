@@ -979,6 +979,168 @@ public class ProcurementApprovalServiceTests : IAsyncLifetime
         Assert.Contains("cannot approve", selfAttempt.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task PR_listing_shows_approval_status_filters_by_approval_and_locks_edit_when_pending_or_approved()
+    {
+        await EnablePolicyAsync(notRequired: false, maxExclusive: null, docType: ProcurementApprovalDocTypes.Pr);
+        var userApproval = CreateApproval("user");
+        var mgrApproval = CreateApproval("mgr");
+        var prs = CreatePr("user", userApproval);
+
+        var draft = await prs.SaveNewAsync(PrRequest(PrLine("A100", 10m)));
+        var approved = await prs.SaveNewAsync(PrRequest(PrLine("A100", 20m)));
+        var returned = await prs.SaveNewAsync(PrRequest(PrLine("A100", 30m)));
+        Assert.True(draft.Succeeded && approved.Succeeded && returned.Succeeded);
+
+        var subApproved = await userApproval.SubmitAsync(new ProcurementApprovalSubmitRequest
+        {
+            DocType = ProcurementApprovalDocTypes.Pr,
+            DocNo = approved.PrNo!
+        });
+        Assert.True(subApproved.Succeeded, subApproved.ErrorMessage);
+
+        // While pending, listing shows PENDING and locks edit.
+        var whilePending = await prs.SearchAsync(new PoPrListQuery { SearchText = approved.PrNo });
+        Assert.True(whilePending.Succeeded, whilePending.ErrorMessage);
+        var pendingRow = Assert.Single(whilePending.ListPage!.Rows);
+        Assert.Equal(ProcurementApprovalStatuses.Pending, pendingRow.ApprovalStatus);
+        Assert.Equal("PENDING", pendingRow.ApprovalStatusDisplay);
+        Assert.True(pendingRow.IsApprovalLocked);
+        Assert.False(pendingRow.CanEdit);
+
+        var decideApprove = await mgrApproval.DecideAsync(new ProcurementApprovalDecisionRequest
+        {
+            InstanceId = subApproved.Instance!.Uid,
+            RowVersion = subApproved.Instance.RowVersion,
+            Decision = ProcurementApprovalDecisions.Approve
+        });
+        Assert.True(decideApprove.Succeeded, decideApprove.ErrorMessage);
+
+        var subReturned = await userApproval.SubmitAsync(new ProcurementApprovalSubmitRequest
+        {
+            DocType = ProcurementApprovalDocTypes.Pr,
+            DocNo = returned.PrNo!
+        });
+        Assert.True(subReturned.Succeeded, subReturned.ErrorMessage);
+        var decideReturn = await mgrApproval.DecideAsync(new ProcurementApprovalDecisionRequest
+        {
+            InstanceId = subReturned.Instance!.Uid,
+            RowVersion = subReturned.Instance.RowVersion,
+            Decision = ProcurementApprovalDecisions.Return,
+            Reason = "Fix qty"
+        });
+        Assert.True(decideReturn.Succeeded, decideReturn.ErrorMessage);
+
+        // Full listing reflects NOT SUBMITTED, APPROVED, RETURNED and edit flags.
+        var all = await prs.SearchAsync(new PoPrListQuery { Take = 50 });
+        Assert.True(all.Succeeded, all.ErrorMessage);
+        var byNo = all.ListPage!.Rows.ToDictionary(x => x.PrNo, StringComparer.OrdinalIgnoreCase);
+
+        Assert.Null(byNo[draft.PrNo!].ApprovalStatus);
+        Assert.Equal("NOT SUBMITTED", byNo[draft.PrNo!].ApprovalStatusDisplay);
+        Assert.False(byNo[draft.PrNo!].IsApprovalLocked);
+        Assert.True(byNo[draft.PrNo!].CanEdit);
+
+        Assert.Equal(ProcurementApprovalStatuses.Approved, byNo[approved.PrNo!].ApprovalStatus);
+        Assert.Equal("APPROVED", byNo[approved.PrNo!].ApprovalStatusDisplay);
+        Assert.True(byNo[approved.PrNo!].IsApprovalLocked);
+        Assert.False(byNo[approved.PrNo!].CanEdit);
+
+        Assert.Equal(ProcurementApprovalStatuses.Returned, byNo[returned.PrNo!].ApprovalStatus);
+        Assert.Equal("RETURNED", byNo[returned.PrNo!].ApprovalStatusDisplay);
+        Assert.False(byNo[returned.PrNo!].IsApprovalLocked);
+        Assert.True(byNo[returned.PrNo!].CanEdit);
+
+        // ApprovalStatus filter works accurately.
+        var onlyApproved = await prs.SearchAsync(new PoPrListQuery
+        {
+            ApprovalStatus = ProcurementApprovalStatuses.Approved
+        });
+        Assert.True(onlyApproved.Succeeded, onlyApproved.ErrorMessage);
+        Assert.Equal(approved.PrNo, Assert.Single(onlyApproved.ListPage!.Rows).PrNo);
+
+        var onlyNotSubmitted = await prs.SearchAsync(new PoPrListQuery
+        {
+            ApprovalStatus = ProcurementApprovalListingHelper.NotSubmittedFilterKey
+        });
+        Assert.True(onlyNotSubmitted.Succeeded, onlyNotSubmitted.ErrorMessage);
+        Assert.Equal(draft.PrNo, Assert.Single(onlyNotSubmitted.ListPage!.Rows).PrNo);
+    }
+
+    [Fact]
+    public async Task PO_listing_shows_approval_status_filters_by_approval_and_locks_edit_and_revise_when_pending_or_approved()
+    {
+        await EnablePolicyAsync(notRequired: false, maxExclusive: null, docType: ProcurementApprovalDocTypes.Po);
+        var userApproval = CreateApproval("user");
+        var mgrApproval = CreateApproval("mgr");
+        var orders = CreatePo("user", userApproval);
+
+        var draft = await orders.SaveNewAsync(PoRequest(PoLine("A100", 10m)));
+        var approved = await orders.SaveNewAsync(PoRequest(PoLine("A100", 20m)));
+        Assert.True(draft.Succeeded && approved.Succeeded);
+
+        var subApproved = await userApproval.SubmitAsync(new ProcurementApprovalSubmitRequest
+        {
+            DocType = ProcurementApprovalDocTypes.Po,
+            DocNo = approved.Document!.PoNo,
+            DocRev = approved.Document.PoRelNo
+        });
+        Assert.True(subApproved.Succeeded, subApproved.ErrorMessage);
+
+        var whilePending = await orders.SearchAsync(new PoOrderListQuery { SearchText = approved.Document.PoNo });
+        Assert.True(whilePending.Succeeded, whilePending.ErrorMessage);
+        var pendingRow = Assert.Single(whilePending.ListPage!.Rows);
+        Assert.Equal(ProcurementApprovalStatuses.Pending, pendingRow.ApprovalStatus);
+        Assert.Equal("PENDING", pendingRow.ApprovalStatusDisplay);
+        Assert.True(pendingRow.IsApprovalLocked);
+        Assert.False(pendingRow.CanEdit);
+        Assert.False(pendingRow.CanRevise);
+
+        var decideApprove = await mgrApproval.DecideAsync(new ProcurementApprovalDecisionRequest
+        {
+            InstanceId = subApproved.Instance!.Uid,
+            RowVersion = subApproved.Instance.RowVersion,
+            Decision = ProcurementApprovalDecisions.Approve
+        });
+        Assert.True(decideApprove.Succeeded, decideApprove.ErrorMessage);
+
+        var all = await orders.SearchAsync(new PoOrderListQuery { Take = 50 });
+        Assert.True(all.Succeeded, all.ErrorMessage);
+        var byNo = all.ListPage!.Rows.ToDictionary(x => x.PoNo, StringComparer.OrdinalIgnoreCase);
+
+        Assert.Null(byNo[draft.Document!.PoNo].ApprovalStatus);
+        Assert.Equal("NOT SUBMITTED", byNo[draft.Document.PoNo].ApprovalStatusDisplay);
+        Assert.False(byNo[draft.Document.PoNo].IsApprovalLocked);
+        Assert.True(byNo[draft.Document.PoNo].CanEdit);
+        Assert.True(byNo[draft.Document.PoNo].CanRevise);
+
+        Assert.Equal(ProcurementApprovalStatuses.Approved, byNo[approved.Document.PoNo].ApprovalStatus);
+        Assert.Equal("APPROVED", byNo[approved.Document.PoNo].ApprovalStatusDisplay);
+        Assert.True(byNo[approved.Document.PoNo].IsApprovalLocked);
+        Assert.False(byNo[approved.Document.PoNo].CanEdit);
+        Assert.False(byNo[approved.Document.PoNo].CanRevise);
+
+        // Revise draft is also rejected when approved.
+        var reviseDraft = await orders.GetReviseDraftAsync(approved.Document.PoNo);
+        Assert.False(reviseDraft.Succeeded);
+        Assert.Contains("APPROVED", reviseDraft.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        // Filter by ApprovalStatus returns only matching POs.
+        var onlyApproved = await orders.SearchAsync(new PoOrderListQuery
+        {
+            ApprovalStatus = ProcurementApprovalStatuses.Approved
+        });
+        Assert.True(onlyApproved.Succeeded, onlyApproved.ErrorMessage);
+        Assert.Equal(approved.Document.PoNo, Assert.Single(onlyApproved.ListPage!.Rows).PoNo);
+
+        var onlyNotSubmitted = await orders.SearchAsync(new PoOrderListQuery
+        {
+            ApprovalStatus = ProcurementApprovalListingHelper.NotSubmittedFilterKey
+        });
+        Assert.True(onlyNotSubmitted.Succeeded, onlyNotSubmitted.ErrorMessage);
+        Assert.Equal(draft.Document.PoNo, Assert.Single(onlyNotSubmitted.ListPage!.Rows).PoNo);
+    }
+
     private async Task EnablePolicyAsync(bool notRequired, decimal? maxExclusive, string docType = ProcurementApprovalDocTypes.Pr)
     {
         var admin = CreateApproval("admin");

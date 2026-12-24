@@ -83,6 +83,7 @@ public sealed class PoOrderListQuery
 {
     public string? SearchText { get; set; }
     public string? Status { get; set; }
+    public string? ApprovalStatus { get; set; }
     public DateTime? DateFrom { get; set; }
     public DateTime? DateTo { get; set; }
     public string? SortField { get; set; }
@@ -97,6 +98,9 @@ public sealed class PoOrderListRow
     public short PoRelNo { get; init; }
     public DateTime? PoDate { get; init; }
     public string Status { get; init; } = string.Empty;
+    public string? ApprovalStatus { get; init; }
+    public string ApprovalStatusDisplay { get; init; } = ProcurementApprovalListingHelper.NoneDisplay;
+    public bool IsApprovalLocked { get; init; }
     public string? VendCode { get; init; }
     public string? VendName { get; init; }
     public string? Buyer { get; init; }
