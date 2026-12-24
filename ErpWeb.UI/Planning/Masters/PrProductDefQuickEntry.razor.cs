@@ -242,9 +242,13 @@ public partial class PrProductDefQuickEntry : PageBase
         PrProductDefQuickHelper.EvaluateReadiness(Model);
 
     private bool IsStepEditorDirty =>
-        CanEditForm && !string.Equals(_stepEditorSnapshot, SnapshotStepEditor(), StringComparison.Ordinal);
+        CanEditForm
+        && (IsEditingExistingStep || !string.IsNullOrWhiteSpace(StepEdit.OperationCode))
+        && !string.Equals(_stepEditorSnapshot, SnapshotStepEditor(), StringComparison.Ordinal);
     private bool IsLineEditorDirty =>
-        CanEditForm && !string.Equals(_lineEditorSnapshot, SnapshotLineEditor(), StringComparison.Ordinal);
+        CanEditForm
+        && (IsEditingLine || !string.IsNullOrWhiteSpace(LineItem))
+        && !string.Equals(_lineEditorSnapshot, SnapshotLineEditor(), StringComparison.Ordinal);
     protected bool HasUnsavedSubEditor => IsStepEditorDirty || IsLineEditorDirty;
     protected bool IsDirty => CanEditForm && !IsLoading
         && !string.Equals(_cleanSnapshot, SnapshotModel(Model), StringComparison.Ordinal);

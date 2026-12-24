@@ -322,10 +322,10 @@ public partial class IvVendorReturnList : PageBase, IDisposable
             {
                 StatusMessage = ConfirmAction switch
                 {
-                    "POST" => $"Posted {result.SucceededCount} issue(s).",
-                    "ROLLBACK" => $"Rolled back {result.SucceededCount} issue(s).",
-                    "CANCEL" => $"Cancelled {_selectedRows.Count} issue(s).",
-                    _ => "Issue(s) deleted."
+                    "POST" => $"Posted {result.SucceededCount} vendor return(s).",
+                    "ROLLBACK" => $"Rolled back {result.SucceededCount} vendor return(s).",
+                    "CANCEL" => $"Cancelled {_selectedRows.Count} vendor return(s).",
+                    _ => "Vendor return(s) deleted."
                 };
                 ConfirmVisible = false;
                 _selectedRows.Clear();
@@ -333,7 +333,7 @@ public partial class IvVendorReturnList : PageBase, IDisposable
             }
             else
             {
-                ErrorMessage = result.ErrorMessage ?? $"Unable to {ConfirmAction.ToLowerInvariant()} issue(s).";
+                ErrorMessage = result.ErrorMessage ?? $"Unable to {ConfirmAction.ToLowerInvariant()} vendor return(s).";
                 OperatorFailure = ErpOperatorFailureView.From(result.Posting);
                 ConfirmVisible = false;
                 if (result.SucceededCount > 0)
@@ -399,12 +399,12 @@ public partial class IvVendorReturnList : PageBase, IDisposable
             .ToList();
         if (notNew.Count > 0)
         {
-            ErrorMessage = $"Only NEW issues can be deleted. Non-NEW: {string.Join(", ", notNew)}";
+            ErrorMessage = $"Only NEW vendor returns can be deleted. Non-NEW: {string.Join(", ", notNew)}";
             return Task.CompletedTask;
         }
 
         ConfirmAction = "DELETE";
-        ConfirmMessage = $"Permanently delete {_selectedRows.Count} selected issue(s)?";
+        ConfirmMessage = $"Permanently delete {_selectedRows.Count} selected vendor return(s)?";
         ConfirmVisible = true;
         return Task.CompletedTask;
     }
@@ -429,12 +429,12 @@ public partial class IvVendorReturnList : PageBase, IDisposable
             .ToList();
         if (notNew.Count > 0)
         {
-            ErrorMessage = $"Only NEW issues can be cancelled. Non-NEW: {string.Join(", ", notNew)}";
+            ErrorMessage = $"Only NEW vendor returns can be cancelled. Non-NEW: {string.Join(", ", notNew)}";
             return Task.CompletedTask;
         }
 
         ConfirmAction = "CANCEL";
-        ConfirmMessage = $"Cancel {_selectedRows.Count} selected issue(s)? Status will be set to CANCELLED.";
+        ConfirmMessage = $"Cancel {_selectedRows.Count} selected vendor return(s)? Status will be set to CANCELLED.";
         ConfirmVisible = true;
         return Task.CompletedTask;
     }
@@ -455,7 +455,7 @@ public partial class IvVendorReturnList : PageBase, IDisposable
 
         if (_selectedRows.Count > IvPostingLimits.MaxPostSelection)
         {
-            ErrorMessage = $"Select at most {IvPostingLimits.MaxPostSelection} issues to post.";
+            ErrorMessage = $"Select at most {IvPostingLimits.MaxPostSelection} vendor returns to post.";
             return Task.CompletedTask;
         }
 
@@ -465,12 +465,12 @@ public partial class IvVendorReturnList : PageBase, IDisposable
             .ToList();
         if (notNew.Count > 0)
         {
-            ErrorMessage = $"Only NEW issues can be posted. Non-NEW: {string.Join(", ", notNew)}";
+            ErrorMessage = $"Only NEW vendor returns can be posted. Non-NEW: {string.Join(", ", notNew)}";
             return Task.CompletedTask;
         }
 
         ConfirmAction = "POST";
-        ConfirmMessage = $"Post {_selectedRows.Count} selected issue(s) from stock?";
+        ConfirmMessage = $"Post {_selectedRows.Count} selected vendor return(s) from stock?";
         ConfirmVisible = true;
         return Task.CompletedTask;
     }
@@ -491,7 +491,7 @@ public partial class IvVendorReturnList : PageBase, IDisposable
 
         if (_selectedRows.Count > IvPostingLimits.MaxPostSelection)
         {
-            ErrorMessage = $"Select at most {IvPostingLimits.MaxPostSelection} issues to roll back.";
+            ErrorMessage = $"Select at most {IvPostingLimits.MaxPostSelection} vendor returns to roll back.";
             return Task.CompletedTask;
         }
 
@@ -501,12 +501,12 @@ public partial class IvVendorReturnList : PageBase, IDisposable
             .ToList();
         if (notPosted.Count > 0)
         {
-            ErrorMessage = $"Only POSTED issues can be rolled back. Non-POSTED: {string.Join(", ", notPosted)}";
+            ErrorMessage = $"Only POSTED vendor returns can be rolled back. Non-POSTED: {string.Join(", ", notPosted)}";
             return Task.CompletedTask;
         }
 
         ConfirmAction = "ROLLBACK";
-        ConfirmMessage = $"Roll back {_selectedRows.Count} selected issue(s)? Stock will be restored by the posted quantities.";
+        ConfirmMessage = $"Roll back {_selectedRows.Count} selected vendor return(s)? Stock will be restored by the posted quantities.";
         ConfirmVisible = true;
         return Task.CompletedTask;
     }

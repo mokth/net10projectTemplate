@@ -840,6 +840,31 @@ button.iv-chip {
     text-transform: uppercase !important;
 }
 
+/* Keep DxButton icon + caption aligned inline inside DxGrid EmptyDataAreaTemplate */
+.dxbl-grid-empty-data-area .dxbl-btn,
+.dxbl-grid-empty-cell .dxbl-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    width: auto;
+    height: auto;
+}
+
+.dxbl-grid-empty-data-area .dxbl-btn .dxbl-image,
+.dxbl-grid-empty-cell .dxbl-btn .dxbl-image,
+.dxbl-grid-empty-data-area .dxbl-btn .dxbl-btn-icon,
+.dxbl-grid-empty-cell .dxbl-btn .dxbl-btn-icon {
+    position: static;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    color: inherit;
+    line-height: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .iv-page,
     .iv-skeleton__line {

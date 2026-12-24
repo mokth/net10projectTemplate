@@ -90,7 +90,7 @@
                                       ActionButtons="@ActionButtons"
                                       KeyName="@nameof(IvVendorReturnListRow.BatchNo)"
                                       GridKey="inv-vendor-return-list"
-                                      Title="Issues"
+                                      Title="Vendor returns"
                                       CustomDataSource="@DataSource"
                                       ShowToolbarText="true"
                                       ShowResetLayoutButton="true"
@@ -111,7 +111,7 @@
                 <div class="iv-list-compact">
                     @if (CompactRows.Count == 0)
                     {
-                        <p class="text-muted mb-0">No issues match the current filters.</p>
+                        <p class="text-muted mb-0">No vendor returns match the current filters.</p>
                     }
                     else
                     {

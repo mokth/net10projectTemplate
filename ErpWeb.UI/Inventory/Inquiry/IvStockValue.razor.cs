@@ -111,20 +111,20 @@ public partial class IvStockValue : PageBase
 
         if (AppliedGroupBy == IvStockSummaryGroupBys.Warehouse)
         {
-            columns.Add(new() { Caption = "Warehouse", FieldName = nameof(IvStockSummaryRow.WhCode), Width = "130px", VisibleIndex = index++, SortIndex = 0 });
-            columns.Add(new() { Caption = "Description", FieldName = nameof(IvStockSummaryRow.WhDesc), VisibleIndex = index++ });
+            columns.Add(new() { Caption = "Warehouse", FieldName = nameof(IvStockSummaryRow.WhCode), Width = "130px", MinWidth = 115, VisibleIndex = index++, SortIndex = 0 });
+            columns.Add(new() { Caption = "Description", FieldName = nameof(IvStockSummaryRow.WhDesc), Size = GridColumnSize.Description, VisibleIndex = index++ });
         }
         else if (AppliedGroupBy == IvStockSummaryGroupBys.Class)
         {
-            columns.Add(new() { Caption = "Class", FieldName = nameof(IvStockSummaryRow.IClassCode), Width = "130px", VisibleIndex = index++, SortIndex = 0 });
-            columns.Add(new() { Caption = "Description", FieldName = nameof(IvStockSummaryRow.IClassDesc), VisibleIndex = index++ });
+            columns.Add(new() { Caption = "Class", FieldName = nameof(IvStockSummaryRow.IClassCode), Width = "130px", MinWidth = 115, VisibleIndex = index++, SortIndex = 0 });
+            columns.Add(new() { Caption = "Description", FieldName = nameof(IvStockSummaryRow.IClassDesc), Size = GridColumnSize.Description, VisibleIndex = index++ });
         }
         else
         {
-            columns.Add(new() { Caption = "Item", FieldName = nameof(IvStockSummaryRow.ICode), Width = "130px", VisibleIndex = index++, SortIndex = 0 });
-            columns.Add(new() { Caption = "Description", FieldName = nameof(IvStockSummaryRow.IDesc), VisibleIndex = index++ });
-            columns.Add(new() { Caption = "Class", FieldName = nameof(IvStockSummaryRow.IClassCode), Width = "100px", VisibleIndex = index++ });
-            columns.Add(new() { Caption = "UOM", FieldName = nameof(IvStockSummaryRow.UomDisplay), Width = "80px", VisibleIndex = index++ });
+            columns.Add(new() { Caption = "Item", FieldName = nameof(IvStockSummaryRow.ICode), Size = GridColumnSize.Code, VisibleIndex = index++, SortIndex = 0 });
+            columns.Add(new() { Caption = "Description", FieldName = nameof(IvStockSummaryRow.IDesc), Size = GridColumnSize.Description, VisibleIndex = index++ });
+            columns.Add(new() { Caption = "Class", FieldName = nameof(IvStockSummaryRow.IClassCode), Width = "100px", MinWidth = 90, VisibleIndex = index++ });
+            columns.Add(new() { Caption = "UOM", FieldName = nameof(IvStockSummaryRow.UomDisplay), Width = "80px", MinWidth = 70, VisibleIndex = index++ });
         }
 
         if (ShowsQuantityColumn)
@@ -159,7 +159,6 @@ public partial class IvStockValue : PageBase
 
         Buttons =
         [
-            new() { Text = "REFRESH", IConClass = "fa-solid fa-rotate", Style = "secondary" },
             new() { Text = "EXPORT", IConClass = "fa-solid fa-file-excel", Style = "primary", Enabled = CanExport }
         ];
 

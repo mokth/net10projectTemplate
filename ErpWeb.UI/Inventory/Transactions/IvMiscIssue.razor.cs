@@ -377,6 +377,7 @@ public partial class IvMiscIssue : PageBase
             Lines.Add(line);
         }
 
+        Lines = [.. Lines];
         PopupVisible = false;
         PopupError = null;
         ErrorMessage = null;
@@ -405,6 +406,7 @@ public partial class IvMiscIssue : PageBase
 
         Lines.Remove(line);
         RenumberLines();
+        Lines = [.. Lines];
         MarkDirty();
     }
 
