@@ -34,8 +34,18 @@ public partial class SaCdn : PageBase, IDisposable
     protected bool ConcurrencyVisible;
     protected bool InvoicePickerVisible;
     protected bool InvoicePickerLoading;
+    protected bool CandidateLinePickerVisible;
+    protected bool CandidateLinePickerLoading;
+    protected bool ConfirmSourceChangeVisible;
+    protected bool ConfirmRemoveLinesVisible;
+    protected bool RemoveAllLinesMode;
     protected string? PopupError;
     protected string? InvoicePickerError;
+    protected string? InvoicePickerSearchText;
+    protected string? CandidateLinePickerError;
+    protected string? CandidateInvoiceWarning;
+    protected string? CandidateLineSearchText;
+    protected string? SourceChangeConfirmMessage;
     protected ErpOperatorFailureView? OperatorFailure { get; private set; }
     protected bool CanAddPermission;
     protected bool CanEditPermission;
@@ -84,8 +94,15 @@ public partial class SaCdn : PageBase, IDisposable
     protected Dictionary<string, string> ValidationErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     protected List<SaCdnInvoicePickerRow> InvoicePickerRows { get; set; } = [];
-    protected SaCdnInvoicePickerRow? SelectedInvoiceRow { get; set; }
+    protected SaCdnDocument? CandidateInvoiceDraft;
+    protected List<SaCdnLineDto> CandidateInvoiceLines { get; set; } = [];
+    protected List<SaCdnLineDto> FilteredCandidateLines { get; set; } = [];
+    protected IReadOnlyList<object> VisibleSelectedCandidateLines { get; set; } = [];
+    protected IReadOnlyList<object> SelectedLines { get; set; } = [];
 
+    private readonly HashSet<int> _selectedCandidateLineNos = [];
+    private Func<Task>? _pendingSourceChangeAction;
+    private int _invoicePickerSeq;
     private SaCdnLineVm? _editingLine;
     private string? _loadedKey;
     private bool _isDirty;
@@ -329,6 +346,22 @@ public partial class SaCdn : PageBase, IDisposable
     protected bool PopupInclusiveLocked =>
         Lines.Count > 1 || (_editingLine is null && Lines.Count > 0);
     protected SaInvoiceLineCalcState PopupCalc => BuildPopupCalc();
+    protected string CandidateInvNo => CandidateInvoiceDraft?.InvNo ?? string.Empty;
+    protected string CandidateLinePickerTitle =>
+        string.IsNullOrWhiteSpace(CandidateInvNo)
+            ? "Select invoice items"
+            : $"Select invoice items · {CandidateInvNo}";
+    protected int SelectedCandidateCount => _selectedCandidateLineNos.Count;
+    protected int SelectedLinesCount => SelectedLines.OfType<SaCdnLineVm>().Count();
+    protected int CandidateAlreadyAddedCount => CandidateInvoiceLines.Count(IsCandidateLineAlreadyAdded);
+    protected string RemoveLinesConfirmHeader =>
+        RemoveAllLinesMode ? "Clear all lines?" : "Remove selected lines?";
+    protected string RemoveLinesConfirmCopy =>
+        RemoveAllLinesMode
+            ? $"Remove all {Lines.Count} line(s) from this {DocumentLabel.ToLowerInvariant()}? Unsaved line entries will be cleared."
+            : $"Remove {SelectedLinesCount} selected line(s) from this {DocumentLabel.ToLowerInvariant()}?";
+    protected string RemoveLinesConfirmActionText =>
+        RemoveAllLinesMode ? "Clear all" : $"Remove ({SelectedLinesCount})";
 
     protected override Task OnPageInitializedAsync() => Task.CompletedTask;
 
@@ -376,7 +409,11 @@ public partial class SaCdn : PageBase, IDisposable
         ConfirmCustChangeVisible = false;
         ConfirmPostVisible = false;
         ConcurrencyVisible = false;
-        InvoicePickerVisible = false;
+        ConfirmSourceChangeVisible = false;
+        ConfirmRemoveLinesVisible = false;
+        _pendingSourceChangeAction = null;
+        ResetInvoicePickerState();
+        SelectedLines = [];
         _isDirty = false;
         _openedFromPostSave = false;
         _pendingCustCode = null;
@@ -501,6 +538,7 @@ public partial class SaCdn : PageBase, IDisposable
         Remarks = null;
         ClearAddresses();
         Lines = [];
+        SelectedLines = [];
         GrossAmnt = 0;
         Taxes = 0;
         TotAmnt = 0;
@@ -577,6 +615,7 @@ public partial class SaCdn : PageBase, IDisposable
         TotAmnt = doc.TotAmnt;
         _rowVersion = doc.RowVersion;
         Lines = doc.Lines.Select(SaCdnLineVm.FromDto).ToList();
+        SelectedLines = [];
     }
 
     /// <summary>R9: refresh the draft-CN reservation indicator for the linked invoice.</summary>
@@ -679,8 +718,10 @@ public partial class SaCdn : PageBase, IDisposable
         if (Lines.Count > 0 && next is null)
         {
             Lines.Clear();
+            SelectedLines = [];
         }
 
+        ResetInvoicePickerState();
         await ApplyCustomerAsync(next);
         RecalcDocument();
     }
@@ -691,6 +732,8 @@ public partial class SaCdn : PageBase, IDisposable
         var next = _pendingCustCode;
         _pendingCustCode = null;
         Lines.Clear();
+        SelectedLines = [];
+        ResetInvoicePickerState();
         await ApplyCustomerAsync(next);
         RecalcDocument();
         MarkDirty();
@@ -864,6 +907,58 @@ public partial class SaCdn : PageBase, IDisposable
         if (!CanMutateLines) return;
 
         Lines.Remove(line);
+        if (SelectedLines.Count > 0)
+        {
+            SelectedLines = SelectedLines.OfType<SaCdnLineVm>().Where(x => !ReferenceEquals(x, line)).Cast<object>().ToList();
+        }
+        Renumber();
+        RecalcDocument();
+        MarkDirty();
+    }
+
+    protected void OnSelectedLinesChanged(IReadOnlyList<object> selected)
+    {
+        SelectedLines = selected.OfType<SaCdnLineVm>().Cast<object>().ToList();
+    }
+
+    protected void RequestRemoveSelectedLines()
+    {
+        if (!CanMutateLines || SelectedLinesCount == 0) return;
+
+        RemoveAllLinesMode = false;
+        ConfirmRemoveLinesVisible = true;
+    }
+
+    protected void RequestClearAllLines()
+    {
+        if (!CanMutateLines || Lines.Count == 0) return;
+
+        RemoveAllLinesMode = true;
+        ConfirmRemoveLinesVisible = true;
+    }
+
+    protected void CancelRemoveLines()
+    {
+        ConfirmRemoveLinesVisible = false;
+    }
+
+    protected void ConfirmRemoveLines()
+    {
+        ConfirmRemoveLinesVisible = false;
+        if (!CanMutateLines || Lines.Count == 0) return;
+
+        if (RemoveAllLinesMode)
+        {
+            Lines.Clear();
+        }
+        else
+        {
+            var toRemove = SelectedLines.OfType<SaCdnLineVm>().ToHashSet();
+            if (toRemove.Count == 0) return;
+            Lines.RemoveAll(toRemove.Contains);
+        }
+
+        SelectedLines = [];
         Renumber();
         RecalcDocument();
         MarkDirty();
@@ -1332,109 +1427,449 @@ public partial class SaCdn : PageBase, IDisposable
         StatusMessage = "Loaded latest version.";
     }
 
-    // ── Invoice picker ────────────────────────────────────────────────────────
+    // ── Invoice & line picker ─────────────────────────────────────────────────
+
+    protected Task OpenAddFromInvoiceAsync()
+    {
+        if (!IsCreditNote || !CanMutateLines) return Task.CompletedTask;
+
+        var existingInvNo = (InvNo ?? string.Empty).Trim();
+        return existingInvNo.Length > 0
+            ? OpenCandidateLinePickerForInvoiceAsync(existingInvNo)
+            : OpenInvoicePickerAsync();
+    }
 
     protected async Task OpenInvoicePickerAsync()
     {
-        if (!HasCustomer) return;
+        if (!IsCreditNote || !HasCustomer || IsSubmitting) return;
 
+        CandidateLinePickerVisible = false;
+        CandidateLinePickerLoading = false;
         InvoicePickerVisible = true;
+        InvoicePickerError = null;
+        await LoadInvoicePickerAsync();
+    }
+
+    protected void OnInvoicePickerSearchTextChanged(string? value)
+    {
+        InvoicePickerSearchText = value;
+    }
+
+    protected Task SearchInvoicePickerAsync() => LoadInvoicePickerAsync();
+
+    private async Task LoadInvoicePickerAsync()
+    {
+        if (!IsCreditNote || !HasCustomer) return;
+
+        var seq = Interlocked.Increment(ref _invoicePickerSeq);
         InvoicePickerLoading = true;
         InvoicePickerError = null;
-        InvoicePickerRows = [];
-        SelectedInvoiceRow = null;
         try
         {
-            var result = await Cdns.SearchPostedInvoicesAsync(CustCode, null, _cts.Token);
-            if (_disposed) return;
+            var result = await Cdns.SearchPostedInvoicesAsync(CustCode, InvoicePickerSearchText, _cts.Token);
+            if (seq != _invoicePickerSeq || _disposed) return;
 
             if (!result.Succeeded)
             {
                 InvoicePickerError = result.ErrorMessage ?? "Unable to load invoices.";
+                InvoicePickerRows = [];
                 return;
             }
 
             InvoicePickerRows = result.InvoicePickerRows.ToList();
-            SelectedInvoiceRow = InvoicePickerRows.FirstOrDefault();
         }
         finally
         {
-            InvoicePickerLoading = false;
+            if (seq == _invoicePickerSeq)
+            {
+                InvoicePickerLoading = false;
+            }
         }
     }
 
-    protected void OnInvoiceFocusedRowChanged(GridFocusedRowChangedEventArgs args)
+    protected void CloseInvoicePicker()
     {
-        SelectedInvoiceRow = args.DataItem as SaCdnInvoicePickerRow;
+        Interlocked.Increment(ref _invoicePickerSeq);
+        InvoicePickerVisible = false;
+        InvoicePickerLoading = false;
+        InvoicePickerError = null;
     }
 
-    protected async Task CopySelectedInvoiceAsync()
+    protected void OnInvoicePickerVisibleChanged(bool visible)
     {
-        if (SelectedInvoiceRow is not null)
+        if (!visible)
         {
-            await OnInvoicePickerSelected(SelectedInvoiceRow);
+            CloseInvoicePicker();
+            return;
         }
+
+        InvoicePickerVisible = true;
     }
 
     protected async Task OnInvoiceRowDoubleClick(GridRowClickEventArgs args)
     {
         if (args.Grid.GetDataItem(args.VisibleIndex) is SaCdnInvoicePickerRow row)
         {
-            await OnInvoicePickerSelected(row);
+            await OpenCandidateLinePickerForInvoiceAsync(row.InvNo);
         }
     }
 
-    protected async Task OnInvoicePickerSelected(SaCdnInvoicePickerRow row)
+    protected Task UseInvoiceReferenceOnlyAsync(SaCdnInvoicePickerRow row)
     {
-        if (InvoicePickerLoading) return;
+        if (row is null || !IsCreditNote || !CanEditDocument || IsSubmitting) return Task.CompletedTask;
 
+        var sameSource = IsSameInvoiceAsCurrent(row.InvNo);
+        var hasLinkedLines = Lines.Any(x => x.SourceInvLine is not null);
+        if (!sameSource && hasLinkedLines)
+        {
+            return AskSourceChangeConfirmAsync(
+                $"Link invoice {row.InvNo} as reference only? Existing lines will remain, and their previous invoice-line links will be cleared.",
+                () => ApplyInvoiceReferenceOnlyAsync(row.InvNo, clearSourceLinks: true));
+        }
+
+        return ApplyInvoiceReferenceOnlyAsync(row.InvNo, clearSourceLinks: false);
+    }
+
+    private async Task ApplyInvoiceReferenceOnlyAsync(string invNo, bool clearSourceLinks)
+    {
+        CloseInvoicePicker();
+        InvNo = invNo;
+        if (clearSourceLinks)
+        {
+            foreach (var line in Lines)
+            {
+                line.SourceInvLine = null;
+            }
+        }
+
+        await RefreshReservationIndicatorAsync();
+        MarkDirty();
+        StatusMessage = $"Linked invoice {invNo} as reference without copying lines.";
+    }
+
+    protected async Task OpenCandidateLinePickerForInvoiceAsync(string invNo)
+    {
+        if (!IsCreditNote || !HasCustomer || IsSubmitting) return;
+
+        var trimmed = (invNo ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            await OpenInvoicePickerAsync();
+            return;
+        }
+
+        var seq = Interlocked.Increment(ref _invoicePickerSeq);
         InvoicePickerVisible = false;
-        InvoicePickerLoading = true;
+        InvoicePickerLoading = false;
+        CandidateLinePickerVisible = true;
+        CandidateLinePickerLoading = true;
+        CandidateLinePickerError = null;
+        CandidateInvoiceWarning = null;
+        CandidateLineSearchText = null;
+        CandidateInvoiceDraft = null;
+        CandidateInvoiceLines = [];
+        FilteredCandidateLines = [];
+        _selectedCandidateLineNos.Clear();
+        VisibleSelectedCandidateLines = [];
         try
         {
-            var result = await Cdns.CopyFromInvoiceAsync(row.InvNo, _cts.Token);
-            if (_disposed) return;
+            var result = await Cdns.CopyFromInvoiceAsync(trimmed, _cts.Token);
+            if (seq != _invoicePickerSeq || _disposed) return;
 
             if (!result.Succeeded || result.Document is null)
             {
-                ErrorMessage = result.ErrorMessage ?? "Unable to copy from invoice.";
+                CandidateLinePickerError = result.ErrorMessage ?? "Unable to load invoice lines.";
                 return;
             }
 
-            // Apply invoice data to the form (do not save)
-            var doc = result.Document;
-            InvNo = doc.InvNo;
-            if (!string.IsNullOrWhiteSpace(doc.DoNo))
+            if (!string.IsNullOrWhiteSpace(CustCode)
+                && !string.IsNullOrWhiteSpace(result.Document.CustCode)
+                && !string.Equals(result.Document.CustCode.Trim(), CustCode.Trim(), StringComparison.OrdinalIgnoreCase))
             {
-                DoNo = doc.DoNo;
+                CandidateLinePickerError = $"Invoice {result.Document.InvNo} belongs to customer {result.Document.CustCode}, not {CustCode}.";
+                return;
             }
-            if (string.IsNullOrWhiteSpace(PayCode)) PayCode = doc.PayCode;
-            if (string.IsNullOrWhiteSpace(TaxGrCode)) TaxGrCode = doc.TaxGrCode;
-            if (string.IsNullOrWhiteSpace(SalesmanCode)) SalesmanCode = doc.SalesmanCode;
-            Lines = doc.Lines.Select(SaCdnLineVm.FromDto).ToList();
-            if (IsCreditNote && ReturnStock)
-            {
-                foreach (var copiedLine in Lines)
-                {
-                    if (copiedLine.StockControl && string.IsNullOrWhiteSpace(copiedLine.IStatus))
-                    {
-                        copiedLine.IStatus = IvItemStatuses.Active;
-                    }
-                }
-            }
-            Renumber();
-            RecalcDocument();
-            Interlocked.Increment(ref _priceApplySeq);
-            await RefreshReservationIndicatorAsync();
-            MarkDirty();
-            StatusMessage = string.IsNullOrWhiteSpace(result.WarningMessage)
-                ? $"Copied {Lines.Count} line(s) from invoice {row.InvNo}. Review and save to confirm."
-                : $"Copied {Lines.Count} line(s) from invoice {row.InvNo}. {result.WarningMessage}";
+
+            CandidateInvoiceDraft = result.Document;
+            CandidateInvoiceWarning = result.WarningMessage;
+            CandidateInvoiceLines = result.Document.Lines.OrderBy(x => x.Line).ToList();
+            ApplyCandidateLineFilter();
         }
         finally
         {
-            InvoicePickerLoading = false;
+            if (seq == _invoicePickerSeq)
+            {
+                CandidateLinePickerLoading = false;
+            }
         }
+    }
+
+    protected void OnCandidateLineSearchTextChanged(string? value)
+    {
+        CandidateLineSearchText = value;
+        ApplyCandidateLineFilter();
+    }
+
+    protected void OnSelectedCandidateLinesChanged(IReadOnlyList<object> selected)
+    {
+        foreach (var visibleRow in FilteredCandidateLines)
+        {
+            _selectedCandidateLineNos.Remove(visibleRow.Line);
+        }
+
+        foreach (var picked in selected.OfType<SaCdnLineDto>())
+        {
+            _selectedCandidateLineNos.Add(picked.Line);
+        }
+
+        RebuildVisibleCandidateSelection();
+        CandidateLinePickerError = null;
+    }
+
+    protected Task ChangeInvoiceFromLinePickerAsync()
+    {
+        CloseCandidateLinePicker();
+        return OpenInvoicePickerAsync();
+    }
+
+    protected void CloseCandidateLinePicker()
+    {
+        Interlocked.Increment(ref _invoicePickerSeq);
+        CandidateLinePickerVisible = false;
+        CandidateLinePickerLoading = false;
+        CandidateLinePickerError = null;
+        CandidateInvoiceWarning = null;
+        CandidateLineSearchText = null;
+        CandidateInvoiceDraft = null;
+        CandidateInvoiceLines = [];
+        FilteredCandidateLines = [];
+        _selectedCandidateLineNos.Clear();
+        VisibleSelectedCandidateLines = [];
+    }
+
+    protected void OnCandidateLinePickerVisibleChanged(bool visible)
+    {
+        if (!visible)
+        {
+            CloseCandidateLinePicker();
+            return;
+        }
+
+        CandidateLinePickerVisible = true;
+    }
+
+    protected Task AddSelectedCandidateLinesAsync()
+    {
+        var selected = CandidateInvoiceLines
+            .Where(x => _selectedCandidateLineNos.Contains(x.Line))
+            .ToList();
+        return ImportCandidateLinesAsync(selected, copyAll: false);
+    }
+
+    protected Task CopyAllCandidateLinesAsync() =>
+        ImportCandidateLinesAsync(CandidateInvoiceLines, copyAll: true);
+
+    private Task ImportCandidateLinesAsync(IReadOnlyList<SaCdnLineDto> chosen, bool copyAll)
+    {
+        if (CandidateLinePickerLoading || IsSubmitting) return Task.CompletedTask;
+
+        if (CandidateInvoiceDraft is null)
+        {
+            CandidateLinePickerError = "Select an invoice first.";
+            return Task.CompletedTask;
+        }
+
+        if (chosen.Count == 0)
+        {
+            CandidateLinePickerError = copyAll
+                ? "This invoice has no lines to import."
+                : "Select at least one invoice line.";
+            return Task.CompletedTask;
+        }
+
+        var draft = CandidateInvoiceDraft;
+        var warning = CandidateInvoiceWarning;
+        var sameSource = IsSameInvoiceAsCurrent(draft.InvNo);
+
+        if (sameSource)
+        {
+            var existingKeys = Lines
+                .Where(x => x.SourceInvLine is not null)
+                .Select(x => x.SourceInvLine!.Value)
+                .ToHashSet();
+            var accepted = chosen
+                .Where(x => x.SourceInvLine is null || !existingKeys.Contains(x.SourceInvLine.Value))
+                .ToList();
+            var skipped = chosen.Count - accepted.Count;
+            if (accepted.Count == 0)
+            {
+                CandidateLinePickerError = skipped > 0
+                    ? $"All {skipped} selected line(s) are already on this credit note."
+                    : "No lines to import.";
+                return Task.CompletedTask;
+            }
+
+            if (Lines.Count > 0)
+            {
+                var expectedInclusive = Lines[0].IsInclusive;
+                if (accepted.Any(x => x.IsInclusive != expectedInclusive))
+                {
+                    CandidateLinePickerError = "Selected invoice lines use a different tax type (inclusive/exclusive) than existing lines on this credit note.";
+                    return Task.CompletedTask;
+                }
+            }
+
+            return CommitInvoiceLinesAsync(draft, warning, accepted, replaceLines: false, skippedCount: skipped);
+        }
+
+        if (Lines.Count > 0)
+        {
+            var actionLabel = copyAll ? $"all {chosen.Count} item(s)" : $"{chosen.Count} selected item(s)";
+            return AskSourceChangeConfirmAsync(
+                $"Switch to invoice {draft.InvNo} and replace the current {Lines.Count} line(s) with {actionLabel}?",
+                () => CommitInvoiceLinesAsync(draft, warning, chosen, replaceLines: true, skippedCount: 0));
+        }
+
+        return CommitInvoiceLinesAsync(draft, warning, chosen, replaceLines: true, skippedCount: 0);
+    }
+
+    private async Task CommitInvoiceLinesAsync(
+        SaCdnDocument doc,
+        string? warningMessage,
+        IReadOnlyList<SaCdnLineDto> importedDtos,
+        bool replaceLines,
+        int skippedCount)
+    {
+        InvNo = doc.InvNo;
+        if (!string.IsNullOrWhiteSpace(doc.DoNo) && (replaceLines || string.IsNullOrWhiteSpace(DoNo)))
+        {
+            DoNo = doc.DoNo;
+        }
+
+        if (string.IsNullOrWhiteSpace(PayCode)) PayCode = doc.PayCode;
+        if (string.IsNullOrWhiteSpace(TaxGrCode)) TaxGrCode = doc.TaxGrCode;
+        if (string.IsNullOrWhiteSpace(SalesmanCode)) SalesmanCode = doc.SalesmanCode;
+
+        var mapped = importedDtos.Select(SaCdnLineVm.FromDto).ToList();
+        if (IsCreditNote && ReturnStock)
+        {
+            foreach (var copiedLine in mapped)
+            {
+                if (copiedLine.StockControl && string.IsNullOrWhiteSpace(copiedLine.IStatus))
+                {
+                    copiedLine.IStatus = IvItemStatuses.Active;
+                }
+            }
+        }
+
+        if (replaceLines)
+        {
+            Lines = mapped;
+        }
+        else
+        {
+            Lines.AddRange(mapped);
+        }
+
+        SelectedLines = [];
+        Renumber();
+        RecalcDocument();
+        Interlocked.Increment(ref _priceApplySeq);
+        CloseCandidateLinePicker();
+        await RefreshReservationIndicatorAsync();
+        MarkDirty();
+
+        var verb = replaceLines ? "Imported" : "Added";
+        var skippedNote = skippedCount > 0 ? $" Skipped {skippedCount} line(s) already on this note." : string.Empty;
+        var warningNote = string.IsNullOrWhiteSpace(warningMessage) ? string.Empty : $" {warningMessage}";
+        StatusMessage = $"{verb} {mapped.Count} line(s) from invoice {doc.InvNo}.{skippedNote}{warningNote} Review and save to confirm.";
+    }
+
+    private Task AskSourceChangeConfirmAsync(string message, Func<Task> onConfirm)
+    {
+        SourceChangeConfirmMessage = message;
+        _pendingSourceChangeAction = onConfirm;
+        ConfirmSourceChangeVisible = true;
+        return Task.CompletedTask;
+    }
+
+    protected void CancelSourceChange()
+    {
+        ConfirmSourceChangeVisible = false;
+        SourceChangeConfirmMessage = null;
+        _pendingSourceChangeAction = null;
+    }
+
+    protected async Task ConfirmSourceChangeAsync()
+    {
+        var action = _pendingSourceChangeAction;
+        ConfirmSourceChangeVisible = false;
+        SourceChangeConfirmMessage = null;
+        _pendingSourceChangeAction = null;
+        if (action is not null)
+        {
+            await action();
+        }
+    }
+
+    protected bool IsCandidateLineAlreadyAdded(SaCdnLineDto row) =>
+        row.SourceInvLine is { } srcLine
+        && IsSameInvoiceAsCurrent(CandidateInvNo)
+        && Lines.Any(x => x.SourceInvLine == srcLine);
+
+    private bool IsSameInvoiceAsCurrent(string? invNo)
+    {
+        var current = (InvNo ?? string.Empty).Trim();
+        var target = (invNo ?? string.Empty).Trim();
+        return current.Length > 0 && string.Equals(current, target, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ApplyCandidateLineFilter()
+    {
+        var term = (CandidateLineSearchText ?? string.Empty).Trim();
+        if (term.Length == 0)
+        {
+            FilteredCandidateLines = CandidateInvoiceLines.ToList();
+        }
+        else
+        {
+            FilteredCandidateLines = CandidateInvoiceLines
+                .Where(x =>
+                    x.ICode.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(x.IDesc) && x.IDesc.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || x.Line.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        RebuildVisibleCandidateSelection();
+    }
+
+    private void RebuildVisibleCandidateSelection()
+    {
+        VisibleSelectedCandidateLines = FilteredCandidateLines
+            .Where(x => _selectedCandidateLineNos.Contains(x.Line))
+            .Cast<object>()
+            .ToList();
+    }
+
+    private void ResetInvoicePickerState()
+    {
+        Interlocked.Increment(ref _invoicePickerSeq);
+        InvoicePickerVisible = false;
+        InvoicePickerLoading = false;
+        InvoicePickerError = null;
+        InvoicePickerSearchText = null;
+        InvoicePickerRows = [];
+        CandidateLinePickerVisible = false;
+        CandidateLinePickerLoading = false;
+        CandidateLinePickerError = null;
+        CandidateInvoiceWarning = null;
+        CandidateLineSearchText = null;
+        CandidateInvoiceDraft = null;
+        CandidateInvoiceLines = [];
+        FilteredCandidateLines = [];
+        _selectedCandidateLineNos.Clear();
+        VisibleSelectedCandidateLines = [];
     }
 
     protected void DismissStatus() => StatusMessage = null;

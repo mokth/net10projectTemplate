@@ -197,10 +197,11 @@
                                                 @if (ShowSourceCard && CanEditDocument)
                                                 {
                                                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                                                              IconCssClass="fa-solid fa-copy"
-                                                              title="Copy from invoice"
+                                                              IconCssClass="fa-solid fa-file-invoice"
+                                                              title="Find invoice"
+                                                              aria-label="Find invoice"
                                                               Click="@OpenInvoicePickerAsync"
-                                                              Enabled="@HasCustomer" />
+                                                              Enabled="@(HasCustomer && !IsSubmitting)" />
                                                 }
                                             </div>
                                             @if (!string.IsNullOrWhiteSpace(ReservationIndicator))
@@ -306,16 +307,49 @@
                     <h2 class="sdoc-items__title">Items</h2>
                     @if (CanEditDocument)
                     {
-                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="Add item"
-                                  IconCssClass="fa-solid fa-plus"
-                                  Click="@OnNewLineClick"
-                                  Enabled="@CanMutateLines" />
+                        <div class="sdoc-footer__actions">
+                            @if (Lines.Count > 0 && SelectedLinesCount > 0)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                          RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                          Text="@($"Remove selected ({SelectedLinesCount})")"
+                                          IconCssClass="fa-solid fa-trash"
+                                          Click="@RequestRemoveSelectedLines"
+                                          Enabled="@CanMutateLines" />
+                            }
+                            @if (Lines.Count > 1)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                          RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                          Text="Clear all"
+                                          IconCssClass="fa-solid fa-trash-can"
+                                          Click="@RequestClearAllLines"
+                                          Enabled="@CanMutateLines" />
+                            }
+                            @if (IsCreditNote)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          Text="Add from invoice"
+                                          IconCssClass="fa-solid fa-file-import"
+                                          Click="@OpenAddFromInvoiceAsync"
+                                          Enabled="@CanMutateLines" />
+                            }
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                      Text="Add item"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewLineClick"
+                                      Enabled="@CanMutateLines" />
+                        </div>
                     }
                 </div>
 
                 <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Lines"
                         KeyFieldName="@nameof(SaCdnLineVm.Line)"
+                        SelectionMode="GridSelectionMode.Multiple"
+                        AllowSelectRowByClick="false"
+                        SelectAllCheckboxMode="GridSelectAllCheckboxMode.AllPages"
+                        SelectedDataItems="@SelectedLines"
+                        SelectedDataItemsChanged="@OnSelectedLinesChanged"
                         ShowFilterRow="false"
                         ShowGroupPanel="false"
                         ShowSearchBox="false"
@@ -326,7 +360,8 @@
                     <Columns>
                         @if (CanEditDocument)
                         {
-                                <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                            <DxGridSelectionColumn Width="48px" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" />
+                            <DxGridCommandColumn Width="88px" MinWidth="80" Caption=" " VisibleIndex="1" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
                                 <CellDisplayTemplate>
                                     @{
                                         var line = (SaCdnLineVm)context.DataItem;
@@ -672,17 +707,41 @@
             </Content>
         </DxPopup>
 
-        <DxPopup HeaderText="Copy from invoice"
+        <DxPopup HeaderText="Find invoice"
                  CloseOnOutsideClick="false"
-                 Width="640px"
+                 Width="min(94vw, 860px)"
                  CssClass="sdoc-popup common-popup"
-                 @bind-Visible="@InvoicePickerVisible">
+                 Visible="@InvoicePickerVisible"
+                 VisibleChanged="@OnInvoicePickerVisibleChanged">
             <Content>
                 <div class="sdoc-popup-body">
                     @if (!string.IsNullOrWhiteSpace(InvoicePickerError))
                     {
-                        <p class="sdoc-popup-error">@InvoicePickerError</p>
+                        <p class="sdoc-popup-error" role="alert">@InvoicePickerError</p>
                     }
+
+                    <div class="erp-inline-search erp-inline-search--popup">
+                        <label class="erp-inline-search__caption" for="sa-cdn-invoice-picker-search">Search</label>
+                        <div class="erp-inline-search__editor">
+                            <DxTextBox InputId="sa-cdn-invoice-picker-search"
+                                       Text="@InvoicePickerSearchText"
+                                       TextChanged="OnInvoicePickerSearchTextChanged"
+                                       TextExpression="@(() => InvoicePickerSearchText)"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       NullText="Invoice no."
+                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                       CssClass="w-100"
+                                       Enabled="@(!InvoicePickerLoading)" />
+                        </div>
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  IconCssClass="fa-solid fa-magnifying-glass"
+                                  CssClass="erp-inline-search__button"
+                                  Click="@SearchInvoicePickerAsync"
+                                  Enabled="@(!InvoicePickerLoading)"
+                                  aria-label="Search posted invoices"
+                                  title="Search posted invoices" />
+                    </div>
+
                     @if (InvoicePickerLoading)
                     {
                         <p class="mb-0">Loading invoices…</p>
@@ -691,9 +750,8 @@
                     {
                         <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@InvoicePickerRows"
                                 TextWrapEnabled="false"
+                                HorizontalScrollBarMode="ScrollBarMode.Auto"
                                 KeyFieldName="@nameof(SaCdnInvoicePickerRow.InvNo)"
-                                FocusedRowEnabled="true"
-                                FocusedRowChanged="@OnInvoiceFocusedRowChanged"
                                 RowDoubleClick="@OnInvoiceRowDoubleClick"
                                 ShowFilterRow="false"
                                 ShowGroupPanel="false"
@@ -701,11 +759,32 @@
                                 PageSize="10"
                                 CssClass="sdoc-line-grid">
                             <Columns>
-                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvNo)" Caption="Invoice No." Width="140px" MinWidth="120" />
-                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvDate)" Caption="Date" Width="110px" MinWidth="100" DisplayFormat="dd/MM/yyyy" />
-                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.TotAmnt)" Caption="Amount" Width="120px" MinWidth="100" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridCommandColumn Width="240px" MinWidth="220" Caption=" " VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var row = (SaCdnInvoicePickerRow)context.DataItem;
+                                        }
+                                        <div class="sdoc-row-actions">
+                                            <DxButton Text="Select items"
+                                                      RenderStyle="ButtonRenderStyle.Primary"
+                                                      Click="@(() => OpenCandidateLinePickerForInvoiceAsync(row.InvNo))"
+                                                      Enabled="@(!InvoicePickerLoading)" />
+                                            <DxButton Text="Reference only"
+                                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                                      Click="@(() => UseInvoiceReferenceOnlyAsync(row))"
+                                                      Enabled="@(!InvoicePickerLoading)" />
+                                        </div>
+                                    </CellDisplayTemplate>
+                                </DxGridCommandColumn>
+                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvNo)" Caption="Invoice No." Width="165px" MinWidth="135" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.InvDate)" Caption="Date" Width="120px" MinWidth="105" DisplayFormat="dd/MM/yyyy" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnInvoicePickerRow.TotAmnt)" Caption="Amount" Width="135px" MinWidth="110" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
                             </Columns>
                         </DxGrid>
+
+                        <p class="sdoc-field-hint">
+                            Closing this dialog leaves the credit note unchanged. <strong>Select items</strong> opens the invoice line picker so you can pick only the items you need. <strong>Reference only</strong> links the invoice number without copying lines.
+                        </p>
                     }
                     else if (string.IsNullOrWhiteSpace(InvoicePickerError))
                     {
@@ -714,16 +793,146 @@
                 </div>
                 <div class="sdoc-popup-footer">
                     <div class="sdoc-popup-footer__actions">
-                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => InvoicePickerVisible = false)" />
-                        @if (InvoicePickerRows.Count > 0)
-                        {
-                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                      Text="Copy invoice"
-                                      IconCssClass="fa-solid fa-copy"
-                                      Click="@CopySelectedInvoiceAsync"
-                                      Enabled="@(SelectedInvoiceRow is not null && !InvoicePickerLoading)" />
-                        }
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@CloseInvoicePicker" />
                     </div>
+                </div>
+            </Content>
+        </DxPopup>
+
+        <DxPopup HeaderText="@CandidateLinePickerTitle"
+                 CloseOnOutsideClick="false"
+                 Width="min(94vw, 980px)"
+                 CssClass="sdoc-popup common-popup"
+                 Visible="@CandidateLinePickerVisible"
+                 VisibleChanged="@OnCandidateLinePickerVisibleChanged">
+            <Content>
+                <div class="sdoc-popup-body">
+                    @if (!string.IsNullOrWhiteSpace(CandidateLinePickerError))
+                    {
+                        <p class="sdoc-popup-error" role="alert">@CandidateLinePickerError</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(CandidateInvoiceWarning))
+                    {
+                        <p class="sdoc-field-hint" role="status">@CandidateInvoiceWarning</p>
+                    }
+
+                    @if (CandidateLinePickerLoading)
+                    {
+                        <p class="mb-0">Loading invoice lines…</p>
+                    }
+                    else if (CandidateInvoiceLines.Count > 0)
+                    {
+                        <div class="erp-inline-search erp-inline-search--popup erp-inline-search--live">
+                            <label class="erp-inline-search__caption" for="sa-cdn-invoice-line-search">Filter</label>
+                            <div class="erp-inline-search__editor">
+                                <DxTextBox InputId="sa-cdn-invoice-line-search"
+                                           Text="@CandidateLineSearchText"
+                                           TextChanged="OnCandidateLineSearchTextChanged"
+                                           TextExpression="@(() => CandidateLineSearchText)"
+                                           BindValueMode="BindValueMode.OnInput"
+                                           NullText="Item code, description, or line #"
+                                           ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                           CssClass="w-100"
+                                           Enabled="@(!CandidateLinePickerLoading)" />
+                            </div>
+                        </div>
+
+                        <p class="sdoc-field-hint">
+                            Showing @FilteredCandidateLines.Count of @CandidateInvoiceLines.Count line(s) · @SelectedCandidateCount selected@(CandidateAlreadyAddedCount > 0 ? $" · {CandidateAlreadyAddedCount} already on note" : string.Empty).
+                        </p>
+
+                        <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@FilteredCandidateLines"
+                                TextWrapEnabled="false"
+                                HorizontalScrollBarMode="ScrollBarMode.Auto"
+                                KeyFieldName="@nameof(SaCdnLineDto.Line)"
+                                SelectionMode="GridSelectionMode.Multiple"
+                                AllowSelectRowByClick="true"
+                                SelectAllCheckboxMode="GridSelectAllCheckboxMode.AllPages"
+                                SelectedDataItems="@VisibleSelectedCandidateLines"
+                                SelectedDataItemsChanged="@OnSelectedCandidateLinesChanged"
+                                ShowFilterRow="false"
+                                ShowGroupPanel="false"
+                                ShowSearchBox="false"
+                                PageSize="10"
+                                CssClass="sdoc-line-grid">
+                            <Columns>
+                                <DxGridSelectionColumn Width="48px" VisibleIndex="0" FixedPosition="GridColumnFixedPosition.Left" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnLineDto.Line)" Caption="#" Width="64px" MinWidth="55" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnLineDto.ICode)" Caption="Item" Width="160px" MinWidth="135" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnLineDto.IDesc)" Caption="Description" Width="260px" MinWidth="190" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnLineDto.Qty)" Caption="Invoice Qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnLineDto.UnitPrice)" Caption="Unit Price" Width="135px" MinWidth="110" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnLineDto.NetAmount)" Caption="Net Amt" Width="125px" MinWidth="105" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn FieldName="@nameof(SaCdnLineDto.TaxAmt)" Caption="Tax" Width="105px" MinWidth="90" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                <DxGridDataColumn Caption="Status" Width="125px" MinWidth="105">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var candidateRow = (SaCdnLineDto)context.DataItem;
+                                            var alreadyAdded = IsCandidateLineAlreadyAdded(candidateRow);
+                                        }
+                                        <span class="sdoc-status @(alreadyAdded ? "is-hold" : "is-on")">@(alreadyAdded ? "Already added" : "Available")</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                            </Columns>
+                        </DxGrid>
+
+                        <p class="sdoc-field-hint">
+                            Select only the line(s) you need, or use <strong>Copy all</strong> for a full-invoice credit note. Quantities can be edited after import.
+                        </p>
+                    }
+                    else if (string.IsNullOrWhiteSpace(CandidateLinePickerError))
+                    {
+                        <p class="text-muted mb-0">No lines were returned for this invoice.</p>
+                    }
+                </div>
+                <div class="sdoc-popup-footer">
+                    <div class="sdoc-popup-footer__actions">
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Cancel"
+                                  Click="@CloseCandidateLinePicker" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Change invoice"
+                                  Click="@ChangeInvoiceFromLinePickerAsync"
+                                  Enabled="@(!CandidateLinePickerLoading)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Copy all"
+                                  IconCssClass="fa-solid fa-copy"
+                                  Click="@CopyAllCandidateLinesAsync"
+                                  Enabled="@(!CandidateLinePickerLoading && CandidateInvoiceLines.Count > 0)" />
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                  Text="@($"Add selected ({SelectedCandidateCount})")"
+                                  IconCssClass="fa-solid fa-check"
+                                  Click="@AddSelectedCandidateLinesAsync"
+                                  Enabled="@(!CandidateLinePickerLoading && SelectedCandidateCount > 0)" />
+                    </div>
+                </div>
+            </Content>
+        </DxPopup>
+
+        <DxPopup HeaderText="Confirm invoice change"
+                 CloseOnOutsideClick="false"
+                 Width="460px"
+                 CssClass="common-popup"
+                 @bind-Visible="@ConfirmSourceChangeVisible">
+            <Content>
+                <p class="sdoc-confirm__copy">@(SourceChangeConfirmMessage ?? "Apply this invoice change?")</p>
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelSourceChange" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Confirm" Click="@ConfirmSourceChangeAsync" />
+                </div>
+            </Content>
+        </DxPopup>
+
+        <DxPopup HeaderText="@RemoveLinesConfirmHeader"
+                 CloseOnOutsideClick="false"
+                 Width="440px"
+                 CssClass="common-popup"
+                 @bind-Visible="@ConfirmRemoveLinesVisible">
+            <Content>
+                <p class="sdoc-confirm__copy">@RemoveLinesConfirmCopy</p>
+                <div class="sdoc-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@CancelRemoveLines" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="@RemoveLinesConfirmActionText" Click="@ConfirmRemoveLines" />
                 </div>
             </Content>
         </DxPopup>
