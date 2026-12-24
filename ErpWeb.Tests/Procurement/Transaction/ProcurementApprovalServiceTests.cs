@@ -1,12 +1,15 @@
+using ErpWeb.Core.Authentication;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
+using ErpWeb.Core.Security;
 using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Sales;
+using ErpWeb.Model.Repositories;
 using ErpWeb.Model.Repositories.Purchase;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -812,6 +815,170 @@ public class ProcurementApprovalServiceTests : IAsyncLifetime
         Assert.Equal(fresh.Policy.Version, versions.Single(x => x.IsPublished).Version);
     }
 
+    [Fact]
+    public async Task Approver_with_legacy_UserID_column_and_stale_cookie_can_approve_PR_and_PO()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var adminRow = await db.UserLogins.SingleAsync(x => x.CompanyCode == "DEMO" && x.id == "admin");
+            adminRow.UserID = "ADM01";
+            db.UserLogins.Add(new UserLogin
+            {
+                id = "mok",
+                name = "Mok",
+                password = "x",
+                UserID = "ADM01",
+                CompanyCode = "DEMO",
+                BranchCode = "HQ",
+                LocationCode = "MAIN",
+                active = true,
+                CanViewPrice = true
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // AuthService.CreatePrincipal must stamp user.id (not legacy CreatedBy UserID "ADM01").
+        var auth = new AuthService(
+            Mock.Of<IUserLoginRepository>(),
+            _factory,
+            Mock.Of<ICurrentUserService>(),
+            Mock.Of<IPasswordPolicy>(),
+            Mock.Of<IUserRoleSyncService>(),
+            Mock.Of<ISecurityAuditWriter>(),
+            NullLogger<AuthService>.Instance);
+        var principal = auth.CreatePrincipal(new UserLogin
+        {
+            uid = 1,
+            id = "admin",
+            name = "Demo Admin",
+            UserID = "ADM01",
+            CompanyCode = "DEMO",
+            BranchCode = "HQ",
+            LocationCode = "MAIN",
+            userlevel = "SYSTEM_ADMIN"
+        });
+        Assert.Equal("admin", principal.FindFirst(AppClaimTypes.LoginId)?.Value);
+        Assert.Equal("admin", principal.FindFirst(AppClaimTypes.UserId)?.Value);
+
+        // Configure PR and PO policies assigning "admin" (userlogin.id).
+        foreach (var docType in new[] { ProcurementApprovalDocTypes.Pr, ProcurementApprovalDocTypes.Po })
+        {
+            var savedPolicy = await CreateApproval("admin").SavePolicyAsync(new ProcurementApprovalPolicyDto
+            {
+                DocType = docType,
+                Enabled = true,
+                LegacyDraftMode = ProcurementApprovalLegacyModes.RequireGoingForward,
+                Bands =
+                [
+                    new ProcurementApprovalBandDto
+                    {
+                        Currency = "MYR",
+                        MinInclusive = 0m,
+                        MaxExclusive = null,
+                        NotRequired = false,
+                        Levels =
+                        [
+                            new ProcurementApprovalLevelDto
+                            {
+                                Sequence = 1,
+                                MatchMode = ProcurementApprovalMatchModes.Any,
+                                Assignees =
+                                [
+                                    new ProcurementApprovalLevelAssigneeDto
+                                    {
+                                        Kind = ProcurementApprovalAssigneeKinds.User,
+                                        RefCode = "admin"
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            });
+            Assert.True(savedPolicy.Succeeded, savedPolicy.ErrorMessage);
+        }
+
+        // Simulate mok (who also had legacy UserID = "ADM01" in stale cookie) creating and submitting PR and PO.
+        var mokApproval = CreateApprovalWithClaims(loginId: "mok", userId: "ADM01", subjectUid: "4");
+        var prs = CreatePr("mok", mokApproval);
+        var savedPr = await prs.SaveNewAsync(PrRequest(PrLine("A100", 10m)));
+        Assert.True(savedPr.Succeeded, savedPr.ErrorMessage);
+        var submittedPr = await mokApproval.SubmitAsync(new ProcurementApprovalSubmitRequest
+        {
+            DocType = ProcurementApprovalDocTypes.Pr,
+            DocNo = savedPr.PrNo!
+        });
+        Assert.True(submittedPr.Succeeded, submittedPr.ErrorMessage);
+
+        var pos = CreatePo("mok", mokApproval);
+        var savedPo = await pos.SaveNewAsync(PoRequest(PoLine("A100", 10m)));
+        Assert.True(savedPo.Succeeded, savedPo.ErrorMessage);
+        var submittedPo = await mokApproval.SubmitAsync(new ProcurementApprovalSubmitRequest
+        {
+            DocType = ProcurementApprovalDocTypes.Po,
+            DocNo = savedPo.PoNo!,
+            DocRev = savedPo.PoRelNo
+        });
+        Assert.True(submittedPo.Succeeded, submittedPo.ErrorMessage);
+
+        // Simulate admin holding a pre-fix cookie (LoginId = "admin", UserId = "ADM01").
+        var adminStaleCookie = CreateApprovalWithClaims(loginId: "admin", userId: "ADM01", subjectUid: "1");
+
+        var mine = await adminStaleCookie.GetInboxAsync(allPending: false, completed: false);
+        Assert.True(mine.Succeeded, mine.ErrorMessage);
+        Assert.Equal(2, mine.Inbox!.Count);
+
+        var prDecision = await adminStaleCookie.DecideAsync(new ProcurementApprovalDecisionRequest
+        {
+            InstanceId = submittedPr.Instance!.Uid,
+            RowVersion = submittedPr.Instance.RowVersion,
+            Decision = ProcurementApprovalDecisions.Approve
+        });
+        Assert.True(prDecision.Succeeded, prDecision.ErrorMessage);
+        Assert.Equal(ProcurementApprovalStatuses.Approved, prDecision.Instance!.Status);
+
+        var poDecision = await adminStaleCookie.DecideAsync(new ProcurementApprovalDecisionRequest
+        {
+            InstanceId = submittedPo.Instance!.Uid,
+            RowVersion = submittedPo.Instance.RowVersion,
+            Decision = ProcurementApprovalDecisions.Approve
+        });
+        Assert.True(poDecision.Succeeded, poDecision.ErrorMessage);
+        Assert.Equal(ProcurementApprovalStatuses.Approved, poDecision.Instance!.Status);
+    }
+
+    [Fact]
+    public async Task Trimmed_SubmittedBy_still_blocks_self_approval()
+    {
+        await EnablePolicyAsync(notRequired: false, maxExclusive: null);
+        var userApproval = CreateApproval("user");
+        var prs = CreatePr("user", userApproval);
+        var save = await prs.SaveNewAsync(PrRequest(PrLine("A100", 10m)));
+        Assert.True(save.Succeeded, save.ErrorMessage);
+        var submitted = await userApproval.SubmitAsync(new ProcurementApprovalSubmitRequest
+        {
+            DocType = ProcurementApprovalDocTypes.Pr,
+            DocNo = save.PrNo!
+        });
+        Assert.True(submitted.Succeeded, submitted.ErrorMessage);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var inst = await db.ProcurementApprovalInstances.SingleAsync(x => x.Uid == submitted.Instance!.Uid);
+            inst.SubmittedBy = "\tmgr";
+            await db.SaveChangesAsync();
+        }
+
+        var selfAttempt = await CreateApproval("mgr").DecideAsync(new ProcurementApprovalDecisionRequest
+        {
+            InstanceId = submitted.Instance!.Uid,
+            RowVersion = submitted.Instance.RowVersion,
+            Decision = ProcurementApprovalDecisions.Approve
+        });
+        Assert.False(selfAttempt.Succeeded);
+        Assert.Contains("cannot approve", selfAttempt.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task EnablePolicyAsync(bool notRequired, decimal? maxExclusive, string docType = ProcurementApprovalDocTypes.Pr)
     {
         var admin = CreateApproval("admin");
@@ -913,6 +1080,25 @@ public class ProcurementApprovalServiceTests : IAsyncLifetime
             _factory,
             InventoryTenantTestHelper.CreateTenantContext("DEMO", branch, "MAIN", userId),
             (access ?? Access()).Object);
+
+    private ProcurementApprovalService CreateApprovalWithClaims(
+        string loginId,
+        string userId,
+        string subjectUid,
+        Mock<IAccessRightService>? access = null,
+        string branch = "HQ")
+    {
+        var current = new Mock<ICurrentUserService>();
+        current.SetupGet(x => x.IsAuthenticated).Returns(true);
+        current.SetupGet(x => x.SubjectUid).Returns(subjectUid);
+        current.SetupGet(x => x.LoginId).Returns(loginId);
+        current.SetupGet(x => x.UserId).Returns(userId);
+        current.SetupGet(x => x.CompanyCode).Returns("DEMO");
+        current.SetupGet(x => x.BranchCode).Returns(branch);
+        current.SetupGet(x => x.LocationCode).Returns("MAIN");
+        var tenant = new InventoryTenantContext(new TenantScopeContext(current.Object));
+        return new ProcurementApprovalService(_factory, tenant, (access ?? Access()).Object);
+    }
 
     private static Mock<IAccessRightService> Access(bool viewCost = true)
     {

@@ -398,7 +398,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
         }
 
         var actor = Truncate(scope.UserId, 20);
-        if (string.Equals(instance.SubmittedBy, actor, StringComparison.OrdinalIgnoreCase)
+        if (string.Equals(instance.SubmittedBy?.Trim(), actor, StringComparison.OrdinalIgnoreCase)
             || await IsDocumentCreatorAsync(db, instance, actor, cancellationToken))
         {
             return ProcurementApprovalResult.Fail("You cannot approve a document you created or submitted.");
@@ -407,7 +407,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
         await db.Entry(instance).Collection(x => x.Assignees).LoadAsync(cancellationToken);
         await db.Entry(instance).Collection(x => x.Decisions).LoadAsync(cancellationToken);
         var levelAssignees = instance.Assignees.Where(x => x.LevelSequence == instance.CurrentLevel).ToList();
-        if (!levelAssignees.Any(x => string.Equals(x.UserId, actor, StringComparison.OrdinalIgnoreCase)))
+        if (!levelAssignees.Any(x => string.Equals(x.UserId.Trim(), actor, StringComparison.OrdinalIgnoreCase)))
         {
             return ProcurementApprovalResult.Fail("You are not an assigned approver for the current level.");
         }
@@ -541,7 +541,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
 
         var instance = locked.Instance!;
         var actor = Truncate(scope.UserId, 20);
-        if (!string.Equals(instance.SubmittedBy, actor, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(instance.SubmittedBy?.Trim(), actor, StringComparison.OrdinalIgnoreCase))
         {
             return ProcurementApprovalResult.Fail("Only the submitter can withdraw this request.");
         }
@@ -759,7 +759,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
                 && x.DocRev == docRev)
             .OrderByDescending(x => x.Cycle)
             .FirstOrDefaultAsync(cancellationToken);
-        var isAssignee = instance?.Assignees.Any(a => string.Equals(a.UserId, actor, StringComparison.OrdinalIgnoreCase)) == true;
+        var isAssignee = instance?.Assignees.Any(a => string.Equals(a.UserId.Trim(), actor, StringComparison.OrdinalIgnoreCase)) == true;
         var canAll = await _accessRights.CanAsync(MenuCodes.PurchaseApprovalAll, PermissionCodes.Access, cancellationToken);
         var canInbox = await _accessRights.CanAsync(MenuCodes.PurchaseApprovalInbox, PermissionCodes.Access, cancellationToken);
         if (!isAssignee && !canAll && !canInbox)
@@ -1047,7 +1047,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
     {
         var actor = Truncate(userId, 20);
         var instance = await FindActiveAsync(db, companyCode, branchCode, docType, docNo, docRev, cancellationToken);
-        if (instance?.Assignees.Any(a => string.Equals(a.UserId, actor, StringComparison.OrdinalIgnoreCase)) == true)
+        if (instance?.Assignees.Any(a => string.Equals(a.UserId.Trim(), actor, StringComparison.OrdinalIgnoreCase)) == true)
         {
             return true;
         }
@@ -1420,6 +1420,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
             }
             else
             {
+                const string deletedMarker = "deleted";
                 var roleUsers = await (
                     from map in db.UserRoleMappings
                     join role in db.Roles on map.RoleId equals role.RoleId
@@ -1429,10 +1430,15 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
                         && role.IsActive
                         && user.CompanyCode == companyCode
                         && user.active == true
+                        && (user.UpdatedUID == null || user.UpdatedUID != deletedMarker)
                     select user.id).ToListAsync(cancellationToken);
                 foreach (var id in roleUsers)
                 {
-                    ids.Add(id);
+                    var trimmed = id.Trim();
+                    if (trimmed.Length > 0)
+                    {
+                        ids.Add(trimmed);
+                    }
                 }
             }
         }
@@ -1458,9 +1464,13 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
     private static async Task<bool> UserIsActiveAsync(
         AppDbContext db, string companyCode, string userId, CancellationToken cancellationToken)
     {
+        const string deletedMarker = "deleted";
         var id = userId.Trim();
         return await db.UserLogins.AsNoTracking().AnyAsync(x =>
-            x.CompanyCode == companyCode && x.id == id && x.active == true, cancellationToken);
+            x.CompanyCode == companyCode
+            && x.id == id
+            && x.active == true
+            && (x.UpdatedUID == null || x.UpdatedUID != deletedMarker), cancellationToken);
     }
 
     private async Task<ProcurementApprovalPolicy?> LoadPublishedPolicyAsync(

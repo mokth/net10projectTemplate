@@ -1,0 +1,65 @@
+name: Extension Framework Gate
+
+on:
+  pull_request:
+    branches: [main, productionv2]
+  workflow_dispatch:
+
+jobs:
+  foundation:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Configure DevExpress feed
+        shell: pwsh
+        env:
+          DEVEXPRESS_NUGET_FEED: ${{ secrets.DEVEXPRESS_NUGET_FEED }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:DEVEXPRESS_NUGET_FEED)) {
+            dotnet nuget add source $env:DEVEXPRESS_NUGET_FEED --name DevExpress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Build solution
+        run: dotnet build ErpWeb.slnx -c Release -m:1 /nr:false -p:UseSharedCompilation=false
+      - name: Run foundation, activation, and negative architecture checks
+        run: dotnet test ErpWeb.Tests/ErpWeb.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~ErpWeb.Tests.Extensions|FullyQualifiedName~SaSoServiceTests|FullyQualifiedName~SaQtServiceTests|FullyQualifiedName~PoOrderServiceTests|FullyQualifiedName~PoSourcingTests|FullyQualifiedName~ServiceRegistrationTests" --logger "trx;LogFileName=foundation.trx" --results-directory TestResults/extensions
+      - name: Publish both package graphs and verify isolation
+        shell: pwsh
+        run: |
+          $standardDir = Join-Path $env:RUNNER_TEMP 'extension-standard'
+          $groupDir = Join-Path $env:RUNNER_TEMP 'extension-sample'
+          dotnet publish ErpWeb/ErpWeb.csproj -c Release --no-restore -m:1 /nr:false -p:CustomerGroupPackage= -p:UseSharedCompilation=false -o $standardDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish ErpWeb/ErpWeb.csproj -c Release -m:1 /nr:false -p:CustomerGroupPackage=SampleGroup -p:UseSharedCompilation=false -o $groupDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/extensions/Test-ExtensionPublishLayout.ps1 -StandardDirectory $standardDir -GroupDirectory $groupDir -ResultPath TestResults/extensions/publish-layout.json
+          $releaseManifest = Join-Path $env:RUNNER_TEMP 'extension-sample-release.json'
+          ./scripts/extensions/New-ExtensionReleaseManifest.ps1 -AssemblyPath (Join-Path $groupDir 'ErpWeb.Extensions.SampleGroup.dll') -ExtensionId wincom.sample-group -PackageVersion 1.0.0 -SettingDefinitionsPath ErpWeb.Extensions.SampleGroup/support-settings.json -RuleDefinitionsPath ErpWeb.Extensions.SampleGroup/server-rules.json -PageDefinitionsPath ErpWeb.Extensions.SampleGroup/pages.json -OutputPath $releaseManifest
+          $release = Get-Content -LiteralPath $releaseManifest -Raw | ConvertFrom-Json
+          if ($release.packages[0].settings[0].key -ne 'support.reference' -or @($release.packages[0].settings[0].choices).Count -ne 0) {
+            throw 'Release manifest helper did not preserve the typed setting catalogue.'
+          }
+          if (@($release.packages[0].rules).Count -ne 3) { throw 'Server rule descriptors were not preserved.' }
+          if (@($release.packages[0].pages).Count -ne 1 -or $release.packages[0].pages[0].pageId -ne 'support') { throw 'Guarded page descriptor was not preserved.' }
+          ./scripts/extensions/Test-ExtensionRuleReleaseCompatibility.ps1 -PreviousManifestPath $releaseManifest -CurrentManifestPath $releaseManifest
+      - name: Publish GroupABC commercial presentation package
+        shell: pwsh
+        run: |
+          $standardDir = Join-Path $env:RUNNER_TEMP 'extension-standard'
+          $abcDir = Join-Path $env:RUNNER_TEMP 'extension-abc'
+          dotnet publish ErpWeb/ErpWeb.csproj -c Release -m:1 /nr:false -p:CustomerGroupPackage=GroupABC -p:UseSharedCompilation=false -o $abcDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/extensions/Test-CommercialPublishLayout.ps1 -StandardDirectory $standardDir -GroupDirectory $abcDir -ResultPath TestResults/extensions/groupabc-layout.json
+          $manifest = Join-Path $env:RUNNER_TEMP 'extension-abc-release.json'
+          ./scripts/extensions/New-ExtensionReleaseManifest.ps1 -AssemblyPath (Join-Path $abcDir 'GroupABC.Customization.dll') -ExtensionId wincom.group-abc -PackageVersion 1.0.0 -PageDefinitionsPath GroupABC.Customization/pages.json -OutputPath $manifest
+          $release = Get-Content $manifest -Raw | ConvertFrom-Json
+          if (@($release.packages[0].pages).Count -ne 12) { throw 'Expected twelve reviewed commercial page descriptors.' }
+          ./scripts/extensions/Test-ExtensionRuleReleaseCompatibility.ps1 -PreviousManifestPath $manifest -CurrentManifestPath $manifest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extension-foundation-results
+          path: TestResults/extensions

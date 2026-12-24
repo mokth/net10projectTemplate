@@ -80,7 +80,11 @@ public sealed class TenantScopeContext : ITenantScopeContext
         }
 
         var company = NormalizeClaim(_currentUser.CompanyCode, MaxCompanyLength);
-        var userId = NormalizeClaim(_currentUser.UserId, MaxUserIdLength);
+        // Prefer the unique per-company LoginId (userlogin.id) so even existing cookies minted
+        // before AuthService stopped reading the legacy UserLogin.UserID audit column resolve to
+        // the user's true login identity; fall back to UserId when LoginId is absent (e.g. test stubs).
+        var userId = NormalizeClaim(_currentUser.LoginId, MaxUserIdLength)
+            ?? NormalizeClaim(_currentUser.UserId, MaxUserIdLength);
         if (company is null || userId is null)
         {
             return null;

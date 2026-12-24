@@ -174,12 +174,16 @@ public class AuthService : IAuthService
 
     public ClaimsPrincipal CreatePrincipal(UserLogin user)
     {
+        var loginId = user.id.Trim();
         var claims = new List<Claim>
         {
             new(AppClaimTypes.Subject, user.uid.ToString()),
             new(AppClaimTypes.Name, user.name),
-            new(AppClaimTypes.LoginId, user.id),
-            new(AppClaimTypes.UserId, user.UserID ?? user.id),
+            new(AppClaimTypes.LoginId, loginId),
+            // UserLogin.UserID is the legacy CreatedBy audit column (not a unique user identifier).
+            // Always stamp the unique per-company login ID (user.id) so approvals, separation of
+            // duties, and audit trails match dbo.userlogin.id.
+            new(AppClaimTypes.UserId, loginId),
             new(AppClaimTypes.CompanyCode, user.CompanyCode),
             new(AppClaimTypes.BranchCode, user.BranchCode),
             new(AppClaimTypes.LocationCode, user.LocationCode),
@@ -297,7 +301,7 @@ public class AuthService : IAuthService
             updated.changepass = false;
         }
 
-        _logger.LogInformation("Password changed for user {UserId} company {CompanyCode}", updated.UserID, updated.CompanyCode);
+        _logger.LogInformation("Password changed for user {UserId} company {CompanyCode}", updated.id, updated.CompanyCode);
         await _audit.WriteAsync(new SecurityAuditEvent
         {
             CompanyCode = updated.CompanyCode,

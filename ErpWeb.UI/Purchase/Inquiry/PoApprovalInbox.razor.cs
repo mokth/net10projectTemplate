@@ -80,10 +80,15 @@ public partial class PoApprovalInbox : PageBase, IDisposable
     protected bool IsPending =>
         string.Equals(Preview?.Instance?.Status, ProcurementApprovalStatuses.Pending, StringComparison.OrdinalIgnoreCase);
 
+    private string? CurrentActorId =>
+        !string.IsNullOrWhiteSpace(CurrentUser.LoginId)
+            ? CurrentUser.LoginId.Trim()
+            : CurrentUser.UserId?.Trim();
+
     protected bool IsSelfSubmitted =>
         IsPending
-        && !string.IsNullOrWhiteSpace(CurrentUser.UserId)
-        && string.Equals(Preview?.Instance?.SubmittedBy?.Trim(), CurrentUser.UserId.Trim(), StringComparison.OrdinalIgnoreCase);
+        && !string.IsNullOrWhiteSpace(CurrentActorId)
+        && string.Equals(Preview?.Instance?.SubmittedBy?.Trim(), CurrentActorId, StringComparison.OrdinalIgnoreCase);
 
     protected bool HasActiveFilters =>
         !string.IsNullOrWhiteSpace(SearchText)

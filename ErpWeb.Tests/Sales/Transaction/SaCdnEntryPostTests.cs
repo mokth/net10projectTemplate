@@ -340,11 +340,13 @@ public class SaCdnEntryPostTests
         var doc = BuildDocument("CN-0007", "CN", SaCdnStatuses.New, returnStock: true);
         var (page, cdns, nav) = CreatePage("/sales/credit-notes/edit/CN-0007", "edit", "CN-0007", doc);
 
-        var opError = new ErpOperatorError(
-            Code: "PERIOD_CLOSED",
-            Title: "Accounting period is closed",
-            Summary: "Cannot post CN-0007 into a closed period.",
-            Action: "Choose an open document date or reopen the period.");
+        var opError = new ErpOperatorError
+        {
+            PresentationCode = "SALES.CLOSED_PERIOD",
+            Title = "Accounting period is closed",
+            Explanation = "Cannot post CN-0007 into a closed period.",
+            NextStep = "Choose an open document date or reopen the period."
+        };
         cdns.Setup(x => x.PostAsync(It.IsAny<IReadOnlyList<SaCdnKeyedRequest>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(SaCdnOperationResult.OkPosting(
             [
@@ -357,7 +359,7 @@ public class SaCdnEntryPostTests
 
         Assert.Empty(nav.Navigations);
         Assert.NotNull(page.CurrentOperatorFailure);
-        Assert.Contains("Accounting period is closed", page.CurrentOperatorFailure!.Title);
+        Assert.Contains("Accounting period is closed", page.CurrentOperatorFailure!.Headline);
 
         page.TriggerDismissError();
         Assert.Null(page.CurrentOperatorFailure);
