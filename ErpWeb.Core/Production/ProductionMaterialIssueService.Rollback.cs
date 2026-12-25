@@ -172,7 +172,8 @@ public sealed partial class ProductionMaterialIssueService
             if (replayError is not null)
                 return RollbackFail(IvMasterErrorCode.Validation, replayError);
             var effectiveAt = originalEffectiveAt
-                ?? originalMovements.Max(x => x.MovementDate);
+                ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                    db, scope.CompanyCode, cancellationToken);
             var ledger = await _inventoryPosting.BeginPostingInTransactionAsync(
                 db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
                 true, effectiveAt, cancellationToken);

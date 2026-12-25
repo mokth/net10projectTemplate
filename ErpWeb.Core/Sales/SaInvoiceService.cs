@@ -1958,7 +1958,8 @@ public sealed class SaInvoiceService : ISaInvoiceService
 
                 var effectiveAt = salesReplay.OriginalEffectiveAt
                     ?? TestHookStockRollbackEffectiveAt
-                    ?? batch.TrxDtTime;
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, true,
                     effectiveAt, cancellationToken);

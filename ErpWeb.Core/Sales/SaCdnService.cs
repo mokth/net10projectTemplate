@@ -1869,7 +1869,8 @@ public sealed class SaCdnService : ISaCdnService
                     return SaCdnPostingItemResult.Failed(docNo, returnReplay.Error);
                 }
                 var effectiveAt = returnReplay.OriginalEffectiveAt
-                    ?? crBatch.TrxDtTime;
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo, true,
                     effectiveAt, cancellationToken);

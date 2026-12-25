@@ -2063,7 +2063,8 @@ public sealed class SaDoService : ISaDoService
                 }
 
                 var effectiveAt = salesReplay.OriginalEffectiveAt
-                    ?? batch.TrxDtTime;
+                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
+                        db, context.CompanyCode!, cancellationToken);
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, true,
                     effectiveAt, cancellationToken);

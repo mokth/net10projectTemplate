@@ -19,8 +19,7 @@ public class ErpFormLayoutContractTests
             < app.IndexOf(stylesheet, StringComparison.Ordinal));
         Assert.True(app.IndexOf(stylesheet, StringComparison.Ordinal)
             < app.IndexOf("ErpWeb.styles.css", StringComparison.Ordinal));
-        Assert.True(app.IndexOf(stylesheet, StringComparison.Ordinal)
-            < app.IndexOf("_content/ErpWeb.UI/ErpWeb.UI.styles.css", StringComparison.Ordinal));
+        Assert.DoesNotContain("_content/ErpWeb.UI/ErpWeb.UI.styles.css", app, StringComparison.Ordinal);
     }
 
     [Fact]
