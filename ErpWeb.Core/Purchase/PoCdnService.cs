@@ -3054,8 +3054,7 @@ public sealed partial class PoCdnService : IPoCdnService
                 var primaryVendorReturnPostingId = await FindVendorReturnPostingIdAsync(
                     db, write, vrBatch.BatchNo, cancellationToken);
                 var effectiveAt = stockReturnReplay.OriginalEffectiveAt
-                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                        db, write.CompanyCode!, cancellationToken);
+                    ?? vrBatch.TrxDtTime;
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, write.CompanyCode!, write.BranchCode!, vrBatch.BatchNo, true,
                     effectiveAt, cancellationToken);

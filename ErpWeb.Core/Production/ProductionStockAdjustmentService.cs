@@ -547,7 +547,7 @@ public sealed class ProductionStockAdjustmentService(
             }
             if (postLink is null) throw new AdjustmentException("The current PADJ posting generation link is missing.");
             if (doc.Lines.Count == 0) throw new AdjustmentException("The adjustment has no lines.");
-            var date = reversal ? clock.Now : doc.Batch.TrxDtTime;
+            var date = doc.Batch.TrxDtTime;
             if (TransactionPostingDateGuard.FutureDateError(date, clock.Today) is string futureDateError)
                 throw new AdjustmentException(futureDateError);
             var order = await LockWorkOrderAsync(db, scope.CompanyCode, scope.BranchCode!, doc.WorkOrderId, ct);

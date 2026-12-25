@@ -64,7 +64,9 @@ public partial class IvMiscReceipt : PageBase
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
 
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool CanEditDocument =>
+        (IsNewMode && CanAddPermission)
+        || (IsEditMode && CanEditPermission);
     protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
     protected bool CanShowNewAction =>
         !IsSubmitting
@@ -149,6 +151,11 @@ public partial class IvMiscReceipt : PageBase
                 Header = CreateHeader();
                 Lines = [];
                 BatchStatusDisplay = IvBatchStatuses.New;
+                if (!CanAddPermission)
+                {
+                    ErrorMessage = "You do not have permission to create miscellaneous receipts.";
+                    return;
+                }
                 await RefreshPeekBatchNoAsync();
                 return;
             }

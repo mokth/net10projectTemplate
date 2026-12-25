@@ -8,6 +8,7 @@ using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.Model.Entities.Subcon;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace ErpWeb.Core.Subcon;
 
@@ -177,6 +178,10 @@ public sealed class SubconApplicationService : ISubconApplicationService
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (!await HasSupplierCustodyMapTableAsync(db, cancellationToken))
+        {
+            return SubconResult.OkSupplierCustodyMaps([]);
+        }
         var maps = await db.SubconSupplierCustodyMaps.AsNoTracking()
             .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode!)
             .OrderBy(x => x.SupplierCode)
@@ -238,6 +243,10 @@ public sealed class SubconApplicationService : ISubconApplicationService
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        if (!await HasSupplierCustodyMapTableAsync(db, cancellationToken))
+        {
+            return SubconResult.Fail("Supplier custody mapping table (SubconSupplierCustodyMap) is not installed in this database.");
+        }
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
@@ -2362,5 +2371,33 @@ public sealed class SubconApplicationService : ISubconApplicationService
         }
 
         return trimmed.Length <= max ? trimmed : trimmed[..max];
+    }
+
+    internal static async Task<bool> HasSupplierCustodyMapTableAsync(AppDbContext db, CancellationToken cancellationToken)
+    {
+        var conn = db.Database.GetDbConnection();
+        var shouldClose = conn.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+        {
+            await conn.OpenAsync(cancellationToken);
+        }
+
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+            cmd.CommandText = db.Database.IsSqlServer()
+                ? "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'SubconSupplierCustodyMap';"
+                : "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'SubconSupplierCustodyMap';";
+            var scalar = await cmd.ExecuteScalarAsync(cancellationToken);
+            return Convert.ToInt32(scalar, System.Globalization.CultureInfo.InvariantCulture) > 0;
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                await conn.CloseAsync();
+            }
+        }
     }
 }

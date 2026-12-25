@@ -373,6 +373,7 @@ public sealed class SaCdnLineDto
     public decimal LocalAmount { get; init; }
     public string? OrderType { get; init; }
     public bool StockControl { get; init; }
+    public bool LotControl { get; init; }
     public string? ItemGlCode { get; init; }
     public string? Classification { get; init; }
     public string? Remarks { get; init; }

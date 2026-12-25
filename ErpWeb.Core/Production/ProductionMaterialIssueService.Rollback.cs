@@ -172,8 +172,7 @@ public sealed partial class ProductionMaterialIssueService
             if (replayError is not null)
                 return RollbackFail(IvMasterErrorCode.Validation, replayError);
             var effectiveAt = originalEffectiveAt
-                ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                    db, scope.CompanyCode, cancellationToken);
+                ?? originalMovements.Max(x => x.MovementDate);
             var ledger = await _inventoryPosting.BeginPostingInTransactionAsync(
                 db, scope.CompanyCode, scope.BranchCode!, request.InventoryBatchNo,
                 true, effectiveAt, cancellationToken);
@@ -295,7 +294,12 @@ public sealed partial class ProductionMaterialIssueService
                     TotalCost = effective?.TotalCost ?? original.TotalCost,
                     PostingLinkId = rollbackLink.Uid,
                     StockPostingId = ledgerContext.Posting.Id,
+                    SourceLineId = original.SourceLineId
+                        ?? original.InventoryBatchDetailId?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        ?? original.Uid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    SplitOrdinal = original.SplitOrdinal ?? 0,
                     OriginalMovementId = original.Uid,
+                    ReversesMaterialMovementId = original.Uid,
                     Reason = "ROLLBACK",
                     Remarks = Truncate(request.Reason, 250),
                     CreatedDate = now,

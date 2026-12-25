@@ -96,7 +96,7 @@ public sealed partial class ProductionFinishedGoodReceiptService
                 await db.SaveChangesAsync(ct);
             }
             if (postLink is null) throw new FgException("The current FG posting generation link is missing.");
-            var date = reversal ? rollbackAt : r.Batch.TrxDtTime;
+            var date = reversal ? (correctedPlan is not null ? rollbackAt : r.Batch.TrxDtTime) : r.Batch.TrxDtTime;
             if (TransactionPostingDateGuard.FutureDateError(date, clock.Today) is string futureDateError)
                 throw new FgException(futureDateError);
             if (db.Database.IsSqlServer())

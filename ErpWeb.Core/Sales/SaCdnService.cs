@@ -353,7 +353,18 @@ public sealed class SaCdnService : ISaCdnService
             return SaCdnOperationResult.Fail("Not authorized.", SaCdnErrorKind.Authorization);
         }
 
-        return SaCdnOperationResult.OkDocument(MapDocument(cdn));
+        var itemCodes = (cdn.Details ?? [])
+            .Select(d => d.ICode)
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var lotControlMap = itemCodes.Length == 0
+            ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+            : await db.IvStockMasters.AsNoTracking()
+                .Where(m => m.CompanyCode == context.CompanyCode && itemCodes.Contains(m.ICode))
+                .ToDictionaryAsync(m => m.ICode, m => m.LotControl, StringComparer.OrdinalIgnoreCase, cancellationToken);
+
+        return SaCdnOperationResult.OkDocument(MapDocument(cdn, lotControlMap));
     }
 
     // ─────────────────────────── SaveNew ───────────────────────────
@@ -1342,6 +1353,18 @@ public sealed class SaCdnService : ISaCdnService
             return SaCdnOperationResult.Fail("Only POSTED invoices can be used for credit note copy.");
         }
 
+        var invItemCodes = invoice.Details
+            .Select(d => d.ICode)
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .Select(code => code!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var invLotControlMap = invItemCodes.Length == 0
+            ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+            : await db.IvStockMasters.AsNoTracking()
+                .Where(m => m.CompanyCode == context.CompanyCode && invItemCodes.Contains(m.ICode))
+                .ToDictionaryAsync(m => m.ICode, m => m.LotControl, StringComparer.OrdinalIgnoreCase, cancellationToken);
+
         // Map invoice lines to CDN lines (stock fields empty, ReturnStock=false)
         var lines = invoice.Details.OrderBy(x => x.Line).Select((d, i) => new SaCdnLineDto
         {
@@ -1376,6 +1399,7 @@ public sealed class SaCdnService : ISaCdnService
             LocalAmount = d.LocalAmount,
             OrderType = d.OrderType,
             StockControl = d.StockControl,
+            LotControl = !string.IsNullOrWhiteSpace(d.ICode) && invLotControlMap.GetValueOrDefault(d.ICode),
             SourceInvLine = d.Line is > 0 and <= short.MaxValue ? (short)d.Line : null,
             ItemGlCode = d.SellingGlCode,
             Classification = d.Classification,
@@ -1845,8 +1869,7 @@ public sealed class SaCdnService : ISaCdnService
                     return SaCdnPostingItemResult.Failed(docNo, returnReplay.Error);
                 }
                 var effectiveAt = returnReplay.OriginalEffectiveAt
-                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                        db, context.CompanyCode!, cancellationToken);
+                    ?? crBatch.TrxDtTime;
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, crBatch.BatchNo, true,
                     effectiveAt, cancellationToken);
@@ -2487,7 +2510,7 @@ public sealed class SaCdnService : ISaCdnService
 
     // ─────────────────────────── Map document ───────────────────────────
 
-    private static SaCdnDocument MapDocument(SaCdn cdn)
+    private static SaCdnDocument MapDocument(SaCdn cdn, IReadOnlyDictionary<string, bool>? lotControlMap = null)
     {
         return new SaCdnDocument
         {
@@ -2555,6 +2578,7 @@ public sealed class SaCdnService : ISaCdnService
                 LocalAmount = d.NetAmount * cdn.CurrRate,
                 OrderType = null,
                 StockControl = d.StockControl,
+                LotControl = !string.IsNullOrWhiteSpace(d.ICode) && (lotControlMap?.GetValueOrDefault(d.ICode) ?? false),
                 ItemGlCode = d.ItemGlCode,
                 Classification = d.Classification,
                 Remarks = d.Remarks,

@@ -93,7 +93,7 @@ public sealed partial class ProductionStockReturnService
             }
             if (postLink is null)
                 throw new ReturnException("The current Production Stock Return posting generation link is missing.");
-            var date = reversal ? clock.Now : r.Batch.TrxDtTime;
+            var date = r.Batch.TrxDtTime;
             if (TransactionPostingDateGuard.FutureDateError(date, clock.Today) is string futureDateError)
                 throw new ReturnException(futureDateError);
             if (r.Lines.Count == 0) throw new ReturnException("The return has no lines.");

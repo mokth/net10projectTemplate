@@ -52,7 +52,9 @@ public partial class IvMiscIssue : PageBase
     /// </summary>
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
 
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool CanEditDocument =>
+        (IsNewMode && CanAddPermission)
+        || (IsEditMode && CanEditPermission);
     protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
     protected bool CanShowNewAction =>
         !IsSubmitting

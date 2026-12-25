@@ -1867,6 +1867,11 @@ public sealed class SaDoService : ISaDoService
                         validate.ErrorMessage ?? "Shipment validation failed.");
                 }
 
+                await _posting.AlignSameDayDateOnlyShipmentEffectiveTimeInTransactionAsync(
+                    db, context.CompanyCode!, context.BranchCode!, batch, balLocIds,
+                    spDetails.Where(d => !string.IsNullOrWhiteSpace(d.ICode)).Select(d => d.ICode!).Distinct().ToArray(),
+                    cancellationToken);
+
                 var salesReplay = await _posting.PrepareStockReturnCdnReplayInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo,
                     reversal: false, cancellationToken, expectedTrxType: IvTrxTypes.SalesOut);
@@ -2058,8 +2063,7 @@ public sealed class SaDoService : ISaDoService
                 }
 
                 var effectiveAt = salesReplay.OriginalEffectiveAt
-                    ?? await ErpWeb.Core.StockLedger.StockBusinessTime.NowAsync(
-                        db, context.CompanyCode!, cancellationToken);
+                    ?? batch.TrxDtTime;
                 var ledger = await _posting.BeginPostingInTransactionAsync(
                     db, context.CompanyCode!, context.BranchCode!, batch.BatchNo, true,
                     effectiveAt, cancellationToken);

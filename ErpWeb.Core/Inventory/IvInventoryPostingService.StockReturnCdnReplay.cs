@@ -50,6 +50,105 @@ public sealed partial class IvInventoryPostingService
 {
     public bool IsOpenPeriodBackdatedReplayEnabled => _openPeriodBackdatedReplayEnabled;
 
+    /// <summary>
+    /// When a date-only Sales shipment (<c>TrxDtTime.TimeOfDay == 00:00:00</c>) is posted on the
+    /// same business day as an earlier wall-clock stock receipt (e.g. Production FG Receipt or
+    /// Production Stock Return) and there are no active events on later calendar days, align the
+    /// shipment's same-day effective timestamp to the latest same-day active stock event (strictly
+    /// before count end-of-day) so it orders chronologically after the same-day receipt instead of
+    /// triggering a false backdated negative-stock replay.
+    /// </summary>
+    public async Task AlignSameDayDateOnlyShipmentEffectiveTimeInTransactionAsync(
+        AppDbContext db, string companyCode, string branchCode,
+        IvTrxBatch batch,
+        IReadOnlyCollection<int> balLocIds,
+        IReadOnlyCollection<string> itemCodes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(batch);
+        if (_coordinator is null || batch.TrxDtTime.TimeOfDay != TimeSpan.Zero)
+            return;
+        if (balLocIds.Count == 0 && itemCodes.Count == 0)
+            return;
+
+        await new BranchStockTransactionLock().AcquireAsync(db, companyCode, branchCode, cancellationToken);
+
+        var day = batch.TrxDtTime.Date;
+        var nextDay = day.AddDays(1);
+        var countCutoff = StockReplayEventKey.CountEndOfDay(day);
+
+        if (itemCodes.Count > 0)
+        {
+            var hasLaterDay = await db.StockValuationFacts.AsNoTracking().AnyAsync(f =>
+                f.CompanyCode == companyCode && f.BranchCode == branchCode
+                && itemCodes.Contains(f.ItemCode)
+                && f.EffectiveAt >= nextDay
+                && f.StockPosting!.SealedAtUtc != null
+                && f.ReversesValuationFactId == null
+                && !db.StockValuationFacts.Any(r => r.ReversesValuationFactId == f.Id),
+                cancellationToken);
+            if (hasLaterDay)
+                return;
+
+            // Never advance a shipment past an existing reversed-sale cost correction
+            // that requires explicit replay handling.
+            if (await InventoryValuationService.HasBlockingReversedSaleCorrectionsAsync(
+                    db, companyCode, branchCode, itemCodes, day, long.MaxValue, cancellationToken))
+                return;
+        }
+
+        DateTime? maxSameDay = null;
+        if (balLocIds.Count > 0)
+        {
+            var pileMax = await db.IvTrxHistories.AsNoTracking()
+                .Where(h => h.CompanyCode == companyCode && h.BranchCode == branchCode
+                    && h.LedgerVersion == 2 && h.EntryRole == "ORIGINAL"
+                    && h.StockPostingId != null
+                    && h.TrxDtTime > day && h.TrxDtTime < countCutoff
+                    && ((h.ToBalLocId.HasValue && balLocIds.Contains(h.ToBalLocId.Value))
+                        || (h.FromBalLocId.HasValue && balLocIds.Contains(h.FromBalLocId.Value)))
+                    && !db.IvTrxHistories.Any(r => r.ReversesHistoryId == h.Id)
+                    && db.StockPostings.Any(p => p.Id == h.StockPostingId
+                        && p.SealedAtUtc != null && p.EffectiveAt < countCutoff))
+                .Select(h => (DateTime?)h.TrxDtTime)
+                .MaxAsync(cancellationToken);
+            if (pileMax is DateTime pMax && (maxSameDay is null || pMax > maxSameDay.Value))
+                maxSameDay = pMax;
+        }
+
+        if (itemCodes.Count > 0)
+        {
+            var itemMax = await db.StockValuationFacts.AsNoTracking()
+                .Where(f => f.CompanyCode == companyCode && f.BranchCode == branchCode
+                    && itemCodes.Contains(f.ItemCode)
+                    && f.EffectiveAt > day && f.EffectiveAt < countCutoff
+                    && f.InventoryHistoryId != null
+                    && f.OriginalValuationFactId == null
+                    && f.StockPosting!.SealedAtUtc != null
+                    && f.StockPosting.PostingRole == "PRIMARY"
+                    && f.ReversesValuationFactId == null
+                    && !db.StockValuationFacts.Any(r => r.ReversesValuationFactId == f.Id))
+                .Select(f => (DateTime?)f.EffectiveAt)
+                .MaxAsync(cancellationToken);
+            if (itemMax is DateTime iMax && (maxSameDay is null || iMax > maxSameDay.Value))
+                maxSameDay = iMax;
+        }
+
+        if (maxSameDay is DateTime target && target > day && target < countCutoff)
+        {
+            // Keep SQL Server datetime (3.33ms) safe precision by snapping to whole seconds if sub-second
+            // ticks are not already exact, while never moving earlier than target.
+            var aligned = target.Ticks % TimeSpan.TicksPerSecond == 0
+                ? target
+                : new DateTime(target.Year, target.Month, target.Day, target.Hour, target.Minute, target.Second, DateTimeKind.Unspecified).AddSeconds(1);
+            if (aligned >= countCutoff)
+                aligned = new DateTime(day.Year, day.Month, day.Day, 23, 59, 59, DateTimeKind.Unspecified);
+            batch.TrxDtTime = aligned;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+    }
+
     public async Task<(StockReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
         PrepareStockReturnCdnReplayInTransactionAsync(
             AppDbContext db, string companyCode, string branchCode, int batchNo,

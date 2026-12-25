@@ -46,7 +46,9 @@ public partial class IvStockAdjustment : PageBase
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
     protected bool IsViewMode => !IsNewMode && !IsEditMode;
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool CanEditDocument =>
+        (IsNewMode && CanAddPermission)
+        || (IsEditMode && CanEditPermission);
     protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
     protected bool CanShowNewAction =>
         !IsSubmitting

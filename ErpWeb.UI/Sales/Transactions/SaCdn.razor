@@ -600,9 +600,11 @@
                                                 InputCssClass="@(Popup.StockControl ? "required-field" : null)" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Lot no." ColSpanMd="4">
+                            <DxFormLayoutItem Caption="@(Popup.StockControl && Popup.LotControl ? "Lot no. *" : "Lot no.")" ColSpanMd="4">
                                 <Template>
-                                    <DxTextBox @bind-Text="@Popup.LotNo" Enabled="@CanEditDocument" />
+                                    <DxTextBox @bind-Text="@Popup.LotNo"
+                                               Enabled="@CanEditDocument"
+                                               InputCssClass="@(Popup.StockControl && Popup.LotControl ? "required-field" : null)" />
                                 </Template>
                             </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Expiry date" ColSpanMd="4">

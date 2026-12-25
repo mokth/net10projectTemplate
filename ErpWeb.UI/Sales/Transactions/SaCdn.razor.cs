@@ -989,6 +989,7 @@ public partial class SaCdn : PageBase, IDisposable
         Popup.StdUom = item.StdUom;
         Popup.SellingUom = item.SellingUom;
         Popup.StockControl = item.StockControl;
+        Popup.LotControl = item.LotControl;
         Popup.ItemGlCode = item.SellingGlCode;
         Popup.Classification = item.Classification;
         if (!string.IsNullOrWhiteSpace(item.TaxGroup)
@@ -1191,6 +1192,12 @@ public partial class SaCdn : PageBase, IDisposable
         if (IsCreditNote && ReturnStock && Popup.StockControl && string.IsNullOrWhiteSpace(Popup.IStatus))
         {
             PopupError = "Item status is required for stock return.";
+            return;
+        }
+
+        if (IsCreditNote && ReturnStock && Popup.StockControl && Popup.LotControl && string.IsNullOrWhiteSpace(Popup.LotNo))
+        {
+            PopupError = "Lot number is required for lot-controlled stock return.";
             return;
         }
 
@@ -2130,6 +2137,7 @@ public sealed class SaCdnLineVm
     public decimal TaxAmt { get; set; }
     public decimal NetAmount { get; set; }
     public bool StockControl { get; set; } = true;
+    public bool LotControl { get; set; }
     public string? ItemGlCode { get; set; }
     public string? Classification { get; set; }
     public string? Remarks { get; set; }
@@ -2167,6 +2175,7 @@ public sealed class SaCdnLineVm
         TaxAmt = TaxAmt,
         NetAmount = NetAmount,
         StockControl = StockControl,
+        LotControl = LotControl,
         ItemGlCode = ItemGlCode,
         Classification = Classification,
         Remarks = Remarks,
@@ -2250,6 +2259,7 @@ public sealed class SaCdnLineVm
         TaxAmt = dto.TaxAmt,
         NetAmount = dto.NetAmount,
         StockControl = dto.StockControl,
+        LotControl = dto.LotControl,
         ItemGlCode = dto.ItemGlCode,
         Classification = dto.Classification,
         Remarks = dto.Remarks,

@@ -155,7 +155,8 @@ public partial class IvStockValue : PageBase
         DataSource = new IvStockSummaryGridDataSource(SearchPageAsync);
 
         CanExport = await AccessRights.CanAsync(MenuCodes.InventoryStockValue, PermissionCodes.Export);
-        CanViewValue = await AccessRights.CanAsync(MenuCodes.InventoryStockValue, PermissionCodes.ViewPrice);
+        CanViewValue = CurrentUser.CanViewPrice
+            && await AccessRights.CanAsync(MenuCodes.InventoryStockValue, PermissionCodes.ViewPrice);
 
         Buttons =
         [

@@ -485,7 +485,7 @@ public sealed partial class IvPeriodCloseService : IIvPeriodCloseService
             return IvPeriodCloseResult.Fail("Not authorized.");
         }
 
-        if (request.Id <= 0)
+        if (request.Id < 0)
         {
             return IvPeriodCloseResult.Fail("Period is required.");
         }

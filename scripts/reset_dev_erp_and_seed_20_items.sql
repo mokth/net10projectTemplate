@@ -504,12 +504,16 @@ BEGIN TRY
             @Seed = CONVERT(decimal(38,0), ic.seed_value),
             @Increment = CONVERT(decimal(38,0), ic.increment_value)
         FROM sys.identity_columns ic
-        WHERE ic.object_id = @ObjectId;
+        WHERE ic.object_id = @ObjectId
+          AND ic.last_value IS NOT NULL;
 
-        SET @Reseed = @Seed - @Increment;
-        SET @Sql = N'DBCC CHECKIDENT (N''' + REPLACE(@Schema + N'.' + @Table, N'''', N'''''')
-                 + N''', RESEED, ' + CONVERT(nvarchar(50), @Reseed) + N') WITH NO_INFOMSGS;';
-        EXEC sys.sp_executesql @Sql;
+        IF @@ROWCOUNT > 0
+        BEGIN
+            SET @Reseed = @Seed - @Increment;
+            SET @Sql = N'DBCC CHECKIDENT (N''' + REPLACE(@Schema + N'.' + @Table, N'''', N'''''')
+                     + N''', RESEED, ' + CONVERT(nvarchar(50), @Reseed) + N') WITH NO_INFOMSGS;';
+            EXEC sys.sp_executesql @Sql;
+        END;
 
         FETCH NEXT FROM identity_reset INTO @Schema, @Table, @ObjectId;
     END;

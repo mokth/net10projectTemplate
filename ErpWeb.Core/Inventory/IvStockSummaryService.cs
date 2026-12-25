@@ -1,4 +1,5 @@
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.Services;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Repositories.Inventory;
 
@@ -33,17 +34,20 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
     private readonly IInventoryTenantContext _tenant;
     private readonly IAccessRightService _accessRights;
     private readonly IStockValuationReportService? _valuationReports;
+    private readonly ICurrentUserService? _currentUser;
 
     public IvStockSummaryService(
         IIvStockInquiryRepository inquiry,
         IInventoryTenantContext tenant,
         IAccessRightService accessRights,
-        IStockValuationReportService? valuationReports = null)
+        IStockValuationReportService? valuationReports = null,
+        ICurrentUserService? currentUser = null)
     {
         _inquiry = inquiry;
         _tenant = tenant;
         _accessRights = accessRights;
         _valuationReports = valuationReports;
+        _currentUser = currentUser;
     }
 
     public async Task<IvMasterOperationResult<IvStockSummaryPage>> SearchAsync(
@@ -275,8 +279,15 @@ public sealed class IvStockSummaryService : IIvStockSummaryService
     private static bool IsAuthoritativeValueMenu(string? menuCode) =>
         string.Equals(menuCode, MenuCodes.InventoryStockValue, StringComparison.OrdinalIgnoreCase);
 
-    private Task<bool> CanViewValueAsync(string menuCode, CancellationToken cancellationToken) =>
-        _accessRights.CanAsync(menuCode, PermissionCodes.ViewPrice, cancellationToken);
+    private async Task<bool> CanViewValueAsync(string menuCode, CancellationToken cancellationToken)
+    {
+        if (_currentUser is not null && !_currentUser.CanViewPrice)
+        {
+            return false;
+        }
+
+        return await _accessRights.CanAsync(menuCode, PermissionCodes.ViewPrice, cancellationToken);
+    }
 
     private Task<IvInquiryScopeContext> ResolveAsync(string menuCode, CancellationToken cancellationToken) =>
         IvInquiryScopeResolver.ResolveAsync(_tenant, _accessRights, menuCode, KnownMenus, cancellationToken);

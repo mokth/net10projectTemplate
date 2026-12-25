@@ -27,6 +27,11 @@ public static class StockBusinessTime
         {
             zone = TimeZoneInfo.FindSystemTimeZoneById(CurrentDateService.DefaultTimeZoneId);
         }
-        return DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone), DateTimeKind.Unspecified);
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone);
+        // Truncate sub-second ticks so StockPosting.EffectiveAt (datetime2) and legacy
+        // IvTrxHistory.TrxDtTime (SQL Server datetime, 3.33ms precision) always match exactly.
+        return new DateTime(
+            local.Year, local.Month, local.Day, local.Hour, local.Minute, local.Second,
+            DateTimeKind.Unspecified);
     }
 }

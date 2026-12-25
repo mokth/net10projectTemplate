@@ -190,7 +190,8 @@ public sealed class SubconCustodyGuardService : ISubconCustodyGuard
             if (isDefaultPolicyWh)
                 return $"Warehouse '{wh}' is configured as the active Subcontracting default custody warehouse. Update Subcontracting Settings before changing its type or deactivating it.";
 
-            var hasActiveSupplierMap = await db.SubconSupplierCustodyMaps.AsNoTracking()
+            var hasActiveSupplierMap = await SubconApplicationService.HasSupplierCustodyMapTableAsync(db, cancellationToken)
+                && await db.SubconSupplierCustodyMaps.AsNoTracking()
                 .AnyAsync(x => x.CompanyCode == companyCode
                                && x.BranchCode == branchCode
                                && x.IsActive
@@ -284,7 +285,8 @@ public sealed class SubconCustodyGuardService : ISubconCustodyGuard
         if (hasStock)
             return $"Custody location '{wh}/{loc}' still holds non-zero stock and cannot be deactivated.";
 
-        var hasActiveMap = await db.SubconSupplierCustodyMaps.AsNoTracking()
+        var hasActiveMap = await SubconApplicationService.HasSupplierCustodyMapTableAsync(db, cancellationToken)
+            && await db.SubconSupplierCustodyMaps.AsNoTracking()
             .AnyAsync(x => x.CompanyCode == companyCode
                            && x.BranchCode == branchCode
                            && x.IsActive

@@ -8,7 +8,10 @@ public class IvStockCountHdrConfiguration : IEntityTypeConfiguration<IvStockCoun
 {
     public void Configure(EntityTypeBuilder<IvStockCountHdr> builder)
     {
-        builder.ToTable("IvStockCountHdr");
+        builder.ToTable("IvStockCountHdr", table =>
+        {
+            table.UseSqlOutputClause(false);
+        });
         builder.HasKey(e => e.Id);
 
         builder.Property(e => e.Id).HasColumnName("ID").ValueGeneratedOnAdd();

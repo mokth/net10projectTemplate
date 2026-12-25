@@ -140,7 +140,9 @@ public partial class IvGoodsReceipt : PageBase, IDisposable
         ? $"/inventory/goods-receipts/view/{BatchNo.Value}"
         : "/inventory/goods-receipts";
 
-    protected bool CanEditDocument => (IsNewMode || IsEditMode) && !IsViewMode;
+    protected bool CanEditDocument =>
+        (IsNewMode && CanAddPermission)
+        || (IsEditMode && CanEditPermission);
     protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
     protected bool CanShowNewAction =>
         !IsSubmitting

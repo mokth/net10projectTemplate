@@ -101,6 +101,13 @@ public interface IIvInventoryPostingService
         IvInventoryPostingBatchResult result, CancellationToken cancellationToken = default) =>
         CompletePostingInTransactionAsync(context, cancellationToken);
 
+    Task AlignSameDayDateOnlyShipmentEffectiveTimeInTransactionAsync(
+        AppDbContext db, string companyCode, string branchCode,
+        ErpWeb.Model.Entities.Inventory.IvTrxBatch batch,
+        IReadOnlyCollection<int> balLocIds,
+        IReadOnlyCollection<string> itemCodes,
+        CancellationToken cancellationToken = default) => Task.CompletedTask;
+
     Task<(StockReturnCdnReplayPlan? Plan, DateTime? OriginalEffectiveAt, string? Error)>
         PrepareStockReturnCdnReplayInTransactionAsync(
             AppDbContext db, string companyCode, string branchCode, int batchNo,
