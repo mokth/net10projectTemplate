@@ -71,6 +71,8 @@
             Icon="fa-solid fa-lock-open" />
       <Menu Code="INV_COSTING_CENTER" Name="Costing Diagnostic &amp; Repair Center" Route="/inventory/costing-center" SortOrder="12"
             Icon="fa-solid fa-stethoscope" />
+      <Menu Code="INV_ITEM_COST_INQ" Name="Item Cost Inquiry" Route="/inventory/item-cost-inquiry" SortOrder="13"
+            Icon="fa-solid fa-magnifying-glass-dollar" />
     </Menu>
     <Menu Code="DYN_RPT_INV" Name="Dynamic Reports" Route="/reports/dynamic/inventory" SortOrder="4"
           Icon="fa-solid fa-chart-column" />

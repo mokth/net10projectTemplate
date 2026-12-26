@@ -1,0 +1,807 @@
+@page "/inventory/item-cost-inquiry"
+@inherits PageBase
+@using ErpWeb.Core.Inventory
+@using ErpWeb.Core.Menus
+@using ErpWeb.UI.Inventory.Lookups
+
+<PageTitle>Item Cost Inquiry</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.InventoryItemCostInquiry">
+    <div class="iv-page ici-page">
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="iv-toast iv-toast--ok" role="status">
+                <span>@StatusMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(GuidanceMessage))
+        {
+            <div class="iv-toast iv-toast--wait" role="status">
+                <span>
+                    @GuidanceMessage
+                    @if (SuggestedFromDate.HasValue && !string.IsNullOrWhiteSpace(SelectedItemCode))
+                    {
+                        <button type="button" class="ici-inline-action ms-2" @onclick="ApplySuggestedEpochRangeAsync">
+                            Use @SuggestedFromDate.Value.ToString("dd/MM/yyyy") onwards
+                        </button>
+                    }
+                    @if (CanOpenStockCard)
+                    {
+                        <a class="ici-inline-action ms-2" href="@BuildStockCardLink()" target="_blank" rel="noopener noreferrer">Open Stock Card</a>
+                    }
+                </span>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(PageData?.BranchMismatchWarning))
+        {
+            <div class="iv-toast iv-toast--wait" role="status">
+                <span>@PageData.BranchMismatchWarning</span>
+            </div>
+        }
+
+        <header class="iv-hero ici-hero">
+            <div class="iv-hero__mark" aria-hidden="true">
+                <i class="fa-solid fa-magnifying-glass-dollar"></i>
+            </div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Inventory · Inquiry</p>
+                <h1 class="iv-title">Item Cost Inquiry</h1>
+                <p class="iv-subtitle">
+                    Read-only valuation, movement history, cost calculation and balance check from sealed stock ledger evidence.
+                </p>
+                @if (PageData is not null)
+                {
+                    <div class="iv-chips">
+                        <span class="iv-chip">Branch: @PageData.Applied.BranchCode</span>
+                        <span class="iv-chip">Currency: @PageData.Summary.CurrencyCode</span>
+                        @if (!string.IsNullOrWhiteSpace(PageData.Applied.BaseUom))
+                        {
+                            <span class="iv-chip">Base UOM: @PageData.Applied.BaseUom</span>
+                        }
+                        <span class="iv-chip">@PageData.Summary.HistoryLabel</span>
+                        <span class="iv-chip">@PageData.Summary.PeriodStatusLabel</span>
+                        <span class="iv-chip">Data as of @PageData.DataTimestampLocal.ToString("dd/MM/yyyy HH:mm:ss") @PageData.TimeZoneLabel</span>
+                    </div>
+                }
+            </div>
+            <div class="ici-hero-links">
+                @if (CanOpenInventoryValue)
+                {
+                    <a class="ici-subtle-link" href="/inventory/valuation">Inventory Valuation</a>
+                }
+                @if (CanOpenStockCard && !string.IsNullOrWhiteSpace(SelectedItemCode))
+                {
+                    <a class="ici-subtle-link" href="@BuildStockCardLink()" target="_blank" rel="noopener noreferrer">Stock Card</a>
+                }
+            </div>
+        </header>
+
+        <section class="iv-card ici-controls">
+            <div class="ici-controls-row">
+                <div class="ici-field ici-field--item">
+                    <div class="ici-field-head">
+                        <label class="iv-field-label" for="ici-item-picker">Item</label>
+                        <button type="button" class="ici-mode-toggle" @onclick="ToggleHistoricalCodeMode">
+                            @(UseHistoricalExactCode ? "Use active item picker" : "Inactive / exact code")
+                        </button>
+                    </div>
+                    @if (!UseHistoricalExactCode)
+                    {
+                        <IvStockMasterPicker InputId="ici-item-picker"
+                                             ICode="@SelectedItemCode"
+                                             ICodeChanged="@OnActiveItemCodeChangedAsync"
+                                             Selected="@OnActiveItemSelectedAsync"
+                                             Cleared="@OnItemClearedAsync"
+                                             NullText="Type code or click search…" />
+                    }
+                    else
+                    {
+                        <div class="ici-exact-row">
+                            <DxTextBox InputId="ici-item-picker"
+                                       Text="@HistoricalItemCodeInput"
+                                       TextChanged="@OnHistoricalCodeInputChanged"
+                                       TextExpression="@(() => HistoricalItemCodeInput)"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       NullText="Exact historical or inactive item code"
+                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="Load"
+                                      Enabled="@(!IsLoading)"
+                                      Click="@LoadHistoricalItemCodeAsync" />
+                        </div>
+                    }
+                </div>
+
+                <div class="ici-field ici-field--date">
+                    <label class="iv-field-label" for="ici-date-from">From</label>
+                    <DxDateEdit InputId="ici-date-from"
+                                Date="@FromDate"
+                                DateChanged="@((DateTime? d) => OnFromDateChangedAsync(d))"
+                                DateExpression="@(() => FromDate)"
+                                DisplayFormat="dd/MM/yyyy"
+                                Format="dd/MM/yyyy"
+                                Mask="dd/MM/yyyy" />
+                </div>
+
+                <div class="ici-field ici-field--date">
+                    <label class="iv-field-label" for="ici-date-to">To</label>
+                    <DxDateEdit InputId="ici-date-to"
+                                Date="@ToDate"
+                                DateChanged="@((DateTime? d) => OnToDateChangedAsync(d))"
+                                DateExpression="@(() => ToDate)"
+                                DisplayFormat="dd/MM/yyyy"
+                                Format="dd/MM/yyyy"
+                                Mask="dd/MM/yyyy" />
+                </div>
+
+                <div class="ici-presets" role="group" aria-label="Quick date ranges">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="This month" SizeMode="SizeMode.Small" Click="@ApplyThisMonthAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Today" SizeMode="SizeMode.Small" Click="@ApplyTodayAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Last month" SizeMode="SizeMode.Small" Click="@ApplyLastMonthAsync" />
+                </div>
+
+                <div class="ici-actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Find document"
+                              IconCssClass="fa-solid fa-file-magnifying-glass"
+                              Click="@OpenFindDocumentPopup" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="More filters"
+                              IconCssClass="fa-solid fa-filter"
+                              Enabled="@(PageData is not null)"
+                              Click="@OpenMoreFiltersPopup" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                              Text="@(IsLoading ? "Loading…" : "Refresh")"
+                              IconCssClass="fa-solid fa-arrows-rotate"
+                              Enabled="@(!IsLoading && !string.IsNullOrWhiteSpace(SelectedItemCode))"
+                              Click="@RefreshAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Clear"
+                              Click="@ClearAllAsync" />
+                    @if (CanExport && PageData is not null && PageData.Summary.MoneyAuthoritative && !PageData.RequireUomSelection)
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Success"
+                                  Text="Export Excel"
+                                  IconCssClass="fa-solid fa-file-excel"
+                                  Click="@ExportExcel" />
+                    }
+                </div>
+            </div>
+
+            @if (PageData is not null && PageData.Facets.AvailableUoms.Count > 1)
+            {
+                <div class="ici-uom-bar">
+                    <span class="iv-field-label">Base UOM:</span>
+                    @foreach (var uom in PageData.Facets.AvailableUoms)
+                    {
+                        <DxButton RenderStyle="@(string.Equals(SelectedUom, uom, StringComparison.OrdinalIgnoreCase) ? ButtonRenderStyle.Primary : ButtonRenderStyle.Secondary)"
+                                  Text="@uom"
+                                  SizeMode="SizeMode.Small"
+                                  Click="@(() => SelectUomAsync(uom))" />
+                    }
+                </div>
+            }
+        </section>
+
+        @if (AccessDeniedState)
+        {
+            <section class="iv-card ici-empty">
+                <h2>Access required</h2>
+                <p>Viewing item cost details requires both <strong>ACCESS</strong> and <strong>VIEW_COST</strong> on Item Cost Inquiry.</p>
+                @if (CanOpenStockCard)
+                {
+                    <p><a href="/inventory/stock-card">Open Stock Card</a> to review stock quantities without cost details.</p>
+                }
+            </section>
+        }
+        else if (string.IsNullOrWhiteSpace(SelectedItemCode))
+        {
+            <section class="iv-card ici-empty">
+                <h2>Select an item or find a posted document</h2>
+                <p>
+                    Choose an item above to inspect its closing value, unit cost, movements and calculation steps as of
+                    <strong>@(ToDate?.ToString("dd/MM/yyyy") ?? "today")</strong>, or click <strong>Find document</strong> to locate a posted transaction directly.
+                </p>
+            </section>
+        }
+        else if (IsLoading && PageData is null)
+        {
+            <section class="iv-card">
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            </section>
+        }
+        else if (PageData is not null && !PageData.RequireUomSelection)
+        {
+            var s = PageData.Summary;
+            <section class="ici-summary-grid" aria-label="Item cost summary">
+                <div class="iv-card ici-kpi">
+                    <span class="ici-kpi__label">On hand (@PageData.Applied.ToDate.ToString("dd/MM/yyyy"))</span>
+                    <strong class="ici-kpi__value">@FormatQty(s.ClosingQty) @PageData.Applied.BaseUom</strong>
+                    <span class="ici-kpi__meta">@s.PrimaryCostMethodLabel</span>
+                </div>
+
+                <div class="iv-card ici-kpi">
+                    <span class="ici-kpi__label">Inventory value</span>
+                    @if (s.MoneyAuthoritative && s.ClosingValue.HasValue)
+                    {
+                        <button type="button"
+                                class="ici-kpi__link"
+                                aria-label="@($"Show closing balance calculation for {PageData.Applied.ItemCode} as of {PageData.Applied.ToDate:dd/MM/yyyy}")"
+                                @onclick="OpenClosingCalculationAsync">
+                            @FormatMoney(s.ClosingValue, s.CurrencySymbol, 2)
+                        </button>
+                    }
+                    else
+                    {
+                        <strong class="ici-kpi__value">Unavailable</strong>
+                    }
+                    <span class="ici-kpi__meta">@s.StatusBadge</span>
+                </div>
+
+                <div class="iv-card ici-kpi">
+                    <span class="ici-kpi__label">Carrying unit cost</span>
+                    @if (s.MoneyAuthoritative && s.CarryingUnitCost.HasValue)
+                    {
+                        <button type="button"
+                                class="ici-kpi__link"
+                                aria-label="@($"Show carrying unit cost calculation for {PageData.Applied.ItemCode} as of {PageData.Applied.ToDate:dd/MM/yyyy}")"
+                                @onclick="OpenClosingCalculationAsync">
+                            @FormatMoney(s.CarryingUnitCost, s.CurrencySymbol, 2)
+                        </button>
+                        <span class="ici-kpi__meta">6-dec: @FormatMoney(s.CarryingUnitCost, s.CurrencySymbol, 6)</span>
+                    }
+                    else
+                    {
+                        <strong class="ici-kpi__value">—</strong>
+                        <span class="ici-kpi__meta">@(s.ClosingQty == 0m ? "No stock on hand" : "Withheld")</span>
+                    }
+                </div>
+
+                <div class="iv-card ici-kpi">
+                    <span class="ici-kpi__label">@(s.MethodSpecificRateLabel ?? "Last cost-changing event")</span>
+                    @if (s.MethodSpecificRate.HasValue && !string.Equals(s.PrimaryCostMethod, "MOVING_AVERAGE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <strong class="ici-kpi__value">@FormatMoney(s.MethodSpecificRate, s.CurrencySymbol, 2)</strong>
+                        <span class="ici-kpi__meta">@(s.LastCostChangeSummary ?? "No cost change in range")</span>
+                    }
+                    else
+                    {
+                        <strong class="ici-kpi__value ici-kpi__value--sm">@(s.LastCostChangeSummary ?? "No cost change in range")</strong>
+                        @if (!string.IsNullOrWhiteSpace(s.LastCostChangeGroupKey))
+                        {
+                            <button type="button" class="ici-inline-action" @onclick="@(() => ExplainMovementAsync(s.LastCostChangeGroupKey!))">
+                                Explain event
+                            </button>
+                        }
+                    }
+                </div>
+            </section>
+
+            <section class="iv-card ici-bridge-bar">
+                <div class="ici-bridge-line">
+                    <span><strong>Opening:</strong> @FormatQty(s.OpeningQty) @PageData.Applied.BaseUom (@FormatMoney(s.OpeningValue, s.CurrencySymbol, 2))</span>
+                    <span><strong>Net movements:</strong> @FormatSignedQty(s.NetMovementQty) @PageData.Applied.BaseUom (@FormatSignedMoney(s.NetMovementValue, s.CurrencySymbol, 2))</span>
+                    <span><strong>Closing:</strong> @FormatQty(s.ClosingQty) @PageData.Applied.BaseUom (@FormatMoney(s.ClosingValue, s.CurrencySymbol, 2))</span>
+                    @if (s.SelectedWarehousePhysicalQty.HasValue && !string.IsNullOrWhiteSpace(PageData.Applied.WarehouseCode))
+                    {
+                        <span><strong>Warehouse @PageData.Applied.WarehouseCode physical:</strong> @FormatQty(s.SelectedWarehousePhysicalQty.Value) @PageData.Applied.BaseUom</span>
+                    }
+                </div>
+                @if (!string.IsNullOrWhiteSpace(s.StatusReason))
+                {
+                    <div class="ici-status-reason">
+                        <strong>@s.StatusBadge:</strong> @s.StatusReason
+                        @if (!string.IsNullOrWhiteSpace(s.NextAction))
+                        {
+                            <span> Next action: @s.NextAction</span>
+                        }
+                    </div>
+                }
+            </section>
+
+            <div class="ici-workspace @(SelectedExplanation is not null || ExplainLoading ? "ici-workspace--split" : null)">
+                <section class="iv-card ici-movements">
+                    <div class="ici-movements-head">
+                        <div>
+                            <h2 class="ici-panel-title">Movements</h2>
+                            @if (PageData.Applied.HasDisplayFilters)
+                            {
+                                <p class="ici-filter-caption">
+                                    Showing @PageData.FilteredMovementCount of @PageData.TotalBranchMovements movements · balances cover the whole branch.
+                                    <button type="button" class="ici-inline-action ms-2" @onclick="ClearDisplayFiltersAsync">Clear filters</button>
+                                </p>
+                            }
+                            else
+                            {
+                                <p class="ici-filter-caption">
+                                    @PageData.TotalBranchMovements movement(s) · @PageData.Applied.FromDate.ToString("dd/MM/yyyy") to @PageData.Applied.ToDate.ToString("dd/MM/yyyy") (@PageData.TimeZoneLabel)
+                                </p>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="ici-grid-wrap">
+                        <DxGrid Data="@PageData.Rows"
+                                KeyFieldName="@nameof(ItemCostMovementRow.GroupKey)"
+                                ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                TextWrapEnabled="false"
+                                ShowFilterRow="false"
+                                ShowGroupPanel="false"
+                                ShowSearchBox="false"
+                                FocusedRowEnabled="true"
+                                HighlightRowOnHover="true"
+                                PageSize="@PageData.Applied.PageSize"
+                                CssClass="ici-grid">
+                            <Columns>
+                                <DxGridCommandColumn Caption="Actions"
+                                                     VisibleIndex="0"
+                                                     FixedPosition="GridColumnFixedPosition.Left"
+                                                     AllowReorder="false"
+                                                     ShowInColumnChooser="false"
+                                                     NewButtonVisible="false"
+                                                     EditButtonVisible="false"
+                                                     DeleteButtonVisible="false"
+                                                     Width="195px"
+                                                     MinWidth="185">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <div class="ici-row-actions">
+                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                      SizeMode="SizeMode.Small"
+                                                      Text="Explain"
+                                                      aria-label="@($"Explain {r.DocumentNo} dated {r.EffectiveAt:dd/MM/yyyy}")"
+                                                      Click="@(() => ExplainMovementAsync(r.GroupKey, r.AnchorFactId))" />
+                                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                                      SizeMode="SizeMode.Small"
+                                                      Text="Show calculation"
+                                                      aria-label="@($"Show calculation for {r.DocumentNo} dated {r.EffectiveAt:dd/MM/yyyy}")"
+                                                      Click="@(() => OpenMovementCalculationAsync(r.GroupKey, r.AnchorFactId))" />
+                                        </div>
+                                    </CellDisplayTemplate>
+                                </DxGridCommandColumn>
+
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.EffectiveAt)" Caption="Effective date/time" DisplayFormat="dd/MM/yyyy HH:mm:ss" Width="165px" MinWidth="150" VisibleIndex="1" />
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.TransactionTypeLabel)" Caption="Transaction type" Width="210px" MinWidth="165" VisibleIndex="2">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <span>@r.TransactionTypeLabel</span>
+                                        @if (r.IsRepriced)
+                                        {
+                                            <span class="ici-tag ici-tag--warn ms-1">Revised</span>
+                                        }
+                                        @if (r.IsValueOnly)
+                                        {
+                                            <span class="ici-tag ici-tag--info ms-1">Value only</span>
+                                        }
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.DocumentNo)" Caption="Document / line" Width="150px" MinWidth="125" VisibleIndex="3">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <span>@r.DocumentNo@(string.IsNullOrWhiteSpace(r.DocumentLine) ? "" : $" / {r.DocumentLine}")</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.OriginalPostedAtLocal)" Caption="Posted date/time" DisplayFormat="dd/MM/yyyy HH:mm:ss" Width="165px" MinWidth="150" VisibleIndex="4" />
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.SignedQty)" Caption="Qty change" Width="115px" MinWidth="95" TextAlignment="GridTextAlignment.Right" VisibleIndex="5">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <span class="ici-num">@FormatSignedQty(r.SignedQty)</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.SignedValue)" Caption="Value change" Width="135px" MinWidth="115" TextAlignment="GridTextAlignment.Right" VisibleIndex="6">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <span class="ici-num">@FormatSignedMoney(r.SignedValue, s.CurrencySymbol, 2)</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.UnitCost)" Caption="Cost / unit" Width="120px" MinWidth="105" TextAlignment="GridTextAlignment.Right" VisibleIndex="7">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <span class="ici-num">@(r.UnitCost.HasValue ? FormatMoney(r.UnitCost, s.CurrencySymbol, 2) : "—")</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.BalanceQtyAfter)" Caption="Qty after" Width="110px" MinWidth="95" TextAlignment="GridTextAlignment.Right" VisibleIndex="8">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <span class="ici-num">@FormatQty(r.BalanceQtyAfter)</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.BalanceValueAfter)" Caption="Value after" Width="135px" MinWidth="115" TextAlignment="GridTextAlignment.Right" VisibleIndex="9">
+                                    <CellDisplayTemplate>
+                                        @{
+                                            var r = (ItemCostMovementRow)context.DataItem;
+                                        }
+                                        <span class="ici-num">@FormatMoney(r.BalanceValueAfter, s.CurrencySymbol, 2)</span>
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.WarehouseCode)" Caption="Warehouse" Width="110px" MinWidth="90" VisibleIndex="10" />
+                                <DxGridDataColumn FieldName="@nameof(ItemCostMovementRow.LotNo)" Caption="Lot" Width="120px" MinWidth="95" VisibleIndex="11" />
+                            </Columns>
+                        </DxGrid>
+                    </div>
+
+                    @if (TotalPages > 1)
+                    {
+                        <div class="ici-pager">
+                            <span>Page @CurrentPage of @TotalPages (@PageData.FilteredMovementCount matched)</span>
+                            <div class="d-flex gap-2">
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" SizeMode="SizeMode.Small" Text="Previous" Enabled="@(CurrentPage > 1 && !IsLoading)" Click="@PrevPageAsync" />
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary" SizeMode="SizeMode.Small" Text="Next" Enabled="@(CurrentPage < TotalPages && !IsLoading)" Click="@NextPageAsync" />
+                            </div>
+                        </div>
+                    }
+                </section>
+
+                @if (ExplainLoading || SelectedExplanation is not null)
+                {
+                    <aside class="iv-card ici-drawer" aria-label="Movement explanation">
+                        <div class="ici-drawer-head">
+                            <h2 class="ici-panel-title">Explain movement</h2>
+                            <button type="button" class="iv-toast__close" @onclick="CloseExplainDrawer" aria-label="Close explanation">×</button>
+                        </div>
+
+                        @if (ExplainLoading)
+                        {
+                            <div class="iv-skeleton" aria-busy="true">
+                                <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                                <div class="iv-skeleton__line"></div>
+                            </div>
+                        }
+                        else if (SelectedExplanation is not null)
+                        {
+                            var ex = SelectedExplanation;
+                            <div class="ici-drawer-body">
+                                <div class="ici-drawer-doc">
+                                    <strong>@ex.Movement.TransactionTypeLabel · @ex.Movement.DocumentNo</strong>
+                                    @if (!string.IsNullOrWhiteSpace(ex.BusinessDocument.NavigationRoute))
+                                    {
+                                        <a href="@ex.BusinessDocument.NavigationRoute" target="_blank" rel="noopener noreferrer" class="ms-2">Open document</a>
+                                    }
+                                    @if (ex.TriggerDocument is not null)
+                                    {
+                                        <div class="small text-muted">
+                                            Triggered by @ex.TriggerDocument.TransactionTypeLabel @ex.TriggerDocument.DocumentNo
+                                            @if (!string.IsNullOrWhiteSpace(ex.TriggerDocument.NavigationRoute))
+                                            {
+                                                <a href="@ex.TriggerDocument.NavigationRoute" target="_blank" rel="noopener noreferrer" class="ms-1">Open trigger</a>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+
+                                <p class="ici-drawer-reason">@ex.ShortReason</p>
+
+                                @if (!string.IsNullOrWhiteSpace(ex.WhatChangedSummary))
+                                {
+                                    <p class="small"><strong>What changed:</strong> @ex.WhatChangedSummary</p>
+                                }
+
+                                @if (!string.IsNullOrWhiteSpace(ex.StockCardDifferenceNote))
+                                {
+                                    <div class="iv-toast iv-toast--wait" role="status">
+                                        <span>@ex.StockCardDifferenceNote</span>
+                                    </div>
+                                }
+
+                                <dl class="ici-kv">
+                                    <dt>Method</dt><dd>@ex.Movement.CostMethodLabel</dd>
+                                    <dt>Effective</dt><dd>@ex.Movement.EffectiveAt.ToString("dd/MM/yyyy HH:mm:ss") @PageData.TimeZoneLabel</dd>
+                                    <dt>Posted</dt><dd>@(ex.Movement.OriginalPostedAtLocal?.ToString("dd/MM/yyyy HH:mm:ss") ?? "Unavailable") @PageData.TimeZoneLabel</dd>
+                                    @if (ex.Movement.CostRevisedAtLocal.HasValue)
+                                    {
+                                        <dt>Cost revised</dt><dd>@ex.Movement.CostRevisedAtLocal.Value.ToString("dd/MM/yyyy HH:mm:ss") @PageData.TimeZoneLabel</dd>
+                                    }
+                                    <dt>Before → After</dt>
+                                    <dd>@FormatQty(ex.BeforeQty) (@FormatMoney(ex.BeforeValue, s.CurrencySymbol, 2)) → @FormatQty(ex.AfterQty) (@FormatMoney(ex.AfterValue, s.CurrencySymbol, 2))</dd>
+                                    @if (!string.IsNullOrWhiteSpace(ex.Movement.WarehouseCode))
+                                    {
+                                        <dt>Warehouse / Lot</dt><dd>@ex.Movement.WarehouseCode @(string.IsNullOrWhiteSpace(ex.Movement.LotNo) ? "" : $"· {ex.Movement.LotNo}")</dd>
+                                    }
+                                </dl>
+
+                                <div class="d-flex gap-2">
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                              Text="Show calculation"
+                                              Click="@OpenCalculationFromExplanation" />
+                                </div>
+
+                                <details class="ici-audit-details">
+                                    <summary>Audit details (@ex.AuditEntries.Count fact(s))</summary>
+                                    <ul class="ici-audit-list">
+                                        @foreach (var a in ex.AuditEntries)
+                                        {
+                                            <li>
+                                                <strong>@a.ValuationAction</strong> · @a.EffectiveAt.ToString("dd/MM/yyyy HH:mm:ss")
+                                                (posted @(a.PostedAtLocal?.ToString("dd/MM/yyyy HH:mm:ss") ?? "Unavailable") by @a.PostedBy)
+                                                · @FormatSignedMoney(a.SignedValue, s.CurrencySymbol, 6)
+                                                <div class="text-muted small">Fact #@a.FactId · Posting #@a.StockPostingId · Seq @a.PostingSequence · Line @a.PostingLineNo/@a.SplitOrdinal</div>
+                                            </li>
+                                        }
+                                    </ul>
+                                </details>
+                            </div>
+                        }
+                    </aside>
+                }
+            </div>
+
+            <div class="ici-lower-panels">
+                <section class="iv-card">
+                    <h2 class="ici-panel-title">How cost was formed · @PageData.MethodPanel.MethodLabel</h2>
+                    @if (!string.IsNullOrWhiteSpace(PageData.MethodPanel.Narrative))
+                    {
+                        <p class="ici-panel-copy">@PageData.MethodPanel.Narrative</p>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(PageData.MethodPanel.CurrentFifoNotice))
+                    {
+                        <div class="iv-toast iv-toast--wait" role="status">
+                            <span>@PageData.MethodPanel.CurrentFifoNotice</span>
+                        </div>
+                    }
+
+                    @if (PageData.MethodPanel.CurrentFifoLayersSafe && PageData.MethodPanel.CurrentOpenFifoLayers.Count > 0)
+                    {
+                        <div class="ici-table-wrap">
+                            <table class="ici-table">
+                                <thead>
+                                    <tr>
+                                        <th>Receipt effective</th>
+                                        <th>Posted</th>
+                                        <th>Type</th>
+                                        <th>Source</th>
+                                        <th class="ici-num">Orig qty</th>
+                                        <th class="ici-num">Rem qty</th>
+                                        <th class="ici-num">Rem value</th>
+                                        <th class="ici-num">Rate</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var layer in PageData.MethodPanel.CurrentOpenFifoLayers)
+                                    {
+                                        <tr>
+                                            <td>@layer.ReceiptEffectiveAt.ToString("dd/MM/yyyy HH:mm:ss")</td>
+                                            <td>@(layer.ReceiptPostedAtLocal?.ToString("dd/MM/yyyy HH:mm:ss") ?? "Unavailable")</td>
+                                            <td>@layer.TransactionTypeLabel</td>
+                                            <td>
+                                                @if (!string.IsNullOrWhiteSpace(layer.NavigationRoute))
+                                                {
+                                                    <a href="@layer.NavigationRoute" target="_blank" rel="noopener noreferrer">@layer.SourceDocumentNo</a>
+                                                }
+                                                else
+                                                {
+                                                    <span>@layer.SourceDocumentNo</span>
+                                                }
+                                            </td>
+                                            <td class="ici-num">@FormatQty(layer.OriginalQty)</td>
+                                            <td class="ici-num">@FormatQty(layer.RemainingQty)</td>
+                                            <td class="ici-num">@FormatMoney(layer.RemainingValue, s.CurrencySymbol, 2)</td>
+                                            <td class="ici-num">@FormatMoney(layer.UnitRate, s.CurrencySymbol, 2)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+
+                    @if (PageData.MethodPanel.ApprovedStandardAsOf is not null)
+                    {
+                        var rev = PageData.MethodPanel.ApprovedStandardAsOf;
+                        <div class="ici-std-box">
+                            <div><strong>Approved Revision @rev.RevisionNumber</strong> (effective @rev.EffectiveFrom.ToString("dd/MM/yyyy")@(rev.EffectiveTo.HasValue ? $" – {rev.EffectiveTo.Value:dd/MM/yyyy}" : " onwards"))</div>
+                            <div class="ici-std-components">
+                                <span>Material: @FormatMoney(rev.MaterialCost, s.CurrencySymbol, 2)</span>
+                                <span>Labour: @FormatMoney(rev.LabourCost, s.CurrencySymbol, 2)</span>
+                                <span>Machine: @FormatMoney(rev.MachineCost, s.CurrencySymbol, 2)</span>
+                                <span>Overhead: @FormatMoney(rev.OverheadCost, s.CurrencySymbol, 2)</span>
+                                <span>Subcontract: @FormatMoney(rev.SubcontractCost, s.CurrencySymbol, 2)</span>
+                                <strong>Total: @FormatMoney(rev.TotalStandardCost, s.CurrencySymbol, 2)</strong>
+                            </div>
+                        </div>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(PageData.MethodPanel.StandardResolutionNote))
+                    {
+                        <p class="small text-muted">@PageData.MethodPanel.StandardResolutionNote</p>
+                    }
+                </section>
+
+                <section class="iv-card">
+                    <h2 class="ici-panel-title">Check balances</h2>
+                    <dl class="ici-kv">
+                        <dt>Ledger quantity</dt><dd>@FormatQty(s.ClosingQty) @PageData.Applied.BaseUom</dd>
+                        <dt>Physical quantity</dt><dd>@FormatQty(s.PhysicalQty) @PageData.Applied.BaseUom</dd>
+                        <dt>Difference</dt><dd>@FormatSignedQty(s.QtyDifference) @PageData.Applied.BaseUom</dd>
+                        <dt>Period status</dt><dd>@s.PeriodStatusLabel</dd>
+                        <dt>V2 ledger start</dt><dd>@s.EpochEffectiveFrom.ToString("dd/MM/yyyy")</dd>
+                        <dt>Support reference</dt>
+                        <dd><code class="ici-support-ref">@s.SupportReference</code></dd>
+                    </dl>
+                </section>
+            </div>
+        }
+    </div>
+
+    <IvItemCostCalculationPopup Visible="@CalcPopupVisible"
+                                VisibleChanged="@((bool v) => CalcPopupVisible = v)"
+                                Loading="@CalcPopupLoading"
+                                ErrorMessage="@CalcPopupError"
+                                Model="@ActiveCalculation"
+                                CanGoBack="@(ClosingCalculationCache is not null && ActiveCalculation?.Mode == "MOVEMENT" && OpenedFromClosing)"
+                                OnBackRequested="@ReturnToClosingCalculation"
+                                OnDrilldownRequested="@DrilldownToMovementCalculationAsync"
+                                OnClosed="@OnCalcPopupClosed" />
+
+    <DxPopup HeaderText="Find posted document"
+             ShowFooter="true"
+             ShowCloseButton="true"
+             CloseOnOutsideClick="false"
+             Width="min(780px, 95vw)"
+             @bind-Visible="@FindDocPopupVisible">
+        <BodyContentTemplate>
+            <div class="ici-find-body">
+                <div class="erp-inline-search erp-inline-search--popup">
+                    <label class="erp-inline-search__caption" for="ici-find-doc-input">Document</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="ici-find-doc-input"
+                                   Text="@FindDocumentNo"
+                                   TextChanged="@OnFindDocTextChanged"
+                                   TextExpression="@(() => FindDocumentNo)"
+                                   BindValueMode="BindValueMode.OnInput"
+                                   NullText="Batch number, DO, invoice, GRN or valuation source…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@SearchDocumentsAsync"
+                              aria-label="Search posted document"
+                              title="Search posted document" />
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(FindDocError))
+                {
+                    <div class="iv-toast iv-toast--wait mt-2" role="status">
+                        <span>@FindDocError</span>
+                    </div>
+                }
+
+                @if (FindDocCandidates.Count > 0)
+                {
+                    <div class="ici-table-wrap mt-2">
+                        <table class="ici-table">
+                            <thead>
+                                <tr>
+                                    <th>Select</th>
+                                    <th>Effective date/time</th>
+                                    <th>Type</th>
+                                    <th>Document / line</th>
+                                    <th>Item</th>
+                                    <th>UOM</th>
+                                    <th>Posted date/time</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var cand in FindDocCandidates)
+                                {
+                                    <tr>
+                                        <td>
+                                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                                      SizeMode="SizeMode.Small"
+                                                      Text="Open"
+                                                      Click="@(() => OpenDocumentCandidateAsync(cand))" />
+                                        </td>
+                                        <td>@cand.EffectiveAt.ToString("dd/MM/yyyy HH:mm:ss")</td>
+                                        <td>@cand.TransactionTypeLabel</td>
+                                        <td>@cand.DocumentNo@(string.IsNullOrWhiteSpace(cand.DocumentLine) ? "" : $" / {cand.DocumentLine}")</td>
+                                        <td>@cand.ItemCode@(string.IsNullOrWhiteSpace(cand.ItemDescription) ? "" : $" — {cand.ItemDescription}")</td>
+                                        <td>@cand.BaseUom</td>
+                                        <td>@(cand.PostedAtLocal?.ToString("dd/MM/yyyy HH:mm:ss") ?? "Unavailable")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => FindDocPopupVisible = false)" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup HeaderText="More filters"
+             ShowFooter="true"
+             ShowCloseButton="true"
+             CloseOnOutsideClick="false"
+             Width="min(560px, 95vw)"
+             @bind-Visible="@MoreFiltersVisible">
+        <BodyContentTemplate Context="filterPopupCtx">
+            <div class="ici-filters-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Warehouse" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@(PageData?.Facets.Warehouses ?? [])"
+                                        @bind-Value="@DraftWarehouse"
+                                        NullText="All warehouses"
+                                        SearchMode="ListSearchMode.AutoSearch"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Document" ColSpanMd="6">
+                        <Template>
+                            <DxTextBox @bind-Text="@DraftDocument"
+                                       NullText="Document or batch number"
+                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Movement" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@(PageData?.Facets.MovementCodes ?? [])"
+                                        @bind-Value="@DraftMovement"
+                                        NullText="All movements"
+                                        SearchMode="ListSearchMode.AutoSearch"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Cost method" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@(PageData?.Facets.CostMethods ?? [])"
+                                        @bind-Value="@DraftMethod"
+                                        NullText="All methods"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Lot" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@(PageData?.Facets.Lots ?? [])"
+                                        @bind-Value="@DraftLot"
+                                        NullText="All lots"
+                                        SearchMode="ListSearchMode.AutoSearch"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem ColSpanMd="12">
+                        <Template>
+                            <DxCheckBox @bind-Checked="@DraftCorrectionsOnly" Text="Corrections, revisions and value-only entries only" />
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <div class="ici-calc-footer">
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear filters" Click="@ClearDisplayFiltersAsync" />
+                <div class="d-flex gap-2">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => MoreFiltersVisible = false)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="@ApplyMoreFiltersAsync" />
+                </div>
+            </div>
+        </FooterContentTemplate>
+    </DxPopup>
+</MenuAuthorize>

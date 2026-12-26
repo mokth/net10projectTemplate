@@ -89,6 +89,13 @@ public static class MenuCodes
     public const string InventoryCostingCenter = "INV_COSTING_CENTER";
 
     /// <summary>
+    /// Item Cost Inquiry — read-only item valuation, movement history, calculation breakdown and
+    /// balance reconciliation over sealed ledger evidence. Requires both <c>ACCESS</c> and
+    /// <c>VIEW_COST</c>; Excel download additionally requires <c>EXPORT</c>.
+    /// </summary>
+    public const string InventoryItemCostInquiry = "INV_ITEM_COST_INQ";
+
+    /// <summary>
     /// Inventory period close (month end) — the action screen that closes / reopens a period
     /// (plan-inventoryPeriodClose). CLOSE + REOPEN are built-in permissions.
     /// </summary>

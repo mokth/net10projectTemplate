@@ -1,0 +1,249 @@
+@namespace ErpWeb.UI.Inventory.Inquiry
+@using ErpWeb.Core.Inventory
+
+<DxPopup HeaderText="@(Model?.Title ?? "Cost calculation")"
+         Visible="@Visible"
+         VisibleChanged="@OnVisibleChangedAsync"
+         ShowFooter="true"
+         ShowCloseButton="true"
+         CloseOnEscape="true"
+         CloseOnOutsideClick="false"
+         Width="min(920px, 96vw)"
+         CssClass="ici-calc-popup">
+    <BodyContentTemplate>
+        <div class="ici-calc-body">
+            @if (Loading)
+            {
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            }
+            else if (!string.IsNullOrWhiteSpace(ErrorMessage))
+            {
+                <div class="iv-toast iv-toast--err" role="alert">
+                    <span>@ErrorMessage</span>
+                </div>
+            }
+            else if (Model is not null)
+            {
+                <div class="ici-calc-header-meta">
+                    <div class="ici-calc-subtitle">@Model.Subtitle</div>
+                    <div class="ici-calc-answer-row">
+                        <div>
+                            <div class="ici-calc-headline">@Model.AnswerHeadline</div>
+                            <div class="ici-calc-subtext">@Model.AnswerSubtext</div>
+                        </div>
+                        <span class="ici-badge @GetCheckBadgeCss(Model.CheckStatus)">@Model.CheckStatusLabel</span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(Model.CheckReason))
+                    {
+                        <p class="ici-calc-note">@Model.CheckReason</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(Model.WhatChangedSummary))
+                    {
+                        <div class="ici-calc-callout">
+                            <strong>What changed:</strong> @Model.WhatChangedSummary
+                        </div>
+                    }
+                </div>
+
+                @if (Model.BeforeQty.HasValue || Model.AfterQty.HasValue)
+                {
+                    <div class="ici-calc-balance-strip">
+                        <div class="ici-calc-balance-cell">
+                            <span class="ici-label">Before</span>
+                            <strong>@FormatQty(Model.BeforeQty) @Model.BaseUom</strong>
+                            <span>@FormatMoney(Model.BeforeValue, Model.CurrencySymbol, Model.RequiredMoneyDecimals)</span>
+                        </div>
+                        <div class="ici-calc-balance-arrow" aria-hidden="true">→</div>
+                        <div class="ici-calc-balance-cell">
+                            <span class="ici-label">Change</span>
+                            <strong>@FormatSignedQty(Model.ChangeQty) @Model.BaseUom</strong>
+                            <span>@FormatSignedMoney(Model.ChangeValue, Model.CurrencySymbol, Model.RequiredMoneyDecimals)</span>
+                        </div>
+                        <div class="ici-calc-balance-arrow" aria-hidden="true">→</div>
+                        <div class="ici-calc-balance-cell">
+                            <span class="ici-label">After</span>
+                            <strong>@FormatQty(Model.AfterQty) @Model.BaseUom</strong>
+                            <span>@FormatMoney(Model.AfterValue, Model.CurrencySymbol, Model.RequiredMoneyDecimals)</span>
+                        </div>
+                    </div>
+                }
+
+                @if (Model.Steps.Count > 0)
+                {
+                    <h4 class="ici-section-title">Calculation steps</h4>
+                    <div class="ici-table-wrap">
+                        <table class="ici-table">
+                            <thead>
+                                <tr>
+                                    <th>Effective date/time</th>
+                                    <th>Transaction / step</th>
+                                    <th>Document / line</th>
+                                    <th>Posted date/time</th>
+                                    <th>Calculation</th>
+                                    <th class="ici-num">Result</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var step in Model.Steps)
+                                {
+                                    <tr class="@(step.IsHighlight ? "ici-row--highlight" : null)">
+                                        <td>@(step.Source is not null ? step.Source.EffectiveAt.ToString("dd/MM/yyyy HH:mm:ss") : "—")</td>
+                                        <td>
+                                            @if (step.Source is not null)
+                                            {
+                                                <span>@step.Source.TransactionTypeLabel</span>
+                                            }
+                                            else
+                                            {
+                                                <span>@step.Label</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (step.Source is not null)
+                                            {
+                                                var docLabel = string.IsNullOrWhiteSpace(step.Source.DocumentLine)
+                                                    ? step.Source.DocumentNo
+                                                    : $"{step.Source.DocumentNo} / {step.Source.DocumentLine}";
+                                                if (!string.IsNullOrWhiteSpace(step.Source.NavigationRoute))
+                                                {
+                                                    <a href="@step.Source.NavigationRoute" target="_blank" rel="noopener noreferrer">@docLabel</a>
+                                                }
+                                                else
+                                                {
+                                                    <span>@docLabel</span>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(step.DrilldownGroupKey))
+                                                {
+                                                    <button type="button"
+                                                            class="ici-inline-link ms-2"
+                                                            @onclick="@(() => OnDrilldownRequested.InvokeAsync(step.DrilldownGroupKey!))">
+                                                        Inspect
+                                                    </button>
+                                                }
+                                            }
+                                            else
+                                            {
+                                                <span>—</span>
+                                            }
+                                        </td>
+                                        <td>@(step.Source is not null ? (step.Source.PostedAtLocal?.ToString("dd/MM/yyyy HH:mm:ss") ?? "Unavailable") : "—")</td>
+                                        <td>@step.ExpressionText</td>
+                                        <td class="ici-num">@FormatMoney(step.ResultAmount, Model.CurrencySymbol, step.DisplayDecimals)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+
+                @if (Model.CalculatedAmount.HasValue && Model.PostedAmount.HasValue)
+                {
+                    <div class="ici-calc-check-bar">
+                        <span>Calculated: <strong>@FormatMoney(Model.CalculatedAmount, Model.CurrencySymbol, Model.RequiredMoneyDecimals)</strong></span>
+                        <span>Posted: <strong>@FormatMoney(Model.PostedAmount, Model.CurrencySymbol, Model.RequiredMoneyDecimals)</strong></span>
+                        <span>Difference: <strong>@FormatMoney(Model.DifferenceAmount ?? 0m, Model.CurrencySymbol, 6)</strong></span>
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(Model.StockCardNote))
+                {
+                    <div class="ici-calc-callout ici-calc-callout--info">
+                        <strong>Stock Card note:</strong> @Model.StockCardNote
+                    </div>
+                }
+
+                @if (Model.RelatedAmounts.Count > 0)
+                {
+                    <h4 class="ici-section-title">Related variances and adjustments (separate from inventory balance)</h4>
+                    <div class="ici-table-wrap">
+                        <table class="ici-table">
+                            <thead>
+                                <tr>
+                                    <th>Type</th>
+                                    <th>Source</th>
+                                    <th class="ici-num">Inventory portion</th>
+                                    <th class="ici-num">Variance / consumed</th>
+                                    <th>Note</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var rel in Model.RelatedAmounts)
+                                {
+                                    <tr>
+                                        <td>@rel.Label</td>
+                                        <td>@rel.SourceReference</td>
+                                        <td class="ici-num">@FormatMoney(rel.InventoryPortion, Model.CurrencySymbol, 2)</td>
+                                        <td class="ici-num">@FormatMoney(rel.ConsumedOrVariancePortion, Model.CurrencySymbol, 2)</td>
+                                        <td>@rel.Note</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+
+                @if (Model.PostingHistory.Count > 0)
+                {
+                    <details class="ici-audit-details">
+                        <summary>Posting history and audit details (@Model.PostingHistory.Count entry/entries)</summary>
+                        <div class="ici-table-wrap mt-2">
+                            <table class="ici-table">
+                                <thead>
+                                    <tr>
+                                        <th>Effective date/time</th>
+                                        <th>Posted date/time</th>
+                                        <th>Transaction type</th>
+                                        <th>Valuation action</th>
+                                        <th>Source</th>
+                                        <th class="ici-num">Signed value</th>
+                                        <th>Fact / Seq</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var entry in Model.PostingHistory)
+                                    {
+                                        <tr>
+                                            <td>@entry.EffectiveAt.ToString("dd/MM/yyyy HH:mm:ss")</td>
+                                            <td>@(entry.PostedAtLocal?.ToString("dd/MM/yyyy HH:mm:ss") ?? "Unavailable")</td>
+                                            <td>@entry.TransactionTypeLabel</td>
+                                            <td>@entry.ValuationAction</td>
+                                            <td>
+                                                @entry.SourceReference
+                                                @if (!string.IsNullOrWhiteSpace(entry.TriggerReference))
+                                                {
+                                                    <span class="text-muted"> (@entry.TriggerReference)</span>
+                                                }
+                                            </td>
+                                            <td class="ici-num">@FormatSignedMoney(entry.SignedValue, Model.CurrencySymbol, 6)</td>
+                                            <td class="text-muted small">F#@entry.FactId · P#@entry.StockPostingId · Seq @entry.PostingSequence</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                }
+            }
+        </div>
+    </BodyContentTemplate>
+    <FooterContentTemplate>
+        <div class="ici-calc-footer">
+            <div>
+                @if (CanGoBack)
+                {
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Back"
+                              IconCssClass="fa-solid fa-arrow-left"
+                              Click="@OnBackRequested" />
+                }
+            </div>
+            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                      Text="Close"
+                      Click="@CloseAsync" />
+        </div>
+    </FooterContentTemplate>
+</DxPopup>

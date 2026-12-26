@@ -1,0 +1,366 @@
+.ici-page {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.ici-hero {
+    padding: 0.9rem 1.15rem;
+}
+
+.ici-hero-links {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    align-items: flex-end;
+    white-space: nowrap;
+}
+
+.ici-subtle-link {
+    font-size: 0.85rem;
+    text-decoration: underline;
+}
+
+.ici-controls {
+    padding: 0.85rem 1rem;
+}
+
+.ici-controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.65rem;
+}
+
+.ici-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.ici-field--item {
+    flex: 1 1 280px;
+    min-width: 240px;
+}
+
+.ici-field--date {
+    width: 145px;
+}
+
+.ici-field-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.ici-mode-toggle,
+.ici-inline-action {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font-size: 0.8rem;
+    color: var(--bs-link-color, #0d6efd);
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.ici-exact-row {
+    display: flex;
+    gap: 0.35rem;
+    align-items: center;
+}
+
+.ici-presets,
+.ici-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+}
+
+.ici-uom-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-top: 0.6rem;
+}
+
+.ici-empty {
+    padding: 1.5rem;
+    text-align: center;
+}
+
+.ici-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.ici-kpi {
+    padding: 0.75rem 0.95rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.ici-kpi__label {
+    font-size: 0.78rem;
+    color: var(--bs-secondary-color, #5c6670);
+}
+
+.ici-kpi__value {
+    font-size: 1.25rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.ici-kpi__value--sm {
+    font-size: 0.95rem;
+}
+
+.ici-kpi__link {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    text-align: left;
+    font-size: 1.25rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--bs-link-color, #0d6efd);
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.ici-kpi__meta {
+    font-size: 0.78rem;
+    color: var(--bs-secondary-color, #5c6670);
+}
+
+.ici-bridge-bar {
+    padding: 0.6rem 0.95rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.ici-bridge-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.25rem;
+    font-size: 0.88rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.ici-status-reason {
+    font-size: 0.86rem;
+}
+
+.ici-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+}
+
+.ici-workspace--split {
+    grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+    align-items: start;
+}
+
+.ici-movements,
+.ici-drawer {
+    padding: 0.85rem 1rem;
+    min-width: 0;
+}
+
+.ici-movements-head,
+.ici-drawer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.ici-panel-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+.ici-filter-caption,
+.ici-panel-copy {
+    margin: 0.15rem 0 0;
+    font-size: 0.84rem;
+    color: var(--bs-secondary-color, #5c6670);
+}
+
+.ici-grid-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.ici-row-actions {
+    display: flex;
+    gap: 0.3rem;
+    flex-wrap: nowrap;
+}
+
+.ici-num {
+    display: block;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.ici-tag {
+    display: inline-block;
+    padding: 0.1rem 0.4rem;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.ici-tag--warn {
+    background: rgba(255, 193, 7, 0.22);
+    color: #856404;
+}
+
+.ici-tag--info {
+    background: rgba(13, 202, 240, 0.18);
+    color: #055160;
+}
+
+.ici-pager {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 0.65rem;
+    font-size: 0.85rem;
+}
+
+.ici-drawer-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.ici-drawer-reason {
+    margin: 0;
+    font-size: 0.9rem;
+}
+
+.ici-kv {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.3rem 0.75rem;
+    margin: 0;
+    font-size: 0.86rem;
+}
+
+.ici-kv dt {
+    color: var(--bs-secondary-color, #5c6670);
+    font-weight: 500;
+}
+
+.ici-kv dd {
+    margin: 0;
+    word-break: break-word;
+}
+
+.ici-lower-panels {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+    gap: 0.75rem;
+}
+
+.ici-lower-panels > .iv-card {
+    padding: 0.85rem 1rem;
+    min-width: 0;
+}
+
+.ici-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.ici-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+}
+
+.ici-table th,
+.ici-table td {
+    padding: 0.4rem 0.5rem;
+    border-bottom: 1px solid var(--bs-border-color, #e2e8f0);
+}
+
+.ici-std-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    font-size: 0.88rem;
+}
+
+.ici-std-components {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.ici-support-ref {
+    font-size: 0.8rem;
+    user-select: all;
+}
+
+.ici-audit-details summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.86rem;
+}
+
+.ici-audit-list {
+    margin: 0.4rem 0 0;
+    padding-left: 1.1rem;
+    font-size: 0.82rem;
+}
+
+.ici-find-body,
+.ici-filters-body {
+    max-height: min(65vh, 560px);
+    overflow: auto;
+}
+
+.ici-calc-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    gap: 0.5rem;
+}
+
+@media (max-width: 1024px) {
+    .ici-summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .ici-workspace--split,
+    .ici-lower-panels {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 640px) {
+    .ici-summary-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ici-field--date {
+        width: 100%;
+    }
+
+    .ici-hero-links {
+        align-items: flex-start;
+    }
+}

@@ -92,10 +92,48 @@ public sealed class StockValuationReportService : IStockValuationReportService
         };
     }
 
+    internal async Task<ExactItemValuationResult> BuildForExactItemAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        string exactItemCode,
+        DateTime asOfDate,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var item = Required(exactItemCode, nameof(exactItemCode));
+        var query = new IvStockSummaryQuery
+        {
+            GroupBy = IvStockSummaryGroupBys.Item,
+            ICode = item,
+            AsOfDate = asOfDate.Date,
+            IncludeZeroQty = true,
+            IncludeInactive = true,
+            IncludeNonStockControl = true
+        };
+        var built = await BuildCoreAsync(db, companyCode, branchCode, query, item, cancellationToken);
+        return new ExactItemValuationResult(
+            built.Rows,
+            built.ExactItemRows,
+            built.SnapshotProvenance);
+    }
+
     private async Task<BuildResult> BuildAsync(
         string companyCode,
         string branchCode,
         IvStockSummaryQuery query,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        return await BuildCoreAsync(db, companyCode, branchCode, query, exactItemCode: null, cancellationToken);
+    }
+
+    private async Task<BuildResult> BuildCoreAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IvStockSummaryQuery query,
+        string? exactItemCode,
         CancellationToken cancellationToken)
     {
         var company = Required(companyCode, nameof(companyCode));
@@ -103,20 +141,33 @@ public sealed class StockValuationReportService : IStockValuationReportService
         var asOf = (query.AsOfDate ?? DateTime.Today).Date;
         var groupBy = IvStockSummaryGroupBys.Normalize(query.GroupBy);
         var methodFilter = NormalizeMethod(query.CostMethod);
-
-        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var exactItem = string.IsNullOrWhiteSpace(exactItemCode) ? null : exactItemCode.Trim();
+        var normalizedExactItem = exactItem is null ? null : NormalizeCode(exactItem);
+        var isSqlServer = db.Database.IsSqlServer();
 
         if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
             throw new StockLedgerException(new(StockLedgerErrorCodes.LedgerMismatch,
                 StockValuationEpochGuard.UnresolvedMessage));
 
+        // Always verify the complete snapshot header + full line hash before taking any item's lines.
         var snapshot = await FindSnapshotAsync(db, company, branch, asOf, cancellationToken);
+        var snapshotProvenance = snapshot is null
+            ? null
+            : new ValuationSnapshotProvenance(
+                snapshot.Id,
+                snapshot.PeriodKey,
+                snapshot.Revision,
+                snapshot.PostingSequenceWatermark,
+                TryPeriodEnd(snapshot.PeriodKey));
         var pools = new Dictionary<PoolKey, PoolValue>();
         if (snapshot is not null)
         {
-            var lines = await db.StockValuationPeriodSnapshotLines.AsNoTracking()
-                .Where(x => x.HeaderId == snapshot.Id)
-                .ToListAsync(cancellationToken);
+            // Reuse the already-verified snapshot.Lines instead of querying the lines table a second time.
+            IEnumerable<StockValuationPeriodSnapshotLine> lines = snapshot.Lines;
+            if (normalizedExactItem is not null)
+            {
+                lines = lines.Where(x => string.Equals(NormalizeCode(x.ItemCode), normalizedExactItem, StringComparison.OrdinalIgnoreCase));
+            }
             foreach (var line in lines)
             {
                 var key = new PoolKey(line.ItemCode, line.BaseUom, line.CostMethod);
@@ -133,6 +184,12 @@ public sealed class StockValuationReportService : IStockValuationReportService
                         && x.BranchCode == branch
                         && x.EffectiveAt < exclusiveEnd
                         && x.StockPosting!.SealedAtUtc != null);
+        if (exactItem is not null)
+        {
+            factQuery = isSqlServer
+                ? factQuery.Where(x => x.ItemCode == exactItem)
+                : factQuery.Where(x => x.ItemCode.Trim().ToUpper() == normalizedExactItem);
+        }
         if (snapshot is null)
         {
             factQuery = factQuery.Where(x => x.StockPosting!.PostingSequence > watermark);
@@ -169,8 +226,15 @@ public sealed class StockValuationReportService : IStockValuationReportService
                 unresolved: fact.ValuationStatus is not (StockValuationStatuses.Valued or StockValuationStatuses.Reversed));
         }
 
-        var physical = await db.IvBalLocs.AsNoTracking()
-            .Where(x => x.CompanyCode == company && x.BranchCode == branch)
+        var physicalQuery = db.IvBalLocs.AsNoTracking()
+            .Where(x => x.CompanyCode == company && x.BranchCode == branch);
+        if (exactItem is not null)
+        {
+            physicalQuery = isSqlServer
+                ? physicalQuery.Where(x => x.ICode == exactItem)
+                : physicalQuery.Where(x => x.ICode.Trim().ToUpper() == normalizedExactItem);
+        }
+        var physical = await physicalQuery
             .Select(x => new PhysicalSlice(
                 x.Id,
                 x.ICode,
@@ -184,18 +248,40 @@ public sealed class StockValuationReportService : IStockValuationReportService
                 x.StockMaster.StockControl,
                 x.Warehouse.WarehouseDesc))
             .ToListAsync(cancellationToken);
-        var itemCodes = pools.Keys.Select(x => x.ItemCode).Concat(physical.Select(x => x.ItemCode))
-            .Distinct(StringComparer.Ordinal).ToArray();
-        var masters = await db.IvStockMasters.AsNoTracking()
-            .Where(x => x.CompanyCode == company && itemCodes.Contains(x.ICode))
-            .Select(x => new ItemMeta(
-                x.ICode,
-                x.IDesc,
-                x.IClassCode,
-                x.StdUom,
-                x.IsActive,
-                x.StockControl))
-            .ToListAsync(cancellationToken);
+
+        IReadOnlyList<ItemMeta> masters;
+        if (exactItem is not null)
+        {
+            var masterQuery = db.IvStockMasters.AsNoTracking()
+                .Where(x => x.CompanyCode == company);
+            masterQuery = isSqlServer
+                ? masterQuery.Where(x => x.ICode == exactItem)
+                : masterQuery.Where(x => x.ICode.Trim().ToUpper() == normalizedExactItem);
+            masters = await masterQuery
+                .Select(x => new ItemMeta(
+                    x.ICode,
+                    x.IDesc,
+                    x.IClassCode,
+                    x.StdUom,
+                    x.IsActive,
+                    x.StockControl))
+                .ToListAsync(cancellationToken);
+        }
+        else
+        {
+            var itemCodes = pools.Keys.Select(x => x.ItemCode).Concat(physical.Select(x => x.ItemCode))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            masters = await db.IvStockMasters.AsNoTracking()
+                .Where(x => x.CompanyCode == company && itemCodes.Contains(x.ICode))
+                .Select(x => new ItemMeta(
+                    x.ICode,
+                    x.IDesc,
+                    x.IClassCode,
+                    x.StdUom,
+                    x.IsActive,
+                    x.StockControl))
+                .ToListAsync(cancellationToken);
+        }
         var masterByItem = masters.ToDictionary(x => NormalizeCode(x.ItemCode), StringComparer.OrdinalIgnoreCase);
 
         var asOfByBalance = await _asOfStock.GetAsync(
@@ -219,7 +305,43 @@ public sealed class StockValuationReportService : IStockValuationReportService
         var itemBuckets = BuildItemBuckets(pools, physicalValues, masterByItem, query.IncludeZeroQty)
             .Where(x => MatchesItemFilter(x, query, masterByItem))
             .ToArray();
-        return BuildRows(itemBuckets, groupBy, query);
+        var built = BuildRows(itemBuckets, groupBy, query);
+        if (exactItem is null)
+            return built;
+
+        var exactRows = itemBuckets.Select(bucket =>
+        {
+            var physicalQty = Round(bucket.Physical.Sum(x => x.Quantity));
+            var byWarehouse = bucket.Physical
+                .GroupBy(x => NormalizeCode(x.Slice.WarehouseCode))
+                .ToDictionary(
+                    g => g.Key,
+                    g => Round(g.Sum(x => x.Quantity)),
+                    StringComparer.OrdinalIgnoreCase);
+            var reportRow = built.Rows.FirstOrDefault(r =>
+                string.Equals(NormalizeCode(r.ICode), NormalizeCode(bucket.ItemCode), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(NormalizeCode(r.StdUom), NormalizeCode(bucket.BaseUom), StringComparison.OrdinalIgnoreCase));
+            return new ExactItemValuationRow(
+                bucket.ItemCode,
+                bucket.Description,
+                bucket.BaseUom,
+                Round(bucket.AuthoritativeQty),
+                Round(bucket.AuthoritativeValue),
+                physicalQty,
+                bucket.Method,
+                bucket.Methods,
+                bucket.Status(physicalQty),
+                bucket.Unresolved,
+                bucket.HasPoolEvidence,
+                byWarehouse,
+                reportRow);
+        }).ToArray();
+
+        return built with
+        {
+            ExactItemRows = exactRows,
+            SnapshotProvenance = snapshotProvenance
+        };
     }
 
     private static async Task<StockValuationPeriodSnapshotHdr?> FindSnapshotAsync(
@@ -328,6 +450,7 @@ public sealed class StockValuationReportService : IStockValuationReportService
                     authoritativeQty,
                     authoritativeValue,
                     unresolved,
+                    selectedPools.Length > 0,
                     matchingPhysical,
                     selectedPools.Select(x => x.Key.CostMethod).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()));
             }
@@ -718,6 +841,7 @@ public sealed class StockValuationReportService : IStockValuationReportService
             decimal authoritativeQty,
             decimal authoritativeValue,
             bool unresolved,
+            bool hasPoolEvidence,
             IReadOnlyList<PhysicalValue> physical,
             IReadOnlyList<string> methods)
         {
@@ -728,6 +852,7 @@ public sealed class StockValuationReportService : IStockValuationReportService
             AuthoritativeQty = authoritativeQty;
             AuthoritativeValue = authoritativeValue;
             Unresolved = unresolved;
+            HasPoolEvidence = hasPoolEvidence;
             Physical = physical;
             Methods = methods;
         }
@@ -739,6 +864,7 @@ public sealed class StockValuationReportService : IStockValuationReportService
         public decimal AuthoritativeQty { get; }
         public decimal AuthoritativeValue { get; }
         public bool Unresolved { get; }
+        public bool HasPoolEvidence { get; }
         public IReadOnlyList<PhysicalValue> Physical { get; }
         public IReadOnlyList<string> Methods { get; }
         public bool HasSingleUom => !string.IsNullOrWhiteSpace(BaseUom);
@@ -766,6 +892,36 @@ public sealed class StockValuationReportService : IStockValuationReportService
         int PileCount,
         int ZeroQtyPileCount,
         decimal TotalQty,
-        decimal TotalValue);
-
+        decimal TotalValue)
+    {
+        public IReadOnlyList<ExactItemValuationRow> ExactItemRows { get; init; } = [];
+        public ValuationSnapshotProvenance? SnapshotProvenance { get; init; }
+    }
 }
+
+internal sealed record ValuationSnapshotProvenance(
+    long HeaderId,
+    string PeriodKey,
+    int Revision,
+    long Watermark,
+    DateTime? PeriodEnd);
+
+internal sealed record ExactItemValuationRow(
+    string ItemCode,
+    string? Description,
+    string BaseUom,
+    decimal AuthoritativeQty,
+    decimal AuthoritativeValue,
+    decimal PhysicalQty,
+    string CostMethod,
+    IReadOnlyList<string> Methods,
+    string ValuationStatus,
+    bool HasUnresolvedFact,
+    bool HasPoolEvidence,
+    IReadOnlyDictionary<string, decimal> PhysicalByWarehouse,
+    StockValuationReportRow? ReportRow);
+
+internal sealed record ExactItemValuationResult(
+    IReadOnlyList<StockValuationReportRow> ReportRows,
+    IReadOnlyList<ExactItemValuationRow> ExactRows,
+    ValuationSnapshotProvenance? SnapshotProvenance);

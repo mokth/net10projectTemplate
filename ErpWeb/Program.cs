@@ -233,6 +233,7 @@ try
     app.MapIvStockSummaryExportEndpoints();
     app.MapIvStockCountVarianceExportEndpoints();
     app.MapIvStockValueExportEndpoints();
+    app.MapIvItemCostInquiryExportEndpoints();
     app.MapErpReportingEndpoints();
     app.MapIvStockMasterImageEndpoints();
     app.MapSaCustExportEndpoints();

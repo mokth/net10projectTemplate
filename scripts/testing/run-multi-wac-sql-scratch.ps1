@@ -244,6 +244,8 @@ param(
     [switch]$StandardFinalDepletion,
     [switch]$StandardOperatorRevaluation,
     [switch]$CostingMenuSetup,
+    [switch]$ItemCostMenu,
+    [switch]$ItemCostRead,
     [switch]$LegacyPartialReclose,
     [switch]$StockCardReplay,
     [switch]$StandardStockCardReplay,
@@ -251,7 +253,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($CostingMenuSetup) {
+if ($CostingMenuSetup -or $ItemCostMenu -or $ItemCostRead) {
     $cases = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('NoBuild', 'Server') })
     if ($cases.Count -ne 1) { throw 'Choose this SQL case on its own.' }
 }
@@ -388,7 +390,7 @@ try {
             "Server=$Server;Database=$scratch;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true", 'Process')
         [Environment]::SetEnvironmentVariable('ERPWEB_REQUIRE_SQLSERVER_TESTS', '1', 'Process')
     }
-    if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose -or $GoodsReceiptDraftClose -or $MiscIssueDraftClose -or $ProductionMiDraftClose) {
+    if ($CrossEpochClose -or $ProductionPadjClosedCorrection -or $MiscReceiptDraftClose -or $GoodsReceiptDraftClose -or $MiscIssueDraftClose -or $ProductionMiDraftClose -or $ItemCostRead) {
         [Environment]::SetEnvironmentVariable('ConnectionStrings__DefaultConnection',
             'Server=127.0.0.1,1;Database=Codex_Disabled_Test;Connect Timeout=1;TrustServerCertificate=True', 'Process')
         [Environment]::SetEnvironmentVariable('ConnectionStrings__SqlServerTestConnection',
@@ -398,6 +400,8 @@ try {
     $resultName = "multi-wac-sql-$scratch.trx"
     $resultDirectory = 'ErpWeb.Tests\TestResults\MultiWacScratch'
     $testName = if ($CostingMenuSetup) { 'SqlServer_costing_menu_setup_requires_permissions_and_is_atomic' }
+        elseif ($ItemCostMenu) { 'SqlServer_item_cost_menu_setup_is_atomic' }
+        elseif ($ItemCostRead) { 'SqlServer_item_cost_read_is_consistent' }
         elseif ($CrossEpochClose) { 'SqlServer_cross_epoch_valuation_and_competing_closes_refuse_atomically' }
         elseif ($MiscReceiptDraftClose) { 'SqlServer_misc_receipt_drafts_serialize_with_period_close' }
         elseif ($GoodsReceiptDraftClose) { 'SqlServer_goods_receipt_drafts_serialize_with_period_close' }

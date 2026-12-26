@@ -137,6 +137,7 @@ public static class CoreServiceCollectionExtensions
         services.AddScoped<ICostingRepairAdapter, ProductionOutputRepairAdapter>();
         services.AddScoped<ICostingRepairAdapter, ProductionFinishedGoodReceiptRepairAdapter>();
         services.AddScoped<IStockValuationReportService, StockValuationReportService>();
+        services.AddScoped<IItemCostInquiryService, ItemCostInquiryService>();
         services.AddScoped<IBranchStockTransactionLock, BranchStockTransactionLock>();
         services.AddScoped<IStockPeriodGuard, StockPeriodGuard>();
         services.AddScoped<IStockFreezeGuard, NoActiveStockFreezeGuard>();

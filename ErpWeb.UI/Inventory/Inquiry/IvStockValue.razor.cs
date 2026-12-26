@@ -39,6 +39,7 @@ public partial class IvStockValue : PageBase
 
     protected bool CanExport;
     protected bool CanViewValue;
+    protected bool CanExplainCost;
 
     protected string AppliedGroupBy = IvStockSummaryGroupBys.Default;
     protected string? AppliedICode;
@@ -157,11 +158,14 @@ public partial class IvStockValue : PageBase
         CanExport = await AccessRights.CanAsync(MenuCodes.InventoryStockValue, PermissionCodes.Export);
         CanViewValue = CurrentUser.CanViewPrice
             && await AccessRights.CanAsync(MenuCodes.InventoryStockValue, PermissionCodes.ViewPrice);
+        CanExplainCost = await AccessRights.CanAsync(MenuCodes.InventoryItemCostInquiry, PermissionCodes.Access)
+            && await AccessRights.CanAsync(MenuCodes.InventoryItemCostInquiry, PermissionCodes.ViewCost);
 
         Buttons =
         [
             new() { Text = "EXPORT", IConClass = "fa-solid fa-file-excel", Style = "primary", Enabled = CanExport }
         ];
+        RebuildActionButtons();
 
         await LoadLookupsAsync();
         await ReloadGridAsync();
@@ -181,7 +185,34 @@ public partial class IvStockValue : PageBase
             case "EXPORT":
                 await OnExportAsync();
                 break;
+            case "EXPLAIN COST":
+                NavigateToExplainCost(info.SelectedRow);
+                break;
         }
+    }
+
+    private void RebuildActionButtons()
+    {
+        ActionButtons = CanExplainCost && GroupsByItem
+            ? [new() { Text = "Explain cost", ToolTip = "Explain cost", IConClass = "fa-solid fa-magnifying-glass-dollar", Style = "info", Enabled = true }]
+            : [];
+    }
+
+    private void NavigateToExplainCost(IvStockSummaryRow? row)
+    {
+        if (!CanExplainCost || !GroupsByItem || row is null || string.IsNullOrWhiteSpace(row.ICode))
+            return;
+
+        var query = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["iCode"] = row.ICode.Trim()
+        };
+        if (!string.IsNullOrWhiteSpace(row.StdUom))
+            query["uom"] = row.StdUom.Trim();
+        if (!string.IsNullOrWhiteSpace(CurrentUser.BranchCode))
+            query["branch"] = CurrentUser.BranchCode.Trim();
+
+        Navigation.NavigateTo(QueryHelpers.AddQueryString("/inventory/item-cost-inquiry", query));
     }
 
     protected async Task OnGroupByChanged(string? groupBy)
@@ -195,6 +226,7 @@ public partial class IvStockValue : PageBase
             AppliedGroupBy = IvStockSummaryGroupBys.Item;
         }
 
+        RebuildActionButtons();
         await ReloadGridAsync();
     }
 
@@ -229,6 +261,7 @@ public partial class IvStockValue : PageBase
         AppliedIncludeNonStockControl = DraftIncludeNonStockControl;
         AppliedShowMixedQty = DraftShowMixedQty;
         FilterPopupVisible = false;
+        RebuildActionButtons();
         await ReloadGridAsync();
     }
 
@@ -254,6 +287,7 @@ public partial class IvStockValue : PageBase
         AppliedIncludeNonStockControl = true;
         AppliedShowMixedQty = false;
         FilterPopupVisible = false;
+        RebuildActionButtons();
         await ReloadGridAsync();
     }
 
