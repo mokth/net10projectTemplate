@@ -49,4 +49,22 @@ public interface ISaSalesAnalysisService
         SaSalesAnalysisQuery query,
         SaSalesDetailDimension dimension,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sales Price Realization, Price Spread &amp; Override Leakage Analysis over POSTED invoice lines.
+    /// Compares realized base-currency selling prices against system-resolved and item-default prices
+    /// with zero product-cost exposure (safe for Marketing and Sales Managers).
+    /// </summary>
+    Task<IvMasterOperationResult<SaPriceAnalysisResult>> GetPriceAnalysisAsync(
+        SaPriceAnalysisQuery query,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sales Gross Profit &amp; Margin Exception Analysis over sealed valuation facts and linked posted
+    /// CN/DN adjustments. Strictly gated by branch scope + <c>SA_GROSS_PROFIT</c> <c>ACCESS</c> +
+    /// (<c>VIEW_PROFIT</c> or <c>VIEW_COST</c>).
+    /// </summary>
+    Task<IvMasterOperationResult<SaGrossProfitAnalysisResult>> GetGrossProfitAnalysisAsync(
+        SaGrossProfitAnalysisQuery query,
+        CancellationToken cancellationToken = default);
 }

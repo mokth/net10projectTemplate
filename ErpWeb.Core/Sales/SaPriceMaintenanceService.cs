@@ -3,6 +3,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Pricing;
 using ErpWeb.Core.Services;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.CustomerProfile;
 using ErpWeb.Model.Entities.Inventory;
@@ -64,7 +65,7 @@ public sealed partial class SaPriceMaintenanceService : ISaPriceMaintenanceServi
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        return target switch
+        var pageResult = target switch
         {
             SaPriceMaintenanceTargets.ItemDefault =>
                 await SearchItemDefaultsAsync(db, check.Scope!.CompanyCode, query, cancellationToken),
@@ -74,6 +75,13 @@ public sealed partial class SaPriceMaintenanceService : ISaPriceMaintenanceServi
                 await SearchCustomerItemsAsync(db, check.Scope!.CompanyCode, query, cancellationToken),
             _ => FailPage(IvMasterErrorCode.Validation, "Select a supported price maintenance target.")
         };
+
+        if (pageResult.Succeeded && pageResult.Data is { Rows.Count: > 0 } pageData)
+        {
+            await PopulateReferenceCostsIfPermittedAsync(db, check.Scope!.CompanyCode, pageData.Rows, cancellationToken);
+        }
+
+        return pageResult;
     }
 
     public async Task<IvMasterOperationResult<SaPriceListImpactSummary>> GetPriceListImpactAsync(
@@ -420,6 +428,11 @@ public sealed partial class SaPriceMaintenanceService : ISaPriceMaintenanceServi
             check.Scope!.CompanyCode,
             target,
             selections.Select(x => x.ReviewRowKey).ToList(),
+            cancellationToken);
+        await PopulateReferenceCostsIfPermittedAsync(
+            db,
+            check.Scope!.CompanyCode,
+            current.Values.ToList(),
             cancellationToken);
 
         var rows = new List<SaPriceReviewRow>(selections.Count);
@@ -823,6 +836,7 @@ public sealed partial class SaPriceMaintenanceService : ISaPriceMaintenanceServi
             Brand = row.Brand,
             Uom = row.Uom,
             CurrentPrice = row.CurrentPrice,
+            ReferenceUnitCost = row.ReferenceUnitCost,
             CustPriceCode = row.CustPriceCode,
             PriceListDescription = row.PriceListDescription,
             PriceListLineId = row.PriceListLineId,
@@ -1173,5 +1187,138 @@ public sealed partial class SaPriceMaintenanceService : ISaPriceMaintenanceServi
     {
         public static ScopeCheck Ok(TenantScope scope) => new(scope, null, null);
         public static ScopeCheck Fail(IvMasterErrorCode code, string message) => new(null, code, message);
+    }
+
+    private async Task PopulateReferenceCostsIfPermittedAsync(
+        AppDbContext db,
+        string company,
+        IReadOnlyList<SaPriceReviewRow> rows,
+        CancellationToken cancellationToken)
+    {
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        if (!await _accessRights.CanAsync(MenuCodes.SalesPriceMaintenance, PermissionCodes.ViewCost, cancellationToken))
+        {
+            return;
+        }
+
+        var branchScope = _tenant.TryBranchScope();
+        if (branchScope is null
+            || !string.Equals(branchScope.CompanyCode, company, StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(branchScope.BranchCode))
+        {
+            return;
+        }
+
+        var branch = branchScope.BranchCode!;
+        if (await StockValuationEpochGuard.HasUnresolvedCrossEpochAsync(db, company, branch, cancellationToken))
+        {
+            return;
+        }
+
+        var itemCodes = rows
+            .Where(x => !string.IsNullOrWhiteSpace(x.ItemCode))
+            .Select(x => x.ItemCode.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (itemCodes.Length == 0)
+        {
+            return;
+        }
+
+        var companyCurrency = await db.Companies.AsNoTracking()
+            .Where(x => x.CompanyCode == company)
+            .Select(x => x.CurrencyCode)
+            .FirstOrDefaultAsync(cancellationToken);
+        var baseCurrency = string.IsNullOrWhiteSpace(companyCurrency)
+            ? SaInvoiceCalc.HomeCurrency
+            : companyCurrency.Trim();
+
+        var exclusiveEnd = _dates.Today.Date.AddDays(1);
+        var facts = await db.StockValuationFacts.AsNoTracking()
+            .Where(x => x.CompanyCode == company
+                        && x.BranchCode == branch
+                        && itemCodes.Contains(x.ItemCode)
+                        && x.EffectiveAt < exclusiveEnd
+                        && x.StockPosting!.SealedAtUtc != null)
+            .Select(x => new { x.ItemCode, x.BaseUom, x.Direction, x.BaseQty, x.CostAmount })
+            .ToListAsync(cancellationToken);
+
+        if (facts.Count == 0)
+        {
+            return;
+        }
+
+        var baseCosts = new Dictionary<string, (string BaseUom, decimal UnitCost)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var grp in facts.GroupBy(x => x.ItemCode, StringComparer.OrdinalIgnoreCase))
+        {
+            var distinctUoms = grp
+                .Select(x => (x.BaseUom ?? string.Empty).Trim())
+                .Where(x => x.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinctUoms.Count != 1)
+            {
+                continue;
+            }
+
+            var qty = grp.Sum(x => x.BaseQty * x.Direction);
+            var val = grp.Sum(x => x.CostAmount * x.Direction);
+            if (qty > 0m && val >= 0m)
+            {
+                baseCosts[grp.Key] = (distinctUoms[0], Math.Round(val / qty, 4, MidpointRounding.AwayFromZero));
+            }
+        }
+
+        if (baseCosts.Count == 0)
+        {
+            return;
+        }
+
+        var masters = await db.IvStockMasters.AsNoTracking()
+            .Where(x => x.CompanyCode == company && itemCodes.Contains(x.ICode))
+            .Select(x => new { x.ICode, x.StdUom, x.SellingUom, x.StdPackSize })
+            .ToListAsync(cancellationToken);
+        var masterByCode = masters.ToDictionary(x => x.ICode, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var row in rows)
+        {
+            if (string.IsNullOrWhiteSpace(row.ItemCode) || string.IsNullOrWhiteSpace(row.Uom))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(row.CurrencyCode)
+                && !string.Equals(row.CurrencyCode.Trim(), baseCurrency, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!baseCosts.TryGetValue(row.ItemCode.Trim(), out var costInfo))
+            {
+                continue;
+            }
+
+            var rowUom = row.Uom.Trim();
+            if (string.Equals(rowUom, costInfo.BaseUom, StringComparison.OrdinalIgnoreCase))
+            {
+                row.ReferenceUnitCost = costInfo.UnitCost;
+                continue;
+            }
+
+            if (masterByCode.TryGetValue(row.ItemCode.Trim(), out var master)
+                && !string.IsNullOrWhiteSpace(master.SellingUom)
+                && !string.IsNullOrWhiteSpace(master.StdUom)
+                && string.Equals(master.StdUom.Trim(), costInfo.BaseUom, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(rowUom, master.SellingUom.Trim(), StringComparison.OrdinalIgnoreCase)
+                && master.StdPackSize is decimal pack
+                && pack > 0m)
+            {
+                row.ReferenceUnitCost = Math.Round(costInfo.UnitCost * pack, 4, MidpointRounding.AwayFromZero);
+            }
+        }
     }
 }

@@ -72,6 +72,9 @@ public sealed class SaSalesSummaryRow
     /// <summary>Master description when the dimension has one (customer / salesman / source name).</summary>
     public string? Description { get; init; }
 
+    /// <summary>Standard stock UOM for item rows so multi-pack selling quantities normalize cleanly.</summary>
+    public string? Uom { get; init; }
+
     public int InvoiceCount { get; init; }
 
     /// <summary>Sum of <c>SaInvoice.TotAmnt</c> — the invoice total, not accounting revenue (R6).</summary>
@@ -223,6 +226,8 @@ public sealed class SaSalesDetailRow
 
     /// <summary>Master description (item / class / warehouse name), resolved by batched lookup.</summary>
     public string? Description { get; set; }
+
+    public string? Uom { get; set; }
 
     public decimal Qty { get; set; }
 

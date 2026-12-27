@@ -87,7 +87,7 @@ BEGIN
         SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
         FROM dbo.Menu m
         INNER JOIN dbo.Permission p
-            ON p.PermissionCode IN (N'ACCESS', N'EDIT', N'VIEW_PRICE', N'EXPORT', N'IMPORT')
+            ON p.PermissionCode IN (N'ACCESS', N'EDIT', N'VIEW_PRICE', N'VIEW_COST', N'EXPORT', N'IMPORT')
         WHERE m.MenuCode = N'SA_PRICE_MAINTENANCE'
           AND NOT EXISTS (
               SELECT 1 FROM dbo.MenuPermission mp
@@ -99,7 +99,7 @@ BEGIN
         INNER JOIN dbo.Menu m ON m.MenuId = mp.MenuId
         INNER JOIN dbo.Permission p ON p.PermissionId = mp.PermissionId
         WHERE m.MenuCode = N'SA_PRICE_MAINTENANCE'
-          AND p.PermissionCode IN (N'ACCESS', N'EDIT', N'VIEW_PRICE', N'EXPORT', N'IMPORT');
+          AND p.PermissionCode IN (N'ACCESS', N'EDIT', N'VIEW_PRICE', N'VIEW_COST', N'EXPORT', N'IMPORT');
     END
 
     IF EXISTS (

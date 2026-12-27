@@ -82,6 +82,14 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'SA_SALES_WAREHOUSE')
         INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
         VALUES (N'SA_SALES_WAREHOUSE', N'Sales by Warehouse', @analysisId, N'/sales/analysis/by-warehouse', 6, 0, 1, SYSUTCDATETIME(), N'SEED');
+
+    IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'SA_PRICE_ANALYSIS')
+        INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
+        VALUES (N'SA_PRICE_ANALYSIS', N'Price & Override Analysis', @analysisId, N'/sales/analysis/price-analysis', 7, 0, 1, SYSUTCDATETIME(), N'SEED');
+
+    IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'SA_GROSS_PROFIT')
+        INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
+        VALUES (N'SA_GROSS_PROFIT', N'Gross Profit & Margin', @analysisId, N'/sales/analysis/gross-profit', 8, 0, 1, SYSUTCDATETIME(), N'SEED');
 END
 GO
 
@@ -134,15 +142,41 @@ SET MenuName  = N'Sales by Warehouse',
     IsActive  = 1
 WHERE MenuCode = N'SA_SALES_WAREHOUSE'
   AND (Route IS NULL OR Route <> N'/sales/analysis/by-warehouse' OR SortOrder <> 6 OR IsActive <> 1);
+
+UPDATE dbo.Menu
+SET MenuName  = N'Price & Override Analysis',
+    Route     = N'/sales/analysis/price-analysis',
+    SortOrder = 7,
+    IsActive  = 1
+WHERE MenuCode = N'SA_PRICE_ANALYSIS'
+  AND (Route IS NULL OR Route <> N'/sales/analysis/price-analysis' OR SortOrder <> 7 OR IsActive <> 1);
+
+UPDATE dbo.Menu
+SET MenuName  = N'Gross Profit & Margin',
+    Route     = N'/sales/analysis/gross-profit',
+    SortOrder = 8,
+    IsActive  = 1
+WHERE MenuCode = N'SA_GROSS_PROFIT'
+  AND (Route IS NULL OR Route <> N'/sales/analysis/gross-profit' OR SortOrder <> 8 OR IsActive <> 1);
 GO
 
-/* ACCESS only — the screens are read-only. */
+/* ACCESS for read-only analysis screens; SA_GROSS_PROFIT additionally exposes VIEW_PROFIT / VIEW_COST. */
 INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
 SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
 FROM dbo.Menu m
 INNER JOIN dbo.Permission p ON p.PermissionCode = N'ACCESS'
 WHERE m.MenuCode IN (N'SA_SALES_SUMMARY', N'SA_SALES_ATTAINMENT', N'SA_QT_CONVERSION',
-                     N'SA_SALES_ITEM', N'SA_SALES_CATEGORY', N'SA_SALES_WAREHOUSE')
+                     N'SA_SALES_ITEM', N'SA_SALES_CATEGORY', N'SA_SALES_WAREHOUSE',
+                     N'SA_PRICE_ANALYSIS', N'SA_GROSS_PROFIT')
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.MenuPermission mp
+      WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
+
+INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
+SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
+FROM dbo.Menu m
+INNER JOIN dbo.Permission p ON p.PermissionCode IN (N'VIEW_PROFIT', N'VIEW_COST')
+WHERE m.MenuCode = N'SA_GROSS_PROFIT'
   AND NOT EXISTS (
       SELECT 1 FROM dbo.MenuPermission mp
       WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);

@@ -21,12 +21,12 @@ namespace ErpWeb.UI.Sales;
 public partial class PriceInquiry : ComponentBase
 {
     [Inject] private ISaSalesRefService SalesRef { get; set; } = default!;
+    [Inject] private ISaSalesInquiryService SalesInquiry { get; set; } = default!;
     [Inject] private ISaCustLookupService CustLookups { get; set; } = default!;
     [Inject] private IIvInventoryLookupService InventoryLookups { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
 
     protected string? CustCode { get; set; }
-    protected string? CustomerSearch { get; set; }
     protected string? ICode { get; set; }
     protected string? Uom { get; set; }
     protected decimal? Qty { get; set; } = 1m;
@@ -39,8 +39,9 @@ public partial class PriceInquiry : ComponentBase
     protected string? ErrorMessage { get; set; }
     protected SaPriceExplanation? Result { get; set; }
     protected decimal? InclusivePrice { get; set; }
+    protected IReadOnlyList<SaRecentBilledPriceRow> RecentInvoices { get; set; } = [];
+    protected bool HasLoadedRecentInvoices { get; set; }
 
-    protected IReadOnlyList<IvCodeLookupRow> CustomerOptions { get; set; } = [];
     protected IReadOnlyList<IvCodeLookupRow> UomOptions { get; set; } = [];
     protected IReadOnlyList<IvCodeLookupRow> CurrencyOptions { get; set; } = [];
 
@@ -54,17 +55,12 @@ public partial class PriceInquiry : ComponentBase
         UomOptions = uoms.Succeeded ? uoms.Rows : [];
 
         CurrencyOptions = await CustLookups.ListCurrenciesForAssignmentAsync();
-        CustomerOptions = await CustLookups.SearchCustomersAsync(string.Empty, 200);
     }
 
-    /// <summary>
-    /// Typos are the main reason an inquiry returns nothing, so the customer list is refreshed as the
-    /// operator types rather than requiring an exact code up front.
-    /// </summary>
-    protected async Task OnCustomerSearchChangedAsync(string? value)
+    protected Task OnCustomerCodeChangedAsync(string? value)
     {
-        CustomerSearch = value;
-        CustomerOptions = await CustLookups.SearchCustomersAsync(value ?? string.Empty, 200);
+        CustCode = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        return Task.CompletedTask;
     }
 
     protected void OnItemSelected(IvStockMasterLookupRow item)
@@ -123,6 +119,8 @@ public partial class PriceInquiry : ComponentBase
         {
             ErrorMessage = "Customer, item and UOM are required.";
             Result = null;
+            RecentInvoices = [];
+            HasLoadedRecentInvoices = false;
             return;
         }
 
@@ -130,7 +128,7 @@ public partial class PriceInquiry : ComponentBase
         ErrorMessage = null;
         try
         {
-            var response = await SalesRef.ExplainLinePriceAsync(new SaLinePricingRequest
+            var explainTask = SalesRef.ExplainLinePriceAsync(new SaLinePricingRequest
             {
                 CustCode = CustCode,
                 ICode = ICode,
@@ -142,6 +140,17 @@ public partial class PriceInquiry : ComponentBase
                 IsInclusive = IsInclusive
             });
 
+            var recentTask = SalesInquiry.GetRecentCustomerItemPricesAsync(new SaRecentBilledPriceRequest
+            {
+                MenuCode = MenuCodes.SalesPriceInquiry,
+                CustCode = CustCode,
+                ItemCode = ICode,
+                Take = 5
+            });
+
+            await Task.WhenAll(explainTask, recentTask);
+
+            var response = await explainTask;
             if (!response.Succeeded)
             {
                 // A missing customer is a genuine error; a missing PRICE is not - that comes back as a
@@ -149,6 +158,8 @@ public partial class PriceInquiry : ComponentBase
                 ErrorMessage = response.Message ?? "Unable to explain a price.";
                 Result = null;
                 InclusivePrice = null;
+                RecentInvoices = [];
+                HasLoadedRecentInvoices = false;
                 return;
             }
 
@@ -156,6 +167,12 @@ public partial class PriceInquiry : ComponentBase
             InclusivePrice = Result is { Found: true, UnitPrice: { } exclusive } && IsInclusive
                 ? SaItemFamilyPriceBasis.ToInclusive(exclusive, (TaxPercent ?? 0m) / 100m)
                 : null;
+
+            var recentResponse = await recentTask;
+            RecentInvoices = recentResponse.Succeeded && recentResponse.Data is not null
+                ? recentResponse.Data
+                : [];
+            HasLoadedRecentInvoices = recentResponse.Succeeded;
         }
         finally
         {

@@ -116,6 +116,14 @@ public interface ISaSalesInquiryService
         SaInquiryQuery query,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Bounded recent POSTED invoice lines (default 5, max 10) for one <c>(CustCode, ItemCode)</c> pair,
+    /// used as read-only quoting context in Price Inquiry and the Selling Price Information popup.
+    /// </summary>
+    Task<IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>> GetRecentCustomerItemPricesAsync(
+        SaRecentBilledPriceRequest request,
+        CancellationToken cancellationToken = default);
+
     // ================== Sales Monitor — Phase A (plan-salesDecisionSupport.prompt.md) ==================
     // Read-only decision-support screens. Each takes its own menuCode so a screen cannot borrow another
     // screen's rights. Ageing and expiry figures are measured against <see cref="SaInquiryQuery.AsOfDate"/>

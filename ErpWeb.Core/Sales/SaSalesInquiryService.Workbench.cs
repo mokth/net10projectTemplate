@@ -1,5 +1,6 @@
 using ErpWeb.Core.EInvoice;
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Menus;
 using ErpWeb.Model.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -325,5 +326,139 @@ public sealed partial class SaSalesInquiryService
 
         return IvMasterOperationResult<SaInquiryPage<SaSalesPriceHistoryRow>>.Ok(
             new SaInquiryPage<SaSalesPriceHistoryRow> { Rows = rows, TotalCount = total });
+    }
+
+    private static readonly string[] RecentBilledPriceAllowedMenus =
+    [
+        MenuCodes.SalesPriceInquiry,
+        MenuCodes.SalesPriceHistory,
+        MenuCodes.SalesQuotation,
+        MenuCodes.SalesOrder,
+        MenuCodes.SalesDeliveryOrder,
+        MenuCodes.SalesInvoice,
+        MenuCodes.SalesCreditNote,
+        MenuCodes.SalesDebitNote
+    ];
+
+    public async Task<IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>> GetRecentCustomerItemPricesAsync(
+        SaRecentBilledPriceRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = _tenant.TryBranchScope();
+        if (scope is null || string.IsNullOrWhiteSpace(scope.BranchCode))
+        {
+            return IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>.Fail(
+                IvMasterErrorCode.InvalidScope,
+                "Invalid company or branch context.");
+        }
+
+        if (request is null)
+        {
+            return IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>.Fail(
+                IvMasterErrorCode.Validation,
+                "A recent billed-price request is required.");
+        }
+
+        var requestedMenu = Normalize(request.MenuCode);
+        if (requestedMenu is not null)
+        {
+            if (!RecentBilledPriceAllowedMenus.Contains(requestedMenu, StringComparer.OrdinalIgnoreCase))
+            {
+                return IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>.Fail(
+                    IvMasterErrorCode.Validation,
+                    $"Unknown pricing context menu '{request.MenuCode}'.");
+            }
+
+            if (!await _accessRights.CanAsync(requestedMenu, PermissionCodes.Access, cancellationToken))
+            {
+                return IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>.Fail(
+                    IvMasterErrorCode.AccessDenied,
+                    "Not authorized.");
+            }
+        }
+        else
+        {
+            var hasAnyCommercialAccess = false;
+            foreach (var menu in RecentBilledPriceAllowedMenus)
+            {
+                if (await _accessRights.CanAsync(menu, PermissionCodes.Access, cancellationToken))
+                {
+                    hasAnyCommercialAccess = true;
+                    break;
+                }
+            }
+
+            if (!hasAnyCommercialAccess)
+            {
+                return IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>.Fail(
+                    IvMasterErrorCode.AccessDenied,
+                    "Not authorized.");
+            }
+        }
+
+        var custCode = Normalize(request.CustCode);
+        var itemCode = Normalize(request.ItemCode);
+        if (custCode is null || itemCode is null)
+        {
+            return IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>.Fail(
+                IvMasterErrorCode.Validation,
+                "Customer and item are required.");
+        }
+
+        var take = Math.Clamp(request.Take <= 0 ? 5 : request.Take, 1, 10);
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var company = scope.CompanyCode;
+        var branch = scope.BranchCode!;
+
+        var materialised = await (
+                from h in db.SaInvoices.AsNoTracking()
+                from l in h.Details
+                where h.CompanyCode == company
+                      && h.BranchCode == branch
+                      && h.DeletedAtUtc == null
+                      && h.Status == SaInvoiceStatuses.Posted
+                      && h.CustCode == custCode
+                      && l.ICode == itemCode
+                orderby h.InvDate descending, h.InvNo descending, l.Line
+                select new
+                {
+                    h.InvDate,
+                    h.InvNo,
+                    l.Line,
+                    l.Qty,
+                    l.UnitPrice,
+                    l.ItemDiscAmount,
+                    l.ItemDiscAmount1,
+                    l.NetAmount,
+                    h.Currency,
+                    l.StdQty,
+                    l.StdUom,
+                    l.PricingSource,
+                    l.OriginalUnitPrice,
+                    l.OverrideReason
+                })
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+        var rows = materialised.Select(x => new SaRecentBilledPriceRow
+        {
+            InvDate = x.InvDate,
+            InvNo = x.InvNo,
+            Line = x.Line,
+            Qty = x.Qty,
+            UnitPrice = x.UnitPrice,
+            ItemDiscAmount = x.ItemDiscAmount + x.ItemDiscAmount1,
+            NetAmount = x.NetAmount,
+            NetUnitPrice = x.Qty != 0m ? Math.Round(x.NetAmount / x.Qty, 4, MidpointRounding.AwayFromZero) : null,
+            Currency = x.Currency,
+            StdQty = x.StdQty,
+            StdUom = x.StdUom,
+            PricingSource = x.PricingSource,
+            OriginalUnitPrice = x.OriginalUnitPrice,
+            OverrideReason = x.OverrideReason
+        }).ToList();
+
+        return IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>.Ok(rows);
     }
 }

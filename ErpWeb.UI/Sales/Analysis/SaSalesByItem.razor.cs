@@ -18,19 +18,18 @@ public partial class SaSalesByItem : SaAnalysisPageBase
     protected string? BranchCode { get; set; }
 
     protected IReadOnlyList<IvCodeLookupRow> SalesmanOptions { get; set; } = [];
-    protected IReadOnlyList<IvCodeLookupRow> CustomerOptions { get; set; } = [];
 
     protected IReadOnlyList<SaSalesDetailRow> Rows { get; set; } = [];
 
     protected override async Task OnAnalysisInitializedAsync()
     {
         SalesmanOptions = await CustLookups.ListSalesRepsForAssignmentAsync();
-        CustomerOptions = await CustLookups.SearchCustomersAsync(string.Empty, 200);
     }
 
-    protected async Task OnCustomerSearchChangedAsync(string? value)
+    protected Task OnCustomerCodeChangedAsync(string? value)
     {
-        CustomerOptions = await CustLookups.SearchCustomersAsync(value ?? string.Empty, 200);
+        CustCode = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        return Task.CompletedTask;
     }
 
     protected async Task OnItemCodeChangedAsync(string? code)

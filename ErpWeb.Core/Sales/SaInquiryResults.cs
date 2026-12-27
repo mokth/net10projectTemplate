@@ -422,3 +422,37 @@ public sealed class SaSalesPriceHistoryRow
     public bool HasPriceOverride => OriginalUnitPrice.HasValue;
     public string? OverrideReason { get; set; }
 }
+
+/// <summary>
+/// Bounded lookup request for the most recent POSTED invoice prices billed to one customer for one item.
+/// </summary>
+public sealed class SaRecentBilledPriceRequest
+{
+    public string? MenuCode { get; set; }
+    public string CustCode { get; set; } = string.Empty;
+    public string ItemCode { get; set; } = string.Empty;
+    public int Take { get; set; } = 5;
+}
+
+/// <summary>
+/// Compact POSTED invoice line snapshot shown inside Price Inquiry and Selling Price Information popup.
+/// Values reflect the exact recorded commercial document line without cross-currency or UOM mutation.
+/// </summary>
+public sealed class SaRecentBilledPriceRow
+{
+    public DateTime InvDate { get; init; }
+    public string InvNo { get; init; } = string.Empty;
+    public int Line { get; init; }
+    public decimal Qty { get; init; }
+    public decimal UnitPrice { get; init; }
+    public decimal ItemDiscAmount { get; init; }
+    public decimal NetAmount { get; init; }
+    public decimal? NetUnitPrice { get; init; }
+    public string? Currency { get; init; }
+    public decimal StdQty { get; init; }
+    public string? StdUom { get; init; }
+    public string? PricingSource { get; init; }
+    public decimal? OriginalUnitPrice { get; init; }
+    public bool HasPriceOverride => OriginalUnitPrice.HasValue && OriginalUnitPrice.Value != UnitPrice;
+    public string? OverrideReason { get; init; }
+}

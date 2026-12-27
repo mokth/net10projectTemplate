@@ -1,0 +1,294 @@
+@page "/sales/analysis/gross-profit"
+@using ErpWeb.UI.Components.Common
+@inherits SaAnalysisPageBase
+
+<PageTitle>Gross Profit &amp; Margin Analysis</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.SalesGrossProfit">
+    <div class="iv-page sa-gp-analysis">
+        @if (!string.IsNullOrWhiteSpace(LoadError))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@LoadError</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-sack-dollar"></i></div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Sales · Analysis</p>
+                <h1 class="iv-title">Gross Profit &amp; Margin</h1>
+                <div class="iv-chips">
+                    <span class="iv-chip">Current branch</span>
+                    <span class="iv-chip">Posted invoices ± linked CN/DN</span>
+                    <span class="iv-chip">Sealed outbound COGS − returns</span>
+                </div>
+            </div>
+            @if (Result is not null && Result.Totals.ResolvedLineCount > 0)
+            {
+                <div class="iv-hero__kpi">
+                    <span>Gross profit · @PercentText(Result.Totals.GrossMarginPercent)</span>
+                    <strong>@MoneyText(Result.Totals.GrossProfit)</strong>
+                </div>
+            }
+        </header>
+
+        @if (IsCheckingPermissions)
+        {
+            <div class="iv-skeleton" aria-busy="true">
+                <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                <div class="iv-skeleton__line"></div>
+            </div>
+        }
+        else if (!CanViewMargin)
+        {
+            <section class="iv-card" role="alert">
+                <h2 class="pi-headline">Cost &amp; profit permission required</h2>
+                <p class="mb-0">
+                    Your role has access to this menu, but viewing COGS and gross profit requires
+                    <code>VIEW_PROFIT</code> or <code>VIEW_COST</code> on <code>SA_GROSS_PROFIT</code>.
+                    For non-cost commercial price and override analysis, open <strong>Price &amp; Override Analysis</strong>.
+                </p>
+            </section>
+        }
+        else
+        {
+            <section class="iv-card">
+                <div class="sa-gp-filters">
+                    <div class="iv-field">
+                        <label class="iv-field__label">From</label>
+                        <DxDateEdit @bind-Date="@DateFrom" DisplayFormat="dd/MM/yyyy" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">To</label>
+                        <DxDateEdit @bind-Date="@DateTo" DisplayFormat="dd/MM/yyyy" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Invoice no.</label>
+                        <DxTextBox @bind-Text="@InvoiceNo" NullText="All invoices" maxlength="30" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Customer</label>
+                        <SaCustomerPicker CustCode="@CustCode"
+                                          CustCodeChanged="@OnCustomerCodeChangedAsync"
+                                          NullText="All customers" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Item</label>
+                        <IvStockMasterPicker ICode="@ItemCode"
+                                             ICodeChanged="@OnItemCodeChangedAsync"
+                                             Selected="@OnItemSelectedAsync"
+                                             NullText="All items" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Category (class)</label>
+                        <IvCodeComboBox Data="@ClassOptions" @bind-Value="@ClassCode" NullText="All categories" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Salesperson</label>
+                        <IvCodeComboBox Data="@SalesmanOptions" @bind-Value="@SalesmanCode" NullText="All salespeople" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Project ID</label>
+                        <DxTextBox @bind-Text="@ProjId" NullText="All projects" maxlength="20" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Exception filter</label>
+                        <DxComboBox Data="@ExceptionOptions"
+                                    @bind-Value="@ExceptionMode"
+                                    TextFieldName="@nameof(ExceptionModeOption.Label)"
+                                    ValueFieldName="@nameof(ExceptionModeOption.Value)" />
+                    </div>
+                    <div class="iv-field">
+                        <label class="iv-field__label">Target min GP %</label>
+                        <DxSpinEdit @bind-Value="@LowMarginThresholdPercent" MinValue="-100m" MaxValue="100m" ShowSpinButtons="false" DisplayFormat="n2" />
+                    </div>
+                    <div class="iv-field sa-gp-filters__check">
+                        <DxCheckBox @bind-Checked="@OverridesOnly" AllowIndeterminateState="false">Overridden prices only</DxCheckBox>
+                    </div>
+                </div>
+
+                <div class="iv-toolbar-row" style="margin-top:.75rem;">
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                              Text="@(IsLoading ? "Running…" : "Run")"
+                              Click="@RunAsync"
+                              Enabled="@(!IsLoading)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Below cost only"
+                              IconCssClass="fa-solid fa-triangle-exclamation"
+                              Click="@(() => SetExceptionModeAndRunAsync(SaGrossProfitExceptionMode.BelowCostOnly))"
+                              Enabled="@(!IsLoading)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Below target GP %"
+                              IconCssClass="fa-solid fa-filter"
+                              Click="@(() => SetExceptionModeAndRunAsync(SaGrossProfitExceptionMode.LowMarginOnly))"
+                              Enabled="@(!IsLoading)" />
+                    @if (Result is not null && Result.Lines.Count > 0)
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Export active tab CSV"
+                                  IconCssClass="fa-solid fa-file-csv"
+                                  Click="@(() => Navigation.NavigateTo(ExportUrl, forceLoad: true))" />
+                    }
+                </div>
+                <p class="iv-hint">
+                    Net sales and COGS are in company base currency for the current branch, net of linked posted credit/debit notes and customer stock returns. Lines whose outbound valuation or linked note attribution is not yet resolved remain visible and are excluded from monetary GP totals.
+                </p>
+            </section>
+
+            @if (Result is not null && Result.Lines.Count > 0)
+            {
+                <section class="iv-card">
+                    <div class="sa-gp-kpis" role="status">
+                        <div class="iv-kpi">
+                            <span class="iv-kpi__label">Resolved net sales</span>
+                            <strong class="iv-kpi__value">@MoneyText(Result.Totals.NetSales)</strong>
+                            <span class="iv-kpi__sub">@Result.Totals.ResolvedLineCount.ToString("N0") resolved line(s)</span>
+                        </div>
+                        <div class="iv-kpi">
+                            <span class="iv-kpi__label">Resolved COGS</span>
+                            <strong class="iv-kpi__value">@MoneyText(Result.Totals.Cogs)</strong>
+                        </div>
+                        <div class="iv-kpi">
+                            <span class="iv-kpi__label">Gross profit</span>
+                            <strong class="iv-kpi__value">@MoneyText(Result.Totals.GrossProfit)</strong>
+                            <span class="iv-kpi__sub">Margin: @PercentText(Result.Totals.GrossMarginPercent)</span>
+                        </div>
+                        <div class="iv-kpi">
+                            <span class="iv-kpi__label">Below-cost lines</span>
+                            <strong class="iv-kpi__value">@Result.Totals.BelowCostLineCount.ToString("N0")</strong>
+                            <span class="iv-kpi__sub">GP &lt; 0.00</span>
+                        </div>
+                        <div class="iv-kpi">
+                            <span class="iv-kpi__label">Low-margin lines</span>
+                            <strong class="iv-kpi__value">@Result.Totals.LowMarginLineCount.ToString("N0")</strong>
+                            <span class="iv-kpi__sub">0% to @((LowMarginThresholdPercent ?? 15m).ToString("N2"))%</span>
+                        </div>
+                        <div class="iv-kpi">
+                            <span class="iv-kpi__label">Unresolved lines</span>
+                            <strong class="iv-kpi__value">@Result.Totals.UnresolvedLineCount.ToString("N0")</strong>
+                            <span class="iv-kpi__sub">Excluded from totals</span>
+                        </div>
+                    </div>
+
+                    @if (Result.Totals.UnresolvedLineCount > 0)
+                    {
+                        <div class="iv-toast iv-toast--warn" role="status" style="margin-top:.75rem;">
+                            @Result.Totals.UnresolvedLineCount.ToString("N0") line(s) have unresolved outbound valuation or unattributed invoice-linked CN/DN amounts and are excluded from Gross Profit totals until resolved.
+                        </div>
+                    }
+                </section>
+
+                <section class="iv-card">
+                    <DxTabs @bind-ActiveTabIndex="@ActiveTabIndex">
+                        <DxTabPage Text="Invoice Lines">
+                            <div class="sa-gp-tab-body">
+                                <DxGrid Data="@Result.Lines"
+                                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                        TextWrapEnabled="false"
+                                        PageSize="25"
+                                        CssClass="w-100">
+                                    <Columns>
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.MarginStatus)" Caption="Status" Width="150px" MinWidth="130">
+                                            <CellDisplayTemplate Context="cell">
+                                                @{ var row = (SaGrossProfitLineRow)cell.DataItem; }
+                                                <span class="@StatusBadgeClass(row.MarginStatus)">
+                                                    <i class="@StatusIconClass(row.MarginStatus)" aria-hidden="true"></i>
+                                                    <span>@row.MarginStatus</span>
+                                                </span>
+                                            </CellDisplayTemplate>
+                                        </DxGridDataColumn>
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.Date)" Caption="Date" DisplayFormat="dd/MM/yyyy" Width="120px" MinWidth="105" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.Invoice)" Caption="Invoice" Width="165px" MinWidth="135" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.InvoiceLine)" Caption="Line" Width="75px" MinWidth="65" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.Customer)" Caption="Customer" Width="150px" MinWidth="125" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.CustomerName)" Caption="Customer Name" Width="220px" MinWidth="170" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.Item)" Caption="Item" Width="160px" MinWidth="135" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.ItemDescription)" Caption="Description" Width="250px" MinWidth="190" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.StdUom)" Caption="Std UOM" Width="95px" MinWidth="80" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.Qty)" Caption="Std Qty" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.UnitNetSales)" Caption="Unit Net" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.UnitCogs)" Caption="Unit Cost" Width="120px" MinWidth="100" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.NetSales)" Caption="Net Sales" Width="135px" MinWidth="110" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.Cogs)" Caption="COGS" Width="135px" MinWidth="110" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.GrossProfit)" Caption="Gross Profit" Width="135px" MinWidth="110" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.GrossMarginPercent)" Caption="GP %" Width="105px" MinWidth="90" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.SalesmanCode)" Caption="Salesperson" Width="130px" MinWidth="105" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.ProjId)" Caption="Project" Width="130px" MinWidth="105" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.HasPriceOverride)" Caption="Override?" Width="100px" MinWidth="85" />
+                                        <DxGridDataColumn FieldName="@nameof(SaGrossProfitLineRow.CogsOwnerNo)" Caption="COGS Owner" Width="165px" MinWidth="135" />
+                                    </Columns>
+                                </DxGrid>
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="By Item">
+                            <div class="sa-gp-tab-body">
+                                @RenderRollupGrid(Result.ByItem, "Item", includeUom: true)
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="By Category">
+                            <div class="sa-gp-tab-body">
+                                @RenderRollupGrid(Result.ByCategory, "Category", includeUom: false)
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="By Customer">
+                            <div class="sa-gp-tab-body">
+                                @RenderRollupGrid(Result.ByCustomer, "Customer", includeUom: false)
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="By Salesperson">
+                            <div class="sa-gp-tab-body">
+                                @RenderRollupGrid(Result.BySalesman, "Salesperson", includeUom: false)
+                            </div>
+                        </DxTabPage>
+
+                        <DxTabPage Text="By Project">
+                            <div class="sa-gp-tab-body">
+                                @RenderRollupGrid(Result.ByProject, "Project ID", includeUom: false)
+                            </div>
+                        </DxTabPage>
+                    </DxTabs>
+                </section>
+            }
+            else if (HasRun && !IsLoading)
+            {
+                <section class="iv-card">
+                    <p class="text-muted mb-0" role="status">No posted invoice lines match the current filters.</p>
+                </section>
+            }
+        }
+    </div>
+</MenuAuthorize>
+
+@code {
+    private RenderFragment RenderRollupGrid(IReadOnlyList<SaGrossProfitRollupRow> rows, string keyCaption, bool includeUom) => __builder =>
+    {
+        <DxGrid Data="@rows"
+                ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                TextWrapEnabled="false"
+                PageSize="25"
+                CssClass="w-100">
+            <Columns>
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.Key)" Caption="@keyCaption" Width="170px" MinWidth="135" />
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.Description)" Caption="Description" Width="260px" MinWidth="190" />
+                @if (includeUom)
+                {
+                    <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.Uom)" Caption="Std UOM" Width="95px" MinWidth="80" />
+                    <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.Qty)" Caption="Resolved Qty" Width="125px" MinWidth="105" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                }
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.ResolvedLineCount)" Caption="Resolved Lines" Width="125px" MinWidth="105" TextAlignment="GridTextAlignment.Right" />
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.BelowCostLineCount)" Caption="Below Cost" Width="115px" MinWidth="95" TextAlignment="GridTextAlignment.Right" />
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.UnresolvedLineCount)" Caption="Unresolved" Width="115px" MinWidth="95" TextAlignment="GridTextAlignment.Right" />
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.NetSales)" Caption="Net Sales" Width="145px" MinWidth="115" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.Cogs)" Caption="COGS" Width="145px" MinWidth="115" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.GrossProfit)" Caption="Gross Profit" Width="145px" MinWidth="115" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+                <DxGridDataColumn FieldName="@nameof(SaGrossProfitRollupRow.GrossMarginPercent)" Caption="GP %" Width="110px" MinWidth="90" DisplayFormat="n2" TextAlignment="GridTextAlignment.Right" />
+            </Columns>
+        </DxGrid>;
+    };
+}

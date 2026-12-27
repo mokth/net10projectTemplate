@@ -25,7 +25,7 @@ namespace ErpWeb.Core.Sales;
 ///
 /// Nothing in this service writes to the transactional sales tables.
 /// </summary>
-public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
+public sealed partial class SaSalesAnalysisService : ISaSalesAnalysisService
 {
     private static readonly string[] OpenStatuses =
         [SaQtStatuses.New, SaQtStatuses.Sent, SaQtStatuses.Accepted];
@@ -33,15 +33,18 @@ public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
     private readonly IAccessRightService _accessRights;
+    private readonly ISalesGrossProfitInquiryService _grossProfitInquiry;
 
     public SaSalesAnalysisService(
         IDbContextFactory<AppDbContext> dbFactory,
         IInventoryTenantContext tenant,
-        IAccessRightService accessRights)
+        IAccessRightService accessRights,
+        ISalesGrossProfitInquiryService? grossProfitInquiry = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
         _accessRights = accessRights;
+        _grossProfitInquiry = grossProfitInquiry ?? new SalesGrossProfitInquiryService(dbFactory, tenant);
     }
 
     // ============================ Sales Summary ============================
@@ -490,8 +493,8 @@ public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
         var raw = dimension switch
         {
             SaSalesDetailDimension.Category => await GroupDetailByCategoryAsync(db, slice, query, cancellationToken),
-            SaSalesDetailDimension.Warehouse => await GroupDetailAsync(slice, x => x.Detail.FrWarehouse, cancellationToken),
-            _ => await GroupDetailAsync(slice, x => x.Detail.ICode, cancellationToken)
+            SaSalesDetailDimension.Warehouse => await GroupDetailAsync(slice, x => x.Detail.FrWarehouse, useStdQty: false, cancellationToken),
+            _ => await GroupDetailByItemAsync(db, company, slice, cancellationToken)
         };
 
         var keys = raw
@@ -514,6 +517,7 @@ public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
                 {
                     Key = string.IsNullOrWhiteSpace(x.Key) ? blankLabel : x.Key!,
                     Description = x.Key is not null && descriptions.TryGetValue(x.Key, out var desc) ? desc : null,
+                    Uom = string.IsNullOrWhiteSpace(x.Uom) ? null : x.Uom,
                     Qty = qty,
                     Amount = Money(x.Amount),
                     NetAmount = net,
@@ -524,31 +528,193 @@ public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
             })
             .OrderByDescending(x => x.NetAmount)
             .ThenBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.Uom ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         return IvMasterOperationResult<IReadOnlyList<SaSalesDetailRow>>.Ok(rows);
     }
 
     /// <summary>
-    /// Groups the invoice × detail slice by one line key. All aggregation stays server-side: the
-    /// <see cref="RawDetail"/> projection is a SQL <c>GROUP BY</c>, never a client-side grouping.
+    /// Groups the invoice × detail slice by one line key in SQL per currency-rate bucket, then folds
+    /// into base-currency totals so multi-currency invoices never sum foreign and home currency 1:1.
     /// </summary>
     private static async Task<List<RawDetail>> GroupDetailAsync(
         IQueryable<DetailSlice> slice,
         Expression<Func<DetailSlice, string?>> keySelector,
-        CancellationToken cancellationToken) =>
-        await slice
-            .GroupBy(keySelector)
-            .Select(g => new RawDetail
+        bool useStdQty,
+        CancellationToken cancellationToken)
+    {
+        var projected = slice.Select( BuildDetailBucketProjection(keySelector) );
+        var buckets = await projected
+            .GroupBy(x => new { x.Key, x.CurrRate, x.UseStdQty, x.UseLocalAmount })
+            .Select(g => new
             {
-                Key = g.Key,
+                g.Key.Key,
+                g.Key.CurrRate,
+                g.Key.UseStdQty,
+                g.Key.UseLocalAmount,
+                Qty = g.Sum(x => x.Qty),
+                StdQty = g.Sum(x => x.StdQty),
+                Amount = g.Sum(x => x.Amount),
+                NetAmount = g.Sum(x => x.NetAmount),
+                LocalAmount = g.Sum(x => x.LocalAmount),
+                TaxAmount = g.Sum(x => x.TaxAmt),
+                Discount = g.Sum(x => x.Discount)
+            })
+            .ToListAsync(cancellationToken);
+
+        return buckets
+            .GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                decimal qty = 0m, amount = 0m, net = 0m, tax = 0m, discount = 0m;
+                foreach (var b in g)
+                {
+                    var rate = b.CurrRate > 0m ? b.CurrRate : 1m;
+                    qty += useStdQty && b.UseStdQty ? b.StdQty : b.Qty;
+                    amount += b.Amount * rate;
+                    net += b.UseLocalAmount ? b.LocalAmount : b.NetAmount * rate;
+                    tax += b.TaxAmount * rate;
+                    discount += b.Discount * rate;
+                }
+
+                return new RawDetail
+                {
+                    Key = g.First().Key,
+                    Qty = qty,
+                    Amount = amount,
+                    NetAmount = net,
+                    TaxAmount = tax,
+                    Discount = discount
+                };
+            })
+            .ToList();
+    }
+
+    private static Expression<Func<DetailSlice, DetailBucketRow>> BuildDetailBucketProjection(
+        Expression<Func<DetailSlice, string?>> keySelector)
+    {
+        var param = keySelector.Parameters[0];
+        var invoiceProp = Expression.Property(param, nameof(DetailSlice.Invoice));
+        var detailProp = Expression.Property(param, nameof(DetailSlice.Detail));
+
+        var currRate = Expression.Property(invoiceProp, nameof(SaInvoice.CurrRate));
+        var qty = Expression.Property(detailProp, nameof(SaInvoiceDetail.Qty));
+        var stdQty = Expression.Property(detailProp, nameof(SaInvoiceDetail.StdQty));
+        var amount = Expression.Property(detailProp, nameof(SaInvoiceDetail.Amount));
+        var netAmount = Expression.Property(detailProp, nameof(SaInvoiceDetail.NetAmount));
+        var localAmount = Expression.Property(detailProp, nameof(SaInvoiceDetail.LocalAmount));
+        var taxAmt = Expression.Property(detailProp, nameof(SaInvoiceDetail.TaxAmt));
+        var disc0 = Expression.Property(detailProp, nameof(SaInvoiceDetail.ItemDiscAmount));
+        var disc1 = Expression.Property(detailProp, nameof(SaInvoiceDetail.ItemDiscAmount1));
+
+        var zero = Expression.Constant(0m);
+        var useStdQty = Expression.GreaterThan(stdQty, zero);
+        var useLocal = Expression.OrElse(
+            Expression.NotEqual(localAmount, zero),
+            Expression.Equal(netAmount, zero));
+
+        var bindings = new MemberBinding[]
+        {
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.Key))!, keySelector.Body),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.CurrRate))!, currRate),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.UseStdQty))!, useStdQty),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.UseLocalAmount))!, useLocal),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.Qty))!, qty),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.StdQty))!, stdQty),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.Amount))!, amount),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.NetAmount))!, netAmount),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.LocalAmount))!, localAmount),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.TaxAmt))!, taxAmt),
+            Expression.Bind(typeof(DetailBucketRow).GetProperty(nameof(DetailBucketRow.Discount))!, Expression.Add(disc0, disc1))
+        };
+
+        return Expression.Lambda<Func<DetailSlice, DetailBucketRow>>(
+            Expression.MemberInit(Expression.New(typeof(DetailBucketRow)), bindings),
+            param);
+    }
+
+    private static async Task<List<RawDetail>> GroupDetailByItemAsync(
+        AppDbContext db,
+        string company,
+        IQueryable<DetailSlice> slice,
+        CancellationToken cancellationToken)
+    {
+        var buckets = await slice
+            .GroupBy(x => new
+            {
+                x.Detail.ICode,
+                x.Detail.StdUom,
+                x.Invoice.CurrRate,
+                UseStdQty = x.Detail.StdQty > 0m,
+                UseLocalAmount = x.Detail.LocalAmount != 0m || x.Detail.NetAmount == 0m
+            })
+            .Select(g => new
+            {
+                g.Key.ICode,
+                g.Key.StdUom,
+                g.Key.CurrRate,
+                g.Key.UseStdQty,
+                g.Key.UseLocalAmount,
                 Qty = g.Sum(x => x.Detail.Qty),
+                StdQty = g.Sum(x => x.Detail.StdQty),
                 Amount = g.Sum(x => x.Detail.Amount),
                 NetAmount = g.Sum(x => x.Detail.NetAmount),
+                LocalAmount = g.Sum(x => x.Detail.LocalAmount),
                 TaxAmount = g.Sum(x => x.Detail.TaxAmt),
                 Discount = g.Sum(x => x.Detail.ItemDiscAmount + x.Detail.ItemDiscAmount1)
             })
             .ToListAsync(cancellationToken);
+
+        var itemCodes = buckets
+            .Where(x => !string.IsNullOrWhiteSpace(x.ICode))
+            .Select(x => x.ICode!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var masterStdUoms = itemCodes.Count == 0
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : (await db.IvStockMasters.AsNoTracking()
+                .Where(x => x.CompanyCode == company && itemCodes.Contains(x.ICode) && x.StdUom != null && x.StdUom != "")
+                .Select(x => new { x.ICode, x.StdUom })
+                .ToListAsync(cancellationToken))
+            .ToDictionary(x => x.ICode, x => x.StdUom!.Trim(), StringComparer.OrdinalIgnoreCase);
+
+        return buckets
+            .GroupBy(x =>
+            {
+                var key = string.IsNullOrWhiteSpace(x.ICode) ? string.Empty : x.ICode.Trim();
+                var lineUom = string.IsNullOrWhiteSpace(x.StdUom) ? null : x.StdUom.Trim();
+                var resolvedUom = lineUom ?? (key.Length > 0 && masterStdUoms.TryGetValue(key, out var mUom) ? mUom : string.Empty);
+                return (Key: key, Uom: resolvedUom);
+            })
+            .Select(g =>
+            {
+                decimal qty = 0m, amount = 0m, net = 0m, tax = 0m, discount = 0m;
+                foreach (var b in g)
+                {
+                    var rate = b.CurrRate > 0m ? b.CurrRate : 1m;
+                    qty += b.UseStdQty ? b.StdQty : b.Qty;
+                    amount += b.Amount * rate;
+                    net += b.UseLocalAmount ? b.LocalAmount : b.NetAmount * rate;
+                    tax += b.TaxAmount * rate;
+                    discount += b.Discount * rate;
+                }
+
+                var first = g.First();
+                return new RawDetail
+                {
+                    Key = string.IsNullOrWhiteSpace(first.ICode) ? null : first.ICode,
+                    Uom = string.IsNullOrWhiteSpace(g.Key.Uom) ? null : g.Key.Uom,
+                    Qty = qty,
+                    Amount = amount,
+                    NetAmount = net,
+                    TaxAmount = tax,
+                    Discount = discount
+                };
+            })
+            .ToList();
+    }
 
     /// <summary>
     /// Category grouping joins the LIVE item master on <c>(CompanyCode, ICode)</c> and groups by
@@ -566,7 +732,7 @@ public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
             join sm in db.IvStockMasters.AsNoTracking()
                 on new { x.Detail.CompanyCode, x.Detail.ICode } equals new { sm.CompanyCode, sm.ICode } into smj
             from sm in smj.DefaultIfEmpty()
-            select new CategorySlice { Detail = x.Detail, ClassCode = sm != null ? sm.IClassCode : null };
+            select new CategorySlice { Invoice = x.Invoice, Detail = x.Detail, ClassCode = sm != null ? sm.IClassCode : null };
 
         if (!string.IsNullOrWhiteSpace(query.ClassCode))
         {
@@ -574,18 +740,53 @@ public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
             joined = joined.Where(x => x.ClassCode == cls);
         }
 
-        return await joined
-            .GroupBy(x => x.ClassCode)
-            .Select(g => new RawDetail
+        var buckets = await joined
+            .GroupBy(x => new
             {
-                Key = g.Key,
+                x.ClassCode,
+                x.Invoice.CurrRate,
+                UseLocalAmount = x.Detail.LocalAmount != 0m || x.Detail.NetAmount == 0m
+            })
+            .Select(g => new
+            {
+                g.Key.ClassCode,
+                g.Key.CurrRate,
+                g.Key.UseLocalAmount,
                 Qty = g.Sum(x => x.Detail.Qty),
                 Amount = g.Sum(x => x.Detail.Amount),
                 NetAmount = g.Sum(x => x.Detail.NetAmount),
+                LocalAmount = g.Sum(x => x.Detail.LocalAmount),
                 TaxAmount = g.Sum(x => x.Detail.TaxAmt),
                 Discount = g.Sum(x => x.Detail.ItemDiscAmount + x.Detail.ItemDiscAmount1)
             })
             .ToListAsync(cancellationToken);
+
+        return buckets
+            .GroupBy(x => x.ClassCode, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                decimal qty = 0m, amount = 0m, net = 0m, tax = 0m, discount = 0m;
+                foreach (var b in g)
+                {
+                    var rate = b.CurrRate > 0m ? b.CurrRate : 1m;
+                    qty += b.Qty;
+                    amount += b.Amount * rate;
+                    net += b.UseLocalAmount ? b.LocalAmount : b.NetAmount * rate;
+                    tax += b.TaxAmount * rate;
+                    discount += b.Discount * rate;
+                }
+
+                return new RawDetail
+                {
+                    Key = g.First().ClassCode,
+                    Qty = qty,
+                    Amount = amount,
+                    NetAmount = net,
+                    TaxAmount = tax,
+                    Discount = discount
+                };
+            })
+            .ToList();
     }
 
     /// <summary>
@@ -961,13 +1162,30 @@ public sealed class SaSalesAnalysisService : ISaSalesAnalysisService
     /// <summary>Detail slice plus the live category (item class), for the Category grouping.</summary>
     private sealed class CategorySlice
     {
+        public SaInvoice Invoice { get; set; } = null!;
         public SaInvoiceDetail Detail { get; set; } = null!;
         public string? ClassCode { get; set; }
+    }
+
+    private sealed class DetailBucketRow
+    {
+        public string? Key { get; set; }
+        public decimal CurrRate { get; set; }
+        public bool UseStdQty { get; set; }
+        public bool UseLocalAmount { get; set; }
+        public decimal Qty { get; set; }
+        public decimal StdQty { get; set; }
+        public decimal Amount { get; set; }
+        public decimal NetAmount { get; set; }
+        public decimal LocalAmount { get; set; }
+        public decimal TaxAmt { get; set; }
+        public decimal Discount { get; set; }
     }
 
     private sealed class RawDetail
     {
         public string? Key { get; set; }
+        public string? Uom { get; set; }
         public decimal Qty { get; set; }
         public decimal Amount { get; set; }
         public decimal NetAmount { get; set; }

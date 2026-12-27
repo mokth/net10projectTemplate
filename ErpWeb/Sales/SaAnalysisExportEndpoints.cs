@@ -24,6 +24,8 @@ public static class SaAnalysisExportEndpoints
         endpoints.MapGet("/sales/analysis/by-item/export", ExportByItemAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/sales/analysis/by-category/export", ExportByCategoryAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/sales/analysis/by-warehouse/export", ExportByWarehouseAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/sales/analysis/price-analysis/export", ExportPriceAnalysisAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/sales/analysis/gross-profit/export", ExportGrossProfitAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         return endpoints;
     }
 
@@ -193,23 +195,225 @@ public static class SaAnalysisExportEndpoints
             return ToProblem(result.ErrorCode, result.Message);
         }
 
+        var includeUom = dimension == SaSalesDetailDimension.Item;
         var rows = new List<string[]>
         {
-            new[] { keyCaption, "Description", "Qty", "Amount", "Net amount", "Tax", "Discount", "ASP" }
+            includeUom
+                ? new[] { keyCaption, "Description", "Std UOM", "Std Qty", "Amount (Base)", "Net amount (Base)", "Tax (Base)", "Monetary discount (Base)", "ASP (Base)" }
+                : new[] { keyCaption, "Description", "Qty", "Amount (Base)", "Net amount (Base)", "Tax (Base)", "Monetary discount (Base)", "ASP (Base)" }
         };
-        rows.AddRange((result.Data ?? []).Select(x => new[]
-        {
-            x.Key,
-            x.Description ?? string.Empty,
-            Qty(x.Qty),
-            Money(x.Amount),
-            Money(x.NetAmount),
-            Money(x.TaxAmount),
-            Money(x.Discount),
-            x.Asp.ToString("0.####", CultureInfo.InvariantCulture)
-        }));
+        rows.AddRange((result.Data ?? []).Select(x => includeUom
+            ? new[]
+            {
+                x.Key,
+                x.Description ?? string.Empty,
+                x.Uom ?? string.Empty,
+                Qty(x.Qty),
+                Money(x.Amount),
+                Money(x.NetAmount),
+                Money(x.TaxAmount),
+                Money(x.Discount),
+                x.Asp.ToString("0.####", CultureInfo.InvariantCulture)
+            }
+            : new[]
+            {
+                x.Key,
+                x.Description ?? string.Empty,
+                Qty(x.Qty),
+                Money(x.Amount),
+                Money(x.NetAmount),
+                Money(x.TaxAmount),
+                Money(x.Discount),
+                x.Asp.ToString("0.####", CultureInfo.InvariantCulture)
+            }));
 
         return Csv(rows, $"SaSalesBy{dimension}");
+    }
+
+    private static async Task<IResult> ExportPriceAnalysisAsync(
+        [AsParameters] SaPriceAnalysisQuery query,
+        [FromServices] ISaSalesAnalysisService analysis,
+        CancellationToken cancellationToken)
+    {
+        var result = await analysis.GetPriceAnalysisAsync(query, cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ToProblem(result.ErrorCode, result.Message);
+        }
+
+        var data = result.Data ?? new SaPriceAnalysisResult();
+        var rows = new List<string[]>();
+
+        switch (query.ExportSection)
+        {
+            case SaPriceAnalysisExportSection.Salesmen:
+                rows.Add(["Salesperson", "Name", "Total lines", "Overridden lines", "Override %", "Override give-away (Base)", "Discount give-away (Base)", "Override markup (Base)", "Net billed (Base)", "Top override reason"]);
+                rows.AddRange(data.BySalesman.Select(x => new[]
+                {
+                    x.Key,
+                    x.Name ?? string.Empty,
+                    x.TotalLines.ToString(CultureInfo.InvariantCulture),
+                    x.OverriddenLines.ToString(CultureInfo.InvariantCulture),
+                    Percent(x.OverridePercent),
+                    Money(x.DownwardOverrideGiveawayBaseAmount),
+                    Money(x.DiscountGiveawayBaseAmount),
+                    Money(x.UpwardOverrideGainBaseAmount),
+                    Money(x.NetBilledBaseAmount),
+                    x.TopOverrideReason ?? string.Empty
+                }));
+                return Csv(rows, "SaPriceLeakageBySalesman");
+
+            case SaPriceAnalysisExportSection.Customers:
+                rows.Add(["Customer", "Customer name", "Total lines", "Overridden lines", "Override %", "Override give-away (Base)", "Discount give-away (Base)", "Override markup (Base)", "Net billed (Base)", "Top override reason"]);
+                rows.AddRange(data.ByCustomer.Select(x => new[]
+                {
+                    x.Key,
+                    x.Name ?? string.Empty,
+                    x.TotalLines.ToString(CultureInfo.InvariantCulture),
+                    x.OverriddenLines.ToString(CultureInfo.InvariantCulture),
+                    Percent(x.OverridePercent),
+                    Money(x.DownwardOverrideGiveawayBaseAmount),
+                    Money(x.DiscountGiveawayBaseAmount),
+                    Money(x.UpwardOverrideGainBaseAmount),
+                    Money(x.NetBilledBaseAmount),
+                    x.TopOverrideReason ?? string.Empty
+                }));
+                return Csv(rows, "SaPriceLeakageByCustomer");
+
+            case SaPriceAnalysisExportSection.Sources:
+                rows.Add(["Effective price source", "Lines", "Line share %", "Net billed (Base)", "Amount share %"]);
+                rows.AddRange(data.ByPricingSource.Select(x => new[]
+                {
+                    x.SourceLabel,
+                    x.LineCount.ToString(CultureInfo.InvariantCulture),
+                    Percent(x.LineSharePercent),
+                    Money(x.NetBilledBaseAmount),
+                    Percent(x.AmountSharePercent)
+                }));
+                return Csv(rows, "SaPricingSourceMix");
+
+            default:
+                rows.Add(["Item", "Description", "Category", "Brand", "Std UOM", "Default / Std UOM", "Paid qty", "FOC qty", "Min paid", "Paid ASP", "Effective ASP", "Max paid", "Spread %", "Realization %", "Override %", "Customers", "Net billed (Base)"]);
+                rows.AddRange(data.Items.Select(x => new[]
+                {
+                    x.ICode,
+                    x.IDesc ?? string.Empty,
+                    x.ClassCode ?? string.Empty,
+                    x.Brand ?? string.Empty,
+                    x.StdUom ?? string.Empty,
+                    OptPrice(x.CurrentDefaultPricePerStdUom),
+                    Qty(x.PaidStdQty),
+                    Qty(x.FocStdQty),
+                    OptPrice(x.MinPaidBaseUnitPrice),
+                    OptPrice(x.PaidAspBase),
+                    OptPrice(x.EffectiveAspBase),
+                    OptPrice(x.MaxPaidBaseUnitPrice),
+                    x.PriceSpreadPercent is decimal sp ? Percent(sp) : string.Empty,
+                    x.RealizationVsDefaultPercent is decimal rz ? Percent(rz) : string.Empty,
+                    Percent(x.OverrideLinePercent),
+                    x.CustomerCount.ToString(CultureInfo.InvariantCulture),
+                    Money(x.NetBilledBaseAmount)
+                }));
+                return Csv(rows, "SaItemPriceRealization");
+        }
+    }
+
+    private static string OptPrice(decimal? value) =>
+        value is decimal v ? v.ToString("0.####", CultureInfo.InvariantCulture) : string.Empty;
+
+    private static async Task<IResult> ExportGrossProfitAsync(
+        [AsParameters] SaGrossProfitAnalysisQuery query,
+        [FromServices] ISaSalesAnalysisService analysis,
+        CancellationToken cancellationToken)
+    {
+        var result = await analysis.GetGrossProfitAnalysisAsync(query, cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ToProblem(result.ErrorCode, result.Message);
+        }
+
+        var data = result.Data ?? new SaGrossProfitAnalysisResult();
+        if (query.ExportSection != SaGrossProfitExportSection.Lines)
+        {
+            var (sourceRows, caption, prefix, includeUom) = query.ExportSection switch
+            {
+                SaGrossProfitExportSection.Items => (data.ByItem, "Item", "SaGrossProfitByItem", true),
+                SaGrossProfitExportSection.Categories => (data.ByCategory, "Category", "SaGrossProfitByCategory", false),
+                SaGrossProfitExportSection.Customers => (data.ByCustomer, "Customer", "SaGrossProfitByCustomer", false),
+                SaGrossProfitExportSection.Salesmen => (data.BySalesman, "Salesperson", "SaGrossProfitBySalesman", false),
+                _ => (data.ByProject, "Project ID", "SaGrossProfitByProject", false)
+            };
+
+            var rollupCsv = new List<string[]>
+            {
+                includeUom
+                    ? [caption, "Description", "Std UOM", "Resolved qty", "Resolved lines", "Below-cost lines", "Unresolved lines", "Net sales (Base)", "COGS (Base)", "Gross profit (Base)", "GP %"]
+                    : [caption, "Description", "Resolved lines", "Below-cost lines", "Unresolved lines", "Net sales (Base)", "COGS (Base)", "Gross profit (Base)", "GP %"]
+            };
+
+            rollupCsv.AddRange(sourceRows.Select(x => includeUom
+                ? new[]
+                {
+                    x.Key,
+                    x.Description ?? string.Empty,
+                    x.Uom ?? string.Empty,
+                    Qty(x.Qty),
+                    x.ResolvedLineCount.ToString(CultureInfo.InvariantCulture),
+                    x.BelowCostLineCount.ToString(CultureInfo.InvariantCulture),
+                    x.UnresolvedLineCount.ToString(CultureInfo.InvariantCulture),
+                    Money(x.NetSales),
+                    Money(x.Cogs),
+                    Money(x.GrossProfit),
+                    x.GrossMarginPercent is decimal gpPct ? Percent(gpPct) : string.Empty
+                }
+                : new[]
+                {
+                    x.Key,
+                    x.Description ?? string.Empty,
+                    x.ResolvedLineCount.ToString(CultureInfo.InvariantCulture),
+                    x.BelowCostLineCount.ToString(CultureInfo.InvariantCulture),
+                    x.UnresolvedLineCount.ToString(CultureInfo.InvariantCulture),
+                    Money(x.NetSales),
+                    Money(x.Cogs),
+                    Money(x.GrossProfit),
+                    x.GrossMarginPercent is decimal aggregatePct ? Percent(aggregatePct) : string.Empty
+                }));
+
+            return Csv(rollupCsv, prefix);
+        }
+
+        var lineCsv = new List<string[]>
+        {
+            new[] { "Status", "Date", "Invoice", "Line", "Customer", "Customer name", "Item", "Description", "Std UOM", "Std qty", "Unit net (Base)", "Unit cost (Base)", "Net sales (Base)", "COGS (Base)", "Gross profit (Base)", "GP %", "Salesperson", "Project", "Override?", "Override reason", "COGS owner type", "COGS owner no." }
+        };
+
+        lineCsv.AddRange(data.Lines.Select(x => new[]
+        {
+            x.MarginStatus,
+            x.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            x.Invoice,
+            x.InvoiceLine.ToString(CultureInfo.InvariantCulture),
+            x.Customer,
+            x.CustomerName ?? string.Empty,
+            x.Item,
+            x.ItemDescription ?? string.Empty,
+            x.StdUom ?? string.Empty,
+            Qty(x.Qty),
+            OptPrice(x.UnitNetSales),
+            OptPrice(x.UnitCogs),
+            Money(x.NetSales),
+            x.Cogs is decimal cogs ? Money(cogs) : string.Empty,
+            x.GrossProfit is decimal gp ? Money(gp) : string.Empty,
+            x.GrossMarginPercent is decimal gm ? Percent(gm) : string.Empty,
+            x.SalesmanCode ?? string.Empty,
+            x.ProjId ?? string.Empty,
+            x.HasPriceOverride ? "Yes" : "No",
+            x.OverrideReason ?? string.Empty,
+            x.CogsOwnerType,
+            x.CogsOwnerNo
+        }));
+
+        return Csv(lineCsv, "SaGrossProfitLines");
     }
 
     private static string[] Bucket(string name, SaQtConversionBucket bucket) =>

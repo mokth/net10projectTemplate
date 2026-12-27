@@ -134,6 +134,31 @@
     font-weight: 600;
 }
 
+.sa-price-info__table th.sa-price-info__num,
+.sa-price-info__table td.sa-price-info__num {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.sa-price-info__sub {
+    display: inline-block;
+    margin-left: 0.25rem;
+    color: var(--muted);
+    font-size: 0.78rem;
+}
+
+.sa-price-info__badge {
+    display: inline-block;
+    margin-left: 0.35rem;
+    padding: 0.1rem 0.4rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--text);
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
 .sa-price-info__actions {
     display: flex;
     align-items: center;

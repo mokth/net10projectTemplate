@@ -100,6 +100,23 @@ public sealed class SaPriceReviewRow
     public decimal? ProposedPrice { get; set; }
     public decimal? DifferenceAmount { get; set; }
     public decimal? DifferencePercent { get; set; }
+
+    /// <summary>
+    /// Optional read-only branch average unit cost in the row's commercial UOM and company base currency.
+    /// Populated ONLY when the caller holds <c>VIEW_COST</c> on <c>SA_PRICE_MAINTENANCE</c>, has an active
+    /// branch scope, and the row currency/UOM converts deterministically without guessing.
+    /// </summary>
+    public decimal? ReferenceUnitCost { get; set; }
+
+    public decimal? CurrentGrossMarginPercent =>
+        CalculateMarginPercent(CurrentPrice, ReferenceUnitCost);
+
+    public decimal? ProposedGrossMarginPercent =>
+        CalculateMarginPercent(ProposedPrice, ReferenceUnitCost);
+
+    public bool IsBelowReferenceCost =>
+        ReferenceUnitCost is decimal cost && ProposedPrice is decimal proposed && proposed < cost;
+
     public string Status { get; set; } = SaPriceReviewStatuses.Ready;
     public string? Warning { get; set; }
     public bool Selected { get; set; }
@@ -121,6 +138,11 @@ public sealed class SaPriceReviewRow
 
     public byte[] RowVersion { get; init; } = [];
     public byte[] HeaderRowVersion { get; init; } = [];
+
+    private static decimal? CalculateMarginPercent(decimal? price, decimal? unitCost) =>
+        price is decimal p && p > 0m && unitCost is decimal c
+            ? Math.Round((p - c) / p * 100m, 2, MidpointRounding.AwayFromZero)
+            : null;
 }
 
 public sealed class SaPriceReviewSelection

@@ -38,6 +38,7 @@ public partial class SaPriceMaintenance : PageBase
     protected bool CanApply { get; private set; }
     protected bool CanExport { get; private set; }
     protected bool CanImport { get; private set; }
+    protected bool CanViewCost { get; private set; }
     protected bool ShowLoadConfirmation { get; private set; }
     protected bool ShowApplyConfirmation { get; private set; }
 
@@ -100,11 +101,13 @@ public partial class SaPriceMaintenance : PageBase
         var permissions = await Task.WhenAll(
             AccessRights.CanAsync(MenuCodes.SalesPriceMaintenance, PermissionCodes.Edit),
             AccessRights.CanAsync(MenuCodes.SalesPriceMaintenance, PermissionCodes.Export),
-            AccessRights.CanAsync(MenuCodes.SalesPriceMaintenance, PermissionCodes.Import));
+            AccessRights.CanAsync(MenuCodes.SalesPriceMaintenance, PermissionCodes.Import),
+            AccessRights.CanAsync(MenuCodes.SalesPriceMaintenance, PermissionCodes.ViewCost));
 
         CanApply = permissions[0];
         CanExport = permissions[1];
         CanImport = permissions[2];
+        CanViewCost = permissions[3];
     }
 
     private async Task LoadCustomerLookupsAsync()

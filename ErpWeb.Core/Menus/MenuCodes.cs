@@ -167,6 +167,8 @@ public static class MenuCodes
     public const string SalesByItem = "SA_SALES_ITEM";
     public const string SalesByCategory = "SA_SALES_CATEGORY";
     public const string SalesByWarehouse = "SA_SALES_WAREHOUSE";
+    public const string SalesPriceAnalysis = "SA_PRICE_ANALYSIS";
+    public const string SalesGrossProfit = "SA_GROSS_PROFIT";
 
     // Sales Inquiry (plan-salesReportsAndInquiries.prompt.md Phase 1) — read-only operational grids.
     // The parent carries no route. ACCESS only; the CSV downloads are gated by the same ACCESS check

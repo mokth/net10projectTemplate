@@ -1,4 +1,5 @@
 using ErpWeb.UI.Components.Pages;
+using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Sales;
 using Microsoft.AspNetCore.Components;
 
@@ -8,6 +9,7 @@ public partial class SaPriceInfoDialog : ComponentBase, IDisposable
 {
     [CascadingParameter] public CommercialPageAccess? CommercialAccess { get; set; }
     [Inject] private ISaSalesRefService SalesRefService { get; set; } = default!;
+    [Inject] private ISaSalesInquiryService SalesInquiryService { get; set; } = default!;
 
     [Parameter] public SaPriceInfoContext? Context { get; set; }
     [Parameter] public bool Visible { get; set; }
@@ -15,6 +17,9 @@ public partial class SaPriceInfoDialog : ComponentBase, IDisposable
 
     private SaPriceInfoContext? _observedContext;
     private SaPriceExplanation? _explanation;
+    private IReadOnlyList<SaRecentBilledPriceRow> _recentInvoices = [];
+    private string? _recentInvoicesError;
+    private bool _hasLoadedRecentInvoices;
     private CancellationTokenSource? _checkCancellation;
     private string? _errorMessage;
     private bool _isChecking;
@@ -25,6 +30,10 @@ public partial class SaPriceInfoDialog : ComponentBase, IDisposable
         !string.IsNullOrWhiteSpace(Context.CustCode) &&
         !string.IsNullOrWhiteSpace(Context.ItemCode) &&
         !string.IsNullOrWhiteSpace(Context.Uom);
+
+    private bool CanLoadRecentInvoices => Context is not null &&
+        !string.IsNullOrWhiteSpace(Context.CustCode) &&
+        !string.IsNullOrWhiteSpace(Context.ItemCode);
 
     private string SourceDocumentDescription
     {
@@ -78,10 +87,13 @@ public partial class SaPriceInfoDialog : ComponentBase, IDisposable
             _isChecking = false;
             _errorMessage = null;
             _explanation = null;
+            _recentInvoices = [];
+            _recentInvoicesError = null;
+            _hasLoadedRecentInvoices = false;
         }
 
         _wasVisible = Visible;
-        if (Visible && CanCheckCurrentRules)
+        if (Visible && (CanCheckCurrentRules || CanLoadRecentInvoices))
         {
             await CheckCurrentPricingRulesAsync();
         }
@@ -89,9 +101,17 @@ public partial class SaPriceInfoDialog : ComponentBase, IDisposable
 
     private async Task CheckCurrentPricingRulesAsync()
     {
-        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync()) { _explanation = null; _errorMessage = "Page access changed. Reopen the document."; return; }
+        if (CommercialAccess is not null && !await CommercialAccess.CheckAsync())
+        {
+            _explanation = null;
+            _recentInvoices = [];
+            _hasLoadedRecentInvoices = false;
+            _errorMessage = "Page access changed. Reopen the document.";
+            return;
+        }
+
         var context = Context;
-        if (!CanCheckCurrentRules || context is null || _isChecking)
+        if ((!CanCheckCurrentRules && !CanLoadRecentInvoices) || context is null || _isChecking)
             return;
 
         var generation = ++_checkGeneration;
@@ -99,32 +119,67 @@ public partial class SaPriceInfoDialog : ComponentBase, IDisposable
         _checkCancellation = cancellation;
         _isChecking = true;
         _errorMessage = null;
+        _recentInvoicesError = null;
         _explanation = null;
+        _recentInvoices = [];
+        _hasLoadedRecentInvoices = false;
 
         try
         {
-            var result = await SalesRefService.ExplainLinePriceAsync(new SaLinePricingRequest
-            {
-                CustCode = context.CustCode,
-                ICode = context.ItemCode,
-                UOM = context.Uom,
-                Qty = context.Qty,
-                DocDate = context.DocDate,
-                DocumentCurrency = context.Currency,
-                TaxPercent = context.TaxPercent,
-                IsInclusive = context.IsInclusive
-            }, cancellation.Token);
+            var explainTask = CanCheckCurrentRules
+                ? SalesRefService.ExplainLinePriceAsync(new SaLinePricingRequest
+                {
+                    CustCode = context.CustCode,
+                    ICode = context.ItemCode,
+                    UOM = context.Uom,
+                    Qty = context.Qty,
+                    DocDate = context.DocDate,
+                    DocumentCurrency = context.Currency,
+                    TaxPercent = context.TaxPercent,
+                    IsInclusive = context.IsInclusive
+                }, cancellation.Token)
+                : Task.FromResult<IvMasterOperationResult<SaPriceExplanation>?>(null);
+
+            var recentTask = CanLoadRecentInvoices
+                ? SalesInquiryService.GetRecentCustomerItemPricesAsync(new SaRecentBilledPriceRequest
+                {
+                    CustCode = context.CustCode,
+                    ItemCode = context.ItemCode,
+                    Take = 5
+                }, cancellation.Token)
+                : Task.FromResult<IvMasterOperationResult<IReadOnlyList<SaRecentBilledPriceRow>>?>(null);
+
+            await Task.WhenAll(explainTask, recentTask);
 
             if (generation != _checkGeneration || !ReferenceEquals(Context, context))
                 return;
 
-            if (!result.Succeeded || result.Data is null)
+            var result = await explainTask;
+            if (CanCheckCurrentRules)
             {
-                _errorMessage = "Unable to check current pricing rules.";
-                return;
+                if (result is null || !result.Succeeded || result.Data is null)
+                {
+                    _errorMessage = "Unable to check current pricing rules.";
+                }
+                else
+                {
+                    _explanation = result.Data;
+                }
             }
 
-            _explanation = result.Data;
+            var recentResult = await recentTask;
+            if (CanLoadRecentInvoices)
+            {
+                if (recentResult is null || !recentResult.Succeeded || recentResult.Data is null)
+                {
+                    _recentInvoicesError = recentResult?.Message ?? "Unable to load recent billed prices.";
+                }
+                else
+                {
+                    _recentInvoices = recentResult.Data;
+                    _hasLoadedRecentInvoices = true;
+                }
+            }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {

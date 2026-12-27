@@ -25,14 +25,10 @@
             <div class="pi-inputs">
                 <div class="iv-field">
                     <label class="iv-field__label code-style">Customer *</label>
-                    <IvCodeComboBox Data="@CustomerOptions"
-                                    @bind-Value="@CustCode"
-                                    NullText="Type to search…"
-                                    InputCssClass="required-field code-style" />
-                    <DxTextBox Text="@CustomerSearch"
-                               NullText="Search customers"
-                               maxlength="40"
-                               TextChanged="@(async (v) => await OnCustomerSearchChangedAsync(v))" TextExpression="@(() => CustomerSearch)" />
+                    <SaCustomerPicker CustCode="@CustCode"
+                                      CustCodeChanged="@OnCustomerCodeChangedAsync"
+                                      NullText="Customer code"
+                                      InputCssClass="required-field code-style" />
                 </div>
                 <div class="iv-field">
                     <label class="iv-field__label code-style">Item *</label>
@@ -125,6 +121,48 @@
                     Company pricing method in force: <code>@Result.CompanyPriceMethod</code>.
                     Change it on the company admin screen if a level should be considered.
                 </p>
+            </div>
+
+            <div class="iv-card">
+                <h2 class="pi-headline">Last 5 posted invoices to @CustCode for @ICode</h2>
+                <p class="iv-hint">
+                    Recorded billed lines from posted invoices in the current branch. Currency and line quantities are shown exactly as billed.
+                </p>
+
+                @if (HasLoadedRecentInvoices && RecentInvoices.Count == 0)
+                {
+                    <p class="text-muted mb-0" role="status">No posted invoices found for this customer and item.</p>
+                }
+                else if (RecentInvoices.Count > 0)
+                {
+                    <DxGrid Data="@RecentInvoices"
+                            ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                            TextWrapEnabled="false"
+                            CssClass="w-100">
+                        <Columns>
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.InvDate)" Caption="Date" DisplayFormat="dd/MM/yyyy" Width="120px" MinWidth="105" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.InvNo)" Caption="Invoice No" Width="165px" MinWidth="135" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.Qty)" Caption="Billed Qty" DisplayFormat="n4" Width="120px" MinWidth="100" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.StdUom)" Caption="Std UOM" Width="95px" MinWidth="80" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.Currency)" Caption="Currency" Width="95px" MinWidth="80" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.UnitPrice)" Caption="Unit Price" DisplayFormat="n4" Width="135px" MinWidth="110" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.ItemDiscAmount)" Caption="Monetary Disc" DisplayFormat="n2" Width="130px" MinWidth="105" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.NetUnitPrice)" Caption="Net Unit (ex-tax)" DisplayFormat="n4" Width="145px" MinWidth="115" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.NetAmount)" Caption="Net Amount" DisplayFormat="n2" Width="135px" MinWidth="110" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.PricingSource)" Caption="Price Source" Width="165px" MinWidth="135">
+                                <CellDisplayTemplate Context="cell">
+                                    @{ var row = (SaRecentBilledPriceRow)cell.DataItem; }
+                                    @SaPriceInfoPresentation.SourceLabel(row.PricingSource)
+                                    @if (row.HasPriceOverride)
+                                    {
+                                        <span> · Overridden</span>
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn FieldName="@nameof(SaRecentBilledPriceRow.OverrideReason)" Caption="Override Reason" Width="240px" MinWidth="160" />
+                        </Columns>
+                    </DxGrid>
+                }
             </div>
         }
     </div>

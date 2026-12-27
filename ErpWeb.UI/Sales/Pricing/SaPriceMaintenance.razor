@@ -347,6 +347,11 @@
                             <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.CurrencyCode)" Caption="Currency" Width="90px" />
                         }
                         <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.CurrentPrice)" Caption="Current" DisplayFormat="n4" Width="110px" />
+                        @if (CanViewCost)
+                        {
+                            <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.ReferenceUnitCost)" Caption="Ref. Unit Cost" DisplayFormat="n4" Width="125px" MinWidth="105" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.CurrentGrossMarginPercent)" Caption="Current GP %" DisplayFormat="n2" Width="115px" MinWidth="95" TextAlignment="GridTextAlignment.Right" />
+                        }
                         <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.ProposedPrice)" Caption="Proposed" Width="135px">
                             <CellDisplayTemplate Context="cell">
                                 @{ var row = (SaPriceReviewRow)cell.DataItem; }
@@ -357,6 +362,28 @@
                                             DisplayFormat="n4" />
                             </CellDisplayTemplate>
                         </DxGridDataColumn>
+                        @if (CanViewCost)
+                        {
+                            <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.ProposedGrossMarginPercent)" Caption="Proposed GP %" Width="130px" MinWidth="110" TextAlignment="GridTextAlignment.Right">
+                                <CellDisplayTemplate Context="cell">
+                                    @{ var row = (SaPriceReviewRow)cell.DataItem; }
+                                    @if (row.ProposedGrossMarginPercent is decimal gp)
+                                    {
+                                        <span class="@(row.IsBelowReferenceCost ? "sa-price-review__gp-below" : null)">
+                                            @gp.ToString("n2")%
+                                            @if (row.IsBelowReferenceCost)
+                                            {
+                                                <span class="sa-price-review__gp-tag" title="Proposed price is below reference unit cost">Below cost</span>
+                                            }
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span>—</span>
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                        }
                         <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.DifferenceAmount)" Caption="Difference" DisplayFormat="n4" Width="120px" />
                         <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.DifferencePercent)" Caption="Change %" DisplayFormat="n2" Width="100px" />
                         <DxGridDataColumn FieldName="@nameof(SaPriceReviewRow.Status)" Caption="Status" Width="110px">

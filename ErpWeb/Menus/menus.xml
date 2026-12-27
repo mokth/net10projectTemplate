@@ -161,6 +161,10 @@
             Icon="fa-solid fa-tags" />
       <Menu Code="SA_SALES_WAREHOUSE" Name="Sales by Warehouse" Route="/sales/analysis/by-warehouse" SortOrder="6"
             Icon="fa-solid fa-warehouse" />
+      <Menu Code="SA_PRICE_ANALYSIS" Name="Price &amp; Override Analysis" Route="/sales/analysis/price-analysis" SortOrder="7"
+            Icon="fa-solid fa-scale-balanced" />
+      <Menu Code="SA_GROSS_PROFIT" Name="Gross Profit &amp; Margin" Route="/sales/analysis/gross-profit" SortOrder="8"
+            Icon="fa-solid fa-sack-dollar" />
     </Menu>
     <Menu Code="SA_INQUIRY" Name="Inquiry" SortOrder="4" Icon="fa-solid fa-magnifying-glass-chart">
       <Menu Code="SA_CUST_TRX" Name="Customer Transactions" Route="/sales/inquiry/customer" SortOrder="1"
