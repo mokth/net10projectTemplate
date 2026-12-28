@@ -133,16 +133,25 @@
     position: fixed;
     inset: 0;
     z-index: 1050;
-    background: var(--bg);
-    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg, #f6f8fb);
+    color: var(--text, #1c2430);
     padding: 0.75rem;
-    overflow: auto;
+    overflow: hidden;
 }
 
 .rc-native__header {
+    flex: 0 0 auto;
     justify-content: space-between;
     align-items: center;
     margin-bottom: 0.5rem;
+}
+
+.rc-native__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
 }
 
 .rc-native__title {

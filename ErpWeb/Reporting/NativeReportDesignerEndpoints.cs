@@ -9,6 +9,7 @@ using DevExpress.Security.Resources;
 using DevExpress.XtraPrinting;
 using DevExpress.XtraReports.Security;
 using DevExpress.XtraReports.UI;
+using DevExpress.XtraReports.Web;
 using DevExpress.XtraReports.Web.ClientControls;
 using DevExpress.XtraReports.Web.Extensions;
 using DevExpress.XtraReports.Web.WebDocumentViewer;
@@ -129,12 +130,27 @@ public sealed class EmbeddedViewerLeaseTracker(IMemoryCache cache)
 // DevExpress's temporary report, document and export IDs to the active draft.
 public sealed class EmbeddedViewerAuthorization(
     IHttpContextAccessor http,
+    AuthenticationStateProvider authentication,
     NativeReportDesignerBridge bridge,
     ReportLayoutCentreService layouts,
     EmbeddedViewerLeaseTracker tracker)
     : WebDocumentViewerOperationLogger, IWebDocumentViewerAuthorizationService, IExportingAuthorizationService
 {
-    private ClaimsPrincipal Principal => http.HttpContext?.User ?? new ClaimsPrincipal();
+    private ClaimsPrincipal? TryResolvePrincipal()
+    {
+        try
+        {
+            var state = NativeDesignerAsyncBridge.RunSync(() => authentication.GetAuthenticationStateAsync());
+            return state.User;
+        }
+        catch (InvalidOperationException)
+        {
+            // Outside a Blazor circuit (HTTP controller request or background build thread).
+            return http.HttpContext?.User;
+        }
+    }
+
+    private ClaimsPrincipal Principal => TryResolvePrincipal() ?? new ClaimsPrincipal();
     private Guid? Owner => bridge.ActiveSession(Principal);
 
     private bool Owns(string kind, string id)
@@ -144,25 +160,71 @@ public sealed class EmbeddedViewerAuthorization(
         if (!bridge.IsLeaseActive(mappedOwner))
             return false;
 
-        // On HTTP request threads, require exact active user lease match.
-        // On DevExpress background build/export threads (HttpContext == null), verify the bound lease is still active.
-        if (http.HttpContext is not null)
-            return Owner is { } activeOwner && activeOwner == mappedOwner;
+        // When a user context is present (Blazor circuit or HTTP request), require exact active user lease match.
+        // On DevExpress background build/export threads with no circuit/HTTP context, verify the bound lease is still active.
+        var principal = TryResolvePrincipal();
+        if (principal is not null)
+            return bridge.ActiveSession(principal) is { } activeOwner && activeOwner == mappedOwner;
 
         return true;
     }
 
+    private async Task<ClaimsPrincipal?> TryResolvePrincipalAsync()
+    {
+        try
+        {
+            return (await authentication.GetAuthenticationStateAsync()).User;
+        }
+        catch (InvalidOperationException)
+        {
+            return http.HttpContext?.User;
+        }
+    }
+
+    public override async Task ReportOpeningAsync(string reportId, string reportUrl, string documentId, XtraReport report, CachedReportSourceWeb cachedReportSource)
+    {
+        var effectiveReport = report ?? cachedReportSource?.Report as XtraReport;
+        var principal = await TryResolvePrincipalAsync() ?? new ClaimsPrincipal();
+        var owner = bridge.ActiveSession(principal);
+        if (owner is not { } activeOwner)
+            throw new FaultException("Open the report draft in ERP before previewing.");
+
+        if (effectiveReport is not null)
+        {
+            if (!NativeReportDesignerBridge.TryReportName(effectiveReport.Name, out var id) || id != activeOwner)
+                throw new FaultException("Open the report draft in ERP before previewing.");
+            using var buffer = new MemoryStream();
+            effectiveReport.SaveLayoutToXml(buffer);
+            var bytes = buffer.ToArray();
+            try { await layouts.ValidateNativeStorageAsync(principal, id, bytes); }
+            catch (InvalidDataException ex) { throw new FaultException(ex.Message); }
+            catch (UnauthorizedAccessException) { throw new FaultException("Report preview permission is unavailable."); }
+        }
+        else if (!string.IsNullOrEmpty(reportUrl) &&
+                 (!NativeReportDesignerBridge.TryReportName(reportUrl, out var urlId) || urlId != activeOwner))
+        {
+            throw new FaultException("Open the report draft in ERP before previewing.");
+        }
+
+        tracker.Bind("report", reportId, activeOwner);
+        tracker.Bind("document", documentId, activeOwner);
+    }
+
     public override void ReportOpening(string reportId, string documentId, XtraReport report)
     {
-        if (Owner is not { } owner || !NativeReportDesignerBridge.TryReportName(report.Name, out var id) || id != owner)
+        var principal = Principal;
+        var owner = bridge.ActiveSession(principal);
+        if (owner is not { } activeOwner || report is null ||
+            !NativeReportDesignerBridge.TryReportName(report.Name, out var id) || id != activeOwner)
             throw new FaultException("Open the report draft in ERP before previewing.");
         using var buffer = new MemoryStream();
         report.SaveLayoutToXml(buffer);
-        try { layouts.ValidateNativeStorageAsync(Principal, id, buffer.ToArray()).GetAwaiter().GetResult(); }
+        var bytes = buffer.ToArray();
+        try { NativeDesignerAsyncBridge.RunSync(() => layouts.ValidateNativeStorageAsync(principal, id, bytes)); }
         catch (InvalidDataException ex) { throw new FaultException(ex.Message); }
         catch (UnauthorizedAccessException) { throw new FaultException("Report preview permission is unavailable."); }
-        tracker.Bind("report", reportId, owner);
-        tracker.Bind("document", documentId, owner);
+        tracker.Bind("report", reportId, activeOwner);
+        tracker.Bind("document", documentId, activeOwner);
         base.ReportOpening(reportId, documentId, report);
     }
 
@@ -170,7 +232,8 @@ public sealed class EmbeddedViewerAuthorization(
     {
         if (tracker.TryGetOwner("report", reportId, out var mappedOwner) && bridge.IsLeaseActive(mappedOwner))
         {
-            if (http.HttpContext is null || (Owner is { } activeOwner && activeOwner == mappedOwner))
+            var principal = TryResolvePrincipal();
+            if (principal is null || (bridge.ActiveSession(principal) is { } activeOwner && activeOwner == mappedOwner))
                 tracker.Bind("document", documentId, mappedOwner);
         }
         base.BuildStarted(reportId, documentId, buildProperties);
@@ -181,7 +244,8 @@ public sealed class EmbeddedViewerAuthorization(
     {
         if (!tracker.TryGetOwner("document", documentId, out var mappedOwner) || !bridge.IsLeaseActive(mappedOwner))
             throw new FaultException("Report document is unavailable.");
-        if (http.HttpContext is not null && (Owner is not { } activeOwner || activeOwner != mappedOwner))
+        var principal = TryResolvePrincipal();
+        if (principal is not null && (bridge.ActiveSession(principal) is not { } activeOwner || activeOwner != mappedOwner))
             throw new FaultException("Report document is unavailable.");
         tracker.Bind("export", asyncExportOperationId, mappedOwner);
         return base.ExportDocumentStarting(documentId, asyncExportOperationId, format, options, printingSystem, doExportSynchronously);
@@ -194,6 +258,29 @@ public sealed class EmbeddedViewerAuthorization(
     public bool CanReleaseDocument(string documentId) => Owns("document", documentId);
     public bool CanReleaseReport(string reportId) => Owns("report", reportId);
     public bool CanReadExportedDocument(string exportedDocumentId) => Owns("export", exportedDocumentId);
+}
+
+internal static class NativeDesignerAsyncBridge
+{
+    /// <summary>
+    /// Runs an async operation from a synchronous DevExpress callback without deadlocking
+    /// Blazor Interactive Server's single-threaded <see cref="SynchronizationContext"/>.
+    /// </summary>
+    public static T RunSync<T>(Func<Task<T>> work) =>
+        SynchronizationContext.Current is null
+            ? work().GetAwaiter().GetResult()
+            : Task.Run(work).GetAwaiter().GetResult();
+
+    public static void RunSync(Func<Task> work)
+    {
+        if (SynchronizationContext.Current is null)
+        {
+            work().GetAwaiter().GetResult();
+            return;
+        }
+
+        Task.Run(work).GetAwaiter().GetResult();
+    }
 }
 
 public sealed class NoDesignerConnections : IDataSourceWizardConnectionStringsProvider
@@ -219,21 +306,47 @@ public sealed class EmbeddedDesignerStorage(
     AuthenticationStateProvider authentication,
     ReportLayoutCentreService layouts) : ReportStorageWebExtension
 {
-    private ClaimsPrincipal Principal()
+    private async Task<ClaimsPrincipal> PrincipalAsync()
     {
-        if (http.HttpContext?.User is { Identity.IsAuthenticated: true } principal) return principal;
-        try { return authentication.GetAuthenticationStateAsync().GetAwaiter().GetResult().User; }
-        catch (InvalidOperationException) { throw new FaultException("Sign in to ERP and reopen the designer."); }
+        // In a Blazor Interactive Server circuit, AuthenticationStateProvider is authoritative
+        // because revalidation updates it if security state changes. In a pure HTTP controller
+        // request (/DXXRD), GetAuthenticationStateAsync throws InvalidOperationException, so fall
+        // back to HttpContext.User.
+        try
+        {
+            var user = (await authentication.GetAuthenticationStateAsync()).User;
+            if (user?.Identity?.IsAuthenticated == true)
+                return user;
+            throw new FaultException("Sign in to ERP and reopen the designer.");
+        }
+        catch (InvalidOperationException)
+        {
+            if (http.HttpContext?.User is { Identity.IsAuthenticated: true } principal)
+                return principal;
+            throw new FaultException("Sign in to ERP and reopen the designer.");
+        }
     }
 
     private CancellationToken Cancellation => http.HttpContext?.RequestAborted ?? CancellationToken.None;
     private static Guid Lease(string? name) => NativeReportDesignerBridge.TryReportName(name, out var id) ? id : throw new FaultException("Invalid report draft.");
 
-    private T Guard<T>(Func<T> action)
+    private static async Task<T> GuardAsync<T>(Func<Task<T>> action)
     {
-        try { return action(); }
+        try { return await action(); }
         catch (UnauthorizedAccessException) { throw new FaultException("Design session unavailable. Open the draft again in Report Centre."); }
         catch (InvalidDataException ex) { throw new FaultException(ex.Message); }
+        catch (Exception ex) when (ex.GetType().Name == "ReportLayoutStoreException") { throw new FaultException(ex.Message); }
+    }
+
+    private static byte[] SerializeDraft(XtraReport report, Guid id)
+    {
+        if (!string.Equals(report.Name, NativeReportDesignerBridge.ReportName(id), StringComparison.Ordinal))
+            throw new FaultException("This layout does not belong to the current draft.");
+        using var buffer = new MemoryStream();
+        report.SaveLayoutToXml(buffer);
+        if (buffer.Length is < 1 or > ReportLayoutCodec.MaxBytes)
+            throw new FaultException("Layout exceeds supported size.");
+        return buffer.ToArray();
     }
 
     public override bool IsValidUrl(string url) => NativeReportDesignerBridge.TryReportName(url, out _);
@@ -241,37 +354,51 @@ public sealed class EmbeddedDesignerStorage(
     public override bool CanSetData(string url)
     {
         if (!NativeReportDesignerBridge.TryReportName(url, out var id)) return false;
-        try { return layouts.CanWriteNativeStorageAsync(Principal(), id, Cancellation).GetAwaiter().GetResult(); }
+        try
+        {
+            return NativeDesignerAsyncBridge.RunSync(async () =>
+                await layouts.CanWriteNativeStorageAsync(await PrincipalAsync(), id, Cancellation));
+        }
         catch (FaultException) { return false; }
     }
 
+    public override Task<byte[]> GetDataAsync(string url) =>
+        GuardAsync(async () => await layouts.ReadNativeStorageAsync(await PrincipalAsync(), Lease(url), Cancellation));
+
     public override byte[] GetData(string url) =>
-        Guard(() => layouts.ReadNativeStorageAsync(Principal(), Lease(url), Cancellation).GetAwaiter().GetResult());
+        NativeDesignerAsyncBridge.RunSync(() => GetDataAsync(url));
 
-    public override Dictionary<string, string> GetUrls() => Guard(() =>
-    {
-        var name = layouts.ActiveNativeStorageAsync(Principal(), Cancellation).GetAwaiter().GetResult();
-        return name is null ? new Dictionary<string, string>() : new() { { name, "Current report draft" } };
-    });
+    public override Task<Dictionary<string, string>> GetUrlsAsync() =>
+        GuardAsync(async () =>
+        {
+            var name = await layouts.ActiveNativeStorageAsync(await PrincipalAsync(), Cancellation);
+            return name is null ? new Dictionary<string, string>() : new() { { name, "Current report draft" } };
+        });
 
-    public override void SetData(XtraReport report, string url) => Guard(() =>
-    {
-        var id = Lease(url);
-        if (!string.Equals(report.Name, NativeReportDesignerBridge.ReportName(id), StringComparison.Ordinal))
-            throw new FaultException("This layout does not belong to the current draft.");
-        using var buffer = new MemoryStream();
-        report.SaveLayoutToXml(buffer);
-        if (buffer.Length is < 1 or > ReportLayoutCodec.MaxBytes) throw new FaultException("Layout exceeds supported size.");
-        layouts.StageNativeStorageAsync(Principal(), id, buffer.ToArray(), Cancellation).GetAwaiter().GetResult();
-        return true;
-    });
+    public override Dictionary<string, string> GetUrls() =>
+        NativeDesignerAsyncBridge.RunSync(GetUrlsAsync);
 
-    public override string SetNewData(XtraReport report, string defaultUrl)
+    public override Task SetDataAsync(XtraReport report, string url) =>
+        GuardAsync(async () =>
+        {
+            var id = Lease(url);
+            var bytes = SerializeDraft(report, id);
+            await layouts.StageNativeStorageAsync(await PrincipalAsync(), id, bytes, Cancellation);
+            return true;
+        });
+
+    public override void SetData(XtraReport report, string url) =>
+        NativeDesignerAsyncBridge.RunSync(() => SetDataAsync(report, url));
+
+    public override async Task<string> SetNewDataAsync(XtraReport report, string defaultUrl)
     {
         // Save As is still the current ERP draft. The browser's naming prompt
         // cannot create files, other versions or overwrite the original report.
         var name = report.Name;
-        SetData(report, name);
+        await SetDataAsync(report, name);
         return name;
     }
+
+    public override string SetNewData(XtraReport report, string defaultUrl) =>
+        NativeDesignerAsyncBridge.RunSync(() => SetNewDataAsync(report, defaultUrl));
 }

@@ -285,7 +285,11 @@ public partial class ReportCentre : PageBase, IAsyncDisposable
         NativeReportName = launch.ReportName;
     });
 
-    protected Task CloseNativeAsync() => WorkAsync(ResetNativeAsync);
+    protected Task CloseNativeAsync() => WorkAsync(async () =>
+    {
+        await ResetNativeAsync();
+        await LoadCoreAsync();
+    });
 
     private async Task ResetNativeAsync()
     {
@@ -317,8 +321,9 @@ public partial class ReportCentre : PageBase, IAsyncDisposable
         NativeRow = null;
         NativeLease = Guid.Empty;
         NativeReportName = null;
-        await ClearPreviewCoreAsync();
-        await ShowPreviewAsync(row, output, edited: true);
+        await LoadCoreAsync();
+        var latestRow = Data?.Versions.FirstOrDefault(v => v.VersionId == row.VersionId) ?? row;
+        await ShowPreviewAsync(latestRow, output, edited: false);
     });
 
     protected Task SaveDraftAsync() => SaveAsync(publish: false);

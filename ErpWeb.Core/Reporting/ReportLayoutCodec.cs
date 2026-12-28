@@ -13,11 +13,26 @@ namespace ErpWeb.Core.Reporting;
 // Data-only layout contract. Never contains vendor objects or data sources.
 public sealed record ReportLayoutDocument(string Target, string Title, float Width, float Height,
     float Left, float Right, float Top, float Bottom, ReportLayoutBand[] Bands,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ReportDynamicContract? Dynamic = null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ReportDynamicContract? Dynamic = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] bool? Landscape = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? PaperKind = null);
 public sealed record ReportLayoutBand(string Kind, string Name, float Height, bool KeepTogether, ReportLayoutControl[] Controls);
 public sealed record ReportLayoutControl(string Kind, string Name, float X, float Y, float Width, float Height,
     string? Text, string? Field, string? Format, string? Alignment, float? FontSize, bool Bold,
-    int? ForeArgb, int? BackArgb);
+    int? ForeArgb, int? BackArgb,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Expression = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? SummaryFunc = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? SummaryRunning = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? FontFamily = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] bool? Italic = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] bool? Underline = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Borders = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? BorderArgb = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] float? BorderWidth = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? LineDirection = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] float? LineWidth = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? LineStyle = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? PageInfo = null);
 
 public static partial class ReportLayoutCodec
 {
@@ -150,101 +165,181 @@ public static partial class ReportLayoutCodec
         catch (JsonException ex) { throw new InvalidDataException("Invalid typed layout.", ex); }
     }
 
-    // Visual editing may move, resize and style all reviewed controls and resize
-    // bands, but never remove or rebind document fields or rewrite money captions.
+    // Visual editing may customize captions, fields, safe calculations/summaries,
+    // margins, paper orientation, geometry and styling while keeping data sources,
+    // approved field catalogue, copy mark and script-free rendering strictly enforced.
     public static ReportLayoutDocument Validate(ReportLayoutDocument layout, string target)
     {
         ArgumentNullException.ThrowIfNull(layout);
         if (IsDynamicTarget(target)!=(layout.Dynamic is not null)) throw Reject("Layout kind mismatch.");
         var seed = layout.Dynamic is null ? Baseline(target) : DynamicBaseline(target,layout.Dynamic);
-        if (layout.Target != target || layout.Title != seed.Title || layout.Width != seed.Width || layout.Height != seed.Height ||
-            layout.Left != seed.Left || layout.Right != seed.Right || layout.Top != seed.Top || layout.Bottom != seed.Bottom ||
-            layout.Bands is null || layout.Bands.Length != seed.Bands.Length) throw Reject("Unsupported page or band profile.");
+        if (layout.Target != target || layout.Title != seed.Title ||
+            !float.IsFinite(layout.Width) || !float.IsFinite(layout.Height) ||
+            layout.Width is < 300 or > 2000 || layout.Height is < 300 or > 2000 ||
+            !float.IsFinite(layout.Left) || !float.IsFinite(layout.Right) ||
+            !float.IsFinite(layout.Top) || !float.IsFinite(layout.Bottom) ||
+            layout.Left is < 0 or > 300 || layout.Right is < 0 or > 300 ||
+            layout.Top is < 0 or > 300 || layout.Bottom is < 0 or > 300 ||
+            layout.Left + layout.Right >= layout.Width - 100 ||
+            layout.Top + layout.Bottom >= layout.Height - 100 ||
+            (layout.PaperKind is not null and not ("A4" or "A5" or "Letter" or "Legal")) ||
+            layout.Bands is null || layout.Bands.Length != seed.Bands.Length)
+            throw Reject("Unsupported page or band profile.");
         var names = new HashSet<string>(StringComparer.Ordinal);
-        var extras = new HashSet<string>(StringComparer.Ordinal);
+        var allowedFields = Fields(layout);
         var result = new List<ReportLayoutBand>();
         for (var i = 0; i < seed.Bands.Length; i++)
         {
             var baseline = seed.Bands[i]; var band = layout.Bands[i];
             if (band is null || band.Kind != baseline.Kind || band.Name != baseline.Name || !float.IsFinite(band.Height) ||
-                band.Height < 1 || band.Height > 650 || (band.Kind is "TopMarginBand" or "BottomMarginBand" or "PageFooterBand" && band.Height != baseline.Height) ||
-                band.KeepTogether != baseline.KeepTogether || band.Controls is null || band.Controls.Length < baseline.Controls.Length ||
-                band.Controls.Length > baseline.Controls.Length + (band.Kind is "ReportHeaderBand" or "ReportFooterBand" ? 12 : 0) || !names.Add(band.Name))
+                band.Height < 0 || band.Height > 1200 ||
+                (band.Kind is not ("TopMarginBand" or "BottomMarginBand") && band.Height < 1) ||
+                band.Controls is null ||
+                band.Controls.Length > baseline.Controls.Length + 60 || !names.Add(band.Name))
                 throw Reject("Unsupported band change.");
+            if (band.Kind == "TopMarginBand")
+                band = band with { Height = layout.Top };
+            else if (band.Kind == "BottomMarginBand")
+                band = band with { Height = layout.Bottom };
+            else if (band.Kind == "PageFooterBand" && band.Height < 22)
+                throw Reject("Page footer must remain tall enough for the status mark.");
             if (band.Controls.Any(c => c is null || c.Name is null || !Identifier().IsMatch(c.Name) || !names.Add(c.Name) || c.Name=="ServerCopyMark"))
                 throw Reject("Invalid or duplicate control name.");
             var incoming=band.Controls.ToDictionary(c=>c.Name,StringComparer.Ordinal);
             var controls = new List<ReportLayoutControl>();
             foreach (var original in baseline.Controls)
             {
-                if (!incoming.Remove(original.Name,out var c) || c.Kind != original.Kind || c.Field != original.Field ||
-                    c.Format != original.Format || !Finite(c))
-                    throw Reject("Protected control identity, binding or format changed.");
-                if (c.Text != original.Text && !(original.Field is null && EditableCaption(original.Name) && CaptionAllowed(c,original)))
-                    throw Reject("Protected caption cannot change: " + c.Name);
-                if (c.Kind!="XRLine" && (c.Width < original.Width*.7f || c.Height < original.Height*.85f))
-                    throw Reject("Protected control is too small: " + c.Name);
-                ValidateVisual(c,band,layout);
+                if (!incoming.Remove(original.Name, out var c))
+                    continue;
+                ValidateControl(c, band, layout, allowedFields);
                 controls.Add(c);
             }
             foreach (var c in incoming.Values.OrderBy(x=>x.Name,StringComparer.Ordinal))
             {
-                if (band.Kind is not ("ReportHeaderBand" or "ReportFooterBand") || c.Format is not null ||
-                    (c.Kind=="XRLabel" ? c.Field is null ? !SafeAddedText(c.Text) :
-                        layout.Dynamic is not null || band.Kind!="ReportHeaderBand" || !OptionalFields.Contains(c.Field,StringComparer.Ordinal) ||
-                        !extras.Add(c.Field) || c.Text is not null || c.Width<100 :
-                        c.Kind!="XRLine" || c.Field is not null || c.Text is not null))
-                    throw Reject("Unsupported additional control or field.");
-                ValidateVisual(c,band,layout);
+                ValidateControl(c, band, layout, allowedFields);
                 controls.Add(c);
             }
-            for(var a=0;a<controls.Count;a++)
-                for(var b=a+1;b<controls.Count;b++)
-                    if(Overlap(controls[a],controls[b]))
-                    {
-                        var oldA=baseline.Controls.FirstOrDefault(c=>c.Name==controls[a].Name);
-                        var oldB=baseline.Controls.FirstOrDefault(c=>c.Name==controls[b].Name);
-                        if(oldA is null||oldB is null||!SameGeometry(oldA,controls[a])||!SameGeometry(oldB,controls[b]))
-                            throw Reject($"Controls overlap: {controls[a].Name} and {controls[b].Name}.");
-                    }
-            // Preserve the visual relationship between identity/amount captions
-            // and values. A layout must not label one value as another.
-            foreach(var cap in controls.Where(c=>c.Field is null&&c.Kind=="XRLabel"))
-            {
-                var valueName=cap.Name.Replace("Cap","Val",StringComparison.Ordinal);
-                if(valueName==cap.Name) continue;
-                var val=controls.FirstOrDefault(c=>c.Name==valueName&&c.Field is not null);
-                if(val is not null && (Math.Abs(cap.Y-val.Y)>3 || cap.X+cap.Width>val.X+.2f || val.X-(cap.X+cap.Width)>25))
-                    throw Reject("Keep the caption beside its value: "+cap.Name);
-            }
             result.Add(band with { Controls = controls.ToArray() });
-        }
-        var headings=result.Single(b=>b.Kind=="PageHeaderBand").Controls;
-        var details=result.Single(b=>b.Kind=="DetailBand").Controls;
-        foreach(var heading in headings.Where(c=>c.Name.StartsWith("colHdr",StringComparison.Ordinal)))
-        {
-            var detail=details.FirstOrDefault(c=>c.Name=="colVal"+heading.Name[6..]);
-            if(detail is not null && (Math.Abs(detail.X-heading.X)>.5f||Math.Abs(detail.Width-heading.Width)>.5f))
-                throw Reject("Align the column heading with its detail: "+heading.Name);
         }
         return layout with { Bands = result.ToArray() };
     }
 
+    private static void ValidateControl(ReportLayoutControl c, ReportLayoutBand band, ReportLayoutDocument layout, IReadOnlyDictionary<string, Type> allowedFields)
+    {
+        if (c.Kind is not ("XRLabel" or "XRLine" or "XRPageInfo") || !Finite(c))
+            throw Reject("Unsupported control: " + c.Kind);
+        if (c.Kind == "XRLabel")
+        {
+            if (c.Field is not null)
+            {
+                if (!allowedFields.ContainsKey(c.Field))
+                    throw Reject("Unapproved field: " + c.Field);
+                if (c.Text is not null || c.Expression is not null)
+                    throw Reject("Unsupported binding context.");
+            }
+            else if (c.Expression is not null)
+            {
+                if (!ValidateExpression(c.Expression, allowedFields))
+                    throw Reject("Unapproved calculation or field expression.");
+                if (c.Text is not null)
+                    throw Reject("Unsupported binding context.");
+            }
+            else if (c.Text is not null && !SafeCaptionText(c.Text))
+            {
+                throw Reject("Unsupported label text: " + c.Name);
+            }
+            if (c.SummaryFunc is not null && c.SummaryFunc is not ("Sum" or "Avg" or "Max" or "Min" or "Count" or "DCount" or "DSum" or "DAvg" or "RecordNumber"))
+                throw Reject("Unsupported summary function: " + c.SummaryFunc);
+            if (c.SummaryRunning is not null && c.SummaryRunning is not ("None" or "Report" or "Page" or "Group"))
+                throw Reject("Unsupported summary scope: " + c.SummaryRunning);
+        }
+        else if (c.Kind == "XRLine")
+        {
+            if (c.Field is not null || c.Expression is not null || c.Text is not null)
+                throw Reject("Unsupported line content.");
+            if (c.LineDirection is not (null or "Horizontal" or "Vertical" or "Slant" or "BackSlant"))
+                throw Reject("Unsupported line direction.");
+            if (c.LineWidth is float lw && (!float.IsFinite(lw) || lw is < 0.5f or > 20f))
+                throw Reject("Unsupported line width.");
+            if (c.LineStyle is not (null or "Solid" or "Dash" or "Dot" or "DashDot" or "DashDotDot"))
+                throw Reject("Unsupported line style.");
+        }
+        else if (c.Kind == "XRPageInfo")
+        {
+            if (c.Field is not null || c.Expression is not null || c.Text is not null)
+                throw Reject("Unsupported page-info content.");
+            if (c.PageInfo is not (null or "NumberOfTotal" or "Number" or "DateTime" or "RomNum" or "None"))
+                throw Reject("Unsupported page-info mode.");
+        }
+        if (c.Format is not null && !SafeFormatString(c.Format))
+            throw Reject("Unsupported format string: " + c.Format);
+        if (c.FontFamily is not null && !AllowedFontFamilies.Contains(c.FontFamily, StringComparer.Ordinal))
+            throw Reject("Unreviewed font family: " + c.FontFamily);
+        if (c.Borders is not null && !IsValidBorders(c.Borders))
+            throw Reject("Unsupported border setting: " + c.Borders);
+        if (c.BorderWidth is float bw && (!float.IsFinite(bw) || bw is < 0.5f or > 12f))
+            throw Reject("Unsupported border width.");
+        ValidateVisual(c, band, layout);
+    }
+
     private static void ValidateVisual(ReportLayoutControl c,ReportLayoutBand band,ReportLayoutDocument layout)
     {
-        if(!Finite(c)||c.X<0||c.Y<0||c.X+c.Width>layout.Width-layout.Left-layout.Right+.5f||c.Y+c.Height>band.Height+.5f)
+        var usableWidth = layout.Width - layout.Left - layout.Right;
+        if(!Finite(c)||c.X<-1f||c.Y<-1f||c.X+c.Width>usableWidth+4f||c.Y+c.Height>band.Height+4f)
             throw Reject("Control outside page/band: "+c.Name);
         if(band.Kind=="PageFooterBand" && c.X<500 && c.Y<20) throw Reject("The copy status area is reserved.");
         if(c.Kind=="XRLine")
         {
-            if(c.FontSize is not null||c.Alignment is not null||c.BackArgb is not null||c.Height>10||!Opaque(c.ForeArgb))
+            if(c.FontSize is not null||c.Alignment is not null||c.BackArgb is not null||!Opaque(c.ForeArgb))
                 throw Reject("Unsupported line appearance.");
             return;
         }
-        if(c.FontSize is not float size||!float.IsFinite(size)||size<8||size>24||c.Height<size*1.25f||
-            c.Alignment is not (null or "TopLeft" or "TopCenter" or "TopRight" or "MiddleLeft" or "MiddleCenter" or "MiddleRight" or "BottomLeft" or "BottomCenter" or "BottomRight")||
+        if(c.FontSize is not float size||!float.IsFinite(size)||size<6||size>48||
+            c.Alignment is not (null or "TopLeft" or "TopCenter" or "TopRight" or "MiddleLeft" or "MiddleCenter" or "MiddleRight" or "BottomLeft" or "BottomCenter" or "BottomRight" or "TopJustify" or "MiddleJustify" or "BottomJustify")||
             !Opaque(c.ForeArgb)||!Opaque(c.BackArgb)||Contrast(c.ForeArgb??unchecked((int)0xff000000),c.BackArgb??unchecked((int)0xffffffff))<3)
             throw Reject("Unreadable or unsupported text appearance: "+c.Name);
+    }
+    private static readonly string[] AllowedFontFamilies = ["Arial", "Calibri", "Times New Roman", "Tahoma", "Verdana", "Segoe UI", "Courier New", "Helvetica"];
+    private static bool IsValidBorders(string borders)
+    {
+        var tokens = borders.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return tokens.Length > 0 && tokens.All(t => t is "None" or "All" or "Left" or "Right" or "Top" or "Bottom");
+    }
+    private static bool SafeFormatString(string format) =>
+        format.Length <= 64 &&
+        !format.Any(ch => char.IsControl(ch) || ch is '[' or ']');
+    private static bool ValidateExpression(string expression, IReadOnlyDictionary<string, Type> allowedFields)
+    {
+        if (string.IsNullOrWhiteSpace(expression) || expression.Length > 500)
+            return false;
+        if (expression.Any(ch => char.IsControl(ch) && ch is not ('\r' or '\n' or '\t')))
+            return false;
+        if (expression.Contains(';') || expression.Contains("javascript:", StringComparison.OrdinalIgnoreCase) ||
+            expression.Contains("file://", StringComparison.OrdinalIgnoreCase) ||
+            expression.Contains("http://", StringComparison.OrdinalIgnoreCase) ||
+            expression.Contains("https://", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var matches = BracketedField().Matches(expression);
+        foreach (Match match in matches)
+        {
+            var fieldName = match.Groups[1].Value;
+            if (!allowedFields.ContainsKey(fieldName))
+                return false;
+        }
+        var stripped = BracketedField().Replace(expression, "");
+        if (stripped.Contains('[') || stripped.Contains(']'))
+            return false;
+        return true;
+    }
+    private static IEnumerable<string> ExtractExpressionFields(ReportLayoutControl c)
+    {
+        if (c.Field is not null)
+            yield return c.Field;
+        if (c.Expression is not null)
+        {
+            foreach (Match m in BracketedField().Matches(c.Expression))
+                yield return m.Groups[1].Value;
+        }
     }
     private static bool Opaque(int? value)=>value is null || ((uint)value.Value>>24)==255;
     private static double Contrast(int foreground,int background)
@@ -256,30 +351,11 @@ public static partial class ReportLayoutCodec
         }
         var a=L(foreground);var b=L(background);return (Math.Max(a,b)+.05)/(Math.Min(a,b)+.05);
     }
-    private static bool SafeAddedText(string? text)=>!string.IsNullOrWhiteSpace(text)&&text.Length<=100&&
-        !text.Any(c=>char.IsControl(c)||c is '[' or ']')&&
-        !new[]{"ORIGINAL","COPY","DRAFT","TAX","TOTAL","PRICE","AMOUNT","PAID","APPROVED","SUBTOTAL","GROSS","LHDN"}.Any(x=>text.Contains(x,StringComparison.OrdinalIgnoreCase));
-    private static bool SameGeometry(ReportLayoutControl a,ReportLayoutControl b)=>a.X==b.X&&a.Y==b.Y&&a.Width==b.Width&&a.Height==b.Height;
-
-    private static bool EditableCaption(string name) => name is "colHdr0" or "colHdr1" or "colHdr2" or "colHdr3" or "colHdr6" or "lblSigLeft" or "lblSigRight";
-    private static bool CaptionAllowed(ReportLayoutControl c, ReportLayoutControl original)
-    {
-        if (string.IsNullOrWhiteSpace(c.Text) || c.Text.Length > 48 || c.Text.Any(char.IsControl) || c.Text.Contains('[') || c.Text.Contains(']')) return false;
-        // Financial meaning must not be changed to a different amount.
-        if (original.Text == "Net Amount") return c.Text is "Net Amount" or "Line Net" or "Net (Excl. Tax)";
-        return c.Text == original.Text || c.Name switch
-        {
-            "colHdr0" when original.Text is "#" or "Line" => c.Text is "No." or "Line",
-            "colHdr1" when original.Text == "Item Code" => c.Text is "Item" or "Code" or "Product Code",
-            "colHdr2" when original.Text == "Description" => c.Text is "Item Description" or "Product Description",
-            "colHdr3" when original.Text == "UOM" => c.Text is "Unit" or "Unit of Measure",
-            "lblSigLeft" or "lblSigRight" => c.Text.Length <= 40 && !c.Text.Contains("ORIGINAL", StringComparison.OrdinalIgnoreCase),
-            _ => false
-        };
-    }
-    private static bool Finite(ReportLayoutControl c) => new[] { c.X,c.Y,c.Width,c.Height }.All(float.IsFinite) && c.Width > 0 && c.Height > 0;
-    private static bool Inside(ReportLayoutControl c, ReportLayoutControl b) => c.X >= b.X && c.Y >= b.Y && c.X+c.Width <= b.X+b.Width+.01f && c.Y+c.Height <= b.Y+b.Height+.01f;
-    private static bool Overlap(ReportLayoutControl a, ReportLayoutControl b) => a.X+.1f < b.X+b.Width && b.X+.1f < a.X+a.Width && a.Y+.1f < b.Y+b.Height && b.Y+.1f < a.Y+a.Height;
+    private static bool SafeCaptionText(string text) =>
+        text.Length <= 500 &&
+        !text.Any(ch => (char.IsControl(ch) && ch is not ('\r' or '\n' or '\t')) || ch is '[' or ']') &&
+        !text.Contains("ORIGINAL", StringComparison.OrdinalIgnoreCase);
+    private static bool Finite(ReportLayoutControl c) => new[] { c.X,c.Y,c.Width,c.Height }.All(float.IsFinite) && c.Width >= 1 && c.Height >= 1;
 
     public static DataSet Project(ReportLayoutDocument layout, DataSet input)
     {
@@ -287,7 +363,7 @@ public static partial class ReportLayoutCodec
         var source = input.Tables["Lines"] ?? throw Reject("Missing report lines.");
         if (source.Rows.Count is < 1 or > 2000) throw Reject("Report row count is outside the supported range.");
         var fields = Fields(layout);
-        var used = layout.Bands.SelectMany(b => b.Controls).Select(c => c.Field).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        var used = layout.Bands.SelectMany(b => b.Controls).SelectMany(ExtractExpressionFields).Distinct(StringComparer.Ordinal).ToArray();
         var lines = new DataTable("Lines");
         foreach (var field in used)
         {
@@ -295,10 +371,18 @@ public static partial class ReportLayoutCodec
             if (column is null || !Compatible(column.DataType,fields[field])) throw Reject("Missing or incompatible report field: " + field);
             lines.Columns.Add(field, fields[field]);
         }
-        foreach (DataRow row in source.Rows)
+        if (used.Length == 0)
         {
-            var values = used.Select(f => Normalize(row[f],fields[f])).ToArray();
-            lines.Rows.Add(values);
+            lines.Columns.Add("_Row", typeof(int));
+            for (var i = 0; i < source.Rows.Count; i++) lines.Rows.Add(i + 1);
+        }
+        else
+        {
+            foreach (DataRow row in source.Rows)
+            {
+                var values = used.Select(f => Normalize(row[f],fields[f])).ToArray();
+                lines.Rows.Add(values);
+            }
         }
         var result = new DataSet(); result.Tables.Add(lines); return result;
     }
@@ -315,29 +399,66 @@ public static partial class ReportLayoutCodec
         catch(OverflowException) { throw Reject("Report field exceeds the reviewed numeric range."); }
     }
 
+    internal sealed record NativePageProfile(float Width, float Height, float Left, float Right, float Top, float Bottom, bool? Landscape, string? PaperKind);
+
     /// <summary>Inspect native controls as inert XML using the same strict typed parser as the standard template.</summary>
-    internal static ReportLayoutDocument ImportNativeBands(ReportLayoutDocument prior,XElement bands)
+    internal static ReportLayoutDocument ImportNativeBands(ReportLayoutDocument prior, XElement bands, NativePageProfile? page = null)
     {
-        var target=prior.Target;
-        var source=prior.Dynamic is null?ReadSeedXml(BaselineBytes(target)):DynamicSeedXml(prior);
-        var root=source.Root!;
-        root.Element("Bands")!.ReplaceWith(new XElement(bands));
+        var target = prior.Target;
+        var source = prior.Dynamic is null ? ReadSeedXml(BaselineBytes(target)) : DynamicSeedXml(prior);
+        var root = source.Root!;
+        var incomingBands = new XElement(bands);
+        // DevExpress Web Report Designer serializes Bands in visual order (e.g. TopMargin, PageHeader,
+        // ReportHeader, Detail, ReportFooter, PageFooter, BottomMargin) rather than BandKinds order.
+        // Verify the exact set of 7 unique reviewed BandKinds is present and reorder canonically.
+        var bandElements = incomingBands.Elements().ToArray();
+        if (bandElements.Length != BandKinds.Length)
+            throw Reject("Unreviewed band sequence.");
+        var byKind = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        foreach (var b in bandElements)
+        {
+            var kind = (string?)b.Attribute("ControlType");
+            if (kind is null || !BandKinds.Contains(kind, StringComparer.Ordinal) || !byKind.TryAdd(kind, b))
+                throw Reject("Unreviewed band sequence.");
+        }
+        if (page is not null)
+        {
+            // Keep TopMarginBand/BottomMarginBand heights and Margins in sync whether edited via
+            // Margins properties or by dragging the margin band rulers on the canvas.
+            var topBandH = byKind["TopMarginBand"].Attribute("HeightF")?.Value is { } th ? Number(th) : page.Top;
+            var botBandH = byKind["BottomMarginBand"].Attribute("HeightF")?.Value is { } bh ? Number(bh) : page.Bottom;
+            var topM = Math.Abs(topBandH - page.Top) > 0.5f ? topBandH : page.Top;
+            var botM = Math.Abs(botBandH - page.Bottom) > 0.5f ? botBandH : page.Bottom;
+            byKind["TopMarginBand"].SetAttributeValue("HeightF", topM.ToString("0.##", CultureInfo.InvariantCulture));
+            byKind["BottomMarginBand"].SetAttributeValue("HeightF", botM.ToString("0.##", CultureInfo.InvariantCulture));
+            root.SetAttributeValue("Margins", $"{page.Left.ToString("0.##", CultureInfo.InvariantCulture)}, {page.Right.ToString("0.##", CultureInfo.InvariantCulture)}, {topM.ToString("0.##", CultureInfo.InvariantCulture)}, {botM.ToString("0.##", CultureInfo.InvariantCulture)}");
+            root.SetAttributeValue("PageWidthF", page.Width.ToString("0.#####", CultureInfo.InvariantCulture));
+            root.SetAttributeValue("PageHeightF", page.Height.ToString("0.#####", CultureInfo.InvariantCulture));
+            if (page.PaperKind is not null)
+                root.SetAttributeValue("PaperKind", page.PaperKind);
+            if (page.Landscape == true)
+                root.SetAttributeValue("Landscape", "true");
+            else
+                root.Attribute("Landscape")?.Remove();
+        }
+        incomingBands.ReplaceNodes(BandKinds.Select(k => byKind[k]).ToArray());
+        root.Element("Bands")!.ReplaceWith(incomingBands);
         // Serializer item/ref ordinals are transport bookkeeping, not contract
         // identities. Rebuild only those ordinals; every other property is
         // checked by Import and Validate. No vendor object is deserialized.
-        var count=1;
-        foreach(var node in root.DescendantsAndSelf().Where(x=>x.Attribute("Ref") is not null))
-            node.SetAttributeValue("Ref",count++);
-        foreach(var container in root.Descendants().Where(x=>x.Name.LocalName is "Bands" or "Controls" or "ExpressionBindings"))
+        var count = 1;
+        foreach (var node in root.DescendantsAndSelf().Where(x => x.Attribute("Ref") is not null))
+            node.SetAttributeValue("Ref", count++);
+        foreach (var container in root.Descendants().Where(x => x.Name.LocalName is "Bands" or "Controls" or "ExpressionBindings"))
         {
-            var n=0;
-            foreach(var child in container.Elements())
+            var n = 0;
+            foreach (var child in container.Elements())
             {
-                if(!Regex.IsMatch(child.Name.LocalName,"^Item[0-9]+$")||child.Name.Namespace!=XNamespace.None) throw Reject("Unsupported native collection.");
-                child.Name="Item"+(++n).ToString(CultureInfo.InvariantCulture);
+                if (!Regex.IsMatch(child.Name.LocalName, "^Item[0-9]+$") || child.Name.Namespace != XNamespace.None) throw Reject("Unsupported native collection.");
+                child.Name = "Item" + (++n).ToString(CultureInfo.InvariantCulture);
             }
         }
-        return Validate(Import(target,Encoding.UTF8.GetBytes(source.ToString(SaveOptions.DisableFormatting)),prior.Dynamic),target);
+        return Validate(Import(target, Encoding.UTF8.GetBytes(source.ToString(SaveOptions.DisableFormatting)), prior.Dynamic), target);
     }
 
     public static DataSet CreateSample(string target) => CreateSample(Fields(target));
@@ -385,19 +506,26 @@ public static partial class ReportLayoutCodec
             while (depthReader.Read()) if (depthReader.Depth > 12) throw Reject("Seed is too deeply nested.");
         var document = XDocument.Load(reader, LoadOptions.None);
         var root = document.Root ?? throw Reject("Missing root.");
-        Node(root, "XtraReportsLayoutSerializer", "SerializerVersion Ref ControlType DisplayName Margins PaperKind PageWidthF PageHeightF Version DataMember");
+        Node(root, "XtraReportsLayoutSerializer", "SerializerVersion Ref ControlType DisplayName Margins PaperKind PageWidthF PageHeightF Landscape Version DataMember");
         var standard = (dynamic is null?ReadSeedXml(BaselineBytes(target)):DynamicSeedXml(DynamicBaseline(target,dynamic))).Root ?? throw Reject("Missing standard root.");
+        var paperKindRaw = Required(root, "PaperKind");
         if (Required(root, "ControlType") != Required(standard,"ControlType") ||
             Required(root, "DataMember") != Required(standard,"DataMember") ||
             Required(root, "SerializerVersion") != "26.1.3.0" ||
-            Required(root, "Version") != "26.1" || Required(root, "PaperKind") != "A4" ||
+            Required(root, "Version") != "26.1" ||
+            paperKindRaw is not ("A4" or "A5" or "Letter" or "Legal") ||
             Required(root, "DisplayName") != Required(standard,"DisplayName"))
             throw Reject("Unreviewed root type, serializer, source or page profile.");
         var margins = Numbers(Required(root, "Margins"), 4);
         var width = Number(Required(root, "PageWidthF"));
         var height = Number(Required(root, "PageHeightF"));
-        if (Math.Abs(width - 826.77167f) > .01f || Math.Abs(height - 1169.2914f) > .01f ||
-            margins.Any(m => m != 50)) throw Reject("Unexpected paper dimensions.");
+        bool? landscape = Optional(root, "Landscape") == "true" ? true : null;
+        string? paperKind = paperKindRaw == "A4" ? null : paperKindRaw;
+        if (width is < 300 or > 2000 || height is < 300 or > 2000 ||
+            margins.Any(m => m is < 0 or > 300) ||
+            margins[0] + margins[1] >= width - 100 ||
+            margins[2] + margins[3] >= height - 100)
+            throw Reject("Unexpected paper dimensions.");
         var bandContainer = OnlyChild(root, "Bands");
         Node(bandContainer, "Bands", "");
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -419,7 +547,7 @@ public static partial class ReportLayoutCodec
         var count = 0;
         foreach (var band in Items(bandContainer))
         {
-            Node(band, band.Name.LocalName, "Ref ControlType Name HeightF KeepTogether Dpi Padding TextAlignment");
+            Node(band, band.Name.LocalName, "Ref ControlType Name HeightF KeepTogether Dpi Padding TextAlignment Expanded Visible PageBreak KeepTogetherWithDetailReports PrintOn RepeatEveryPage Font ForeColor BackColor Borders BorderWidth BorderDashStyle BorderColor");
             Ref(band);
             ValidateBenignLayoutAttrs(band, null);
             var kind = Required(band, "ControlType");
@@ -428,15 +556,14 @@ public static partial class ReportLayoutCodec
             var name = Name(band);
             var bandHeight = Number(Required(band, "HeightF"));
             var keep = Optional(band, "KeepTogether");
-            if (keep is not null && (kind != "DetailBand" || keep != "true"))
+            if (keep is not null && keep is not ("true" or "false"))
                 throw Reject("Unreviewed band behavior.");
-            if (bandHeight <= 0 || bandHeight > height - margins[2] - margins[3])
+            if (bandHeight < 0 || bandHeight > 1200)
                 throw Reject("Band outside paper bounds.");
             var controls = new List<ReportLayoutControl>();
             var bandChildren = ChildrenWithoutStylePriority(band, Ref);
             if (bandChildren.Length > 0)
             {
-                if (kind is "TopMarginBand" or "BottomMarginBand") throw Reject("Margin controls not in profile.");
                 if (bandChildren.Length != 1 || bandChildren[0].Name != "Controls") throw Reject("Unexpected child of " + band.Name);
                 var controlContainer = bandChildren[0];
                 Node(controlContainer, "Controls", "");
@@ -447,9 +574,9 @@ public static partial class ReportLayoutCodec
                     const string geometry = "Ref ControlType Name LocationFloat SizeF";
                     Node(control, control.Name.LocalName, type switch
                     {
-                        "XRLabel" => geometry + " Text TextAlignment TextFormatString Font BackColor ForeColor Multiline Padding CanGrow CanShrink WordWrap Dpi AnchorVertical AnchorHorizontal",
-                        "XRLine" => geometry + " ForeColor LineWidth LineStyle LineDirection Padding Dpi AnchorVertical AnchorHorizontal",
-                        "XRPageInfo" => geometry + " TextAlignment TextFormatString Font PageInfo Padding Dpi",
+                        "XRLabel" => geometry + " Text TextAlignment TextFormatString Font BackColor ForeColor Multiline Padding CanGrow CanShrink WordWrap Dpi AnchorVertical AnchorHorizontal Angle AllowMarkupText AutoWidth KeepTogether Visible LineSpacing ProcessDuplicatesMode ProcessDuplicatesTarget ProcessNullValues Borders BorderWidth BorderDashStyle BorderColor NullValueText",
+                        "XRLine" => geometry + " ForeColor LineWidth LineStyle LineDirection Padding Dpi AnchorVertical AnchorHorizontal Visible",
+                        "XRPageInfo" => geometry + " TextAlignment TextFormatString Font PageInfo Padding Dpi AutoWidth Visible StartPageNumber Borders BorderWidth BorderDashStyle BorderColor",
                         _ => throw Reject("Unsupported control: " + type)
                     });
                     Ref(control);
@@ -457,28 +584,37 @@ public static partial class ReportLayoutCodec
                     var controlName = Name(control);
                     var xy = Numbers(Required(control, "LocationFloat"), 2);
                     var wh = Numbers(Required(control, "SizeF"), 2);
-                    // Current A4 seeds round the usable width to whole report units.
-                    if (wh.Any(n => n <= 0) || xy[0] + wh[0] > width - margins[0] - margins[1] + .5f ||
-                        xy[1] + wh[1] > bandHeight + .5f) throw Reject("Control outside review profile bounds: " + controlName);
+                    if (wh.Any(n => n < 1) || xy[0] + wh[0] > width - margins[0] - margins[1] + 4f ||
+                        xy[1] + wh[1] > bandHeight + 4f) throw Reject("Control outside review profile bounds: " + controlName);
                     var text = Optional(control, "Text");
                     var format = Optional(control, "TextFormatString");
+                    if (string.IsNullOrEmpty(format)) format = null;
                     var alignment = Optional(control, "TextAlignment");
-                    if (alignment is not (null or "TopLeft" or "TopRight" or "TopCenter" or "MiddleLeft" or "MiddleCenter" or "MiddleRight" or "BottomLeft" or "BottomCenter" or "BottomRight")) throw Reject("Unreviewed text alignment.");
+                    if (alignment is not (null or "TopLeft" or "TopRight" or "TopCenter" or "MiddleLeft" or "MiddleCenter" or "MiddleRight" or "BottomLeft" or "BottomCenter" or "BottomRight" or "TopJustify" or "MiddleJustify" or "BottomJustify"))
+                        throw Reject("Unreviewed text alignment.");
                     if (text is not null && (text.Length > 2000 || text.Contains('[') || text.Contains(']')))
                         throw Reject("Unreviewed literal text.");
-                    if (format is not (null or "{0:N2}" or "{0:N4}" or "{0:dd/MM/yyyy}" or "{0:0.####}" or "Page {0} of {1}"))
+                    if (format is not null && !SafeFormatString(format))
                         throw Reject("Unreviewed field format.");
-                    if ((type == "XRPageInfo") != (format == "Page {0} of {1}")) throw Reject("Invalid page-info format.");
                     float? fontSize = null;
+                    string? fontFamily = null;
                     var bold = false;
+                    bool? italic = null;
+                    bool? underline = null;
                     var font = Optional(control, "Font");
                     if (font is not null)
                     {
                         var match = FontPattern().Match(font);
-                        if (!match.Success) throw Reject("Unreviewed font.");
-                        fontSize = Number(match.Groups[1].Value);
-                        bold = string.Equals(match.Groups[2].Value, "Bold", StringComparison.Ordinal);
-                        if (fontSize is < 8 or > 24) throw Reject("Font size out of permitted range.");
+                        if (!match.Success) throw Reject("Unreviewed font: " + font);
+                        var fam = match.Groups[1].Value;
+                        if (!string.Equals(fam, "Arial", StringComparison.Ordinal))
+                            fontFamily = fam;
+                        fontSize = Number(match.Groups[2].Value);
+                        var styleStr = match.Groups[3].Value;
+                        bold = styleStr.Contains("Bold", StringComparison.Ordinal);
+                        if (styleStr.Contains("Italic", StringComparison.Ordinal)) italic = true;
+                        if (styleStr.Contains("Underline", StringComparison.Ordinal)) underline = true;
+                        if (fontSize is < 6 or > 48) throw Reject("Font size out of permitted range.");
                     }
                     else if (type is "XRLabel" or "XRPageInfo")
                     {
@@ -486,35 +622,83 @@ public static partial class ReportLayoutCodec
                         fontSize = 9f;
                     }
                     string? field = null;
+                    string? expression = null;
+                    string? summaryFunc = null;
+                    string? summaryRunning = null;
                     var controlChildren = ChildrenWithoutStylePriority(control, Ref);
-                    if (controlChildren.Length > 0)
+                    foreach (var child in controlChildren)
                     {
-                        if (type != "XRLabel" || !string.IsNullOrEmpty(text)) throw Reject("Unsupported binding context.");
-                        text = null;
-                        if (controlChildren.Length != 1 || controlChildren[0].Name != "ExpressionBindings")
+                        if (child.Name == "ExpressionBindings")
+                        {
+                            if (type != "XRLabel") throw Reject("Unsupported binding context.");
+                            Node(child, "ExpressionBindings", "");
+                            var bindingItems = Items(child).ToArray();
+                            if (bindingItems.Length > 0)
+                            {
+                                text = null;
+                                var textBinding = bindingItems.FirstOrDefault(b =>
+                                    string.Equals(Optional(b, "EventName"), "BeforePrint", StringComparison.Ordinal) &&
+                                    string.Equals(Optional(b, "PropertyName"), "Text", StringComparison.Ordinal));
+                                if (textBinding is null || bindingItems.Length != 1)
+                                    throw Reject("Unsupported expression event.");
+                                Node(textBinding, textBinding.Name.LocalName, "Ref EventName PropertyName Expression");
+                                Ref(textBinding);
+                                if (textBinding.HasElements)
+                                    throw Reject("Unsupported expression event.");
+                                var rawExpr = Required(textBinding, "Expression").Trim();
+                                if (rawExpr.Length >= 3 && rawExpr[0] == '[' && rawExpr[^1] == ']' &&
+                                    Identifier().IsMatch(rawExpr[1..^1]) && fields.ContainsKey(rawExpr[1..^1]))
+                                {
+                                    field = rawExpr[1..^1];
+                                }
+                                else if (ValidateExpression(rawExpr, fields))
+                                {
+                                    expression = rawExpr;
+                                }
+                                else
+                                {
+                                    throw Reject("Unapproved field expression.");
+                                }
+                            }
+                        }
+                        else if (child.Name == "Summary")
+                        {
+                            if (type != "XRLabel") throw Reject("Unexpected child of " + control.Name);
+                            Node(child, "Summary", "Ref Running Func IgnoreNullValues FormatString TreatStringsAsNumerics");
+                            Ref(child);
+                            var running = Optional(child, "Running");
+                            var func = Optional(child, "Func") ?? "Sum";
+                            if (running is not (null or "None"))
+                            {
+                                summaryRunning = running;
+                                summaryFunc = func;
+                            }
+                        }
+                        else
+                        {
                             throw Reject("Unexpected child of " + control.Name);
-                        var bindings = controlChildren[0];
-                        Node(bindings, "ExpressionBindings", "");
-                        var binding = Items(bindings).SingleOrDefault() ?? throw Reject("Missing binding.");
-                        Node(binding, "Item1", "Ref EventName PropertyName Expression");
-                        Ref(binding);
-                        if (binding.HasElements || Required(binding, "EventName") != "BeforePrint" ||
-                            Required(binding, "PropertyName") != "Text") throw Reject("Unsupported expression event.");
-                        var expression = Required(binding, "Expression");
-                        if (expression.Length < 3 || expression[0] != '[' || expression[^1] != ']' ||
-                            !fields.ContainsKey(field = expression[1..^1])) throw Reject("Unapproved field expression.");
+                        }
                     }
+                    var rawBorders = Optional(control, "Borders");
+                    string? borders = rawBorders is null or "None" ? null : rawBorders;
+                    int? borderArgb = borders is null ? null : BackColorArgb(Optional(control, "BorderColor"));
+                    float? borderWidth = borders is not null && Optional(control, "BorderWidth") is { } bwStr ? Number(bwStr) : null;
+                    string? lineDir = type == "XRLine" && Optional(control, "LineDirection") is { } ld && ld != "Horizontal" ? ld : null;
+                    float? lineWidth = type == "XRLine" && Optional(control, "LineWidth") is { } lwStr && Number(lwStr) is var lwVal && Math.Abs(lwVal - 1f) > 0.01f ? lwVal : null;
+                    string? lineStyle = type == "XRLine" && Optional(control, "LineStyle") is { } ls && ls != "Solid" ? ls : null;
+                    string? pageInfo = type == "XRPageInfo" && Optional(control, "PageInfo") is { } pi && pi != "NumberOfTotal" ? pi : null;
+
                     controls.Add(new(type, controlName, xy[0], xy[1], wh[0], wh[1], text, field, format,
-                        alignment, fontSize, bold, ColorArgb(Optional(control, "ForeColor")), ColorArgb(Optional(control, "BackColor"))));
+                        alignment, fontSize, bold, ColorArgb(Optional(control, "ForeColor")), BackColorArgb(Optional(control, "BackColor")),
+                        expression, summaryFunc, summaryRunning, fontFamily, italic, underline, borders, borderArgb, borderWidth,
+                        lineDir, lineWidth, lineStyle, pageInfo));
                 }
             }
             bands.Add(new(kind, name, bandHeight, keep == "true", controls.ToArray()));
         }
-        if (bands.Count != BandKinds.Length || bands[0].Height != margins[2] || bands[1].Height != margins[3])
+        if (bands.Count != BandKinds.Length)
             throw Reject("Missing or incompatible bands.");
-        var actualFields = bands.SelectMany(b => b.Controls).Select(c => c.Field).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        if (!fields.Keys.Where(f => !OptionalFields.Contains(f, StringComparer.Ordinal)).All(actualFields.Contains)) throw Reject("Pilot source field dependencies changed.");
-        return new(target, Required(root, "DisplayName"), width, height, margins[0], margins[1], margins[2], margins[3], bands.ToArray(),dynamic);
+        return new(target, Required(root, "DisplayName"), width, height, margins[0], margins[1], margins[2], margins[3], bands.ToArray(), dynamic, landscape, paperKind);
     }
 
     private static XElement[] ChildrenWithoutStylePriority(XElement element, Action<XElement> checkRef)
@@ -542,17 +726,33 @@ public static partial class ReportLayoutCodec
     {
         if (Optional(element, "Dpi") is { } dpi && Number(dpi) != 100f) throw Reject("Unsupported report DPI.");
         if (Optional(element, "Padding") is { } padding) _ = Numbers(padding, 5);
-        foreach (var flag in new[] { "Multiline", "CanGrow", "CanShrink", "WordWrap" })
+        foreach (var flag in new[] { "Multiline", "CanGrow", "CanShrink", "WordWrap", "KeepTogether", "Expanded" })
             if (Optional(element, flag) is { } val && val is not ("true" or "false")) throw Reject("Invalid layout boolean attribute.");
+        if (Optional(element, "Visible") is { } vis && vis != "true") throw Reject("Controls and bands cannot be hidden.");
+        if (Optional(element, "PageBreak") is { } pb && pb != "None") throw Reject("Unsupported band page break.");
+        if (Optional(element, "KeepTogetherWithDetailReports") is { } ktd && ktd != "false") throw Reject("Unsupported band keep-together setting.");
+        if (Optional(element, "PrintOn") is { } po && po != "AllPages") throw Reject("Unsupported band PrintOn setting.");
+        if (Optional(element, "RepeatEveryPage") is { } rep && rep != "false") throw Reject("Unsupported band repeat setting.");
+        if (Optional(element, "ProcessDuplicatesMode") is { } pdm && pdm != "Leave") throw Reject("Unsupported ProcessDuplicatesMode.");
+        if (Optional(element, "ProcessDuplicatesTarget") is { } pdt && pdt != "Value") throw Reject("Unsupported ProcessDuplicatesTarget.");
+        if (Optional(element, "ProcessNullValues") is { } pnv && pnv != "Leave") throw Reject("Unsupported ProcessNullValues.");
+        if (Optional(element, "LineSpacing") is { } lsp) _ = Number(lsp);
+        if (Optional(element, "StartPageNumber") is { } spn && Number(spn) != 1f) throw Reject("Unsupported StartPageNumber.");
+        if (Optional(element, "Borders") is { } bdr && !IsValidBorders(bdr)) throw Reject("Unsupported border setting.");
+        if (Optional(element, "BorderWidth") is { } bw) _ = Number(bw);
+        if (Optional(element, "BorderDashStyle") is { } bds && bds is not ("Solid" or "Dash" or "Dot" or "DashDot" or "DashDotDot")) throw Reject("Unsupported border dash style.");
+        if (Optional(element, "AutoWidth") is { } aw && aw is not ("true" or "false")) throw Reject("Invalid AutoWidth attribute.");
+        if (Optional(element, "AllowMarkupText") is { } amt && amt != "false") throw Reject("Markup text is not supported.");
+        if (Optional(element, "Angle") is { } angle && Number(angle) != 0f) throw Reject("Rotated labels are not supported.");
         if (Optional(element, "AnchorVertical") is { } av && av is not ("None" or "Top" or "Bottom" or "Both")) throw Reject("Unsupported vertical anchor.");
         if (Optional(element, "AnchorHorizontal") is { } ah && ah is not ("None" or "Left" or "Right" or "Both")) throw Reject("Unsupported horizontal anchor.");
         if (controlType == "XRLine")
         {
-            if (Optional(element, "LineDirection") is { } dir && dir != "Horizontal") throw Reject("Only horizontal lines are supported.");
-            if (Optional(element, "LineWidth") is { } lw && Number(lw) is < 1 or > 10) throw Reject("Unsupported line width.");
+            if (Optional(element, "LineDirection") is { } dir && dir is not ("Horizontal" or "Vertical" or "Slant" or "BackSlant")) throw Reject("Unsupported line direction.");
+            if (Optional(element, "LineWidth") is { } lw && Number(lw) is < 0.5f or > 20) throw Reject("Unsupported line width.");
             if (Optional(element, "LineStyle") is { } ls && ls is not ("Solid" or "Dash" or "Dot" or "DashDot" or "DashDotDot")) throw Reject("Unsupported line style.");
         }
-        if (controlType == "XRPageInfo" && Optional(element, "PageInfo") is { } pi && pi != "NumberOfTotal")
+        if (controlType == "XRPageInfo" && Optional(element, "PageInfo") is { } pi && pi is not ("NumberOfTotal" or "Number" or "DateTime" or "RomNum" or "None"))
             throw Reject("Unsupported page-info mode.");
     }
     private static InvalidDataException Reject(string message) => new(message);
@@ -575,9 +775,17 @@ public static partial class ReportLayoutCodec
     }
     private static void Node(XElement e, string name, string allowedAttributes)
     {
-        if (e.Name != name || e.Attributes().Any(a => a.IsNamespaceDeclaration || a.Name.Namespace != XNamespace.None ||
-            !allowedAttributes.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(a.Name.LocalName, StringComparer.Ordinal)) ||
-            e.Nodes().Any(n => n is not XElement && n is not XComment && (n is not XText t || !string.IsNullOrWhiteSpace(t.Value))))
+        if (e.Name != name)
+            throw Reject("Unexpected serializer element " + e.Name);
+        var allowed = allowedAttributes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var badAttrs = e.Attributes()
+            .Where(a => a.IsNamespaceDeclaration || a.Name.Namespace != XNamespace.None ||
+                        !allowed.Contains(a.Name.LocalName, StringComparer.Ordinal))
+            .Select(a => a.Name.ToString())
+            .ToArray();
+        if (badAttrs.Length > 0)
+            throw Reject($"Unexpected serializer attributes at {e.Name}: {string.Join(", ", badAttrs)}");
+        if (e.Nodes().Any(n => n is not XElement && n is not XComment && (n is not XText t || !string.IsNullOrWhiteSpace(t.Value))))
             throw Reject("Unexpected serializer content at " + e.Name);
     }
     private static float Number(string value)
@@ -592,17 +800,35 @@ public static partial class ReportLayoutCodec
         if (numbers.Length != count) throw Reject("Invalid coordinate or margin.");
         return numbers;
     }
+    private static int? BackColorArgb(string? value)
+    {
+        if (value is null || string.Equals(value, "Transparent", StringComparison.OrdinalIgnoreCase))
+            return null;
+        var argb = ColorArgb(value);
+        if (argb is int v && ((uint)v >> 24) == 0)
+            return null;
+        return argb;
+    }
     private static int? ColorArgb(string? value)
     {
         if (value is null) return null;
         if (!value.Contains(',')) { var color=System.Drawing.Color.FromName(value); if(color.IsKnownColor) return color.ToArgb(); }
+        var raw = value.Split(',');
+        if (raw.Length == 3)
+        {
+            var rgb = raw.Select(v => Number(v.Trim())).ToArray();
+            if (rgb.Any(p => p > 255 || p != MathF.Truncate(p))) throw Reject("Invalid colour.");
+            return unchecked((int)(0xFF000000u | ((uint)(int)rgb[0] << 16) | ((uint)(int)rgb[1] << 8) | (uint)(int)rgb[2]));
+        }
         var parts = Numbers(value, 4);
         if (parts.Any(p => p > 255 || p != MathF.Truncate(p))) throw Reject("Invalid colour.");
         return unchecked(((int)parts[0] << 24) | ((int)parts[1] << 16) | ((int)parts[2] << 8) | (int)parts[3]);
     }
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex Identifier();
-    [GeneratedRegex("^Arial, ([0-9]+(?:\\.[0-9]+)?)pt(?:, style=(Bold|Regular))?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("\\[([A-Za-z_][A-Za-z0-9_]{0,63})\\]", RegexOptions.CultureInvariant)]
+    private static partial Regex BracketedField();
+    [GeneratedRegex("^(Arial|Calibri|Times New Roman|Tahoma|Verdana|Segoe UI|Courier New|Helvetica), ([0-9]+(?:\\.[0-9]+)?)pt(?:, style=((?:Bold|Italic|Regular|Underline|Strikeout)(?:,\\s*(?:Bold|Italic|Regular|Underline|Strikeout))*))?$", RegexOptions.CultureInvariant)]
     private static partial Regex FontPattern();
 }
 

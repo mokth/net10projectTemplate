@@ -299,35 +299,6 @@
             }
         </section>
 
-        @if (NativeRow is not null && NativeLease != Guid.Empty)
-        {
-            <section class="iv-card rc-native" id="report-native-designer" role="dialog" aria-modal="true" aria-label="DevExpress report designer">
-                <div class="rc-toolbar rc-native__header">
-                    <span class="rc-native__title">Editing <strong>@NativeRow.Name</strong> — v@(NativeRow.Number). Save in the designer, then click <strong>Review changes</strong>.</span>
-                    <div class="rc-actions">
-                        <DxButton Text="Review changes"
-                                  IconCssClass="fa-solid fa-file-pdf"
-                                  RenderStyle="ButtonRenderStyle.Primary"
-                                  Enabled="@(!IsBusy)"
-                                  Click="@ReviewNativeAsync" />
-                        <DxButton Text="Close designer"
-                                  IconCssClass="fa-solid fa-xmark"
-                                  RenderStyle="ButtonRenderStyle.Secondary"
-                                  Enabled="@(!IsBusy)"
-                                  Click="@CloseNativeAsync" />
-                    </div>
-                </div>
-                @if (!string.IsNullOrWhiteSpace(ErrorMessage))
-                {
-                    <div class="iv-toast iv-toast--err mb-2" role="alert">
-                        <span>@ErrorMessage</span>
-                        <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss error">×</button>
-                    </div>
-                }
-                <DxReportDesigner @key="NativeLease" ReportName="@NativeReportName" Width="100%" Height="calc(100vh - 96px)" />
-            </section>
-        }
-
         @if (PreviewRow is not null && PreviewUrl is not null)
         {
             <section class="iv-card">
@@ -408,3 +379,34 @@
         </FooterContentTemplate>
     </DxPopup>
 </div>
+
+@if (Data is not null && NativeRow is not null && NativeLease != Guid.Empty)
+{
+    <section class="rc-native" id="report-native-designer" role="dialog" aria-modal="true" aria-label="DevExpress report designer">
+        <div class="rc-toolbar rc-native__header">
+            <span class="rc-native__title">Editing <strong>@NativeRow.Name</strong> — v@(NativeRow.Number). Use <strong>Menu → Save</strong> (Ctrl+S) to save your draft, then click <strong>Review &amp; publish</strong> or <strong>Close designer</strong>.</span>
+            <div class="rc-actions">
+                <DxButton Text="Review &amp; publish"
+                          IconCssClass="fa-solid fa-file-pdf"
+                          RenderStyle="ButtonRenderStyle.Primary"
+                          Enabled="@(!IsBusy)"
+                          Click="@ReviewNativeAsync" />
+                <DxButton Text="Close designer"
+                          IconCssClass="fa-solid fa-xmark"
+                          RenderStyle="ButtonRenderStyle.Secondary"
+                          Enabled="@(!IsBusy)"
+                          Click="@CloseNativeAsync" />
+            </div>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err mb-2" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss error">×</button>
+            </div>
+        }
+        <div class="rc-native__body">
+            <DxReportDesigner @key="NativeLease" ReportName="@NativeReportName" Width="100%" Height="100%" />
+        </div>
+    </section>
+}

@@ -104,8 +104,21 @@ public sealed class ReportLayoutCentreService(IDbContextFactory<AppDbContext> fa
 
     public async Task StageNativeStorageAsync(ClaimsPrincipal principal,Guid leaseId,byte[] candidate,CancellationToken ct=default)
     {
+        var target=nativeDesigner.Context(leaseId,principal);
         var access=await NativeStorageAccess(principal,leaseId,ct);
-        nativeDesigner.Stage(leaseId,access.Actor,access.Version,candidate);
+        var projected=nativeDesigner.Stage(leaseId,access.Actor,access.Version,candidate);
+        await VerifyLiveContract(principal,target.Module,target.DocType,projected,ct);
+        var payload=Payload(projected,projected.Target);
+        if(!access.Version.LayoutHash.SequenceEqual(payload.Hash))
+        {
+            var confirmation=new ReportLayoutConfirmation(access.Version.VersionId,access.Version.RowVersion,payload.Hash,payload.ContractHash);
+            var saved=await _store.MutateAsync(
+                new(access.Actor,target.CompanyScope),
+                new(target.Module,target.DocType),
+                new(Guid.NewGuid(),Guid.NewGuid(),access.Version.VersionId,access.Version.RowVersion,ReportLayoutMutationKind.Save,payload,confirmation),
+                ct);
+            nativeDesigner.CommitPersisted(leaseId,access.Actor,saved.RowVersion,saved.LayoutHash,projected);
+        }
     }
 
     public async Task ValidateNativeStorageAsync(ClaimsPrincipal principal,Guid leaseId,byte[] candidate,CancellationToken ct=default)
