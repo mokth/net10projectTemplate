@@ -18,6 +18,7 @@ internal static class ReportLayoutBuilder
         layout = ReportLayoutCodec.Validate(layout, layout.Target);
         var text = mark switch { ReportLayoutRenderMark.Sample => "SAMPLE / DESIGN PREVIEW", ReportLayoutRenderMark.Draft => "DRAFT", ReportLayoutRenderMark.CurrentCopy => "CURRENT COPY", _ => throw new InvalidDataException("Unknown copy marking.") };
         var report = new XtraReport { DisplayName=layout.Title, PaperKind=DXPaperKind.A4,
+            Font=new DXFont("Arial",9f,DXFontStyle.Regular),
             Margins=new DXMargins(layout.Left,layout.Right,layout.Top,layout.Bottom), DataSource=data, DataMember="Lines" };
         try
         {

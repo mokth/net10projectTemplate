@@ -177,6 +177,17 @@ public sealed class ReportAuthorizationAndWiringTests
     }
 
     [Fact]
+    public void AppSettings_DefaultsCentralReportDesignerFeatureFlagsToOff()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(RepoRoot, "ErpWeb", "appsettings.json")));
+        var features = doc.RootElement.GetProperty("Features");
+        Assert.False(features.GetProperty("ReportLayouts").GetBoolean());
+        Assert.False(features.GetProperty("ReportDefaults").GetBoolean());
+        Assert.False(features.GetProperty("ReportDesigner").GetBoolean());
+    }
+
+    [Fact]
     public void ReportPrintDialog_DeclaresShowFooterTrueWithFooterContentTemplate()
     {
         var dialogPath = Path.Combine(RepoRoot, "ErpWeb.UI", "Components", "Reporting", "ReportPrintDialog.razor");

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Claims;
 using System.Xml;
 using System.Xml.Linq;
@@ -149,8 +148,13 @@ public sealed class NativeReportDesignerBridge(IConfiguration configuration, INa
         // Compare attribute values, not their XML serialization order. Child
         // order and all non-layout data still have to match exactly.
         foreach(var root in new[]{before.Root!,after.Root!})
+        {
+            if((string?)root.Attribute("Dpi")=="100") root.Attribute("Dpi")?.Remove();
+            foreach(var emptySheet in root.Elements("StyleSheet").Where(e=>!e.HasElements&&e.Attributes().All(a=>a.Name.LocalName=="Ref")).ToArray())
+                emptySheet.Remove();
             foreach(var element in root.DescendantsAndSelf())
                 element.ReplaceAttributes(element.Attributes().OrderBy(a=>a.Name.ToString(),StringComparer.Ordinal).Select(a=>new XAttribute(a)).ToArray());
+        }
         var oldBands=before.Root?.Elements("Bands").SingleOrDefault()??throw new InvalidDataException("Missing native bands.");
         var editedBands=after.Root?.Elements("Bands").SingleOrDefault()??throw new InvalidDataException("Missing edited bands.");
         var oldMark=FindControl(oldBands,"ServerCopyMark");
@@ -167,14 +171,11 @@ public sealed class NativeReportDesignerBridge(IConfiguration configuration, INa
         return ReportLayoutCodec.ImportNativeBands(layout,editedBands);
     }
 
-    private static (float,float) Pair(string text)
+    public bool IsLeaseActive(Guid id)
     {
-        var parts=text.Split(',');
-        if(parts.Length!=2 || !float.TryParse(parts[0],NumberStyles.Float,CultureInfo.InvariantCulture,out var a) ||
-            !float.TryParse(parts[1],NumberStyles.Float,CultureInfo.InvariantCulture,out var b) || !float.IsFinite(a) || !float.IsFinite(b))
-            throw new InvalidDataException("Invalid native geometry.");
-        return (a,b);
+        lock(_gate) { Sweep(); return Enabled && _leases.ContainsKey(id); }
     }
+
     private static XElement FindControl(XElement doc,string name)
     {
         var found=doc.Descendants().Where(e=>(string?)e.Attribute("Name")==name).ToArray();

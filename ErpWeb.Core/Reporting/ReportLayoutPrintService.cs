@@ -96,7 +96,10 @@ public sealed class ReportLayoutPrintService(ReportLayoutCentreService layouts, 
         var key=recordKey?request.Key.RecordId?.ToString(System.Globalization.CultureInfo.InvariantCulture):request.Key.DocumentNo;
         if(string.IsNullOrWhiteSpace(key)) throw new InvalidDataException("Exact document key required.");
         var expected=$"{request.Actor.CompanyCode}|{request.Actor.BranchCode}|{key}"+(request.Key.Revision is int revision?$"|{revision}":"");
+        var isSelfBilled=request.Descriptor.Module==ReportModules.Procurement &&
+            request.Descriptor.DocType is ReportDocTypes.SelfBilledInvoice or ReportDocTypes.SelfBilledCreditNote or ReportDocTypes.SelfBilledDebitNote;
         string? status=null;
+        string? irbmStatus=null;
         foreach(DataRow row in rows.Rows)
         {
             var company=rows.Columns.Contains("Header_CompanyCode")?"Header_CompanyCode":"CompanyCode";
@@ -118,8 +121,22 @@ public sealed class ReportLayoutPrintService(ReportLayoutCentreService layouts, 
                 (status is not null&&status!=value.Trim()))
                 throw new InvalidDataException("Inconsistent or missing authorized document status.");
             status=value.Trim();
+            if(isSelfBilled)
+            {
+                if(!rows.Columns.Contains("Header_IrbmStatus"))
+                    throw new InvalidDataException("Missing e-Invoice status column for self-billed report.");
+                var rawIrbm=row["Header_IrbmStatus"];
+                var currentIrbm=rawIrbm is null || rawIrbm==DBNull.Value ? string.Empty
+                    : rawIrbm is string text ? text.Trim() : throw new InvalidDataException("Invalid e-Invoice status value.");
+                if(irbmStatus is not null && !string.Equals(irbmStatus,currentIrbm,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Inconsistent e-Invoice status across report rows.");
+                irbmStatus=currentIrbm;
+            }
         }
-        return ReportLayoutPolicy.GetCopyMark(request.Descriptor.Module,request.Descriptor.DocType,status) switch
+        var copyMark=isSelfBilled
+            ? ReportLayoutPolicy.GetSelfBilledCopyMark(status,irbmStatus)
+            : ReportLayoutPolicy.GetCopyMark(request.Descriptor.Module,request.Descriptor.DocType,status);
+        return copyMark switch
         {
             ReportLayoutPolicy.CopyMark.Draft=>ReportLayoutRenderMark.Draft,
             ReportLayoutPolicy.CopyMark.CurrentCopy=>ReportLayoutRenderMark.CurrentCopy,

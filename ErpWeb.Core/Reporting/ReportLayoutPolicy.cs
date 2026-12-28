@@ -60,4 +60,18 @@ public static class ReportLayoutPolicy
             (ReportModules.SubCon,ReportDocTypes.SendOut or ReportDocTypes.ReceiveBack,"POSTED")=>CopyMark.CurrentCopy,
             _ => CopyMark.Denied
         };
+
+    // Self-billed purchase documents do not use ERP POST/ROLLBACK; their active
+    // lifecycle is driven by LHDN MyInvois status (IrbmStatus), while historical
+    // pre-retirement rows may carry legacy Status = "POSTED" with blank IrbmStatus.
+    public static CopyMark GetSelfBilledCopyMark(string? operationalStatus, string? irbmStatus)
+    {
+        var status = operationalStatus?.Trim().ToUpperInvariant() ?? string.Empty;
+        var irbm = irbmStatus?.Trim().ToUpperInvariant() ?? string.Empty;
+        if (status is not ("NEW" or "POSTED")) return CopyMark.Denied;
+        if (irbm is "CANCELLED" or "REJECTED" or "INVALID" or "SUBMITTING" or "SUBMITTED") return CopyMark.Denied;
+        if (irbm == "VALID" || (irbm.Length == 0 && status == "POSTED")) return CopyMark.CurrentCopy;
+        if (status == "NEW" && irbm is "" or "NEW" or "FAILED") return CopyMark.Draft;
+        return CopyMark.Denied;
+    }
 }

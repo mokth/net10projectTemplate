@@ -1,8 +1,202 @@
-.report-centre { display: grid; gap: 1rem; }
-.rc-toolbar, .rc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.rc-select { width: auto; min-width: 12rem; max-width: 100%; }
-.rc-actions { white-space: nowrap; }
-.rc-pdf { width: 100%; min-height: 65vh; border: 1px solid var(--bs-border-color, #dee2e6); margin-top: 1rem; }
-.report-centre .table td { overflow-wrap: anywhere; }
-.rc-native { position: fixed; inset: 0; z-index: 1050; background: var(--bs-body-bg, #fff); padding: .75rem; overflow: auto; }
-@media (max-width: 600px) { .rc-select { width: 100%; } .rc-pdf { min-height: 50vh; } }
+.report-centre {
+    display: grid;
+    gap: 1rem;
+}
+
+.rc-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem;
+}
+
+.rc-toolbar__actions,
+.rc-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.rc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-inline-size: 14rem;
+}
+
+.rc-field--target {
+    flex: 1 1 22rem;
+    max-inline-size: 32rem;
+}
+
+.rc-field--template {
+    flex: 1 1 18rem;
+    max-inline-size: 26rem;
+}
+
+.rc-field--name {
+    flex: 1 1 16rem;
+    max-inline-size: 22rem;
+}
+
+.rc-field__label {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--field-label, var(--text));
+    margin: 0;
+}
+
+.rc-check-wrap {
+    display: flex;
+    align-items: center;
+    min-block-size: 2.25rem;
+}
+
+.rc-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+
+.rc-section-title {
+    font-size: 1.05rem;
+    font-weight: 600;
+    margin: 0 0 0.75rem 0;
+    color: var(--text);
+}
+
+.rc-section-head .rc-section-title {
+    margin-bottom: 0;
+}
+
+.rc-empty,
+.rc-busy {
+    margin: 0.5rem 0 0 0;
+    color: var(--muted);
+}
+
+.rc-name-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rc-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    border: 1px solid var(--line);
+    color: var(--text);
+    background: var(--surface);
+}
+
+.rc-badge--published {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.rc-badge--draft {
+    border-color: var(--muted);
+    color: var(--text);
+}
+
+.rc-badge--default {
+    border-color: var(--navy);
+    background: var(--navy);
+    color: #fff;
+}
+
+.rc-badge--muted {
+    color: var(--muted);
+}
+
+.rc-pdf {
+    width: 100%;
+    min-height: 65vh;
+    border: 1px solid var(--line);
+    border-radius: 0.375rem;
+    margin-top: 0.75rem;
+    background: var(--surface);
+}
+
+.rc-native {
+    position: fixed;
+    inset: 0;
+    z-index: 1050;
+    background: var(--bg);
+    color: var(--text);
+    padding: 0.75rem;
+    overflow: auto;
+}
+
+.rc-native__header {
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.5rem;
+}
+
+.rc-native__title {
+    color: var(--text);
+}
+
+.rc-link-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.35rem 0.75rem;
+    border-radius: 0.375rem;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text);
+    text-decoration: none;
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.rc-link-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.rc-notice {
+    border-left: 4px solid var(--danger);
+    color: var(--text);
+}
+
+.rc-confirm-body p {
+    margin: 0 0 0.5rem 0;
+}
+
+.rc-confirm-note {
+    font-size: 0.875rem;
+    color: var(--muted);
+}
+
+.rc-popup-footer {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    width: 100%;
+}
+
+@media (max-width: 767px) {
+    .rc-field {
+        flex: 1 1 100%;
+        max-inline-size: none;
+        min-inline-size: 0;
+    }
+
+    .rc-pdf {
+        min-height: 50vh;
+    }
+}

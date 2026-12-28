@@ -79,8 +79,7 @@ internal sealed class ReportLayoutStoreException(ReportLayoutStoreFailure failur
 
 internal sealed class ReportLayoutStore(IDbContextFactory<AppDbContext> factory, IConfiguration configuration)
 {
-    // Only the two approved pilot transaction targets are supported by this
-    // increment. Dynamic layouts require live dynamic-source/policy validation.
+    // Transactional version store for all 35 reviewed transaction targets and approved dynamic reports.
     public Task<ReportLayoutWriteResult> CopyAsync(ReportLayoutWriteScope scope, ReportLayoutTarget target,
         ReportLayoutCopy command, CancellationToken ct = default)
     {

@@ -1,16 +1,9 @@
 @page "/admin/report-centre"
 @inherits PageBase
+@using DevExpress.Blazor
+@using DevExpress.Blazor.Reporting
 @using ErpWeb.Core.Reporting
 @using ErpWeb.UI.Components.Pages
-@using Microsoft.AspNetCore.Components.Authorization
-@using Microsoft.JSInterop
-@using Microsoft.Extensions.Logging
-@using DevExpress.Blazor.Reporting
-@implements IAsyncDisposable
-@inject ReportLayoutCentreService Layouts
-@inject AuthenticationStateProvider Authentication
-@inject IJSRuntime Js
-@inject ILogger<ReportCentre> Logger
 
 <PageTitle>Report Centre</PageTitle>
 
@@ -18,375 +11,400 @@
     <header class="iv-hero">
         <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-file-lines"></i></div>
         <div class="iv-hero__copy">
+            <p class="iv-eyebrow">Administration</p>
             <h1 class="iv-title">Report Centre</h1>
-            <p>Manage report versions without changing the original report files.</p>
+            <p>Manage report layout versions without changing the original report files.</p>
+            <div class="iv-chips">
+                <span class="iv-chip">Company @CurrentUser.CompanyCode</span>
+                <span class="iv-chip">Branch @CurrentUser.BranchCode</span>
+                @if (Data is not null)
+                {
+                    <span class="iv-chip">@Data.Versions.Count version(s)</span>
+                }
+            </div>
         </div>
     </header>
+
+    @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+    {
+        <div class="iv-toast iv-toast--err" role="alert">
+            <span>@ErrorMessage</span>
+            <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss error">×</button>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(StatusMessage))
+    {
+        <div class="iv-toast iv-toast--ok" role="status">
+            <span>@StatusMessage</span>
+            <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss message">×</button>
+        </div>
+    }
+
     <section class="iv-card">
         <div class="rc-toolbar">
-            <label for="rc-target">Report</label>
-            <select id="rc-target" class="form-select rc-select" value="@_target" @onchange="ChangeTarget" disabled="@IsBusy">
-                @foreach(var group in ReportRegistry.All.Where(d=>ReportLayoutCodec.Supports(d.Module,d.DocType)).GroupBy(d=>d.Module))
-                {
-                    <optgroup label="@group.Key">
-                        @foreach(var descriptor in group)
-                        {
-                            <option value="@descriptor.MenuCode">@descriptor.DisplayName</option>
-                        }
-                    </optgroup>
-                }
-                @foreach(var group in _dynamicTargets.GroupBy(d=>d.Module))
-                {
-                    <optgroup label="@($"{group.Key} - Dynamic")">
-                        @foreach(var report in group)
-                        {
-                            <option value="@($"D:{report.Module}/{report.ReportId}")">@report.ReportName</option>
-                        }
-                    </optgroup>
-                }
-            </select>
-            <button class="btn btn-outline-secondary" disabled="@IsBusy" @onclick="Refresh">Refresh</button>
+            <div class="rc-field rc-field--target">
+                <label class="rc-field__label" for="rc-target">Report</label>
+                <DxComboBox InputId="rc-target"
+                            Data="@TargetOptions"
+                            Value="@SelectedTargetKey"
+                            ValueChanged="@((string? key) => OnTargetChangedAsync(key))"
+                            ValueExpression="@(() => SelectedTargetKey)"
+                            ValueFieldName="@nameof(ReportTargetOption.Key)"
+                            TextFieldName="@nameof(ReportTargetOption.DisplayName)"
+                            SearchMode="ListSearchMode.AutoSearch"
+                            SearchFilterCondition="ListSearchFilterCondition.Contains"
+                            NullText="Select a report…"
+                            Enabled="@(!IsBusy)"
+                            CssClass="w-100" />
+            </div>
+            <div class="rc-toolbar__actions">
+                <DxButton Text="Refresh"
+                          IconCssClass="fa-solid fa-rotate"
+                          RenderStyle="ButtonRenderStyle.Secondary"
+                          Enabled="@(!IsBusy)"
+                          Click="@RefreshAsync" />
+            </div>
         </div>
-        @if (ErrorMessage is not null)
-        {
-            <div class="alert alert-danger mt-3 mb-0" role="alert">@ErrorMessage</div>
-        }
-        @if (_status is not null)
-        {
-            <div class="alert alert-success mt-3 mb-0" role="status">@_status</div>
-        }
         @if (IsBusy)
         {
-            <p class="mt-3 mb-0" role="status">Working…</p>
+            <p class="rc-busy" role="status">Working…</p>
         }
     </section>
 
-    @if (_data is not null)
+    @if (Data is not null)
     {
         <section class="iv-card">
-            <h2 class="h5">Original reports</h2>
-            @if (_data.OriginalTemplates.Count == 0)
+            <h2 class="rc-section-title">Original reports</h2>
+            @if (TemplateOptions.Count == 0)
             {
-                <p>No original templates are configured.</p>
+                <p class="rc-empty">No original templates are configured.</p>
             }
             else
             {
                 <div class="rc-toolbar">
-                    <label for="rc-original">Template</label>
-                    <select id="rc-original" class="form-select rc-select" @bind="_original" disabled="@IsBusy">
-                        @for (var i = 0; i < _data.OriginalTemplates.Count; i++)
-                        {
-                            var option = _data.OriginalTemplates[i];
-                            <option value="@i">@option.DisplayName — @option.ScopeLabel</option>
-                        }
-                    </select>
-                    @if (_data.CanManage)
+                    <div class="rc-field rc-field--template">
+                        <label class="rc-field__label" for="rc-original">Template</label>
+                        <DxComboBox InputId="rc-original"
+                                    Data="@TemplateOptions"
+                                    @bind-Value="@SelectedTemplateIndex"
+                                    ValueFieldName="@nameof(OriginalTemplateOption.Index)"
+                                    TextFieldName="@nameof(OriginalTemplateOption.Label)"
+                                    Enabled="@(!IsBusy)"
+                                    CssClass="w-100" />
+                    </div>
+                    @if (Data.CanManage)
                     {
-                        <label for="rc-name">New report name</label>
-                        <input id="rc-name" class="form-control rc-select" maxlength="100" @bind="_name" @bind:event="oninput" disabled="@IsBusy" />
-                        @if (_data.CanCompany)
+                        <div class="rc-field rc-field--name">
+                            <label class="rc-field__label" for="rc-name">New report name *</label>
+                            <DxTextBox InputId="rc-name"
+                                       @bind-Text="@NewReportName"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       MaxLength="100"
+                                       NullText="Enter new layout name…"
+                                       InputCssClass="required-field"
+                                       Enabled="@(!IsBusy)"
+                                       CssClass="w-100" />
+                        </div>
+                        @if (Data.CanCompany)
                         {
-                            <label class="form-check-label">
-                                <input class="form-check-input" type="checkbox" @bind="_company" disabled="@IsBusy" /> All branches
-                            </label>
+                            <div class="rc-check-wrap">
+                                <DxCheckBox @bind-Checked="@CompanyScope" Enabled="@(!IsBusy)">All branches</DxCheckBox>
+                            </div>
                         }
-                        <button class="btn btn-primary" disabled="@(IsBusy || string.IsNullOrWhiteSpace(_name))" @onclick="CreateDraft">Create draft</button>
+                        <div class="rc-toolbar__actions">
+                            <DxButton Text="Create draft"
+                                      IconCssClass="fa-solid fa-plus"
+                                      RenderStyle="ButtonRenderStyle.Primary"
+                                      Enabled="@(!IsBusy && !string.IsNullOrWhiteSpace(NewReportName))"
+                                      Click="@CreateDraftAsync" />
+                        </div>
                     }
                 </div>
             }
         </section>
 
         <section class="iv-card">
-            <h2 class="h5">Saved versions</h2>
-            @if (_data.CanAssign)
+            <div class="rc-section-head">
+                <h2 class="rc-section-title">Saved versions</h2>
+                @if (Data.CanAssign)
+                {
+                    <div class="rc-actions">
+                        @if (Data.BranchDefault?.VersionId is not null)
+                        {
+                            <DxButton Text="Clear branch default"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                      SizeMode="SizeMode.Small"
+                                      Enabled="@(!IsBusy)"
+                                      Click="@ClearBranchDefaultAsync" />
+                        }
+                        @if (Data.CanCompany && Data.CompanyDefault?.VersionId is not null)
+                        {
+                            <DxButton Text="Clear company default"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                      SizeMode="SizeMode.Small"
+                                      Enabled="@(!IsBusy)"
+                                      Click="@ClearCompanyDefaultAsync" />
+                        }
+                    </div>
+                }
+            </div>
+
+            @if (Data.Versions.Count == 0)
             {
-                <div class="rc-toolbar mb-2">
-                    @if (_data.BranchDefault?.VersionId is not null)
-                    {
-                        <button class="btn btn-sm btn-outline-secondary" disabled="@IsBusy" @onclick="() => Assign(null,false)">Clear branch default</button>
-                    }
-                    @if (_data.CanCompany && _data.CompanyDefault?.VersionId is not null)
-                    {
-                        <button class="btn btn-sm btn-outline-secondary" disabled="@IsBusy" @onclick="() => Assign(null,true)">Clear company default</button>
-                    }
-                </div>
-            }
-            @if (_data.Versions.Count == 0)
-            {
-                <p>No saved versions.</p>
+                <p class="rc-empty">No saved versions for this report yet.</p>
             }
             else
             {
-                <div class="table-responsive">
-                    <table class="table table-sm align-middle">
-                        <thead><tr><th>Report</th><th>Version</th><th>Scope</th><th>Status</th><th>Updated (UTC)</th><th>Actions</th></tr></thead>
-                        <tbody>
-                        @foreach (var row in _data.Versions)
-                        {
-                            <tr @key="row.VersionId">
-                                <td>@row.Name @if(row.State=="P" && (row.VersionId==_data.BranchDefault?.VersionId || row.VersionId==_data.CompanyDefault?.VersionId)){<span class="badge bg-info text-dark">Default</span>}</td><td>@row.Number</td><td>@row.ScopeLabel</td>
-                                <td><span class="badge @(row.State == "P" ? "bg-success" : row.State == "D" ? "bg-warning text-dark" : "bg-secondary")">@row.StateLabel</span></td>
-                                <td>@row.ModifiedUtc.ToString("yyyy-MM-dd HH:mm")</td>
-                                <td><div class="rc-actions">
+                <DxGrid Data="@Data.Versions"
+                        KeyFieldName="@nameof(ReportLayoutVersionSummary.VersionId)"
+                        PageSize="25"
+                        PagerVisible="true"
+                        ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                        TextWrapEnabled="false"
+                        ShowSearchBox="false"
+                        ShowFilterRow="false"
+                        ShowGroupPanel="false"
+                        CssClass="rc-versions-grid">
+                    <Columns>
+                        <DxGridDataColumn Caption="Actions"
+                                          VisibleIndex="0"
+                                          FixedPosition="GridColumnFixedPosition.Left"
+                                          AllowSort="false"
+                                          AllowGroup="false"
+                                          AllowReorder="false"
+                                          ShowInColumnChooser="false"
+                                          Width="340px"
+                                          MinWidth="260">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var row = (ReportLayoutVersionSummary)cell.DataItem;
+                                }
+                                <div class="rc-actions">
                                     @if (row.State != "X")
                                     {
-                                        <button class="btn btn-sm btn-outline-primary" disabled="@IsBusy" @onclick="() => Preview(row)">Preview</button>
+                                        <DxButton Text="Preview"
+                                                  IconCssClass="fa-solid fa-eye"
+                                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                                  SizeMode="SizeMode.Small"
+                                                  Enabled="@(!IsBusy)"
+                                                  Click="@(() => PreviewAsync(row))"
+                                                  title="Preview sample PDF" />
                                     }
-                                    @if (_data.CanManage && row.State == "D" && row.OwnerUid == _data.ActorUid)
+                                    @if (Data.CanManage && row.State == "D" && row.OwnerUid == Data.ActorUid)
                                     {
-                                        <button class="btn btn-sm btn-primary" disabled="@(IsBusy || !_data.NativeDesignerAvailable)" @onclick="() => OpenNative(row)">Design</button>
+                                        <DxButton Text="Design"
+                                                  IconCssClass="fa-solid fa-pen-ruler"
+                                                  RenderStyle="ButtonRenderStyle.Primary"
+                                                  SizeMode="SizeMode.Small"
+                                                  Enabled="@(!IsBusy && Data.NativeDesignerAvailable)"
+                                                  Click="@(() => OpenNativeAsync(row))"
+                                                  title="Open in DevExpress Report Designer" />
                                     }
-                                    @if (_data.CanManage && row.State is "P" or "R")
+                                    @if (Data.CanManage && row.State is "P" or "R")
                                     {
-                                        <button class="btn btn-sm btn-outline-secondary" disabled="@IsBusy" @onclick="() => Copy(row)">@(row.State == "R" ? "Restore as draft" : "Copy new version")</button>
+                                        <DxButton Text="@(row.State == "R" ? "Restore" : "Copy")"
+                                                  IconCssClass="fa-solid fa-copy"
+                                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                                  SizeMode="SizeMode.Small"
+                                                  Enabled="@(!IsBusy)"
+                                                  Click="@(() => CopyAsync(row))"
+                                                  title="@(row.State == "R" ? "Restore retired version as a new draft" : "Copy into a new draft version")" />
                                     }
-                                    @if (_data.CanAssign && row.State=="P" && (row.Scope!="C:"||_data.CanCompany))
+                                    @if (Data.CanAssign && row.State == "P" && (row.Scope != "C:" || Data.CanCompany))
                                     {
-                                        <button class="btn btn-sm btn-outline-primary" disabled="@(IsBusy || row.VersionId==_data.BranchDefault?.VersionId || row.VersionId==_data.CompanyDefault?.VersionId)" @onclick="() => AssignRow(row)">Set default</button>
+                                        <DxButton Text="Default"
+                                                  IconCssClass="fa-solid fa-star"
+                                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                                  SizeMode="SizeMode.Small"
+                                                  Enabled="@(!IsBusy && !IsPinnedDefault(row))"
+                                                  Click="@(() => AssignRowAsync(row))"
+                                                  title="Pin as default report version for this scope" />
                                     }
-                                    @if ((_data.CanRetire && row.State == "P") || (_data.CanManage && row.State == "D" && row.OwnerUid == _data.ActorUid))
+                                    @if ((Data.CanRetire && row.State == "P") || (Data.CanManage && row.State == "D" && row.OwnerUid == Data.ActorUid))
                                     {
-                                        <button class="btn btn-sm btn-outline-danger" disabled="@IsBusy" @onclick="() => AskChange(row)">@(row.State == "P" ? "Retire" : "Discard")</button>
+                                        <DxButton Text="@(row.State == "P" ? "Retire" : "Discard")"
+                                                  IconCssClass="@(row.State == "P" ? "fa-solid fa-box-archive" : "fa-solid fa-trash")"
+                                                  RenderStyle="ButtonRenderStyle.Danger"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                                  SizeMode="SizeMode.Small"
+                                                  Enabled="@(!IsBusy)"
+                                                  Click="@(() => AskChange(row))"
+                                                  title="@(row.State == "P" ? "Retire published version" : "Discard draft")" />
                                     }
-                                </div></td>
-                            </tr>
-                        }
-                        </tbody>
-                    </table>
-                </div>
-            }
-            @if (_confirm is not null)
-            {
-                <div class="alert alert-warning rc-toolbar" role="alert">
-                    <span>@(_confirm.State == "P" ? "Retire" : "Discard") @_confirm.Name version @_confirm.Number?</span>
-                    <button class="btn btn-sm btn-danger" disabled="@IsBusy" @onclick="ConfirmChange">Confirm</button>
-                    <button class="btn btn-sm btn-outline-secondary" disabled="@IsBusy" @onclick="() => _confirm = null">Cancel</button>
-                </div>
+                                </div>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+
+                        <DxGridDataColumn FieldName="@nameof(ReportLayoutVersionSummary.Name)"
+                                          Caption="Report"
+                                          Width="240px"
+                                          MinWidth="180">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var row = (ReportLayoutVersionSummary)cell.DataItem;
+                                }
+                                <span class="rc-name-cell" title="@row.Name">
+                                    <span>@row.Name</span>
+                                    @if (IsPinnedDefault(row))
+                                    {
+                                        <span class="rc-badge rc-badge--default">Default</span>
+                                    }
+                                </span>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+
+                        <DxGridDataColumn FieldName="@nameof(ReportLayoutVersionSummary.Number)"
+                                          Caption="Version"
+                                          Width="90px"
+                                          MinWidth="75"
+                                          TextAlignment="GridTextAlignment.Right">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var row = (ReportLayoutVersionSummary)cell.DataItem;
+                                }
+                                <span>v@(row.Number)</span>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+
+                        <DxGridDataColumn FieldName="@nameof(ReportLayoutVersionSummary.ScopeLabel)"
+                                          Caption="Scope"
+                                          Width="135px"
+                                          MinWidth="105" />
+
+                        <DxGridDataColumn FieldName="@nameof(ReportLayoutVersionSummary.StateLabel)"
+                                          Caption="Status"
+                                          Width="115px"
+                                          MinWidth="95">
+                            <CellDisplayTemplate Context="cell">
+                                @{
+                                    var row = (ReportLayoutVersionSummary)cell.DataItem;
+                                }
+                                <span class="rc-badge @GetStateBadgeCss(row.State)">@row.StateLabel</span>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+
+                        <DxGridDataColumn FieldName="@nameof(ReportLayoutVersionSummary.ModifiedUtc)"
+                                          Caption="Updated (UTC)"
+                                          Width="160px"
+                                          MinWidth="140"
+                                          DisplayFormat="yyyy-MM-dd HH:mm" />
+                    </Columns>
+                </DxGrid>
             }
         </section>
 
-        @if (_nativeRow is not null && _nativeLease != Guid.Empty)
+        @if (NativeRow is not null && NativeLease != Guid.Empty)
         {
             <section class="iv-card rc-native" id="report-native-designer" role="dialog" aria-modal="true" aria-label="DevExpress report designer">
-                <div class="rc-toolbar mb-2">
-                    <span>Editing @_nativeRow.Name - v@_nativeRow.Number. Save in the designer, then review changes.</span>
-                    <button class="btn btn-primary" disabled="@IsBusy" @onclick="ReviewNative">Review changes</button>
-                    <button class="btn btn-outline-secondary" disabled="@IsBusy" @onclick="CloseNative">Close designer</button>
+                <div class="rc-toolbar rc-native__header">
+                    <span class="rc-native__title">Editing <strong>@NativeRow.Name</strong> — v@(NativeRow.Number). Save in the designer, then click <strong>Review changes</strong>.</span>
+                    <div class="rc-actions">
+                        <DxButton Text="Review changes"
+                                  IconCssClass="fa-solid fa-file-pdf"
+                                  RenderStyle="ButtonRenderStyle.Primary"
+                                  Enabled="@(!IsBusy)"
+                                  Click="@ReviewNativeAsync" />
+                        <DxButton Text="Close designer"
+                                  IconCssClass="fa-solid fa-xmark"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  Enabled="@(!IsBusy)"
+                                  Click="@CloseNativeAsync" />
+                    </div>
                 </div>
-                @if (!string.IsNullOrWhiteSpace(ErrorMessage)) { <div class="alert alert-danger py-1 mb-1" role="alert">@ErrorMessage</div> }
-                <DxReportDesigner @key="_nativeLease" ReportName="@_nativeReportName" Width="100%" Height="calc(100vh - 90px)" />
+                @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+                {
+                    <div class="iv-toast iv-toast--err mb-2" role="alert">
+                        <span>@ErrorMessage</span>
+                        <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss error">×</button>
+                    </div>
+                }
+                <DxReportDesigner @key="NativeLease" ReportName="@NativeReportName" Width="100%" Height="calc(100vh - 96px)" />
             </section>
         }
-        @if (_previewRow is not null && _previewUrl is not null)
+
+        @if (PreviewRow is not null && PreviewUrl is not null)
         {
             <section class="iv-card">
-                <div class="rc-toolbar">
-                    <h2 class="h5 mb-0">@_previewRow.Name — v@_previewRow.Number (sample)</h2>
-                    <a href="@_previewUrl" target="_blank" rel="noopener noreferrer" class="btn btn-outline-secondary">Open PDF</a>
-                    @if (_data.CanManage && _previewRow.State == "D" && _editedPreview)
-                    {
-                        <button class="btn btn-outline-primary" disabled="@IsBusy" @onclick="() => Save(false)">Save draft</button>
-                    }
-                    @if (_data.CanPublish && _previewRow.State == "D")
-                    {
-                        <button class="btn btn-primary" disabled="@IsBusy" @onclick="() => Save(true)">Publish this version</button>
-                    }
-                    <button class="btn btn-outline-secondary" disabled="@IsBusy" @onclick="ClearPreview">Close preview</button>
+                <div class="rc-section-head">
+                    <h2 class="rc-section-title">@PreviewRow.Name — v@(PreviewRow.Number) (sample preview)</h2>
+                    <div class="rc-actions">
+                        <a href="@PreviewUrl" target="_blank" rel="noopener noreferrer" class="rc-link-btn">Open PDF</a>
+                        @if (Data.CanManage && PreviewRow.State == "D" && EditedPreview)
+                        {
+                            <DxButton Text="Save draft"
+                                      IconCssClass="fa-solid fa-floppy-disk"
+                                      RenderStyle="ButtonRenderStyle.Secondary"
+                                      Enabled="@(!IsBusy)"
+                                      Click="@SaveDraftAsync" />
+                        }
+                        @if (Data.CanPublish && PreviewRow.State == "D")
+                        {
+                            <DxButton Text="Publish this version"
+                                      IconCssClass="fa-solid fa-upload"
+                                      RenderStyle="ButtonRenderStyle.Primary"
+                                      Enabled="@(!IsBusy)"
+                                      Click="@PublishVersionAsync" />
+                        }
+                        <DxButton Text="Close preview"
+                                  RenderStyle="ButtonRenderStyle.Secondary"
+                                  RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                  Enabled="@(!IsBusy)"
+                                  Click="@ClearPreviewAsync" />
+                    </div>
                 </div>
-                <iframe src="@_previewUrl" title="Sample report PDF" class="rc-pdf"></iframe>
+                <iframe src="@PreviewUrl" title="Sample report PDF" class="rc-pdf"></iframe>
             </section>
         }
-        @if (_data.CanManage && !_data.NativeDesignerAvailable)
+
+        @if (Data.CanManage && !Data.NativeDesignerAvailable)
         {
-            <p class="alert alert-warning mb-0" role="alert">Report Designer is disabled in application settings. Existing reports remain available for preview and print.</p>
+            <section class="iv-card rc-notice" role="alert">
+                Report Designer is disabled in application settings. Existing reports remain available for preview and print.
+            </section>
         }
     }
+
+    <DxPopup HeaderText="@ConfirmPopupTitle"
+             CloseOnOutsideClick="false"
+             ShowCloseButton="true"
+             ShowFooter="true"
+             Width="460px"
+             CssClass="common-popup"
+             @bind-Visible="@ConfirmPopupVisible">
+        <BodyContentTemplate>
+            <div class="rc-confirm-body">
+                @if (ConfirmRow is not null)
+                {
+                    @if (ConfirmRow.State == "P")
+                    {
+                        <p>Retire published layout <strong>@ConfirmRow.Name</strong> (v@(ConfirmRow.Number))?</p>
+                        <p class="rc-confirm-note">This version will no longer appear in the transaction Print dialog and will stop acting as a default. Its immutable history is kept and can still be restored as a new draft.</p>
+                    }
+                    else
+                    {
+                        <p>Discard draft <strong>@ConfirmRow.Name</strong> (v@(ConfirmRow.Number))?</p>
+                        <p class="rc-confirm-note">This draft will be permanently marked discarded and can no longer be edited or published. Original report templates are not affected.</p>
+                    }
+                }
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <div class="rc-popup-footer">
+                <DxButton Text="Cancel"
+                          RenderStyle="ButtonRenderStyle.Secondary"
+                          Enabled="@(!IsBusy)"
+                          Click="@CancelConfirm" />
+                <DxButton Text="@(ConfirmRow?.State == "P" ? "Retire version" : "Discard draft")"
+                          RenderStyle="ButtonRenderStyle.Danger"
+                          Enabled="@(!IsBusy && ConfirmRow is not null)"
+                          Click="@ConfirmChangeAsync" />
+            </div>
+        </FooterContentTemplate>
+    </DxPopup>
 </div>
-
-@code {
-    private string _target = ReportLayoutCodec.Invoice;
-    private ReportDescriptor SelectedTarget => ReportRegistry.TryResolveByMenuCode(_target,out var descriptor)?descriptor:throw new InvalidOperationException("Invalid report type.");
-    private string Module => _target.StartsWith("D:",StringComparison.Ordinal)?_target[2..].Split('/')[0]:SelectedTarget.Module;
-    private string DocType => _target.StartsWith("D:",StringComparison.Ordinal)?"D:"+_target[2..].Split('/')[1]:SelectedTarget.DocType;
-    private IReadOnlyList<DynamicReportSummaryDto> _dynamicTargets=[];
-    private ReportLayoutCentreResult? _data;
-    private int _original;
-    private string _name = "";
-    private bool _company;
-    private string? _status;
-    private ReportLayoutVersionSummary? _previewRow, _confirm;
-    private string? _previewUrl;
-    private Guid _receipt;
-    private Guid _nativeLease;
-    private string? _nativeReportName;
-    private ReportLayoutVersionSummary? _nativeRow;
-    private bool _editedPreview;
-    private IJSObjectReference? _module;
-    private readonly CancellationTokenSource _lifetime = new();
-    private readonly Dictionary<string, Guid> _operations = new(StringComparer.Ordinal);
-
-    protected override Task OnPageInitializedAsync() => Work(async () => { _dynamicTargets=await Layouts.DynamicTargetsAsync(await Principal(),_lifetime.Token); await Load(); });
-
-    private async Task<System.Security.Claims.ClaimsPrincipal> Principal() =>
-        (await Authentication.GetAuthenticationStateAsync()).User;
-
-    private async Task Work(Func<Task> action)
-    {
-        if (IsBusy) return;
-        IsBusy = true; ErrorMessage = null; _status = null;
-        using var block = BeginBlockingWork("Report Centre is working.");
-        try { await action(); }
-        catch (UnauthorizedAccessException) { ErrorMessage = "Report Centre or transaction print permission is unavailable."; }
-        catch (InvalidDataException ex) { ErrorMessage = ex.Message; }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "Report Centre operation failed.");
-            ErrorMessage = "Unable to complete the operation. Refresh or retry the same operation. Contact support if it persists.";
-        }
-        finally { IsBusy = false; }
-    }
-
-    private Task Refresh() => Work(Load);
-    private async Task Load()
-    {
-        _data = null;
-        _confirm = null;
-        await ResetNative();
-        await ClearPreview();
-        _data = await Layouts.LoadAsync(await Principal(), Module, DocType, _lifetime.Token);
-        _original = Math.Clamp(_original, 0, Math.Max(0, _data.OriginalTemplates.Count - 1));
-        if (!_data.CanCompany) _company = false;
-    }
-
-    private Task ChangeTarget(ChangeEventArgs e) => Work(async () =>
-    {
-        var selected=e.Value?.ToString();
-        if(_dynamicTargets.Any(d=>$"D:{d.Module}/{d.ReportId}"==selected)) _target=selected!;
-        else if(ReportRegistry.TryResolveByMenuCode(selected,out var descriptor)&&ReportLayoutCodec.Supports(descriptor.Module,descriptor.DocType)) _target=descriptor.MenuCode;
-        else return;
-        _original = 0; _name = ""; _company = false;
-        await Load();
-    });
-
-    private Guid Operation(string key)
-    {
-        if (_operations.TryGetValue(key, out var id)) return id;
-        if (_operations.Count >= 64) throw new InvalidOperationException("Too many pending operations. Reopen Report Centre.");
-        return _operations[key] = Guid.NewGuid();
-    }
-
-    private Task CreateDraft() => Work(async () =>
-    {
-        if (_data is null || !_data.CanManage || _original >= _data.OriginalTemplates.Count) return;
-        var original = _data.OriginalTemplates[_original];
-        var name = _name.Trim();
-        var key = $"copy|{Module}|{DocType}|{original.ReportName}|{original.IsCompanySpecific}|{name}|{_company}";
-        var created = await Layouts.CloneOriginalAsync(await Principal(), Module, DocType, original.ReportName, original.IsCompanySpecific, name,
-            _company, Operation(key), _lifetime.Token);
-        _operations.Remove(key); _name = "";
-        await Load();
-        _status = "Draft created. Select Design to open DevExpress Report Designer. Original unchanged.";
-    });
-
-    private Task Copy(ReportLayoutVersionSummary row) => Work(async () =>
-    {
-        var key = $"copy|{row.VersionId}|{Convert.ToHexString(row.RowVersion)}";
-        var created = await Layouts.CloneVersionAsync(await Principal(), Module, DocType, row, row.State == "R", Operation(key), _lifetime.Token);
-        _operations.Remove(key);
-        await Load();
-        _status = "New draft created. Select Design to edit it.";
-    });
-
-    private Task Preview(ReportLayoutVersionSummary row) => Work(async () =>
-    {
-        await ClearPreview();
-        var output = await Layouts.PreviewAsync(await Principal(), Module, DocType, row.VersionId, row.Scope == "C:", _lifetime.Token);
-        await ShowPreview(row, output, false);
-    });
-
-    private async Task ShowPreview(ReportLayoutVersionSummary row, ReportLayoutPreview output, bool edited)
-    {
-        _module ??= await Js.InvokeAsync<IJSObjectReference>("import", Navigation.Resolve("/js/report-centre.js"));
-        _previewUrl = await _module.InvokeAsync<string>("createPreview", output.PdfBytes);
-        _receipt = output.Receipt; _previewRow = row; _editedPreview = edited;
-    }
-
-    private Task OpenNative(ReportLayoutVersionSummary row) => Work(async () =>
-    {
-        await ClearPreview();
-        await ResetNative();
-        var launch = await Layouts.OpenNativeAsync(await Principal(), Module, DocType, row.VersionId, row.Scope == "C:", _lifetime.Token);
-        _nativeRow = row; _nativeLease = launch.LeaseId;
-        _nativeReportName=launch.ReportName;
-    });
-
-    private Task CloseNative() => Work(ResetNative);
-    private async Task ResetNative()
-    {
-        var lease=_nativeLease;
-        _nativeRow=null; _nativeLease=Guid.Empty; _nativeReportName=null;
-        if(lease!=Guid.Empty) await Layouts.CloseNativeAsync(await Principal(),lease,_lifetime.Token);
-    }
-
-    private Task ReviewNative() => Work(async () =>
-    {
-        if (_nativeRow is not { } row || _nativeLease == Guid.Empty) return;
-        var output = await Layouts.ReviewNativeAsync(await Principal(),Module,DocType,row.VersionId,row.Scope == "C:",_nativeLease,_lifetime.Token);
-        _nativeRow = null; _nativeLease = Guid.Empty; _nativeReportName=null;
-        await ClearPreview();
-
-        await ShowPreview(row,output,true);
-    });
-
-    private Task Save(bool publish) => Work(async () =>
-    {
-        if (_previewRow is null || _receipt == Guid.Empty) return;
-        var key = $"save|{_receipt}|{publish}";
-        await Layouts.SaveConfirmedAsync(await Principal(), _receipt, publish, Operation(key), _lifetime.Token);
-        _operations.Remove(key);
-        await Load(); _status = publish ? "Version published. It will appear in transaction Print selection." : "Draft saved.";
-    });
-
-    private Task AssignRow(ReportLayoutVersionSummary row) => Assign(row,row.Scope=="C:");
-    private Task Assign(ReportLayoutVersionSummary? row,bool company) => Work(async () =>
-    {
-        if (_data is null || !_data.CanAssign) return;
-        var previous=company?_data.CompanyDefault:_data.BranchDefault;
-        var key=$"default|{Module}|{DocType}|{company}|{row?.VersionId}|{previous?.EventId}";
-        await Layouts.AssignDefaultAsync(await Principal(),Module,DocType,company,row,previous?.EventId,Operation(key),_lifetime.Token);
-        _operations.Remove(key);
-        await Load(); _status=row is null?"Default cleared.":"Default report version assigned.";
-    });
-    private void AskChange(ReportLayoutVersionSummary row) => _confirm = row;
-    private Task ConfirmChange() => Work(async () =>
-    {
-        if (_confirm is not { } row) return;
-        var key = $"state|{row.VersionId}|{Convert.ToHexString(row.RowVersion)}|{row.State}";
-        await Layouts.ChangeStateAsync(await Principal(), Module, DocType, row, row.State == "P", Operation(key), _lifetime.Token);
-        _operations.Remove(key);
-        await Load(); _status = row.State == "P" ? "Version retired." : "Draft discarded.";
-    });
-
-    private async Task ClearPreview()
-    {
-        var old = _previewUrl;
-        _previewUrl = null; _previewRow = null; _receipt = Guid.Empty; _editedPreview = false;
-        if (old is not null && _module is not null)
-            await _module.InvokeVoidAsync("revokePreview", old);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        try { await ResetNative(); }
-        catch (Exception ex) { Logger.LogDebug(ex,"Unable to close report designer session during navigation."); }
-        await _lifetime.CancelAsync();
-        try
-        {
-            await ClearPreview();
-            if (_module is not null) await _module.DisposeAsync();
-        }
-        catch (JSDisconnectedException) { }
-        finally { _lifetime.Dispose(); }
-    }
-}

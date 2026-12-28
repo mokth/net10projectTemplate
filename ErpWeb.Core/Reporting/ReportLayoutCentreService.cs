@@ -24,7 +24,7 @@ public sealed record ReportPublishedLayout(ReportLayoutVersionSummary Version, R
 /// <summary>Scoped authority/preview facade. The internal store never accepts a client-supplied actor.</summary>
 public sealed class ReportLayoutCentreService(IDbContextFactory<AppDbContext> factory, IConfiguration configuration,
     IReportAuthorizationService authorization, IAccessRightService rights, IReportCatalogService catalog, IReportLayoutRenderer renderer,
-    ICurrentUserService currentUser, NativeReportDesignerBridge nativeDesigner, IDynamicReportService dynamicReports)
+    NativeReportDesignerBridge nativeDesigner, IDynamicReportService dynamicReports)
 {
     private readonly ReportLayoutStore _store=new(factory,configuration);
     private readonly Dictionary<Guid,Receipt> _receipts=[];
@@ -83,6 +83,17 @@ public sealed class ReportLayoutCentreService(IDbContextFactory<AppDbContext> fa
         var row=await LoadExact(actor,target.Module,target.DocType,target.Version,target.CompanyScope,ct);
         if(row.V.State!="D"||row.V.OwnerUid!=actor.UserUid) throw Denied();
         return (actor,Summary(row));
+    }
+
+    public async Task<bool> CanWriteNativeStorageAsync(ClaimsPrincipal principal,Guid leaseId,CancellationToken ct=default)
+    {
+        try
+        {
+            var access=await NativeStorageAccess(principal,leaseId,ct);
+            return nativeDesigner.IsLeaseActive(leaseId) && access.Version.State=="D";
+        }
+        catch(UnauthorizedAccessException) { return false; }
+        catch(InvalidDataException) { return false; }
     }
 
     public async Task<byte[]> ReadNativeStorageAsync(ClaimsPrincipal principal,Guid leaseId,CancellationToken ct=default)
@@ -198,39 +209,6 @@ public sealed class ReportLayoutCentreService(IDbContextFactory<AppDbContext> fa
         return await ConfirmPreview(principal,actor,module,docType,row,layout,ct);
     }
 
-    // The built-in visual editor handles typed layout values only. No report
-    // XML, executable expressions, real document data or connection information.
-    public async Task<ReportLayoutDocument> EditDraftAsync(ClaimsPrincipal principal,string module,string docType,
-        ReportLayoutVersionSummary expected,CancellationToken ct=default)
-    {
-        var company=expected.Scope=="C:";
-        var actor=await AuthorizeMutation(principal,module,docType,PermissionCodes.ReportManage,company,ct);
-        var row=await LoadExact(actor,module,docType,expected.VersionId,company,ct);
-        RequireEditableVersion(actor,row,expected);
-        return await Decode(principal,row,module,docType,ct);
-    }
-
-    public async Task<ReportLayoutPreview> PreviewEditorAsync(ClaimsPrincipal principal,string module,string docType,
-        ReportLayoutVersionSummary expected,ReportLayoutDocument candidate,CancellationToken ct=default)
-    {
-        var company=expected.Scope=="C:";
-        var actor=await AuthorizeMutation(principal,module,docType,PermissionCodes.ReportManage,company,ct);
-        var row=await LoadExact(actor,module,docType,expected.VersionId,company,ct);
-        RequireEditableVersion(actor,row,expected);
-        var current=await Decode(principal,row,module,docType,ct);
-        var validated=ReportLayoutCodec.Validate(candidate,current.Target);
-        if(!ReportLayoutCodec.ContractHash(validated).SequenceEqual(ReportLayoutCodec.ContractHash(current)))
-            throw new InvalidDataException("The report field contract has changed. Reopen the draft.");
-        return await ConfirmPreview(principal,actor,module,docType,row,validated,ct);
-    }
-
-    private static void RequireEditableVersion(ReportAuthorizedActor actor,Row row,ReportLayoutVersionSummary expected)
-    {
-        if(row.V.State!="D"||row.V.OwnerUid!=actor.UserUid||row.F.LayoutId!=expected.LayoutId||row.F.ScopeKey!=expected.Scope)
-            throw Denied();
-        if(!row.V.RowVersion.SequenceEqual(expected.RowVersion)||!row.V.LayoutHash.SequenceEqual(expected.LayoutHash))
-            throw new InvalidDataException("The draft changed. Refresh the Report Centre and reopen it.");
-    }
     private async Task<ReportLayoutPreview> ConfirmPreview(ClaimsPrincipal principal,ReportAuthorizedActor actor,string module,string docType,Row row,
         ReportLayoutDocument profile,CancellationToken ct)
     {
@@ -246,8 +224,8 @@ public sealed class ReportLayoutCentreService(IDbContextFactory<AppDbContext> fa
         lock(_receiptGate)
         {
             foreach(var old in _receipts.Where(x=>x.Value.Expires<=DateTimeOffset.UtcNow).Select(x=>x.Key).ToArray()) _receipts.Remove(old);
-            while(_receipts.Count>=4) _receipts.Remove(_receipts.OrderBy(x=>x.Value.Expires).First().Key);
-            _receipts[id]=new(actor,module,docType,Summary(row),payload,DateTimeOffset.UtcNow.AddMinutes(5));
+            while(_receipts.Count>=8) _receipts.Remove(_receipts.OrderBy(x=>x.Value.Expires).First().Key);
+            _receipts[id]=new(actor,module,docType,Summary(row),payload,DateTimeOffset.UtcNow.AddMinutes(15));
         }
         return new(id,output.PdfBytes,output.PageCount);
     }
@@ -384,19 +362,10 @@ public sealed class ReportLayoutCentreService(IDbContextFactory<AppDbContext> fa
     {
         if(ReportLayoutCodec.IsDynamicDocType(docType)) return (await LiveDynamic(principal,module,docType,ct)).Actor;
         if(!ReportLayoutCodec.Supports(module,docType)||!ReportRegistry.TryResolve(module,docType,out var desc)) throw Denied();
+        // Delegate transaction print authorization to ReportAuthorizationService so published
+        // Report Centre layouts obey the exact same MenuPermission contract (ACCESS + PRINT +
+        // descriptor monetary permissions / CanViewPrice + live security validation) as standard printing.
         var result=await authorization.AuthorizePrintAsync(principal,desc,ct);
-        if (!result.Succeeded || result.Actor is null || !await rights.CanAsync(desc.MenuCode,PermissionCodes.Export,ct)) throw Denied();
-        // Monetary fields present in other shipped transaction templates must
-        // not inherit the weaker legacy print permission for that document.
-        var fieldNames=ReportLayoutCodec.Fields(ReportLayoutCodec.Target(desc.Module,desc.DocType)).Keys;
-        var monetary=fieldNames.Any(f=>f.Contains("Price",StringComparison.OrdinalIgnoreCase)||f.Contains("Amount",StringComparison.OrdinalIgnoreCase)||
-            f.Contains("Amnt",StringComparison.OrdinalIgnoreCase)||f.Contains("Tax",StringComparison.OrdinalIgnoreCase)||f.Contains("Cost",StringComparison.OrdinalIgnoreCase));
-        if (desc.RequiredMonetaryPermission==PermissionCodes.ViewPrice || (monetary&&desc.Module==ReportModules.Sales))
-        {
-            if(!currentUser.CanViewPrice||!await rights.CanAsync(desc.MenuCode,PermissionCodes.ViewPrice,ct)) throw Denied();
-        }
-        if (desc.RequiredMonetaryPermission==PermissionCodes.ViewCost || (monetary&&desc.Module!=ReportModules.Sales))
-            if(!await rights.CanAsync(desc.MenuCode,PermissionCodes.ViewCost,ct)) throw Denied();
         return result.Succeeded&&result.Actor is not null?result.Actor:throw Denied();
     }
     private async Task<ReportAuthorizedActor> AuthorizeCentre(ClaimsPrincipal principal,string module,string docType,string permission,CancellationToken ct)

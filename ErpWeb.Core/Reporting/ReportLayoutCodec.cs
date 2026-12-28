@@ -257,8 +257,8 @@ public static partial class ReportLayoutCodec
         var a=L(foreground);var b=L(background);return (Math.Max(a,b)+.05)/(Math.Min(a,b)+.05);
     }
     private static bool SafeAddedText(string? text)=>!string.IsNullOrWhiteSpace(text)&&text.Length<=100&&
-        !text.Any(c=>char.IsControl(c)||char.IsDigit(c)||c is '[' or ']')&&
-        !new[]{"ORIGINAL","COPY","DRAFT","TAX","TOTAL","PRICE","AMOUNT","PAID","APPROVED"}.Any(x=>text.Contains(x,StringComparison.OrdinalIgnoreCase));
+        !text.Any(c=>char.IsControl(c)||c is '[' or ']')&&
+        !new[]{"ORIGINAL","COPY","DRAFT","TAX","TOTAL","PRICE","AMOUNT","PAID","APPROVED","SUBTOTAL","GROSS","LHDN"}.Any(x=>text.Contains(x,StringComparison.OrdinalIgnoreCase));
     private static bool SameGeometry(ReportLayoutControl a,ReportLayoutControl b)=>a.X==b.X&&a.Y==b.Y&&a.Width==b.Width&&a.Height==b.Height;
 
     private static bool EditableCaption(string name) => name is "colHdr0" or "colHdr1" or "colHdr2" or "colHdr3" or "colHdr6" or "lblSigLeft" or "lblSigRight";
@@ -419,8 +419,9 @@ public static partial class ReportLayoutCodec
         var count = 0;
         foreach (var band in Items(bandContainer))
         {
-            Node(band, band.Name.LocalName, "Ref ControlType Name HeightF KeepTogether");
+            Node(band, band.Name.LocalName, "Ref ControlType Name HeightF KeepTogether Dpi Padding TextAlignment");
             Ref(band);
+            ValidateBenignLayoutAttrs(band, null);
             var kind = Required(band, "ControlType");
             if (bands.Count >= BandKinds.Length || kind != BandKinds[bands.Count])
                 throw Reject("Unreviewed band sequence.");
@@ -432,10 +433,12 @@ public static partial class ReportLayoutCodec
             if (bandHeight <= 0 || bandHeight > height - margins[2] - margins[3])
                 throw Reject("Band outside paper bounds.");
             var controls = new List<ReportLayoutControl>();
-            if (band.HasElements)
+            var bandChildren = ChildrenWithoutStylePriority(band, Ref);
+            if (bandChildren.Length > 0)
             {
                 if (kind is "TopMarginBand" or "BottomMarginBand") throw Reject("Margin controls not in profile.");
-                var controlContainer = OnlyChild(band, "Controls");
+                if (bandChildren.Length != 1 || bandChildren[0].Name != "Controls") throw Reject("Unexpected child of " + band.Name);
+                var controlContainer = bandChildren[0];
                 Node(controlContainer, "Controls", "");
                 foreach (var control in Items(controlContainer))
                 {
@@ -444,12 +447,13 @@ public static partial class ReportLayoutCodec
                     const string geometry = "Ref ControlType Name LocationFloat SizeF";
                     Node(control, control.Name.LocalName, type switch
                     {
-                        "XRLabel" => geometry + " Text TextAlignment TextFormatString Font BackColor ForeColor",
-                        "XRLine" => geometry + " ForeColor",
-                        "XRPageInfo" => geometry + " TextAlignment TextFormatString Font",
+                        "XRLabel" => geometry + " Text TextAlignment TextFormatString Font BackColor ForeColor Multiline Padding CanGrow CanShrink WordWrap Dpi AnchorVertical AnchorHorizontal",
+                        "XRLine" => geometry + " ForeColor LineWidth LineStyle LineDirection Padding Dpi AnchorVertical AnchorHorizontal",
+                        "XRPageInfo" => geometry + " TextAlignment TextFormatString Font PageInfo Padding Dpi",
                         _ => throw Reject("Unsupported control: " + type)
                     });
                     Ref(control);
+                    ValidateBenignLayoutAttrs(control, type);
                     var controlName = Name(control);
                     var xy = Numbers(Required(control, "LocationFloat"), 2);
                     var wh = Numbers(Required(control, "SizeF"), 2);
@@ -473,15 +477,23 @@ public static partial class ReportLayoutCodec
                         var match = FontPattern().Match(font);
                         if (!match.Success) throw Reject("Unreviewed font.");
                         fontSize = Number(match.Groups[1].Value);
-                        bold = match.Groups[2].Success;
+                        bold = string.Equals(match.Groups[2].Value, "Bold", StringComparison.Ordinal);
                         if (fontSize is < 8 or > 24) throw Reject("Font size out of permitted range.");
                     }
+                    else if (type is "XRLabel" or "XRPageInfo")
+                    {
+                        // Controls dropped from the DevExpress toolbox inherit the report root font (Arial, 9pt).
+                        fontSize = 9f;
+                    }
                     string? field = null;
-                    if (control.HasElements)
+                    var controlChildren = ChildrenWithoutStylePriority(control, Ref);
+                    if (controlChildren.Length > 0)
                     {
                         if (type != "XRLabel" || !string.IsNullOrEmpty(text)) throw Reject("Unsupported binding context.");
                         text = null;
-                        var bindings = OnlyChild(control, "ExpressionBindings");
+                        if (controlChildren.Length != 1 || controlChildren[0].Name != "ExpressionBindings")
+                            throw Reject("Unexpected child of " + control.Name);
+                        var bindings = controlChildren[0];
                         Node(bindings, "ExpressionBindings", "");
                         var binding = Items(bindings).SingleOrDefault() ?? throw Reject("Missing binding.");
                         Node(binding, "Item1", "Ref EventName PropertyName Expression");
@@ -505,6 +517,44 @@ public static partial class ReportLayoutCodec
         return new(target, Required(root, "DisplayName"), width, height, margins[0], margins[1], margins[2], margins[3], bands.ToArray(),dynamic);
     }
 
+    private static XElement[] ChildrenWithoutStylePriority(XElement element, Action<XElement> checkRef)
+    {
+        var children = element.Elements().ToArray();
+        var remaining = new List<XElement>(children.Length);
+        var seenStylePriority = false;
+        foreach (var child in children)
+        {
+            if (child.Name == "StylePriority")
+            {
+                if (seenStylePriority || child.HasElements) throw Reject("Unexpected StylePriority element.");
+                seenStylePriority = true;
+                Node(child, "StylePriority", "Ref UseFont UseForeColor UseBackColor UseTextAlignment UsePadding UseBorders UseBorderColor UseBorderWidth UseBorderDashStyle");
+                checkRef(child);
+                foreach (var attr in child.Attributes().Where(a => a.Name.LocalName != "Ref"))
+                    if (attr.Value is not ("true" or "false")) throw Reject("Invalid StylePriority flag.");
+                continue;
+            }
+            remaining.Add(child);
+        }
+        return remaining.ToArray();
+    }
+    private static void ValidateBenignLayoutAttrs(XElement element, string? controlType)
+    {
+        if (Optional(element, "Dpi") is { } dpi && Number(dpi) != 100f) throw Reject("Unsupported report DPI.");
+        if (Optional(element, "Padding") is { } padding) _ = Numbers(padding, 5);
+        foreach (var flag in new[] { "Multiline", "CanGrow", "CanShrink", "WordWrap" })
+            if (Optional(element, flag) is { } val && val is not ("true" or "false")) throw Reject("Invalid layout boolean attribute.");
+        if (Optional(element, "AnchorVertical") is { } av && av is not ("None" or "Top" or "Bottom" or "Both")) throw Reject("Unsupported vertical anchor.");
+        if (Optional(element, "AnchorHorizontal") is { } ah && ah is not ("None" or "Left" or "Right" or "Both")) throw Reject("Unsupported horizontal anchor.");
+        if (controlType == "XRLine")
+        {
+            if (Optional(element, "LineDirection") is { } dir && dir != "Horizontal") throw Reject("Only horizontal lines are supported.");
+            if (Optional(element, "LineWidth") is { } lw && Number(lw) is < 1 or > 10) throw Reject("Unsupported line width.");
+            if (Optional(element, "LineStyle") is { } ls && ls is not ("Solid" or "Dash" or "Dot" or "DashDot" or "DashDotDot")) throw Reject("Unsupported line style.");
+        }
+        if (controlType == "XRPageInfo" && Optional(element, "PageInfo") is { } pi && pi != "NumberOfTotal")
+            throw Reject("Unsupported page-info mode.");
+    }
     private static InvalidDataException Reject(string message) => new(message);
     private static string Required(XElement e, string name) => Optional(e, name) ?? throw Reject("Missing attribute " + name);
     private static string? Optional(XElement e, string name) => e.Attribute(name)?.Value;
@@ -552,7 +602,7 @@ public static partial class ReportLayoutCodec
     }
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex Identifier();
-    [GeneratedRegex("^Arial, ([0-9]+)pt(, style=Bold)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^Arial, ([0-9]+(?:\\.[0-9]+)?)pt(?:, style=(Bold|Regular))?$", RegexOptions.CultureInvariant)]
     private static partial Regex FontPattern();
 }
 

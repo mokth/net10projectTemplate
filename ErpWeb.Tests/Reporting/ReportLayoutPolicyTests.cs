@@ -51,5 +51,25 @@ public sealed class ReportLayoutPolicyTests
         Assert.Equal(expectedLayouts, ReportLayoutPolicy.LayoutsEnabled(config));
         Assert.Equal(expectedRequest, ReportLayoutPolicy.DesignerRequested(config));
     }
+
+    [Theory]
+    [InlineData("NEW", null, ReportLayoutPolicy.CopyMark.Draft)]
+    [InlineData("NEW", "", ReportLayoutPolicy.CopyMark.Draft)]
+    [InlineData("NEW", "NEW", ReportLayoutPolicy.CopyMark.Draft)]
+    [InlineData("NEW", "FAILED", ReportLayoutPolicy.CopyMark.Draft)]
+    [InlineData("NEW", "VALID", ReportLayoutPolicy.CopyMark.CurrentCopy)]
+    [InlineData("POSTED", null, ReportLayoutPolicy.CopyMark.CurrentCopy)]
+    [InlineData("POSTED", "", ReportLayoutPolicy.CopyMark.CurrentCopy)]
+    [InlineData("POSTED", "VALID", ReportLayoutPolicy.CopyMark.CurrentCopy)]
+    [InlineData("NEW", "SUBMITTING", ReportLayoutPolicy.CopyMark.Denied)]
+    [InlineData("NEW", "SUBMITTED", ReportLayoutPolicy.CopyMark.Denied)]
+    [InlineData("NEW", "INVALID", ReportLayoutPolicy.CopyMark.Denied)]
+    [InlineData("NEW", "REJECTED", ReportLayoutPolicy.CopyMark.Denied)]
+    [InlineData("NEW", "CANCELLED", ReportLayoutPolicy.CopyMark.Denied)]
+    [InlineData("POSTED", "CANCELLED", ReportLayoutPolicy.CopyMark.Denied)]
+    [InlineData("CANCELLED", null, ReportLayoutPolicy.CopyMark.Denied)]
+    [InlineData(null, "VALID", ReportLayoutPolicy.CopyMark.Denied)]
+    public void SelfBilled_UsesOperationalAndIrbmStatus(string? status, string? irbmStatus, ReportLayoutPolicy.CopyMark expected) =>
+        Assert.Equal(expected, ReportLayoutPolicy.GetSelfBilledCopyMark(status, irbmStatus));
 }
 
