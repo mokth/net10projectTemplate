@@ -89,7 +89,7 @@
                         <h2 class="dr-card-title">@CurrentDescribe.Report.ReportName</h2>
                         <div class="dr-card-meta">
                             <span>ID: <strong>@CurrentDescribe.Report.ReportId</strong></span>
-                            <span>Layout: @(CurrentDescribe.Report.HasLayout ? "Print & PDF enabled" : "Grid preview only")</span>
+                            <span>Layout: @(HasPrintableLayout ? "Print & PDF enabled" : "Grid preview only")</span>
                             @if (!CurrentDescribe.HasExplicitSort)
                             {
                                 <span>Order: View default (may vary between preview and PDF)</span>
@@ -108,8 +108,21 @@
                                   Enabled="@(!IsBusy)"
                                   Click="@RunReportAsync" />
 
-                        @if (CurrentDescribe.Report.HasLayout && CurrentDescribe.CanPrint)
+                        @if (HasPrintableLayout)
                         {
+                            @if(LayoutOptions.Count>0)
+                            {
+                                <select class="form-select form-select-sm" aria-label="Report layout" @bind="LayoutChoice" disabled="@IsBusy">
+                                    @if(CurrentDescribe.Report.HasLayout && CurrentDescribe.CanPrint)
+                                    {
+                                        <option value="">Original report</option>
+                                    }
+                                    @foreach(var option in LayoutOptions)
+                                    {
+                                        <option value="@(option.LayoutVersionId?.ToString("D"))">@option.DisplayName</option>
+                                    }
+                                </select>
+                            }
                             <DxButton Text="Print / Preview"
                                       IconCssClass="fa-solid fa-print"
                                       RenderStyle="ButtonRenderStyle.Secondary"

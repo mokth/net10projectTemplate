@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using ErpWeb.Core.Reporting;
+
 
 namespace ReportingDesignerHandoffProof;
 
@@ -8,9 +8,9 @@ namespace ReportingDesignerHandoffProof;
 // browser or worker request as proof of identity. No production endpoint/DI.
 // LoginBranch is separate from selected scope: a company-wide draft still
 // belongs to a particular live authenticated branch/circuit context.
-internal sealed record LiveLogin(ReportActor Actor, Guid AuthenticationSession, ReportScope LoginBranch);
+internal sealed record LiveLogin(ProofReportActor Actor, Guid AuthenticationSession, ProofReportScope LoginBranch);
 internal sealed record DraftSelection(string Report, Guid TemplateId, string RowVersion, string Hash);
-internal sealed record DraftSnapshot(ReportScope Owner, string Report, Guid TemplateId,
+internal sealed record DraftSnapshot(ProofReportScope Owner, string Report, Guid TemplateId,
     string RowVersion, string Hash, byte[] Bytes);
 internal sealed record DraftBinding(LiveLogin Login, DraftSelection Selection);
 internal sealed record WorkerTicket(Guid LeaseId, Guid WorkerInstance, string Secret)
@@ -22,8 +22,8 @@ internal sealed record WorkerTicket(Guid LeaseId, Guid WorkerInstance, string Se
 internal sealed record WorkerLaunch(WorkerTicket Ticket, string Report, byte[] LayoutBytes, DateTimeOffset ExpiresUtc);
 internal sealed record QuarantineReceipt(Guid LeaseId, Guid CandidateId, string Hash, int ByteCount, int BandCount, int LabelCount);
 
-// The real adapter must use ReportingManagementAuthority on every read/write,
-// ReadManagementAsync for exact active draft, and SaveDraftAsync for transactional
+// A future real adapter must implement current ERP management authorization on every read/write,
+// exact active draft lookup and a transactional
 // scoped CAS/audit. This proof only implements a synthetic in-memory adapter.
 internal interface ITrustedDraftGateway
 {
@@ -47,7 +47,7 @@ internal sealed class DesignerHandoff(ITrustedDraftGateway gateway, TimeProvider
     private readonly object _gate = new();
     private readonly Dictionary<Guid, Lease> _leases = new();
 
-    private static ReportRejectedException Denied() => new("Designer handoff unavailable");
+    private static ProofRejectedException Denied() => new("Designer handoff unavailable");
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     private static bool Hex(string? value, int length) => value is not null && value.Length == length &&
         value.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F');
@@ -81,10 +81,10 @@ internal sealed class DesignerHandoff(ITrustedDraftGateway gateway, TimeProvider
         if(current.Owner!=binding.Login.Actor.Scope || current.Report!=expected.Report || current.TemplateId!=expected.TemplateId)
             throw Denied();
         if(current.RowVersion!=expected.RowVersion || !EqualHash(current.Hash,expected.Hash))
-            throw new ReportConflictException();
-        if(current.Bytes is null || current.Bytes.Length is <1 or >RegisteredRepxLayout.MaximumBytes) throw Denied();
+            throw new ProofConflictException();
+        if(current.Bytes is null || current.Bytes.Length is <1 or >ProofLayoutValidator.MaximumBytes) throw Denied();
         var copy=current.Bytes.ToArray();
-        _=RegisteredRepxLayout.ParseApproved(expected.Report,copy,expected.Hash);
+        _=ProofLayoutValidator.Parse(expected.Report,copy,expected.Hash);
         return copy;
     }
     private void Recheck(Lease lease)
@@ -104,7 +104,7 @@ internal sealed class DesignerHandoff(ITrustedDraftGateway gateway, TimeProvider
     internal WorkerLaunch Open(LiveLogin login, DraftSelection selection)
     {
         ArgumentNullException.ThrowIfNull(login);ArgumentNullException.ThrowIfNull(selection);
-        ReportCodes.Validate(selection.Report);
+        ProofReportCodes.Validate(selection.Report);
         if(login.Actor is null || login.Actor.Uid<=0 || login.Actor.Scope is null || login.AuthenticationSession==Guid.Empty ||
             login.LoginBranch is null || login.LoginBranch.Kind!="B" || login.LoginBranch.Company!=login.Actor.Scope.Company ||
             login.Actor.Scope.Kind=="B" && login.LoginBranch!=login.Actor.Scope ||
@@ -139,13 +139,13 @@ internal sealed class DesignerHandoff(ITrustedDraftGateway gateway, TimeProvider
             byte[]? snapshot=null;
             try
             {
-                if(bytes is null || bytes.Length is <1 or >RegisteredRepxLayout.MaximumBytes || !Hex(claimedHash,64)) throw Denied();
+                if(bytes is null || bytes.Length is <1 or >ProofLayoutValidator.MaximumBytes || !Hex(claimedHash,64)) throw Denied();
                 snapshot=bytes.ToArray();
                 var computed=Hash(snapshot);
                 if(!EqualHash(computed,claimedHash)) throw Denied();
-                var layout=RegisteredRepxLayout.ParseApproved(lease.Binding.Selection.Report,snapshot,computed);
+                var layout=ProofLayoutValidator.Parse(lease.Binding.Selection.Report,snapshot,computed);
                 StillLive(lease);
-                var staged=new Candidate(Guid.NewGuid(),computed,snapshot,layout.Bands.Length,layout.Bands.Sum(b=>b.Labels.Length));
+                var staged=new Candidate(Guid.NewGuid(),computed,snapshot,layout.Bands.Length,layout.Bands.Sum(b=>b.Controls.Count(c=>c.Kind=="XRLabel")));
                 lease.Staged=staged;
                 snapshot=null; // ownership transferred to quarantined storage, no write
                 return new(transport.LeaseId,staged.Id,staged.Hash,staged.Bytes.Length,staged.BandCount,staged.LabelCount);
@@ -173,7 +173,7 @@ internal sealed class DesignerHandoff(ITrustedDraftGateway gateway, TimeProvider
             try
             {
                 // Adapter must live-recheck permission and exact scope before
-                // actual store SaveDraftAsync, which enforces CAS/audit itself.
+                // actual store, which must enforce CAS/audit itself.
                 return gateway.SaveAuthorizedDraft(binding,exact);
             }
             finally { CryptographicOperations.ZeroMemory(exact); }

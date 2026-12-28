@@ -1,8 +1,6 @@
 using System.Security.Claims;
 using DevExpress.XtraReports.UI;
 using DevExpress.XtraReports.Web.Extensions;
-using ErpWeb.Core.Reporting;
-using ErpWeb.Report.Reporting;
 using Microsoft.AspNetCore.DataProtection.Repositories;
 using System.Xml.Linq;
 
@@ -35,19 +33,21 @@ public sealed class ProofSession
 
 // Deliberately no save, new, import, file-path selection or arbitrary source selection.
 // Only trusted bundled fixture bytes verified through the actual strict core profile.
-public sealed class ReadOnlyProofStorage(IHttpContextAccessor http,ProofSession session):ReportStorageWebExtension
+public sealed record ProofTarget(string Name);
+
+public sealed class ReadOnlyProofStorage(IHttpContextAccessor http,ProofSession session,ProofTarget target):ReportStorageWebExtension
 {
     private bool Live=>session.IsLive(http.HttpContext?.User);
-    public override bool IsValidUrl(string url)=>Live&&url is ReportCodes.Invoice or ReportCodes.PurchaseOrder;
+    public override bool IsValidUrl(string url)=>Live&&url==target.Name;
     public override bool CanSetData(string url)
     {
         Console.WriteLine("PROOF storage CanSetData denied");
         return false;
     }
     public override byte[] GetData(string url)=>IsValidUrl(url)
-        ?ProtectedRepxCatalog.ReadApprovedBytes(Path.Combine(AppContext.BaseDirectory,"Layouts"),url)
+        ?PilotNativeSeed.CreateSeed(PilotLayoutProfile.ReadCurrentSeed(url))
         :throw new InvalidOperationException("Synthetic design target unavailable.");
-    public override Dictionary<string,string> GetUrls()=>Live?new(){{ReportCodes.Invoice,"Synthetic Invoice"},{ReportCodes.PurchaseOrder,"Synthetic PO"}}:new();
+    public override Dictionary<string,string> GetUrls()=>Live?new(){{target.Name,target.Name==PilotLayoutProfile.Invoice?"Synthetic Invoice":"Synthetic PO"}}:new();
     public override void SetData(XtraReport report,string url)
     {
         Console.WriteLine("PROOF storage SetData denied");

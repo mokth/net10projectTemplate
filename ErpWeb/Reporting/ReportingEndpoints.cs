@@ -19,8 +19,15 @@ public static class ReportingEndpoints
         builder.Services.TryAddSingleton<IReportCatalogService>(sharedCatalog);
         builder.Services.TryAddScoped<IReportAuthorizationService, ReportAuthorizationService>();
         builder.Services.TryAddScoped<ISqlViewReportDataLoader, SqlViewReportDataLoader>();
-        builder.Services.TryAddSingleton<IReportRenderService, DevExpressReportRenderService>();
+        builder.Services.TryAddSingleton<DevExpressReportRenderService>();
+        builder.Services.TryAddSingleton<IReportRenderService>(sp => sp.GetRequiredService<DevExpressReportRenderService>());
+        builder.Services.TryAddSingleton<IReportLayoutRenderer>(sp => sp.GetRequiredService<DevExpressReportRenderService>());
+        builder.Services.TryAddSingleton<INativeReportSeedBuilder>(sp => sp.GetRequiredService<DevExpressReportRenderService>());
+        builder.Services.TryAddSingleton<NativeReportDesignerBridge>();
+        builder.Services.TryAddScoped<ReportLayoutCentreService>();
+        builder.Services.TryAddScoped<ReportLayoutPrintService>();
         builder.Services.AddDynamicReporting(sharedCatalog);
+        builder.AddEmbeddedReportDesigner();
 
         // Register read-only document data providers for all 35 transaction DocTypes across all 6 modules.
         // Inventory (9)
@@ -88,6 +95,8 @@ public static class ReportingEndpoints
         string docType,
         IReportAuthorizationService authorization,
         IReportCatalogService catalog,
+        ReportLayoutCentreService layouts,
+        ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
         ApplySecurityHeaders(context);
@@ -109,6 +118,14 @@ public static class ReportingEndpoints
             auth.Actor.CompanyCode,
             ct);
 
+        try
+        {
+            options.AddRange(await layouts.PublishedOptionsAsync(context.User, descriptor.Module, descriptor.DocType, ct));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            loggerFactory.CreateLogger("ErpWeb.Reporting").LogWarning(ex, "Saved report options are unavailable for {Module}/{DocType}", descriptor.Module, descriptor.DocType);
+        }
         return Results.Ok(options);
     }
 
@@ -121,6 +138,7 @@ public static class ReportingEndpoints
         ISqlViewReportDataLoader sqlViewLoader,
         IReportDataProviderResolver providerResolver,
         IReportRenderService renderer,
+        ReportLayoutPrintService layoutPrinter,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
@@ -173,7 +191,8 @@ public static class ReportingEndpoints
             recordId = parsedId;
         }
 
-        if (string.IsNullOrWhiteSpace(reportName))
+        var hasVersion = q.ContainsKey("versionId");
+        if (!hasVersion && string.IsNullOrWhiteSpace(reportName))
         {
             return Results.BadRequest("Report template name is required.");
         }
@@ -186,6 +205,38 @@ public static class ReportingEndpoints
         if (descriptor.RequiresRevision && revision is null)
         {
             return Results.BadRequest($"Revision is required to print {descriptor.DisplayName}.");
+        }
+
+        if (hasVersion)
+        {
+            if (q["versionId"].Count != 1 || !Guid.TryParse(q["versionId"], out var versionId) || versionId == Guid.Empty ||
+                q.ContainsKey("report") || q.ContainsKey("companySpecific") ||
+                mode is not ("print" or "preview" or "pdf") ||
+                (ReportLayoutPrintService.RequiresRecordId(descriptor)?recordId is null:string.IsNullOrWhiteSpace(docNo)) ||
+                (!ReportLayoutPrintService.RequiresRecordId(descriptor)&&recordId.HasValue) || (!descriptor.RequiresRevision && revision.HasValue))
+                return Results.BadRequest("Invalid report version selection.");
+            try
+            {
+                var output = await layoutPrinter.RenderAsync(context.User, descriptor, new(docNo, revision, recordId), versionId, ct);
+                if (mode == "pdf") return Results.File(output.Output.PdfBytes, "application/pdf", output.FileName);
+                if (mode == "preview") return Results.File(output.Output.PdfBytes, "application/pdf");
+                var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
+                context.Response.Headers["Content-Security-Policy"] =
+                    $"default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'nonce-{nonce}'; " +
+                    "worker-src 'self' blob:; connect-src 'self'; font-src blob:; img-src data: blob:; " +
+                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                return Results.Content(ReportingPrintPage.Create(output.Output.PdfBytes, output.FileName,
+                    $"{descriptor.DisplayName} - {output.Title}", nonce, context.Request.PathBase.Value ?? string.Empty),
+                    "text/html; charset=utf-8");
+            }
+            catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
+            catch (InvalidDataException ex) { return Results.BadRequest(ex.Message); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return Results.StatusCode(499); }
+            catch (Exception ex)
+            {
+                loggerFactory.CreateLogger("ErpWeb.Reporting").LogWarning(ex, "Versioned report render failed for {Module}/{DocType}", descriptor.Module, descriptor.DocType);
+                return Results.Problem(title: "Unable to render report version", statusCode: 503);
+            }
         }
 
         var template = await catalog.ResolveTemplateAsync(

@@ -12,7 +12,10 @@ public sealed class ReportOptionDto
     public string DocType { get; init; } = string.Empty;
     public bool IsCompanySpecific { get; init; }
     public string? CompanyCode { get; init; }
-    public string ScopeLabel => IsCompanySpecific ? $"Company ({CompanyCode})" : "Standard";
+    public Guid? LayoutVersionId { get; init; }
+    public bool IsDefault { get; init; }
+    public string? LayoutScopeLabel { get; init; }
+    public string ScopeLabel => LayoutScopeLabel ?? (IsCompanySpecific ? $"Company ({CompanyCode})" : "Standard");
 }
 
 public sealed record ResolvedReportTemplate(
@@ -61,6 +64,7 @@ public sealed class ReportDataRequest
     public required ReportDescriptor Descriptor { get; init; }
     public required ReportAuthorizedActor Actor { get; init; }
     public required ReportDocumentKey Key { get; init; }
+    internal bool UseProtectedStarterView { get; init; }
 }
 
 public sealed class ReportDataResult

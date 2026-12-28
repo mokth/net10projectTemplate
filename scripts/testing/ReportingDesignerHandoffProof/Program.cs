@@ -1,7 +1,7 @@
 using System.Text;
 using System.Xml.Linq;
-using ErpWeb.Core.Reporting;
-using ErpWeb.Report.Reporting;
+
+
 using ReportingDesignerHandoffProof;
 
 var count=0;
@@ -12,7 +12,7 @@ void Test(string name,Action action)
 static void Check(bool value,string message="Assertion failed") { if(!value)throw new InvalidOperationException(message); }
 static void Refuse(Action action)
 {
-    try{action();}catch(Exception e)when(e is ReportRejectedException or ReportConflictException){return;}
+    try{action();}catch(Exception e)when(e is ProofRejectedException or ProofConflictException){return;}
     throw new InvalidOperationException("Expected fail-closed rejection or CAS conflict");
 }
 static void Unchanged(Scenario s) { Check(s.Store.Saves==0&&s.Store.Audits==0); Check(s.Store.Bytes(s.Login,s.Report,s.Template).SequenceEqual(s.Original)); }
@@ -22,10 +22,10 @@ static QuarantineReceipt Stage(Scenario s,WorkerLaunch launch,byte[]? bytes=null
 }
 static byte[] Alter(byte[] bytes,Action<XDocument> change)
 {
-    var doc=XDocument.Parse(Encoding.UTF8.GetString(bytes));change(doc);return Encoding.UTF8.GetBytes(doc.ToString(SaveOptions.DisableFormatting));
+    var doc=XDocument.Load(new MemoryStream(bytes, writable:false));change(doc);return Encoding.UTF8.GetBytes(doc.ToString(SaveOptions.DisableFormatting));
 }
 
-foreach(var code in new[]{ReportCodes.Invoice,ReportCodes.PurchaseOrder})
+foreach(var code in new[]{ProofReportCodes.Invoice,ProofReportCodes.PurchaseOrder})
     Test($"{code}: worker output quarantined then explicit exact draft save; original protected bytes unchanged",()=>
     {
         var s=new Scenario(code);var l=s.Open();
@@ -33,7 +33,7 @@ foreach(var code in new[]{ReportCodes.Invoice,ReportCodes.PurchaseOrder})
         var r=Stage(s,l);Unchanged(s);Check(r.Hash==DesignerHandoff.Hash(s.Edited)&&r.ByteCount==s.Edited.Length&&r.LabelCount>0);
         Check(s.Broker.ConfirmDraft(s.Login,r)=="0000000000000002");
         Check(s.Store.Saves==1&&s.Store.Audits==1&&s.Store.Bytes(s.Login,code,s.Template).SequenceEqual(s.Edited));
-        Check(ProtectedRepxCatalog.ReadApprovedBytes(Scenario.Layouts,code).SequenceEqual(s.Original));
+        Check(ProofLayoutValidator.ReadCurrentSeed(code).SequenceEqual(s.Original));
         Check(s.Broker.ActiveCount==0);
     });
 
@@ -50,19 +50,19 @@ Test("wrong candidate hash cannot confirm",()=>{var s=new Scenario();var r=Stage
 Test("altered candidate summary cannot confirm",()=>{var s=new Scenario();var r=Stage(s,s.Open());Refuse(()=>s.Broker.ConfirmDraft(s.Login,r with{LabelCount=r.LabelCount+1}));Refuse(()=>s.Broker.ConfirmDraft(s.Login,r with{ByteCount=r.ByteCount+1}));Unchanged(s);});
 Test("worker capability is redacted from diagnostic formatting",()=>{var s=new Scenario();var l=s.Open();Check(!l.Ticket.ToString().Contains(l.Ticket.Secret,StringComparison.Ordinal)&&!l.ToString().Contains(l.Ticket.Secret,StringComparison.Ordinal));});
 Test("same UID and scope in another login cannot confirm",()=>{var s=new Scenario();var r=Stage(s,s.Open());var other=s.Store.AddLogin(s.Login.Actor);Refuse(()=>s.Broker.ConfirmDraft(other,r));Unchanged(s);});
-Test("cross-company login cannot confirm even with receipt",()=>{var s=new Scenario();var r=Stage(s,s.Open());var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ReportScope.Branch("OTHER","HQ")));Refuse(()=>s.Broker.ConfirmDraft(other,r));Unchanged(s);});
-Test("cross-branch login cannot confirm",()=>{var s=new Scenario();var r=Stage(s,s.Open());var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ReportScope.Branch("DEMO","B2")));Refuse(()=>s.Broker.ConfirmDraft(other,r));Unchanged(s);});
+Test("cross-company login cannot confirm even with receipt",()=>{var s=new Scenario();var r=Stage(s,s.Open());var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ProofReportScope.Branch("OTHER","HQ")));Refuse(()=>s.Broker.ConfirmDraft(other,r));Unchanged(s);});
+Test("cross-branch login cannot confirm",()=>{var s=new Scenario();var r=Stage(s,s.Open());var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ProofReportScope.Branch("DEMO","B2")));Refuse(()=>s.Broker.ConfirmDraft(other,r));Unchanged(s);});
 Test("another UID in same scope cannot confirm",()=>{var s=new Scenario();var r=Stage(s,s.Open());var other=s.Store.AddLogin(new(999,s.Login.Actor.Scope));Refuse(()=>s.Broker.ConfirmDraft(other,r));Unchanged(s);});
 Test("replayed confirmation and worker output after success denied",()=>{var s=new Scenario();var l=s.Open();var r=Stage(s,l);s.Broker.ConfirmDraft(s.Login,r);Refuse(()=>s.Broker.ConfirmDraft(s.Login,r));Refuse(()=>Stage(s,l));Check(s.Store.Saves==1&&s.Store.Audits==1);});
 
 Test("unknown report denied before worker creation",()=>{var s=new Scenario();Refuse(()=>s.Broker.Open(s.Login,s.Selection with{Report="OTHER"}));Check(s.Broker.ActiveCount==0);});
-Test("different valid report cannot open selected invoice draft",()=>{var s=new Scenario();Refuse(()=>s.Broker.Open(s.Login,s.Selection with{Report=ReportCodes.PurchaseOrder}));Unchanged(s);});
+Test("different valid report cannot open selected invoice draft",()=>{var s=new Scenario();Refuse(()=>s.Broker.Open(s.Login,s.Selection with{Report=ProofReportCodes.PurchaseOrder}));Unchanged(s);});
 Test("missing template denied",()=>{var s=new Scenario();Refuse(()=>s.Broker.Open(s.Login,s.Selection with{TemplateId=Guid.NewGuid()}));Unchanged(s);});
-Test("cross-company draft lookup denied",()=>{var s=new Scenario();var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ReportScope.Branch("OTHER","HQ")));Refuse(()=>s.Broker.Open(other,s.Selection));Unchanged(s);});
-Test("cross-branch draft lookup denied",()=>{var s=new Scenario();var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ReportScope.Branch("DEMO","B2")));Refuse(()=>s.Broker.Open(other,s.Selection));Unchanged(s);});
+Test("cross-company draft lookup denied",()=>{var s=new Scenario();var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ProofReportScope.Branch("OTHER","HQ")));Refuse(()=>s.Broker.Open(other,s.Selection));Unchanged(s);});
+Test("cross-branch draft lookup denied",()=>{var s=new Scenario();var other=s.Store.AddLogin(new(s.Login.Actor.Uid,ProofReportScope.Branch("DEMO","B2")));Refuse(()=>s.Broker.Open(other,s.Selection));Unchanged(s);});
 Test("company draft requires explicit company grant and cannot be confirmed by branch",()=>
 {
-    var s=new Scenario();var company=s.Store.AddLogin(new(1,ReportScope.CompanyWide("DEMO")),company:false);
+    var s=new Scenario();var company=s.Store.AddLogin(new(1,ProofReportScope.CompanyWide("DEMO")),company:false);
     s.Store.Seed(company.Actor.Scope,s.Report,s.Template,s.Original);Refuse(()=>s.Broker.Open(company,s.Selection));
     s.Store.SetCompany(company.AuthenticationSession,true);var l=s.Broker.Open(company,s.Selection);var r=Stage(s,l);
     Refuse(()=>s.Broker.ConfirmDraft(s.Login,r));Unchanged(s);s.Broker.ConfirmDraft(company,r);
@@ -70,9 +70,9 @@ Test("company draft requires explicit company grant and cannot be confirmed by b
 });
 Test("company-wide lease still binds originating login branch",()=>
 {
-    var s=new Scenario();var company=s.Store.AddLogin(new(1,ReportScope.CompanyWide("DEMO")));
+    var s=new Scenario();var company=s.Store.AddLogin(new(1,ProofReportScope.CompanyWide("DEMO")));
     s.Store.Seed(company.Actor.Scope,s.Report,s.Template,s.Original);var r=Stage(s,s.Broker.Open(company,s.Selection));
-    var newBranch=ReportScope.Branch("DEMO","B2");s.Store.SwitchBranch(company.AuthenticationSession,newBranch);
+    var newBranch=ProofReportScope.Branch("DEMO","B2");s.Store.SwitchBranch(company.AuthenticationSession,newBranch);
     Refuse(()=>s.Broker.ConfirmDraft(company with{LoginBranch=newBranch},r));
     Refuse(()=>s.Broker.ConfirmDraft(company,r));Check(s.Store.Saves==0&&s.Broker.ActiveCount==0);
 });
@@ -113,12 +113,12 @@ Test("concurrent sessions compete on exact rowversion; one save only",()=>
 });
 Test("concurrent confirmation of same receipt permits at most one save",()=>
 {
-    var s=new Scenario();var r=Stage(s,s.Open());bool Try(){try{s.Broker.ConfirmDraft(s.Login,r);return true;}catch(ReportRejectedException){return false;}}
+    var s=new Scenario();var r=Stage(s,s.Open());bool Try(){try{s.Broker.ConfirmDraft(s.Login,r);return true;}catch(ProofRejectedException){return false;}}
     var results=Task.WhenAll(Task.Run(Try),Task.Run(Try)).GetAwaiter().GetResult();Check(results.Count(x=>x)==1&&s.Store.Saves==1&&s.Store.Audits==1);
 });
 Test("concurrent worker submissions quarantine at most one candidate",()=>
 {
-    var s=new Scenario();var l=s.Open();bool Try(){try{Stage(s,l);return true;}catch(ReportRejectedException){return false;}}
+    var s=new Scenario();var l=s.Open();bool Try(){try{Stage(s,l);return true;}catch(ProofRejectedException){return false;}}
     var results=Task.WhenAll(Task.Run(Try),Task.Run(Try)).GetAwaiter().GetResult();Check(results.Count(x=>x)==1);Unchanged(s);
 });
 Test("audit failure consumes receipt and leaves synthetic draft unchanged",()=>{var s=new Scenario();var r=Stage(s,s.Open());s.Store.FailSave=true;Refuse(()=>s.Broker.ConfirmDraft(s.Login,r));Refuse(()=>s.Broker.ConfirmDraft(s.Login,r));Unchanged(s);});
@@ -127,12 +127,12 @@ Test("another login cannot cancel a worker; owner can close it",()=>{var s=new S
 
 Test("wrong worker digest rejected and lease closed",()=>{var s=new Scenario();var l=s.Open();Refuse(()=>s.Broker.Quarantine(l.Ticket,s.Edited,new string('0',64)));Refuse(()=>Stage(s,l));Unchanged(s);});
 Test("malformed worker digest denied",()=>{var s=new Scenario();var l=s.Open();Refuse(()=>s.Broker.Quarantine(l.Ticket,s.Edited,"bad"));Unchanged(s);});
-Test("oversized inert response rejected before parsing",()=>{var s=new Scenario();var l=s.Open();Refuse(()=>Stage(s,l,new byte[RegisteredRepxLayout.MaximumBytes+1]));Unchanged(s);});
+Test("oversized inert response rejected before parsing",()=>{var s=new Scenario();var l=s.Open();Refuse(()=>Stage(s,l,new byte[ProofLayoutValidator.MaximumBytes+1]));Unchanged(s);});
 Test("empty inert response denied",()=>{var s=new Scenario();var l=s.Open();Refuse(()=>Stage(s,l,[]));Unchanged(s);});
 var rejectedPayloads=new (string Name,Func<byte[],byte[]> Modify)[]
 {
     ("malformed XML",_=>Encoding.UTF8.GetBytes("<not-closed>")),
-    ("inert DTD",bytes=>Encoding.UTF8.GetBytes("<!DOCTYPE XtraReportsLayoutSerializer [<!ENTITY sample 'INERT'>]>"+XDocument.Parse(Encoding.UTF8.GetString(bytes)).Root!.ToString(SaveOptions.DisableFormatting))),
+    ("inert DTD",bytes=>Encoding.UTF8.GetBytes("<!DOCTYPE XtraReportsLayoutSerializer [<!ENTITY sample 'INERT'>]>"+XDocument.Load(new MemoryStream(bytes, writable:false)).Root!.ToString(SaveOptions.DisableFormatting))),
     ("unapproved report data-source property",bytes=>Alter(bytes,doc=>doc.Root!.SetAttributeValue("DataSource","INERT-NOT-A-CONNECTION"))),
     ("unapproved control",bytes=>Alter(bytes,doc=>doc.Descendants().First(e=>(string?)e.Attribute("ControlType")=="XRLabel").SetAttributeValue("ControlType","XRPictureBox"))),
     ("unapproved expression",bytes=>Alter(bytes,doc=>doc.Descendants().First(e=>e.Attribute("Expression") is not null).SetAttributeValue("Expression","Iif(1=1, 'INERT', 'OTHER')"))),
@@ -143,7 +143,7 @@ var rejectedPayloads=new (string Name,Func<byte[],byte[]> Modify)[]
 foreach(var (name,modify) in rejectedPayloads)
     Test("matching digest cannot approve " + name,()=>{var s=new Scenario();var l=s.Open();Refuse(()=>Stage(s,l,modify(s.Original)));Check(s.Broker.ActiveCount==0);Unchanged(s);});
 
-Console.WriteLine($"PASS: {count} disconnected handoff assertions using the actual inert REPX parser. No native engine, ERP services, DB, or production approval.");
+Console.WriteLine($"PASS: {count} disconnected handoff assertions using the shared current inert trusted seed profile. No native engine, ERP services, DB, or production approval.");
 
 internal sealed class TestClock : TimeProvider
 {
@@ -158,14 +158,14 @@ internal sealed class TestClock : TimeProvider
 internal sealed class Scenario
 {
     internal static string Layouts=>Path.Combine(AppContext.BaseDirectory,"Layouts");
-    internal Scenario(string report=ReportCodes.Invoice)
+    internal Scenario(string report=ProofReportCodes.Invoice)
     {
-        Report=report;Original=ProtectedRepxCatalog.ReadApprovedBytes(Layouts,report);
-        var doc=XDocument.Parse(Encoding.UTF8.GetString(Original));
-        doc.Descendants().First(e=>e.Attribute("Text") is not null).SetAttributeValue("Text","Synthetic edited caption");
+        Report=report;Original=ProofLayoutValidator.ReadCurrentSeed(report);
+        var doc=XDocument.Load(new MemoryStream(Original, writable:false));
+        doc.Descendants().Single(e=>(string?)e.Attribute("Name")=="colHdr6").SetAttributeValue("Text","Synthetic edited caption");
         Edited=Encoding.UTF8.GetBytes(doc.Root!.ToString(SaveOptions.DisableFormatting));
-        _=RegisteredRepxLayout.ParseApproved(report,Edited,DesignerHandoff.Hash(Edited));
-        Login=Store.AddLogin(new(1,ReportScope.Branch("DEMO","HQ")));
+        _=ProofLayoutValidator.Parse(report,Edited,DesignerHandoff.Hash(Edited));
+        Login=Store.AddLogin(new(1,ProofReportScope.Branch("DEMO","HQ")));
         Store.Seed(Login.Actor.Scope,report,Template,Original);
         Selection=new(report,Template,"0000000000000001",DesignerHandoff.Hash(Original));
         Broker=new(Store,Clock);
@@ -186,24 +186,24 @@ internal sealed class Scenario
 // assignment methods. Tests independently emulate existing scoped save CAS.
 internal sealed class FakeDraftGateway : ITrustedDraftGateway
 {
-    private sealed record Auth(ReportActor Actor,ReportScope LoginBranch,bool Access,bool Manage,bool View,bool Company);
+    private sealed record Auth(ProofReportActor Actor,ProofReportScope LoginBranch,bool Access,bool Manage,bool View,bool Company);
     private sealed class Row(byte[] bytes){internal byte[] Bytes=bytes.ToArray();internal long Version=1;internal bool Active=true,HasDraft=true;}
     private readonly Dictionary<Guid,Auth> _auth=[];
-    private readonly Dictionary<(ReportScope,string,Guid),Row> _rows=[];
+    private readonly Dictionary<(ProofReportScope,string,Guid),Row> _rows=[];
     internal bool Feature=true,FailSave,FailAfterSave,CorruptReturnedBytes,WrongReturnedOwner,RevokeAccessOnSave;
     internal int Saves,Audits;
-    internal LiveLogin AddLogin(ReportActor actor,bool company=true)
+    internal LiveLogin AddLogin(ProofReportActor actor,bool company=true)
     {
-        var id=Guid.NewGuid();var branch=actor.Scope.Kind=="B"?actor.Scope:ReportScope.Branch(actor.Scope.Company,"HQ");
+        var id=Guid.NewGuid();var branch=actor.Scope.Kind=="B"?actor.Scope:ProofReportScope.Branch(actor.Scope.Company,"HQ");
         _auth.Add(id,new(actor,branch,true,true,true,company));return new(actor,id,branch);
     }
     internal void SetAccess(Guid id,bool value)=>_auth[id]=_auth[id] with{Access=value};
-    internal void SwitchBranch(Guid id,ReportScope branch)=>_auth[id]=_auth[id] with{LoginBranch=branch};
+    internal void SwitchBranch(Guid id,ProofReportScope branch)=>_auth[id]=_auth[id] with{LoginBranch=branch};
     internal void SetManage(Guid id,bool value)=>_auth[id]=_auth[id] with{Manage=value};
     internal void SetView(Guid id,bool value)=>_auth[id]=_auth[id] with{View=value};
     internal void SetCompany(Guid id,bool value)=>_auth[id]=_auth[id] with{Company=value};
     internal void Logout(Guid id)=>_auth.Remove(id);
-    internal void Seed(ReportScope scope,string report,Guid id,byte[] bytes)=>_rows.Add((scope,report,id),new(bytes));
+    internal void Seed(ProofReportScope scope,string report,Guid id,byte[] bytes)=>_rows.Add((scope,report,id),new(bytes));
     private Row RowFor(LiveLogin l,string report,Guid id)=>_rows[(l.Actor.Scope,report,id)];
     internal byte[] Bytes(LiveLogin l,string report,Guid id)=>RowFor(l,report,id).Bytes.ToArray();
     internal void ExternalChange(LiveLogin l,string report,Guid id,byte[] bytes){var row=RowFor(l,report,id);row.Version++;row.Bytes=bytes.ToArray();}
@@ -211,27 +211,27 @@ internal sealed class FakeDraftGateway : ITrustedDraftGateway
     internal void DeleteDraft(LiveLogin l,string report,Guid id)=>RowFor(l,report,id).HasDraft=false;
     private Row Require(LiveLogin l,string report,Guid id)
     {
-        ReportCodes.Validate(report);
+        ProofReportCodes.Validate(report);
         if(!Feature || !_auth.TryGetValue(l.AuthenticationSession,out var a) || a.Actor!=l.Actor || a.LoginBranch!=l.LoginBranch || !a.Access || !a.Manage || !a.View ||
             l.Actor.Scope.Kind=="C"&&!a.Company || !_rows.TryGetValue((l.Actor.Scope,report,id),out var row) || !row.Active || !row.HasDraft)
-            throw new ReportRejectedException("Synthetic draft unavailable");
+            throw new ProofRejectedException("Synthetic draft unavailable");
         return row;
     }
     public DraftSnapshot ReadAuthorized(LiveLogin l,string report,Guid id)
     {
         var row=Require(l,report,id);var hash=DesignerHandoff.Hash(row.Bytes);var copy=row.Bytes.ToArray();
         if(CorruptReturnedBytes)copy[0]^=1;
-        return new(WrongReturnedOwner?ReportScope.Branch("OTHER","HQ"):l.Actor.Scope,report,id,row.Version.ToString("X16"),hash,copy);
+        return new(WrongReturnedOwner?ProofReportScope.Branch("OTHER","HQ"):l.Actor.Scope,report,id,row.Version.ToString("X16"),hash,copy);
     }
     public string SaveAuthorizedDraft(DraftBinding binding,byte[] bytes)
     {
         if(RevokeAccessOnSave)SetAccess(binding.Login.AuthenticationSession,false);
         var s=binding.Selection;var row=Require(binding.Login,s.Report,s.TemplateId);
-        if(row.Version.ToString("X16")!=s.RowVersion||DesignerHandoff.Hash(row.Bytes)!=s.Hash)throw new ReportConflictException();
-        _=RegisteredRepxLayout.ParseApproved(s.Report,bytes,DesignerHandoff.Hash(bytes));
-        if(FailSave)throw new ReportRejectedException("Synthetic audit rollback");
+        if(row.Version.ToString("X16")!=s.RowVersion||DesignerHandoff.Hash(row.Bytes)!=s.Hash)throw new ProofConflictException();
+        _=ProofLayoutValidator.Parse(s.Report,bytes,DesignerHandoff.Hash(bytes));
+        if(FailSave)throw new ProofRejectedException("Synthetic audit rollback");
         row.Bytes=bytes.ToArray();row.Version++;Saves++;Audits++;
-        if(FailAfterSave)throw new ReportRejectedException("Synthetic response lost after commit");
+        if(FailAfterSave)throw new ProofRejectedException("Synthetic response lost after commit");
         return row.Version.ToString("X16");
     }
 }

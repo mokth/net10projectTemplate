@@ -20,6 +20,12 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="ErpWeb.Tests" />
+    <InternalsVisibleTo Include="ReportingPoViewParityProof" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Frozen pilot baselines. Deployed original/custom files remain independent. -->
+    <EmbeddedResource Include="..\ErpWeb\Reports\**\*.repx" LogicalName="ReportLayoutBaseline.%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Reporting\Baselines\**\*.repx" LogicalName="ReportLayoutBaseline.%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.3.0" />

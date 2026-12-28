@@ -12,6 +12,11 @@ public partial class DynamicReportsPage : PageBase, IAsyncDisposable
 {
     [Inject] private IDynamicReportService DynamicReports { get; set; } = default!;
     [Inject] private IJSRuntime JsRuntime { get; set; } = default!;
+    [Inject] private ReportLayoutCentreService LayoutCentre { get; set; } = default!;
+    [Inject] private Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Auth { get; set; } = default!;
+    protected IReadOnlyList<ReportOptionDto> LayoutOptions { get; private set; }=[];
+    protected string LayoutChoice { get; set; }="";
+    protected bool HasPrintableLayout => (CurrentDescribe?.Report.HasLayout==true && CurrentDescribe.CanPrint) || LayoutOptions.Count>0;
 
     [Parameter] public string Module { get; set; } = string.Empty;
 
@@ -42,9 +47,7 @@ public partial class DynamicReportsPage : PageBase, IAsyncDisposable
         && !string.IsNullOrWhiteSpace(_appliedRowVersion);
 
     protected bool CanExportLayout =>
-        CanExportGrid
-        && CurrentDescribe!.Report.HasLayout
-        && CurrentDescribe.CanPrint;
+        CanExportGrid && (string.IsNullOrEmpty(LayoutChoice)?CurrentDescribe!.Report.HasLayout&&CurrentDescribe.CanPrint:LayoutOptions.Any(x=>x.LayoutVersionId?.ToString("D")==LayoutChoice));
 
     private readonly Dictionary<string, DynamicReportFilterFieldState> _draftFilters = new(StringComparer.OrdinalIgnoreCase);
     private List<DynamicReportFilterInput> _appliedFilters = [];
@@ -201,6 +204,17 @@ public partial class DynamicReportsPage : PageBase, IAsyncDisposable
         }
 
         CurrentDescribe = describe.Data;
+        LayoutOptions=[]; LayoutChoice="";
+        try
+        {
+            var options=await LayoutCentre.PublishedOptionsAsync((await Auth.GetAuthenticationStateAsync()).User,
+                describe.Data.Report.Module,"D:"+describe.Data.Report.ReportId,ct);
+            if(ct.IsCancellationRequested||seq!=_operationSeq) return;
+            LayoutOptions=options;
+            LayoutChoice=(options.FirstOrDefault(o=>o.IsDefault)??(describe.Data.Report.HasLayout?null:options.FirstOrDefault()))?.LayoutVersionId?.ToString("D")??"";
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception) { LayoutOptions=[]; LayoutChoice=""; }
         _draftFilters.Clear();
         foreach (var col in CurrentDescribe.FilterColumns)
         {
@@ -380,7 +394,7 @@ public partial class DynamicReportsPage : PageBase, IAsyncDisposable
                 renderUrl,
                 mode,
                 _appliedRowVersion,
-                filtersJson);
+                filtersJson, isGridExport?"":LayoutChoice);
 
             if (!outcome.Ok)
             {
@@ -481,6 +495,7 @@ public partial class DynamicReportsPage : PageBase, IAsyncDisposable
 
     private void ResetReportState()
     {
+        LayoutOptions=[]; LayoutChoice="";
         CurrentDescribe = null;
         GridResult = null;
         _draftFilters.Clear();

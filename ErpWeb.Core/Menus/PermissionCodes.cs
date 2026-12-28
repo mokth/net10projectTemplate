@@ -54,12 +54,19 @@ public static class PermissionCodes
     /// It does not replace the source document's own POST or ROLLBACK permission.
     /// </summary>
     public const string RepairCost = "REPAIR_COST";
+    public const string ReportView = "REPORT_VIEW";
+    public const string ReportManage = "REPORT_MANAGE";
+    public const string ReportPublish = "REPORT_PUBLISH";
+    public const string ReportRetire = "REPORT_RETIRE";
+    public const string ReportCompany = "REPORT_COMPANY";
+    public const string ReportAssign = "REPORT_ASSIGN";
 
     /// <summary>All known permission codes (ADMIN UI / GetPermissionsAsync).</summary>
     public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         Access, Add, Edit, Delete, Print, Post, Rollback, Approve, Reject, Cancel,
         Void, Reverse, Export, Import, Email, Submit, Close, Reopen, ViewCost, ViewProfit,
-        ViewPrice, PriceOverride, CostingMethodChange, RepairCost
+        ViewPrice, PriceOverride, CostingMethodChange, RepairCost,
+        ReportView, ReportManage, ReportPublish, ReportRetire, ReportCompany, ReportAssign
     };
 }

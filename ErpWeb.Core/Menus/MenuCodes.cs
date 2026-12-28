@@ -379,6 +379,7 @@ public static class MenuCodes
     public const string DynamicReportsSubcon = "DYN_RPT_SUBCON";
     public const string DynamicReportsAdmin = "DYN_RPT_ADMIN";
     public const string DynamicReportSetup = "DYN_RPT_SETUP";
+    public const string ReportCentre = "RPT_CENTRE";
 
     /// <summary>Obsolete alias — use <see cref="AdminSmNum"/>.</summary>
     public const string SalesSmNum = AdminSmNum;

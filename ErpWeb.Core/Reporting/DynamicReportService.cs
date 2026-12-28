@@ -283,9 +283,34 @@ public sealed class DynamicReportService : IDynamicReportService
             EncodeRowVersion(ctx.Entity.RowVersion)));
     }
 
-    public async Task<DynamicReportResult<DynamicReportRenderPrepared>> PrepareRenderAsync(
+    public async Task<(ReportAuthorizedActor Actor,ReportDynamicContract Contract)?> GetLayoutContractAsync(string module,string id,
+        ClaimsPrincipal? principal=null,CancellationToken cancellationToken=default)
+    {
+        var resolved=await LoadAndAuthorizeEnabledReportAsync(module,id,true,null,principal,cancellationToken);
+        if(!resolved.Succeeded||resolved.Data is null) return null;
+        var verified=await VerifyPublishedSourceAsync(resolved.Data.Entity,resolved.Data.Policy,cancellationToken);
+        if(!verified.Succeeded||verified.Data is null) return null;
+        var contract=BuildLayoutContract(resolved.Data,verified.Data);
+        try { _=ReportLayoutCodec.CreateDynamic(resolved.Data.ModuleInfo.Module,"D:"+resolved.Data.Entity.ReportId,contract); }
+        catch(InvalidDataException) { return null; }
+        return (resolved.Data.Actor,contract);
+    }
+    private static ReportDynamicContract BuildLayoutContract(AuthorizedReportContext ctx,VerifiedSourceContext source) => new(
+        ctx.Entity.ReportName,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source.Stamp))),
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ctx.Entity.PolicyJson))),
+        source.Descriptors.Select(d=>new ReportDynamicField(d.ColumnName,d.Label,d.Kind)).ToArray());
+    private static bool SameContract(ReportDynamicContract a,ReportDynamicContract b) =>
+        a.Title==b.Title&&a.SourceStamp==b.SourceStamp&&a.PolicyHash==b.PolicyHash&&a.Fields.SequenceEqual(b.Fields);
+
+    public Task<DynamicReportResult<DynamicReportRenderPrepared>> PrepareRenderAsync(string moduleOrRoute,DynamicReportRunRequest request,
+        ClaimsPrincipal? principal=null,CancellationToken cancellationToken=default) =>
+        PrepareRenderCoreAsync(moduleOrRoute,request,null,principal,cancellationToken);
+    public Task<DynamicReportResult<DynamicReportRenderPrepared>> PrepareVersionedRenderAsync(string module,DynamicReportRunRequest request,
+        ReportDynamicContract contract,ClaimsPrincipal? principal=null,CancellationToken cancellationToken=default) =>
+        PrepareRenderCoreAsync(module,request,contract,principal,cancellationToken);
+    private async Task<DynamicReportResult<DynamicReportRenderPrepared>> PrepareRenderCoreAsync(
         string moduleOrRoute,
-        DynamicReportRunRequest request,
+        DynamicReportRunRequest request, ReportDynamicContract? versioned,
         ClaimsPrincipal? principal = null,
         CancellationToken cancellationToken = default)
     {
@@ -307,7 +332,7 @@ public sealed class DynamicReportService : IDynamicReportService
         }
 
         var ctx = resolved.Data;
-        if (string.IsNullOrWhiteSpace(ctx.Entity.ReportFile))
+        if (versioned is null && string.IsNullOrWhiteSpace(ctx.Entity.ReportFile))
         {
             return DynamicReportResult<DynamicReportRenderPrepared>.Fail(
                 DynamicReportErrorKind.Validation,
@@ -315,7 +340,7 @@ public sealed class DynamicReportService : IDynamicReportService
         }
 
         var verified = await VerifyPublishedSourceAsync(ctx.Entity, ctx.Policy, cancellationToken);
-        if (!verified.Succeeded || verified.Data is null || verified.Data.Template is null)
+        if (!verified.Succeeded || verified.Data is null || (versioned is null && verified.Data.Template is null))
         {
             LogOutcome("Render", ctx.Actor, ctx.Entity.ReportId, verified.ErrorKind.ToString());
             return DynamicReportResult<DynamicReportRenderPrepared>.Fail(
@@ -323,6 +348,8 @@ public sealed class DynamicReportService : IDynamicReportService
                 verified.ErrorMessage ?? "Report layout or view is stale or unavailable.");
         }
 
+        if(versioned is not null && !SameContract(versioned,BuildLayoutContract(ctx,verified.Data)))
+            return DynamicReportResult<DynamicReportRenderPrepared>.Fail(DynamicReportErrorKind.StaleSource,"Published layout is incompatible with the current source. Create a new layout.");
         var queryResult = await _viewReader.QueryRowsAsync(
             verified.Data.Metadata,
             ctx.Policy,
@@ -367,7 +394,7 @@ public sealed class DynamicReportService : IDynamicReportService
 
         return DynamicReportResult<DynamicReportRenderPrepared>.Ok(new DynamicReportRenderPrepared(
             ToSummary(ctx.Entity, ctx.ModuleInfo),
-            verified.Data.Template,
+            verified.Data.Template!,
             ds,
             safeFileName));
     }

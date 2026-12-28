@@ -1,7 +1,8 @@
 @page "/designer"
 @attribute [Authorize]
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject ReportingDesignerHostProof.ProofTarget Target
 
 <h1>Synthetic DevExpress designer proof</h1>
 <p>Trusted fixture only. Changes cannot be saved; no real data, connection or imports.</p>
-<DxReportDesigner ReportName="SA_INVOICE" Width="100%" Height="800px" />
+<DxReportDesigner ReportName="@Target.Name" Width="100%" Height="800px" />

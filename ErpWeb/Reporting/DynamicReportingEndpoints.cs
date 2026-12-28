@@ -162,7 +162,25 @@ public static class DynamicReportingEndpoints
             return await HandleGridExportAsync(module, reportId, mode, runRequest, dynamicReports, context.User, ct);
         }
 
-        var prepared = await dynamicReports.PrepareRenderAsync(module, runRequest, context.User, ct);
+        var versionText=form["layoutVersionId"].ToString();
+        ReportPublishedLayout? version=null;
+        ReportLayoutCentreService? centre=null;
+        string? canonicalModule=null, versionTarget=null;
+        if(!string.IsNullOrWhiteSpace(versionText))
+        {
+            if(!Guid.TryParse(versionText,out var versionId)||versionId==Guid.Empty||
+                !DynamicReportModules.TryResolve(module,out var moduleInfo)||!DynamicReportIdentifiers.TryNormalizeReportId(reportId,out var normalized))
+                return Results.BadRequest("Invalid report layout version.");
+            canonicalModule=moduleInfo.Module;
+            versionTarget="D:"+normalized;
+            centre=context.RequestServices.GetRequiredService<ReportLayoutCentreService>();
+            try { version=await centre.PublishedAsync(context.User,canonicalModule,versionTarget,versionId,ct); }
+            catch(UnauthorizedAccessException) { return Results.StatusCode(403); }
+            catch(InvalidDataException) { return Results.Conflict("Published layout is unavailable or stale."); }
+        }
+        var prepared=version is null
+            ?await dynamicReports.PrepareRenderAsync(module,runRequest,context.User,ct)
+            :await dynamicReports.PrepareVersionedRenderAsync(module,runRequest,version.Layout.Dynamic!,context.User,ct);
         if (!prepared.Succeeded || prepared.Data is null)
         {
             logger.LogWarning("Dynamic report render preparation failed for {Module}/{ReportId}: Kind={Kind} Message={Message}",
@@ -174,16 +192,28 @@ public static class DynamicReportingEndpoints
         try
         {
             using var ds = data.DataSet;
-            var template = new ResolvedReportTemplate(
-                data.Report.Module,
-                data.Report.ReportId,
-                Path.GetFileNameWithoutExtension(data.Template.FileName),
-                IsCompanySpecific: true,
-                data.Template.CompanyCode,
-                data.Template.FilePath);
-
-            var output = await renderer.RenderPdfAsync(template, ds, "Lines", ct);
-
+            ReportRenderOutput output;
+            if(version is null)
+            {
+                var template=new ResolvedReportTemplate(data.Report.Module,data.Report.ReportId,Path.GetFileNameWithoutExtension(data.Template.FileName),
+                    IsCompanySpecific:true,data.Template.CompanyCode,data.Template.FilePath);
+                output=await renderer.RenderPdfAsync(template,ds,"Lines",ct);
+            }
+            else
+            {
+                var layoutRenderer=context.RequestServices.GetRequiredService<IReportLayoutRenderer>();
+                output=await layoutRenderer.RenderLayoutPdfAsync(version.Layout,ds,ReportLayoutRenderMark.CurrentCopy,ct);
+                try
+                {
+                    var latest=await centre!.PublishedAsync(context.User,canonicalModule!,versionTarget!,version.Version.VersionId,ct);
+                    var live=await dynamicReports.DescribeAsync(module,reportId,context.User,ct);
+                    if(!latest.Version.RowVersion.SequenceEqual(version.Version.RowVersion)||!latest.Version.LayoutHash.SequenceEqual(version.Version.LayoutHash)||
+                        !live.Succeeded||live.Data?.Report.RowVersion!=runRequest.RowVersion)
+                        return Results.Conflict("Report definition or layout changed; refresh.");
+                }
+                catch(UnauthorizedAccessException) { return Results.StatusCode(403); }
+                catch(InvalidDataException) { return Results.Conflict("Published layout changed or became unavailable."); }
+            }
             if (mode == "pdf")
             {
                 return Results.File(output.PdfBytes, "application/pdf", data.DownloadFileName);

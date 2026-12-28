@@ -1,0 +1,8 @@
+.report-centre { display: grid; gap: 1rem; }
+.rc-toolbar, .rc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.rc-select { width: auto; min-width: 12rem; max-width: 100%; }
+.rc-actions { white-space: nowrap; }
+.rc-pdf { width: 100%; min-height: 65vh; border: 1px solid var(--bs-border-color, #dee2e6); margin-top: 1rem; }
+.report-centre .table td { overflow-wrap: anywhere; }
+.rc-native { position: fixed; inset: 0; z-index: 1050; background: var(--bs-body-bg, #fff); padding: .75rem; overflow: auto; }
+@media (max-width: 600px) { .rc-select { width: 100%; } .rc-pdf { min-height: 50vh; } }

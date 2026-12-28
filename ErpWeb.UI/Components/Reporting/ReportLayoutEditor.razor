@@ -1,0 +1,348 @@
+@using System.Globalization
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="rle">
+    <div class="rle-toolbar">
+        <div class="rle-band-picker">
+            <label for="rle-band" class="form-label mb-1">Report section</label>
+            <select id="rle-band" class="form-select form-select-sm" value="@_bandIndex" @onchange="SelectBand" disabled="@Disabled">
+                @for(var i=0;i<_draft.Bands.Length;i++)
+                {
+                    var b=_draft.Bands[i];
+                    if(b.Kind is not ("TopMarginBand" or "BottomMarginBand"))
+                    {
+                        <option value="@i">@BandLabel(b.Kind)</option>
+                    }
+                }
+            </select>
+        </div>
+        @if(CanResizeBand)
+        {
+            <div class="rle-number">
+                <label for="rle-height" class="form-label mb-1">Section height</label>
+                <input id="rle-height" type="number" class="form-control form-control-sm" min="1" max="650" step="1"
+                    value="@Number(Band.Height)" @onchange="ResizeBand" disabled="@Disabled" />
+            </div>
+        }
+        @if(CanAdd)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@Disabled" @onclick="() => AddControl(null,false)">Add label</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@Disabled" @onclick="() => AddControl(null,true)">Add line</button>
+            @if(AvailableCompanyFields.Count>0)
+            {
+                <div class="rle-field-picker">
+                    <label for="rle-add-field" class="form-label mb-1">Company field</label>
+                    <select id="rle-add-field" class="form-select form-select-sm" value="" @onchange="AddField" disabled="@Disabled">
+                        <option value="">Add a field...</option>
+                        @foreach(var field in AvailableCompanyFields)
+                        {
+                            <option value="@field">@FieldLabel(field)</option>
+                        }
+                    </select>
+                </div>
+            }
+        }
+        <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" disabled="@(Disabled||_undo.Count==0)" @onclick="Undo">Undo</button>
+    </div>
+    @if(_message is not null)
+    {
+        <div class="alert alert-warning py-2" role="alert">@_message</div>
+    }
+    <div class="rle-workspace">
+        <div class="rle-paper-wrap">
+            <div class="rle-paper" @ref="_surface" style="@($"aspect-ratio:{Number(PageWidth)}/{Number(Band.Height)}")"
+                data-width="@Number(PageWidth)" data-height="@Number(Band.Height)" data-band="@Band.Name"
+                data-disabled="@(Disabled?"true":"false")">
+                @foreach(var control in Band.Controls)
+                {
+                    <button @key="control.Name" type="button" title="@ControlTitle(control)" disabled="@Disabled"
+                        class="rle-control @(control.Name==_selected?"selected":"") @(control.Kind=="XRLine"?"rle-line":"")"
+                        style="@ControlStyle(control)" data-name="@control.Name" data-x="@Number(control.X)" data-y="@Number(control.Y)"
+                        data-w="@Number(control.Width)" data-h="@Number(control.Height)"
+                        @onclick="()=>_selected=control.Name">
+                        @if(control.Kind!="XRLine")
+                        {
+                            @(control.Field is null ? control.Text??"Page" : $"[{control.Field}]")
+                        }
+                    </button>
+                }
+                @if(Band.Kind=="PageFooterBand")
+                {
+                    <div class="rle-copy-mark">COPY STATUS (server)</div>
+                }
+            </div>
+            <div class="rle-hint">Drag a control to move it. Edits are not saved until you review the sample PDF and save or publish.</div>
+        </div>
+        <aside class="rle-properties">
+            @if(Selected is { } c)
+            {
+                <label for="rle-control-select" class="form-label">Selected control</label>
+                <select id="rle-control-select" class="form-select form-select-sm mb-2" value="@_selected" @onchange="SelectControl" disabled="@Disabled">
+                    @foreach(var item in Band.Controls)
+                    {
+                        <option value="@item.Name">@ControlTitle(item)</option>
+                    }
+                </select>
+                <div class="rle-properties-grid">
+                    @NumberInput("X", "rle-x", c.X, "x")
+                    @NumberInput("Y", "rle-y", c.Y, "y")
+                    @NumberInput("Width", "rle-w", c.Width, "width")
+                    @NumberInput("Height", "rle-h", c.Height, "height")
+                    @if(c.Kind!="XRLine")
+                    {
+                        @NumberInput("Font size (pt)", "rle-font", c.FontSize??9, "font", 8,24)
+                        <div>
+                            <label for="rle-align" class="form-label">Alignment</label>
+                            <select id="rle-align" class="form-select form-select-sm" value="@(c.Alignment??"TopLeft")" @onchange="Align" disabled="@Disabled">
+                                @foreach(var a in Alignments)
+                                {
+                                    <option value="@a">@a</option>
+                                }
+                            </select>
+                        </div>
+                    }
+                    <div>
+                        <label for="rle-fore" class="form-label">Text / line color</label>
+                        <input id="rle-fore" type="color" class="form-control form-control-color form-control-sm w-100"
+                            value="@Color(c.ForeArgb,0)" @onchange="e=>SetColor(e,false)" disabled="@Disabled" />
+                    </div>
+                    @if(c.Kind!="XRLine")
+                    {
+                        <div>
+                            <label for="rle-back" class="form-label">Background</label>
+                            <input id="rle-back" type="color" class="form-control form-control-color form-control-sm w-100"
+                                value="@Color(c.BackArgb,0xffffff)" @onchange="e=>SetColor(e,true)" disabled="@Disabled" />
+                        </div>
+                        <label class="form-check-label rle-wide">
+                            <input type="checkbox" class="form-check-input" checked="@c.Bold" @onchange="ToggleBold" disabled="@Disabled" /> Bold
+                        </label>
+                    }
+                    @if(_metadata.CaptionChoices.TryGetValue(c.Name,out var captions))
+                    {
+                        <div class="rle-wide">
+                            <label for="rle-caption" class="form-label">Caption</label>
+                            <select id="rle-caption" class="form-select form-select-sm" value="@c.Text" @onchange="SetText" disabled="@Disabled">
+                                @foreach(var text in captions)
+                                {
+                                    <option value="@text">@text</option>
+                                }
+                            </select>
+                        </div>
+                    }
+                    else if(c.Kind=="XRLabel"&&c.Field is null&&(!_metadata.OriginalControls.Contains(c.Name)||_metadata.FreeCaptions.Contains(c.Name)))
+                    {
+                        <div class="rle-wide">
+                            <label for="rle-text" class="form-label">Caption</label>
+                            <input id="rle-text" class="form-control form-control-sm" value="@c.Text" maxlength="@(_metadata.FreeCaptions.Contains(c.Name)?40:100)" @onchange="SetText" disabled="@Disabled" />
+                        </div>
+                    }
+                    @if(!_metadata.OriginalControls.Contains(c.Name))
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-danger rle-wide" @onclick="Remove" disabled="@Disabled">Remove added control</button>
+                    }
+                </div>
+            }
+            else
+            {
+                <p class="text-muted mb-0">Select a control or add one in a supported section.</p>
+            }
+        </aside>
+    </div>
+    <div class="rle-footer">
+        <button type="button" class="btn btn-primary" @onclick="Review" disabled="@Disabled">Review sample PDF</button>
+        <button type="button" class="btn btn-outline-secondary" @onclick="Cancel" disabled="@Disabled">Close editor</button>
+    </div>
+</div>
+
+@code {
+    [Parameter,EditorRequired] public ReportLayoutDocument Layout {get;set;}=default!;
+    [Parameter] public bool Disabled {get;set;}
+    [Parameter] public EventCallback<ReportLayoutDocument> Changed {get;set;}
+    [Parameter] public EventCallback<ReportLayoutDocument> Preview {get;set;}
+    [Parameter] public EventCallback Close {get;set;}
+    [Parameter,EditorRequired] public string ScriptUrl {get;set;}="";
+    private ReportLayoutDocument _draft=default!;
+    private ReportLayoutEditorMetadata _metadata=default!;
+    private int _bandIndex;
+    private string? _selected,_message;
+    private ElementReference _surface;
+    private readonly Stack<ReportLayoutDocument> _undo=new();
+    private IJSObjectReference? _js,_drag;
+    private DotNetObjectReference<ReportLayoutEditor>? _self;
+    private static readonly string[] Alignments=["TopLeft","TopCenter","TopRight","MiddleLeft","MiddleCenter","MiddleRight","BottomLeft","BottomCenter","BottomRight"];
+    private ReportLayoutBand Band=>_draft.Bands[_bandIndex];
+    private ReportLayoutControl? Selected=>Band.Controls.FirstOrDefault(x=>x.Name==_selected);
+    private float PageWidth=>_draft.Width-_draft.Left-_draft.Right;
+    private bool CanResizeBand=>Band.Kind is "ReportHeaderBand" or "PageHeaderBand" or "DetailBand" or "ReportFooterBand";
+    private bool CanAdd=>Band.Kind is "ReportHeaderBand" or "ReportFooterBand";
+    private IReadOnlyList<string> AvailableCompanyFields=>Band.Kind=="ReportHeaderBand"
+        ?_metadata.AdditionalCompanyFields.Where(f=>!_draft.Bands.SelectMany(b=>b.Controls).Any(c=>c.Field==f)).ToArray():[];
+
+    protected override void OnInitialized()
+    {
+        _draft=Layout;
+        _metadata=ReportLayoutCodec.DescribeEditor(Layout);
+        _bandIndex=Array.FindIndex(_draft.Bands,b=>b.Kind=="ReportHeaderBand");
+        if(_bandIndex<0) _bandIndex=0;
+        _selected=Band.Controls.FirstOrDefault()?.Name;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if(!firstRender) return;
+        _self=DotNetObjectReference.Create(this);
+        try
+        {
+            _js=await JS.InvokeAsync<IJSObjectReference>("import",ScriptUrl);
+            _drag=await _js.InvokeAsync<IJSObjectReference>("attach",_surface,_self);
+        }
+        catch(JSException) { _message="Drag is unavailable. Use the position controls."; await InvokeAsync(StateHasChanged); }
+    }
+
+    private static string Number(float value)=>value.ToString("0.##",CultureInfo.InvariantCulture);
+    private static string Color(int? argb,int fallback)=>"#"+((argb??fallback)&0xffffff).ToString("x6",CultureInfo.InvariantCulture);
+    private static string BandLabel(string name)=>name switch {
+        "ReportHeaderBand"=>"Report header","PageHeaderBand"=>"Page / column header","DetailBand"=>"Detail row",
+        "ReportFooterBand"=>"Report totals / footer","PageFooterBand"=>"Page footer",_=>name };
+    private static string FieldLabel(string field)=>field switch{
+        "Header_CompanyLegalName"=>"Company legal name","Header_CompanyRegistrationNo"=>"Company registration no.",
+        "Header_CompanyAddress3"=>"Company address line 3",_=>field};
+    private static string ControlTitle(ReportLayoutControl c)=>c.Field is not null?FieldLabel(c.Field):c.Text??c.Name;
+    private string ControlStyle(ReportLayoutControl c)
+    {
+        var align=c.Alignment??"TopLeft";
+        var h=align.EndsWith("Right")?"flex-end":align.EndsWith("Center")?"center":"flex-start";
+        var v=align.StartsWith("Bottom")?"flex-end":align.StartsWith("Middle")?"center":"flex-start";
+        return $"left:{Number(100*c.X/PageWidth)}%;top:{Number(100*c.Y/Band.Height)}%;width:{Number(100*c.Width/PageWidth)}%;height:{Number(100*c.Height/Band.Height)}%;"+
+            $"color:{Color(c.ForeArgb,0)};background-color:{(c.Kind=="XRLine"?Color(c.ForeArgb,0):Color(c.BackArgb,0xffffff))};font-size:{Number(c.FontSize??9)}pt;font-weight:{(c.Bold?"700":"400")};justify-content:{h};align-items:{v}";
+    }
+    private RenderFragment NumberInput(string title,string id,float value,string property,float min=0,float max=1500)=> @<div>
+        <label for="@id" class="form-label">@title</label>
+        <input id="@id" type="number" class="form-control form-control-sm" value="@Number(value)" step=".5" min="@Number(min)" max="@Number(max)"
+            disabled="@Disabled" @onchange="e=>SetNumber(property,e)" />
+    </div>;
+
+    private void SelectBand(ChangeEventArgs e)
+    {
+        if(int.TryParse(e.Value?.ToString(),out var i)&&i>=0&&i<_draft.Bands.Length)
+        { _bandIndex=i;_selected=Band.Controls.FirstOrDefault()?.Name;_message=null; }
+    }
+    private void SelectControl(ChangeEventArgs e)=>_selected=e.Value?.ToString();
+    private static bool TryNumber(ChangeEventArgs e,out float v)=>float.TryParse(e.Value?.ToString(),NumberStyles.Float,CultureInfo.InvariantCulture,out v)&&float.IsFinite(v);
+    private async Task Commit(ReportLayoutDocument next)
+    {
+        if(Disabled||ReferenceEquals(next,_draft)) return;
+        if(_undo.Count>=30) { var recent=_undo.Take(29).Reverse().ToArray();_undo.Clear();foreach(var item in recent)_undo.Push(item); }
+        _undo.Push(_draft);_draft=next;_message=null;
+        await Changed.InvokeAsync(_draft);
+    }
+    private async Task Undo()
+    {
+        if(Disabled||_undo.Count==0) return;
+        _draft=_undo.Pop();_selected=Selected?.Name??Band.Controls.FirstOrDefault()?.Name;
+        _message=null;await Changed.InvokeAsync(_draft);
+    }
+    private ReportLayoutDocument ReplaceBand(int index,ReportLayoutBand updated,ReportLayoutDocument? source=null)
+    {
+        var original=source??_draft;
+        var bands=original.Bands.ToArray();bands[index]=updated;return original with {Bands=bands};
+    }
+    private async Task Update(ReportLayoutControl next,bool pairMove=false)
+    {
+        if(Selected is not { } old||next.Name!=old.Name) return;
+        var band=Band;
+        var controls=band.Controls.Select(c=>c.Name==next.Name?next:c).ToArray();
+        if(pairMove)
+        {
+            var partner=old.Name.Contains("Cap",StringComparison.Ordinal)?old.Name.Replace("Cap","Val",StringComparison.Ordinal):
+                old.Name.Contains("Val",StringComparison.Ordinal)?old.Name.Replace("Val","Cap",StringComparison.Ordinal):"";
+            var index=Array.FindIndex(controls,c=>c.Name==partner);
+            if(index>=0)
+            {
+                var p=controls[index];
+                controls[index]=p with {X=p.X+next.X-old.X,Y=p.Y+next.Y-old.Y};
+            }
+        }
+        var updated=ReplaceBand(_bandIndex,band with{Controls=controls});
+        // Column headings and corresponding printed detail positions must remain aligned.
+        var companion=next.Name.StartsWith("colHdr",StringComparison.Ordinal)?"colVal"+next.Name[6..]:
+            next.Name.StartsWith("colVal",StringComparison.Ordinal)?"colHdr"+next.Name[6..]:"";
+        if(companion.Length>0&&(next.X!=old.X||next.Width!=old.Width))
+        {
+            var i=Array.FindIndex(updated.Bands,b=>b.Controls.Any(c=>c.Name==companion));
+            if(i>=0&&i!=_bandIndex)
+            {
+                var other=updated.Bands[i];
+                updated=ReplaceBand(i,other with {Controls=other.Controls.Select(c=>c.Name==companion?c with{X=next.X,Width=next.Width}:c).ToArray()},updated);
+            }
+        }
+        await Commit(updated);
+    }
+    private async Task SetNumber(string property,ChangeEventArgs e)
+    {
+        if(Selected is not {} c||!TryNumber(e,out var value)) return;
+        var next=property switch { "x"=>c with{X=value},"y"=>c with{Y=value},"width"=>c with{Width=value},
+            "height"=>c with{Height=value},"font"=>c with{FontSize=value},_=>c };
+        await Update(next,property is "x" or "y");
+    }
+    [JSInvokable]
+    public Task DragFinished(string band,string name,float x,float y)=>InvokeAsync(async () =>
+    {
+        if(Disabled||band!=Band.Name||!float.IsFinite(x)||!float.IsFinite(y))return;
+        _selected=name;
+        if(Selected is not {} c)return;
+        await Update(c with{X=MathF.Round(x*2)/2,Y=MathF.Round(y*2)/2},true);
+        StateHasChanged();
+    });
+    private async Task ResizeBand(ChangeEventArgs e)
+    { if(CanResizeBand&&TryNumber(e,out var value)&&value is >=1 and <=650) await Commit(ReplaceBand(_bandIndex,Band with {Height=value})); }
+    private Task Align(ChangeEventArgs e)=>Selected is {} c&&Alignments.Contains(e.Value?.ToString())?Update(c with {Alignment=e.Value?.ToString()}):Task.CompletedTask;
+    private Task ToggleBold(ChangeEventArgs e)=>Selected is {} c&&e.Value is bool b?Update(c with{Bold=b}):Task.CompletedTask;
+    private Task SetText(ChangeEventArgs e)=>Selected is {} c?Update(c with{Text=e.Value?.ToString()}):Task.CompletedTask;
+    private Task SetColor(ChangeEventArgs e,bool background)
+    {
+        if(Selected is not {} c||!int.TryParse((e.Value?.ToString()??"").TrimStart('#'),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out var rgb))return Task.CompletedTask;
+        var color=unchecked((int)0xff000000)|rgb;
+        return Update(background?c with{BackArgb=color}:c with{ForeArgb=color});
+    }
+    private Task AddField(ChangeEventArgs e)=>AvailableCompanyFields.Contains(e.Value?.ToString())?AddControl(e.Value?.ToString(),false):Task.CompletedTask;
+    private async Task AddControl(string? field,bool line)
+    {
+        if(!CanAdd||Disabled) return;
+        if(Band.Controls.Count(c=>!_metadata.OriginalControls.Contains(c.Name))>=12) {_message="This section already has the maximum number of added controls.";return;}
+        var y=Band.Height+2; var height=line?2:24;
+        if(y+height>650) {_message="There is not enough space. Move existing controls or reduce the section height.";return;}
+        var name="Added"+Guid.NewGuid().ToString("N")[..12];
+        var control=new ReportLayoutControl(line?"XRLine":"XRLabel",name,0,y,line?PageWidth:240,height,
+            line||field is not null?null:"Additional information",field,null,line?null:"TopLeft",line?null:10,false,null,null);
+        var next=Band with{Height=y+height+2,Controls=[..Band.Controls,control]};
+        if(next.Height>650) next=next with{Height=650};
+        await Commit(ReplaceBand(_bandIndex,next));_selected=name;
+    }
+    private async Task Remove()
+    {
+        if(Selected is not {} c||_metadata.OriginalControls.Contains(c.Name))return;
+        await Commit(ReplaceBand(_bandIndex,Band with{Controls=Band.Controls.Where(x=>x.Name!=c.Name).ToArray()}));
+        _selected=Band.Controls.FirstOrDefault()?.Name;
+    }
+    private async Task Review()
+    {
+        try { _=ReportLayoutCodec.Validate(_draft,_draft.Target); }
+        catch(InvalidDataException ex){_message=ex.Message;return;}
+        _message=null;await Preview.InvokeAsync(_draft);
+    }
+    private async Task Cancel()
+    {
+        if(Disabled) return;
+        if(_undo.Count>0 && !await JS.InvokeAsync<bool>("confirm","Close this editor and discard unsaved layout changes?")) return;
+        await Close.InvokeAsync();
+    }
+    public async ValueTask DisposeAsync()
+    {
+        try { if(_drag is not null){await _drag.InvokeVoidAsync("dispose");await _drag.DisposeAsync();} if(_js is not null)await _js.DisposeAsync(); }
+        catch(JSDisconnectedException){}
+        finally{_self?.Dispose();}
+    }
+}

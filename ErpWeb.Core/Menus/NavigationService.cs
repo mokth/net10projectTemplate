@@ -12,6 +12,7 @@ public sealed class NavigationService : INavigationService
     private readonly IExtensionMenuEntitlement? _extensionEntitlement;
     private readonly ICommercialPageRouter? _commercialRouter;
     private readonly IDynamicReportFeatureGuard? _dynamicReportFeatureGuard;
+    private readonly Microsoft.Extensions.Configuration.IConfiguration? _configuration;
 
     /// <summary>
     /// Menu codes rendered outside the tree (e.g. in a pinned utility area)
@@ -26,7 +27,8 @@ public sealed class NavigationService : INavigationService
         IPurchaseSourcingFeatureGuard? purchaseSourcingGuard = null,
         IExtensionMenuEntitlement? extensionEntitlement = null,
         ICommercialPageRouter? commercialRouter = null,
-        IDynamicReportFeatureGuard? dynamicReportFeatureGuard = null)
+        IDynamicReportFeatureGuard? dynamicReportFeatureGuard = null,
+        Microsoft.Extensions.Configuration.IConfiguration? configuration = null)
     {
         _menuService = menuService;
         _accessRights = accessRights;
@@ -34,6 +36,7 @@ public sealed class NavigationService : INavigationService
         _extensionEntitlement = extensionEntitlement;
         _commercialRouter = commercialRouter;
         _dynamicReportFeatureGuard = dynamicReportFeatureGuard;
+        _configuration = configuration;
     }
 
     public async Task<IReadOnlyList<MenuNavItem>> GetSidebarAsync(CancellationToken cancellationToken = default)
@@ -70,6 +73,9 @@ public sealed class NavigationService : INavigationService
         var isLeaf = node.Children.Count == 0;
         if (isLeaf)
         {
+            if (string.Equals(node.Code, MenuCodes.ReportCentre, StringComparison.OrdinalIgnoreCase) &&
+                (_configuration is null || !ReportLayoutPolicy.LayoutsEnabled(_configuration) ||
+                 !await _accessRights.CanAsync(MenuCodes.ReportCentre, PermissionCodes.ReportView, cancellationToken))) return null;
             if (string.Equals(node.Code, MenuCodes.PurchaseSourcing, StringComparison.OrdinalIgnoreCase))
             {
                 if (_purchaseSourcingGuard is null || !await _purchaseSourcingGuard.IsEnabledAsync(cancellationToken))

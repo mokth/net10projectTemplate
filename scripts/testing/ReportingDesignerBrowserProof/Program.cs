@@ -5,9 +5,14 @@ using Microsoft.Playwright;
 
 // Trusted, disposable synthetic browser compatibility proof only. No ERP data,
 // arbitrary imports, hostile native commands, files or data-source wizard.
-if (args.Length != 4 || args[1] is not ("Root" or "Subpath") ||
+if (args.Length is not (4 or 5) || args[1] is not ("Root" or "Subpath") ||
     !int.TryParse(args[2], out var port) || port is < 1024 or > 65535)
-    throw new ArgumentException("Expected host DLL, Root/Subpath, port, evidence directory.");
+    throw new ArgumentException("Expected host DLL, Root/Subpath, port, evidence directory, optional SA_INVOICE/PO_ORDER.");
+var target = args.Length == 5 ? args[4] : "SA_INVOICE";
+if (target is not ("SA_INVOICE" or "PO_ORDER")) throw new ArgumentException("Unknown pilot target.");
+var title = target == "SA_INVOICE" ? "SALES INVOICE" : "PURCHASE ORDER";
+var identityField = target == "SA_INVOICE" ? "Header_InvNo" : "Header_PoRelNo";
+var excludedField = target == "SA_INVOICE" ? "Header_PoRelNo" : "Header_InvNo";
 var host = Path.GetFullPath(args[0]);
 var output = Path.GetFullPath(args[3]);
 Directory.CreateDirectory(output);
@@ -23,7 +28,9 @@ var layouts = Path.Combine(Path.GetDirectoryName(host)!, "Layouts");
 string[] Hashes() => Directory.GetFiles(layouts, "*", SearchOption.TopDirectoryOnly).Order()
     .Select(path => Path.GetFileName(path) + ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
 var before = Hashes();
-if (before.Length < 3) throw new InvalidOperationException("Expected exact bundled fixtures and catalog.");
+if (before.Length != 2 || !before.Any(x => x.StartsWith("Invoice.repx:", StringComparison.Ordinal)) ||
+    !before.Any(x => x.StartsWith("PurchaseOrder.repx:", StringComparison.Ordinal)))
+    throw new InvalidOperationException("Expected exactly the two current bundled pilot templates.");
 void Pass(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException("FAIL: " + message);
@@ -36,6 +43,7 @@ process.StartInfo.Environment["DESIGNER_PROOF_ACK"] = "SYNTHETIC_TRUSTED_ONLY";
 process.StartInfo.Environment["DESIGNER_PROOF_TOKEN"] = token;
 process.StartInfo.Environment["DESIGNER_PROOF_PATHBASE"] = basePath;
 process.StartInfo.Environment["DESIGNER_PROOF_PORT"] = port.ToString();
+process.StartInfo.Environment["DESIGNER_PROOF_TARGET"] = target;
 process.Start();
 var stdout = process.StandardOutput.ReadToEndAsync();
 var stderr = process.StandardError.ReadToEndAsync();
@@ -70,17 +78,51 @@ try
     await page.Locator("input[name=token]").FillAsync(token);
     await page.GetByRole(AriaRole.Button, new() { Name = "Open test designer" }).ClickAsync();
     await page.WaitForURLAsync(root + "/designer", new() { Timeout = 15000 });
-    await ExactVisible("Net amount").WaitForAsync(new() { Timeout = 30000 });
-    Pass(await ExactVisible("Net amount").CountAsync() == 1, "native invoice designer rendered trusted caption");
+    await ExactVisible("Net Amount").WaitForAsync(new() { Timeout = 30000 });
+    Pass(await ExactVisible("Net Amount").CountAsync() == 1, $"native {target} designer rendered trusted caption");
+    Pass(await ExactVisible(title).CountAsync() > 0, $"native {target} designer rendered correct document title");
     await Shot("original");
+
+    // Native field-list tab at this fixed proof viewport. This is a trusted
+    // browser UI interaction, not an import or data-source-wizard request.
+    await page.Mouse.ClickAsync(1407, 298);
+    var fieldSearch = page.GetByPlaceholder("Enter text to search...").And(page.Locator(":visible"));
+    await fieldSearch.WaitForAsync();
+    await Shot("field-list-before-search");
+    var sourceNode = await ExactVisible("SyntheticPilot").BoundingBoxAsync()
+        ?? throw new InvalidOperationException("Synthetic source tree node not visible.");
+    // Expand the source and its Lines table using the actual tree toggles.
+    await page.Mouse.ClickAsync(sourceNode.X - 35, sourceNode.Y + sourceNode.Height / 2);
+    await ExactVisible("Lines").WaitForAsync();
+    var linesNode = await ExactVisible("Lines").BoundingBoxAsync()
+        ?? throw new InvalidOperationException("Synthetic Lines tree node not visible.");
+    await page.Mouse.ClickAsync(linesNode.X - 35, linesNode.Y + linesNode.Height / 2);
+    await Shot("field-list-expanded");
+    // Exact field names (without the bracketed expression on the canvas)
+    // must be visible in the Field List itself, not mere body text.
+    await ExactVisible(identityField).WaitForAsync();
+    var fieldBox = await ExactVisible(identityField).BoundingBoxAsync();
+    Pass(fieldBox is { X: >= 986 }, $"native {target} field list exposes {identityField}");
+    // The native search may highlight rather than hide nonmatching nodes.
+    // Assert absence within the expanded visible field tree; the separate
+    // profile proof checks the complete source schema, including offscreen fields.
+    await fieldSearch.FillAsync(excludedField);
+    Pass(await ExactVisible(excludedField).CountAsync() == 0, $"foreign target field {excludedField} is not visible in the expanded field tree");
+    await fieldSearch.FillAsync("NetAmount");
+    await ExactVisible("NetAmount").WaitForAsync();
+    fieldBox = await ExactVisible("NetAmount").BoundingBoxAsync();
+    Pass(fieldBox is { X: >= 986 }, "native field list exposes approved line amount");
+    await Shot("field-list");
+    await fieldSearch.FillAsync("");
+    await page.Mouse.ClickAsync(1407, 202);
 
     // DevExpress draws a pointer-event overlay in front of this text div, so
     // use its actual visible bounding box and a normal pointer double-click.
-    var box = await ExactVisible("Net amount").BoundingBoxAsync() ?? throw new InvalidOperationException("Caption not visible.");
+    var box = await ExactVisible("Net Amount").BoundingBoxAsync() ?? throw new InvalidOperationException("Caption not visible.");
     await page.Mouse.DblClickAsync(box.X + box.Width / 2, box.Y + box.Height / 2);
     var inline = page.Locator("textarea:visible");
     await inline.WaitForAsync();
-    Pass(await inline.InputValueAsync() == "Net amount", "native label selection and inline editor");
+    Pass(await inline.InputValueAsync() == "Net Amount", "native label selection and inline editor");
     await inline.PressAsync("Escape");
     var property = page.Locator("input[aria-label=Text]:visible");
     await property.ClickAsync();
@@ -118,7 +160,7 @@ try
     await Shot("menu");
     await ExactVisible("Save...").ClickAsync();
     await WaitBody("Invalid URL");
-    Pass((await page.Locator("body").InnerTextAsync()).Contains("Sales Invoice V1*"), "native Save refused; edit remains unsaved");
+    Pass(await ExactVisible("Synthetic net amount").CountAsync() == 1, "native Save refused; edited label remains in memory");
     await Shot("save-denied");
     Pass(before.SequenceEqual(Hashes()), "bundled fixture hashes and file list unchanged after Save");
 
@@ -132,7 +174,7 @@ try
     // appear. Then revoke through the host's explicit CSRF-protected endpoint.
     var reopened = await context.NewPageAsync();
     await reopened.GotoAsync(root + "/designer");
-    await reopened.GetByText("Net amount", new() { Exact = true }).And(reopened.Locator(":visible")).WaitForAsync(new() { Timeout = 30000 });
+    await reopened.GetByText("Net Amount", new() { Exact = true }).And(reopened.Locator(":visible")).WaitForAsync(new() { Timeout = 30000 });
     Pass(await reopened.GetByText("Synthetic net amount", new() { Exact = true }).And(reopened.Locator(":visible")).CountAsync() == 0,
         "fresh authenticated page reopens original layout, no persisted edit");
     await reopened.ScreenshotAsync(new() { Path = Path.Combine(output, "reopened.png"), FullPage = true });

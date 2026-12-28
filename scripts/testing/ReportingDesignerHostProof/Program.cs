@@ -19,11 +19,21 @@ using ReportingDesignerHostProof.Components;
 
 // Initial, trusted browser compatibility lab ONLY. Never deploy or send malicious
 // authenticated designer requests here: OS-level process isolation is not established.
+if(args.Length is 1 or 2 && args[0] == "--verify-profile")
+{
+    ScriptPermissionManager.GlobalInstance=new ScriptPermissionManager(ExecutionMode.Deny);
+    foreach(var setting in new[]{AccessSettings.StaticResources,AccessSettings.DataResources,AccessSettings.ReportingSpecificResources})
+        setting.SetRules(DirectoryAccessRule.Deny(),UrlAccessRule.Deny());
+    PilotNativeSeed.VerifyCurrentSeeds(args.Length == 2 ? args[1] : null);
+    return;
+}
 if(Environment.GetEnvironmentVariable("DESIGNER_PROOF_ACK")!="SYNTHETIC_TRUSTED_ONLY")throw new InvalidOperationException("Explicit synthetic-only acknowledgement required.");
 var token=Environment.GetEnvironmentVariable("DESIGNER_PROOF_TOKEN")??"";
 if(token.Length!=64||token.Any(c=>!Uri.IsHexDigit(c)))throw new InvalidOperationException("A fresh 256-bit hex proof token is required.");
 var basePath=Environment.GetEnvironmentVariable("DESIGNER_PROOF_PATHBASE")??"";
 if(basePath is not ("" or "/erpweb"))throw new InvalidOperationException("Invalid proof PathBase.");
+var target=Environment.GetEnvironmentVariable("DESIGNER_PROOF_TARGET")??PilotLayoutProfile.Invoice;
+if(target is not (PilotLayoutProfile.Invoice or PilotLayoutProfile.PurchaseOrder))throw new InvalidOperationException("Invalid proof target.");
 if(!int.TryParse(Environment.GetEnvironmentVariable("DESIGNER_PROOF_PORT"),out int port)||port is <1024 or >65535)throw new InvalidOperationException("Invalid proof port.");
 var expectedHost=$"127.0.0.1:{port}";
 var expectedOrigin=$"http://{expectedHost}";
@@ -42,6 +52,7 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
 builder.Services.AddOptions<KeyManagementOptions>().Configure(o=>o.XmlRepository=new ProofKeyRepository());
 builder.Services.AddSingleton<ProofSession>();
+builder.Services.AddSingleton(new ProofTarget(target));
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 builder.Services.AddCascadingAuthenticationState();

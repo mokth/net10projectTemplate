@@ -437,6 +437,8 @@
           Icon="fa-solid fa-chart-column" />
     <Menu Code="DYN_RPT_SETUP" Name="Dynamic Report Setup" Route="/admin/dynamic-reports" SortOrder="10"
           Icon="fa-solid fa-table-list" />
+    <Menu Code="RPT_CENTRE" Name="Report Centre" Route="/admin/report-centre" SortOrder="11"
+          Icon="fa-solid fa-file-lines" />
     <Menu Code="ADMIN_MASTER" Name="Reference Data" SortOrder="7" Icon="fa-solid fa-database">
       <Menu Code="SA_SM_NUM" Name="Continuous Numbers" Route="/sales/numbering/continuous" SortOrder="1"
             Icon="fa-solid fa-arrow-down-1-9" />

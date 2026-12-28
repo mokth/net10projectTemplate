@@ -2,6 +2,9 @@ using System.Data;
 using System.Diagnostics;
 using System.Xml;
 using System.Xml.Linq;
+using System.Text.Json;
+using System.Globalization;
+using DevExpress.DataAccess.Json;
 using DevExpress.XtraReports.Security;
 using DevExpress.XtraReports.UI;
 using ErpWeb.Core.Reporting;
@@ -18,7 +21,7 @@ namespace ErpWeb.Report.Reporting;
 /// - Preserves VS Designer <c>DataMember</c> names (e.g. <c>vw_Rpt_Sales_SalesOrder</c>) by aligning
 ///   the server-produced DataTable name before binding.
 /// </summary>
-public sealed class DevExpressReportRenderService : IReportRenderService
+public sealed class DevExpressReportRenderService : IReportRenderService, IReportLayoutRenderer, INativeReportSeedBuilder
 {
     public const int MaxTemplateBytes = 2 * 1024 * 1024; // 2 MiB
     public const int MaxPages = 120;
@@ -56,7 +59,71 @@ public sealed class DevExpressReportRenderService : IReportRenderService
             using var xmlStream = new MemoryStream(sanitizedXmlBytes, writable: false);
             using var report = XtraReport.FromXmlStream(xmlStream, loadState: true);
             HardenAndBindReport(report, dataSet, defaultDataMember);
+            return await ExportDocumentAsync(report, stopwatch, token);
+        }
+        finally
+        {
+            EngineGate.Release();
+        }
+    }
 
+    // A bounded independent queue for new layout jobs protects existing printing.
+    private static readonly SemaphoreSlim LayoutQueue = new(10,10);
+
+    public async Task<byte[]> BuildNativeSeedAsync(ReportLayoutDocument layout, CancellationToken cancellationToken)
+    {
+        await EngineGate.WaitAsync(cancellationToken);
+        try
+        {
+            using var sample=ReportLayoutCodec.CreateSample(layout);
+            using var report=ReportLayoutBuilder.Build(layout,sample,ReportLayoutRenderMark.Sample);
+            using var schema=new StringWriter(CultureInfo.InvariantCulture);
+            sample.WriteXmlSchema(schema);
+            report.DataSourceSchema=schema.ToString();
+            var json=JsonSerializer.Serialize(new { Lines=sample.Tables["Lines"]!.Rows.Cast<DataRow>().Select(row =>
+                row.Table.Columns.Cast<DataColumn>().ToDictionary(c=>c.ColumnName,c=>row[c],StringComparer.Ordinal)).ToArray() });
+            var source=new JsonDataSource { Name="SyntheticPilot",JsonSource=new CustomJsonSource(json) };
+            report.ComponentStorage.Add(source);
+            source.Fill();
+            var fields=ReportLayoutCodec.Fields(layout);
+            var lines=source.Schema.Nodes.Single(n=>n.Value.Name=="Lines");
+            foreach(var node in lines.Children)
+                node.Value.Type=fields[node.Value.Name];
+            source.Fill();
+            report.DataSource=source;
+            report.DataMember="Lines";
+            using var output=new MemoryStream();
+            report.SaveLayoutToXml(output);
+            if(output.Length is <1 or >ReportLayoutCodec.MaxBytes) throw new InvalidDataException("Native seed exceeds the size limit.");
+            return output.ToArray();
+        }
+        finally { EngineGate.Release(); }
+    }
+
+    public async Task<ReportRenderOutput> RenderLayoutPdfAsync(ReportLayoutDocument layout, DataSet data,
+        ReportLayoutRenderMark mark, CancellationToken cancellationToken = default)
+    {
+        if (!await LayoutQueue.WaitAsync(0,cancellationToken)) throw new ReportRenderException(ReportFailureKind.RenderError,"Report preview queue is busy; please retry.");
+        try
+        {
+            using var projection = ReportLayoutCodec.Project(layout,data);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(60));
+            var token=deadline.Token;
+            await EngineGate.WaitAsync(token);
+            try
+            {
+                var stopwatch=Stopwatch.StartNew();
+                using var report=ReportLayoutBuilder.Build(layout,projection,mark);
+                return await ExportDocumentAsync(report,stopwatch,token);
+            }
+            finally { EngineGate.Release(); }
+        }
+        finally { LayoutQueue.Release(); }
+    }
+
+    private static async Task<ReportRenderOutput> ExportDocumentAsync(XtraReport report, Stopwatch stopwatch, CancellationToken token)
+    {
             await report.CreateDocumentAsync(token);
             token.ThrowIfCancellationRequested();
 
@@ -90,11 +157,6 @@ public sealed class DevExpressReportRenderService : IReportRenderService
             }
 
             return new ReportRenderOutput(buffer.ToByteArray(), pages, stopwatch.ElapsedMilliseconds);
-        }
-        finally
-        {
-            EngineGate.Release();
-        }
     }
 
     public static byte[] LoadAndSanitizeRepxXml(string filePath)

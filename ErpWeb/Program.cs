@@ -222,6 +222,7 @@ try
     app.UseAuthorization();
     app.UseAntiforgery();
     app.UseRateLimiter();
+    app.UseEmbeddedReportDesigner();
 
     app.MapAccountEndpoints();
     app.MapMenuAdminEndpoints();

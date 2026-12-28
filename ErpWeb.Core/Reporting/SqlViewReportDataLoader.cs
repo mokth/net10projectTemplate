@@ -31,7 +31,7 @@ public sealed class SqlViewReportDataLoader : ISqlViewReportDataLoader
     public const int MaxRows = 2000;
     public const int CommandTimeoutSeconds = 30;
 
-    private static readonly Regex SafeViewNameRegex = new(@"^vw_Rpt_[A-Za-z]+_[A-Za-z]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex SafeViewNameRegex = new(@"^vw_Rpt(?:Layout)?_[A-Za-z]+_[A-Za-z]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
 
@@ -44,7 +44,8 @@ public sealed class SqlViewReportDataLoader : ISqlViewReportDataLoader
         ReportDataRequest request,
         CancellationToken cancellationToken = default)
     {
-        var viewName = request.Descriptor.SqlViewName;
+        var viewName = request.UseProtectedStarterView && ReportLayoutCodec.HasProtectedStarter(request.Descriptor.Module,request.Descriptor.DocType)
+            ? $"vw_RptLayout_{request.Descriptor.Module}_{request.Descriptor.DocType}" : request.Descriptor.SqlViewName;
         if (!SafeViewNameRegex.IsMatch(viewName))
         {
             return null;
@@ -136,7 +137,7 @@ public sealed class SqlViewReportDataLoader : ISqlViewReportDataLoader
                 ? " ORDER BY [LineNo]"
                 : string.Empty;
 
-        // Safe because viewName is validated against ^vw_Rpt_[A-Za-z]+_[A-Za-z]+$ from ReportRegistry.
+        // Safe because viewName is validated against ^vw_Rpt(?:Layout)?_[A-Za-z]+_[A-Za-z]+$ from ReportRegistry.
         cmd.CommandText = $"SELECT TOP ({MaxRows + 1}) * FROM [dbo].[{viewName}] WHERE {string.Join(" AND ", whereClauses)}{orderBy};";
 
         var linesTable = new DataTable("Lines");

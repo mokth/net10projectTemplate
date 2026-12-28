@@ -4,6 +4,8 @@ using ErpWeb.Core.Reporting;
 using ErpWeb.Core.Services;
 using ErpWeb.UI.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 
 namespace ErpWeb.UI.Components.Reporting;
@@ -15,6 +17,9 @@ public partial class ReportPrintDialog : ComponentBase
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
     [Inject] private AppNavigation Navigation { get; set; } = default!;
     [Inject] private IJSRuntime JsRuntime { get; set; } = default!;
+    [Inject] private AuthenticationStateProvider Authentication { get; set; } = default!;
+    [Inject] private ReportLayoutCentreService Layouts { get; set; } = default!;
+    [Inject] private ILogger<ReportPrintDialog> Logger { get; set; } = default!;
 
     /// <summary>
     /// Optional callback invoked when no report template is configured or print cannot proceed,
@@ -94,6 +99,17 @@ public partial class ReportPrintDialog : ComponentBase
                 request.DocType,
                 scope.CompanyCode);
 
+            try
+            {
+                var principal = (await Authentication.GetAuthenticationStateAsync()).User;
+                reports.AddRange(await Layouts.PublishedOptionsAsync(principal, request.Module, request.DocType));
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Saved report versions unavailable.");
+                DialogError = "Saved report versions are unavailable. Original reports are still available.";
+            }
+
             if (reports.Count == 0)
             {
                 Visible = false;
@@ -102,7 +118,7 @@ public partial class ReportPrintDialog : ComponentBase
             }
 
             AvailableReports = reports;
-            SelectedReport = reports[0];
+            SelectedReport = reports.FirstOrDefault(x => x.IsDefault) ?? reports[0];
             Visible = true;
         }
         finally
@@ -114,8 +130,10 @@ public partial class ReportPrintDialog : ComponentBase
 
     protected bool IsSelected(ReportOptionDto option) =>
         SelectedReport is not null
-        && string.Equals(SelectedReport.ReportName, option.ReportName, StringComparison.OrdinalIgnoreCase)
-        && SelectedReport.IsCompanySpecific == option.IsCompanySpecific;
+        && (option.LayoutVersionId.HasValue || SelectedReport.LayoutVersionId.HasValue
+            ? option.LayoutVersionId == SelectedReport.LayoutVersionId
+            : string.Equals(SelectedReport.ReportName, option.ReportName, StringComparison.OrdinalIgnoreCase)
+              && SelectedReport.IsCompanySpecific == option.IsCompanySpecific);
 
     protected void SelectOption(ReportOptionDto option)
     {
@@ -168,10 +186,15 @@ public partial class ReportPrintDialog : ComponentBase
     {
         var query = new List<string>
         {
-            $"report={Uri.EscapeDataString(option.ReportName)}",
-            $"companySpecific={(option.IsCompanySpecific ? "true" : "false")}",
             $"mode={Uri.EscapeDataString(mode)}"
         };
+        if (option.LayoutVersionId is Guid version)
+            query.Add($"versionId={version:D}");
+        else
+        {
+            query.Insert(0, $"report={Uri.EscapeDataString(option.ReportName)}");
+            query.Insert(1, $"companySpecific={(option.IsCompanySpecific ? "true" : "false")}");
+        }
 
         if (!string.IsNullOrWhiteSpace(request.DocumentNo))
         {
@@ -183,7 +206,7 @@ public partial class ReportPrintDialog : ComponentBase
             query.Add($"rev={request.Revision.Value.ToString(CultureInfo.InvariantCulture)}");
         }
 
-        if (request.RecordId.HasValue)
+        if (request.RecordId.HasValue && (!option.LayoutVersionId.HasValue || (ReportRegistry.TryResolve(option.Module,option.DocType,out var descriptor) && ReportLayoutPrintService.RequiresRecordId(descriptor))))
         {
             query.Add($"id={request.RecordId.Value.ToString(CultureInfo.InvariantCulture)}");
         }
@@ -204,3 +227,4 @@ public partial class ReportPrintDialog : ComponentBase
         }
     }
 }
+

@@ -1,4 +1,4 @@
-export async function submitDynamicReportRender(antiforgeryUrl, renderUrl, mode, rowVersion, filtersJson) {
+export async function submitDynamicReportRender(antiforgeryUrl, renderUrl, mode, rowVersion, filtersJson, layoutVersionId) {
     const normalizedMode = (mode || "print").toLowerCase();
     let previewWin = null;
 
@@ -47,6 +47,7 @@ export async function submitDynamicReportRender(antiforgeryUrl, renderUrl, mode,
         body.set("mode", normalizedMode);
         body.set("rowVersion", rowVersion || "");
         body.set("filtersJson", filtersJson || "[]");
+        if (layoutVersionId) body.set("layoutVersionId", layoutVersionId);
 
         const renderResp = await fetch(renderUrl, {
             method: "POST",

@@ -1,0 +1,113 @@
+<?xml version='1.0' encoding='utf-8'?>
+<XtraReportsLayoutSerializer SerializerVersion="26.1.3.0" Ref="1" ControlType="DevExpress.XtraReports.UI.XtraReport" DisplayName="Quality case - item inspection summary" Margins="50, 50, 50, 50" PaperKind="A4" PageWidthF="826.77167" PageHeightF="1169.2914" Version="26.1" DataMember="vw_Rpt_QA_QualityCase">
+  <Bands>
+    <Item1 Ref="2" ControlType="TopMarginBand" Name="TopMargin" HeightF="50" />
+    <Item2 Ref="3" ControlType="BottomMarginBand" Name="BottomMargin" HeightF="50" />
+    <Item3 Ref="4" ControlType="ReportHeaderBand" Name="ReportHeader" HeightF="168">
+      <Controls>
+        <Item1 Ref="5" ControlType="XRLabel" Name="lblCompanyName" LocationFloat="0,0" SizeF="726,24" TextAlignment="TopLeft" Font="Arial, 14pt, style=Bold">
+          <ExpressionBindings>
+            <Item1 Ref="6" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyName]" />
+          </ExpressionBindings>
+        </Item1>
+        <Item2 Ref="7" ControlType="XRLabel" Name="lblCompanyAddress1" LocationFloat="0,26" SizeF="726,20" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="8" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyAddress1]" />
+          </ExpressionBindings>
+        </Item2>
+        <Item3 Ref="9" ControlType="XRLabel" Name="lblCompanyAddress2" LocationFloat="0,46" SizeF="726,20" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="10" EventName="BeforePrint" PropertyName="Text" Expression="[Header_CompanyAddress2]" />
+          </ExpressionBindings>
+        </Item3>
+        <Item4 Ref="11" ControlType="XRLabel" Name="lblTitle" LocationFloat="0,67" SizeF="726,22" TextAlignment="TopLeft" Font="Arial, 14pt, style=Bold" Text="Quality case - item inspection summary" />
+        <Item5 Ref="12" ControlType="XRLabel" Name="hdrCap0" LocationFloat="0,90" SizeF="110,25" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Document no." />
+        <Item6 Ref="13" ControlType="XRLabel" Name="hdrVal0" LocationFloat="110,90" SizeF="250,25" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="14" EventName="BeforePrint" PropertyName="Text" Expression="[Header_DocumentNo]" />
+          </ExpressionBindings>
+        </Item6>
+        <Item7 Ref="15" ControlType="XRLabel" Name="hdrCap1" LocationFloat="363,90" SizeF="110,25" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Date" />
+        <Item8 Ref="16" ControlType="XRLabel" Name="hdrVal1" LocationFloat="473,90" SizeF="250,25" TextAlignment="TopLeft" Font="Arial, 9pt" TextFormatString="{0:dd/MM/yyyy}">
+          <ExpressionBindings>
+            <Item1 Ref="17" EventName="BeforePrint" PropertyName="Text" Expression="[Header_DocumentDate]" />
+          </ExpressionBindings>
+        </Item8>
+        <Item9 Ref="18" ControlType="XRLabel" Name="hdrCap2" LocationFloat="0,116" SizeF="110,25" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Status" />
+        <Item10 Ref="19" ControlType="XRLabel" Name="hdrVal2" LocationFloat="110,116" SizeF="250,25" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="20" EventName="BeforePrint" PropertyName="Text" Expression="[Header_Status]" />
+          </ExpressionBindings>
+        </Item10>
+        <Item11 Ref="21" ControlType="XRLabel" Name="hdrCap3" LocationFloat="363,116" SizeF="110,25" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Source" />
+        <Item12 Ref="22" ControlType="XRLabel" Name="hdrVal3" LocationFloat="473,116" SizeF="250,25" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="23" EventName="BeforePrint" PropertyName="Text" Expression="[Header_Source]" />
+          </ExpressionBindings>
+        </Item12>
+        <Item13 Ref="24" ControlType="XRLabel" Name="hdrCap4" LocationFloat="0,142" SizeF="110,25" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Supplier" />
+        <Item14 Ref="25" ControlType="XRLabel" Name="hdrVal4" LocationFloat="110,142" SizeF="250,25" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="26" EventName="BeforePrint" PropertyName="Text" Expression="[Header_Party]" />
+          </ExpressionBindings>
+        </Item14>
+        <Item15 Ref="27" ControlType="XRLabel" Name="hdrCap5" LocationFloat="363,142" SizeF="110,25" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Review decision" />
+        <Item16 Ref="28" ControlType="XRLabel" Name="hdrVal5" LocationFloat="473,142" SizeF="250,25" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="29" EventName="BeforePrint" PropertyName="Text" Expression="[Header_Decision]" />
+          </ExpressionBindings>
+        </Item16>
+      </Controls>
+    </Item3>
+    <Item4 Ref="30" ControlType="PageHeaderBand" Name="PageHeader" HeightF="28">
+      <Controls>
+        <Item1 Ref="32" ControlType="XRLabel" Name="colHdr0" LocationFloat="0,0" SizeF="45,27" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="#" />
+        <Item2 Ref="35" ControlType="XRLabel" Name="colHdr1" LocationFloat="45,0" SizeF="130,27" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Item / reference" />
+        <Item3 Ref="38" ControlType="XRLabel" Name="colHdr2" LocationFloat="175,0" SizeF="205,27" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="Description" />
+        <Item4 Ref="41" ControlType="XRLabel" Name="colHdr3" LocationFloat="380,0" SizeF="75,27" TextAlignment="TopLeft" Font="Arial, 9pt, style=Bold" Text="UOM" />
+        <Item5 Ref="44" ControlType="XRLabel" Name="colHdr4" LocationFloat="455,0" SizeF="105,27" TextAlignment="TopRight" Font="Arial, 9pt, style=Bold" Text="Quantity" />
+        <Item6 Ref="47" ControlType="XRLabel" Name="colHdr5" LocationFloat="560,0" SizeF="165,27" TextAlignment="TopRight" Font="Arial, 9pt, style=Bold" Text="Inspected" />
+      </Controls>
+    </Item4>
+    <Item5 Ref="31" ControlType="DetailBand" Name="Detail" HeightF="30" KeepTogether="true">
+      <Controls>
+        <Item1 Ref="33" ControlType="XRLabel" Name="colVal0" LocationFloat="0,0" SizeF="45,29" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="34" EventName="BeforePrint" PropertyName="Text" Expression="[Line]" />
+          </ExpressionBindings>
+        </Item1>
+        <Item2 Ref="36" ControlType="XRLabel" Name="colVal1" LocationFloat="45,0" SizeF="130,29" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="37" EventName="BeforePrint" PropertyName="Text" Expression="[ICode]" />
+          </ExpressionBindings>
+        </Item2>
+        <Item3 Ref="39" ControlType="XRLabel" Name="colVal2" LocationFloat="175,0" SizeF="205,29" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="40" EventName="BeforePrint" PropertyName="Text" Expression="[IDesc]" />
+          </ExpressionBindings>
+        </Item3>
+        <Item4 Ref="42" ControlType="XRLabel" Name="colVal3" LocationFloat="380,0" SizeF="75,29" TextAlignment="TopLeft" Font="Arial, 9pt">
+          <ExpressionBindings>
+            <Item1 Ref="43" EventName="BeforePrint" PropertyName="Text" Expression="[Uom]" />
+          </ExpressionBindings>
+        </Item4>
+        <Item5 Ref="45" ControlType="XRLabel" Name="colVal4" LocationFloat="455,0" SizeF="105,29" TextAlignment="TopRight" Font="Arial, 9pt" TextFormatString="{0:0.####}">
+          <ExpressionBindings>
+            <Item1 Ref="46" EventName="BeforePrint" PropertyName="Text" Expression="[Qty]" />
+          </ExpressionBindings>
+        </Item5>
+        <Item6 Ref="48" ControlType="XRLabel" Name="colVal5" LocationFloat="560,0" SizeF="165,29" TextAlignment="TopRight" Font="Arial, 9pt" TextFormatString="{0:0.####}">
+          <ExpressionBindings>
+            <Item1 Ref="49" EventName="BeforePrint" PropertyName="Text" Expression="[InspectedQty]" />
+          </ExpressionBindings>
+        </Item6>
+      </Controls>
+    </Item5>
+    <Item6 Ref="50" ControlType="ReportFooterBand" Name="ReportFooter" HeightF="4" />
+    <Item7 Ref="51" ControlType="PageFooterBand" Name="PageFooter" HeightF="25">
+      <Controls>
+        <Item1 Ref="52" ControlType="XRPageInfo" Name="PageNumber" LocationFloat="526,2" SizeF="200,20" TextAlignment="TopRight" Font="Arial, 9pt" TextFormatString="Page {0} of {1}" />
+      </Controls>
+    </Item7>
+  </Bands>
+</XtraReportsLayoutSerializer>

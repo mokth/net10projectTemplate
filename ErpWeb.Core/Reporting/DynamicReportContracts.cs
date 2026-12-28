@@ -979,8 +979,13 @@ public interface IDynamicReportLookupService
         CancellationToken cancellationToken = default);
 }
 
-public interface IDynamicReportService
-{
+public interface IDynamicReportService {
+    Task<(ReportAuthorizedActor Actor,ReportDynamicContract Contract)?> GetLayoutContractAsync(string module,string id,
+        ClaimsPrincipal? principal=null,CancellationToken cancellationToken=default) => Task.FromResult<(ReportAuthorizedActor,ReportDynamicContract)?>(null);
+    Task<DynamicReportResult<DynamicReportRenderPrepared>> PrepareVersionedRenderAsync(string module,DynamicReportRunRequest request,
+        ReportDynamicContract contract,ClaimsPrincipal? principal=null,CancellationToken cancellationToken=default) =>
+        Task.FromResult(DynamicReportResult<DynamicReportRenderPrepared>.Fail(DynamicReportErrorKind.Forbidden,"Versioned dynamic rendering unavailable."));
+
     Task<DynamicReportResult<IReadOnlyList<DynamicReportSummaryDto>>> ListAsync(
         string moduleOrRoute,
         ClaimsPrincipal? principal = null,
