@@ -38,6 +38,7 @@ public class PoInvoice
     public decimal CurrRate { get; set; } = 1m;
     public string? RefNo { get; set; }
     public string? ExternalDocNo { get; set; }
+    public string? CustomsDocNo { get; set; }
     public decimal? PriceTolerance { get; set; }
 
     /// <summary>

@@ -6,6 +6,7 @@ public class PoCj
     public string BranchCode { get; set; } = string.Empty;
     public string CjNo { get; set; } = string.Empty;
     public int RelNo { get; set; }
+    public string ScheduleCode { get; set; } = "C1";
     public DateTime? CjDtFrom { get; set; }
     public DateTime? CjDtTo { get; set; }
     public decimal CjOrderQty { get; set; }

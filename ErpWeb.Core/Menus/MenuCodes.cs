@@ -220,6 +220,7 @@ public static class MenuCodes
     public const string PurchaseAuthorised = "PO_AUTHORISED";
     public const string PurchasePurItem = "PO_PUR_ITEM";
     public const string PurchaseVendorByItem = "PO_VENDOR_ITEM";
+    public const string PurchaseCj = "PO_CJ";
     public const string PurchaseTransactions = "PO_TRANSACTIONS";
     public const string PurchaseSourcing = "PO_SOURCING";
     public const string PurchaseRequisition = "PO_PR";
@@ -255,6 +256,7 @@ public static class MenuCodes
     public const string PurchaseWorkbench = "PO_WORKBENCH";
     public const string PurchaseKpi = "PO_PROC_KPI";
     public const string PurchaseDeliveryFollowUp = "PO_DELIVERY_FOLLOWUP";
+    public const string PurchaseCjReport = "PO_CJ_REPORT";
     public const string PurchaseCostVariance = "PO_COST_VARIANCE";
     public const string PurchasePriceAnalysis = "PO_PRICE_ANALYSIS";
     public const string PurchaseMarginErosion = "PO_MARGIN_EROSION";

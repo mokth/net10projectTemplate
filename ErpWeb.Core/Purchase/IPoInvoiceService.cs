@@ -286,6 +286,7 @@ public sealed class PoInvoiceDocument
     public string? Remarks { get; set; }
     public string? RefNo { get; set; }
     public string? ExternalDocNo { get; set; }
+    public string? CustomsDocNo { get; set; }
     public decimal? PriceTolerance { get; set; }
     public string? InvAddress1 { get; set; }
     public string? InvAddress2 { get; set; }
@@ -327,6 +328,7 @@ public sealed class PoInvoiceSaveRequest
     public string? Remarks { get; set; }
     public string? RefNo { get; set; }
     public string? ExternalDocNo { get; set; }
+    public string? CustomsDocNo { get; set; }
     public decimal? PriceTolerance { get; set; }
     public string? InvAddress1 { get; set; }
     public string? InvAddress2 { get; set; }

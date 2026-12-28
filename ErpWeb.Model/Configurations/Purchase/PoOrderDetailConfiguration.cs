@@ -46,7 +46,7 @@ public class PoOrderDetailConfiguration : IEntityTypeConfiguration<PoOrderDetail
         builder.Property(e => e.NetAmount).HasPrecision(18, 2);
         builder.Property(e => e.ItemDiscount1).HasPrecision(18, 6);
         builder.Property(e => e.DiscountType1).HasMaxLength(20);
-        builder.Property(e => e.CjNo).HasColumnName("CJNo").HasMaxLength(30);
+        builder.Property(e => e.CjNo).HasColumnName("CJNo").HasMaxLength(50);
         builder.Property(e => e.CjRelNo).HasColumnName("CJRelNo");
         builder.Property(e => e.ProjId).HasColumnName("ProjID").HasMaxLength(20);
         builder.Property(e => e.VendorPartNo).HasMaxLength(50);
@@ -65,5 +65,9 @@ public class PoOrderDetailConfiguration : IEntityTypeConfiguration<PoOrderDetail
             .HasForeignKey(e => new { e.CompanyCode, e.BranchCode, e.PoNo, e.PoRelNo })
             .HasPrincipalKey(o => new { o.CompanyCode, o.BranchCode, o.PoNo, o.PoRelNo })
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(e => new { e.CompanyCode, e.BranchCode, e.CjNo, e.CjRelNo, e.ICode })
+            .HasFilter("[CJNo] IS NOT NULL")
+            .HasDatabaseName("IX_PODetail_Company_Branch_CJ");
     }
 }

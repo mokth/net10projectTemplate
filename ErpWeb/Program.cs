@@ -239,6 +239,7 @@ try
     app.MapSaCustExportEndpoints();
     app.MapPoSupplierExportEndpoints();
     app.MapPoMasterRefExportEndpoints();
+    app.MapPoCjExportEndpoints();
     app.MapSaMasterRefExportEndpoints();
     app.MapSaAnalysisExportEndpoints();
     app.MapSaInquiryExportEndpoints();

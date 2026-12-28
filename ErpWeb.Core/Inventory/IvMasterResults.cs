@@ -240,6 +240,8 @@ public sealed class IvStockMasterEditVm
     public string? TaxGroup { get; set; }
     public string? PurchaseTaxGroup { get; set; }
     public string? Classification { get; set; }
+    public bool CjItem { get; set; }
+    public string? HsCode { get; set; }
     public string? Size { get; set; }
     public string? Color { get; set; }
     public byte[]? RowVersion { get; set; }

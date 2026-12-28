@@ -301,6 +301,7 @@ public partial class IvGoodsReceipt : PageBase, IDisposable
             TrxDate = doc.TrxDate == default ? DateTime.Today : doc.TrxDate.Date,
             TrxType = doc.TrxType,
             RefNo = doc.RefNo ?? string.Empty,
+            CustomsDocNo = doc.CustomsDocNo ?? string.Empty,
             Remark = doc.Remark,
             QaCaseNo = doc.QaCaseNo ?? string.Empty,
             QaDeliveryInstanceId = doc.QaDeliveryInstanceId
@@ -1088,6 +1089,7 @@ public partial class IvGoodsReceipt : PageBase, IDisposable
                 TrxType = Header.TrxType,
                 TrxDate = Header.TrxDate,
                 RefNo = Header.RefNo,
+                CustomsDocNo = string.IsNullOrWhiteSpace(Header.CustomsDocNo) ? null : Header.CustomsDocNo.Trim(),
                 Remark = Header.Remark,
                 QaCaseNo = IsStockGr ? normalizedQaCase : null,
                 QaDeliveryInstanceId = IsStockGr ? qaDeliveryId : null,
@@ -1430,6 +1432,7 @@ public sealed class IvGoodsReceiptHeaderVm
     public DateTime TrxDate { get; set; } = DateTime.Today;
     public string TrxType { get; set; } = IvTrxTypes.GoodsReceive;
     public string RefNo { get; set; } = string.Empty;
+    public string CustomsDocNo { get; set; } = string.Empty;
     public string? Remark { get; set; }
     public string QaCaseNo { get; set; } = string.Empty;
     public Guid? QaDeliveryInstanceId { get; set; }

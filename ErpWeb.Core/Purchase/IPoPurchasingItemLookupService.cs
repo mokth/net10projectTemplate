@@ -29,6 +29,8 @@ public sealed record PoPurchasingItemLookupRow
     public bool LotControl { get; init; }
     public string? Classification { get; init; }
     public string? PurchaseGlCode { get; init; }
+    public bool CjItem { get; init; }
+    public string? HsCode { get; init; }
     public string SourceLabel => IsIndirect ? "Indirect" : "Stock";
     public string DisplayText => string.IsNullOrWhiteSpace(IDesc) ? ICode : $"{ICode} — {IDesc}";
 }

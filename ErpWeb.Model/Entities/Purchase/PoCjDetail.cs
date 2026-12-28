@@ -9,6 +9,8 @@ public class PoCjDetail
     public int Line { get; set; }
     public string? ICode { get; set; }
     public string? IDesc { get; set; }
+    public string? HsCode { get; set; }
+    public string? ApprovedUom { get; set; }
     public decimal CjdOrderQty { get; set; }
     public decimal CjdBalQty { get; set; }
 

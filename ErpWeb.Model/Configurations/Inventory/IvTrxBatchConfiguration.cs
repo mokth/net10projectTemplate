@@ -17,6 +17,7 @@ public class IvTrxBatchConfiguration : IEntityTypeConfiguration<IvTrxBatch>
         builder.Property(e => e.TrxType).HasMaxLength(20).IsRequired();
         builder.Property(e => e.BatchStatus).HasMaxLength(20).IsRequired();
         builder.Property(e => e.RefNo).HasMaxLength(50);
+        builder.Property(e => e.CustomsDocNo).HasMaxLength(50);
         builder.Property(e => e.Remarks).HasMaxLength(250);
         builder.Property(e => e.VendCode).HasMaxLength(60);
         builder.Property(e => e.VendName).HasMaxLength(200);

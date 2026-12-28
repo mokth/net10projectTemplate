@@ -198,7 +198,9 @@ public sealed class PoPurchasingItemLookupService : IPoPurchasingItemLookupServi
             StockControl = x.StockControl,
             LotControl = x.LotControl,
             Classification = x.Classification,
-            PurchaseGlCode = x.PurchaseGlCode
+            PurchaseGlCode = x.PurchaseGlCode,
+            CjItem = x.CjItem,
+            HsCode = x.HsCode
         };
 
     private static System.Linq.Expressions.Expression<Func<Model.Entities.Purchase.PoPurItem, PoPurchasingItemLookupRow>>
@@ -226,6 +228,8 @@ public sealed class PoPurchasingItemLookupService : IPoPurchasingItemLookupServi
             StockControl = false,
             LotControl = false,
             Classification = null,
-            PurchaseGlCode = x.PurchaseGlCode
+            PurchaseGlCode = x.PurchaseGlCode,
+            CjItem = false,
+            HsCode = null
         };
 }

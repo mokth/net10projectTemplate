@@ -33,6 +33,7 @@ public class PoVendorByItemConfiguration : IEntityTypeConfiguration<PoVendorByIt
         builder.Property(e => e.PayCode).HasMaxLength(20);
         builder.Property(e => e.MaterialType).HasMaxLength(50);
         builder.Property(e => e.PoDesc).HasColumnName("PODesc").HasMaxLength(200);
+        builder.Property(e => e.CjItem).HasColumnName("CJItem");
 
         builder.Property(e => e.CreatedDate).HasColumnName("Created").HasColumnType("datetime2");
         builder.Property(e => e.CreatedBy).HasColumnName("UserID").HasMaxLength(20);

@@ -25,6 +25,7 @@ public class PoVendorByItem
     public string? PayCode { get; set; }
     public string? MaterialType { get; set; }
     public string? PoDesc { get; set; }
+    public bool? CjItem { get; set; }
 
     public DateTime? CreatedDate { get; set; }
     public string? CreatedBy { get; set; }

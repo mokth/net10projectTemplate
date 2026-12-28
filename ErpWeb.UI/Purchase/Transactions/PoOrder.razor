@@ -591,6 +591,7 @@ else
                         <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.RecvQty)" Caption="Recv" Width="90px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
                         <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.EtaDate)" Caption="ETA" Width="110px" MinWidth="105" DisplayFormat="dd/MM/yyyy" />
                         <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PrNo)" Caption="PR" Width="120px" MinWidth="110" />
+                        <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.CjDisplay)" Caption="CJ5 Cert" Width="150px" MinWidth="135" />
                         @if (CanViewCost)
                         {
                             <DxGridDataColumn FieldName="@nameof(PoOrderLineVm.PoUnitPrice)" Caption="Price" Width="100px" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
@@ -907,19 +908,25 @@ else
                                 <DxTextBox Text="@Popup.PrReference" ReadOnly="true" NullText="None" ValidationEnabled="false" />
                             </Template>
                         </DxFormLayoutItem>
-                        <DxFormLayoutItem Caption="CJ no." ColSpanMd="4">
+                        <DxFormLayoutItem Caption="@(PopupRequiresCj ? "CJ5 / Exemption cert. *" : "CJ5 / Exemption cert.")" ColSpanMd="8">
                             <Template>
-                                <DxTextBox @bind-Text="@Popup.CjNo" Enabled="@CanEditDocument" MaxLength="50" />
-                            </Template>
-                        </DxFormLayoutItem>
-                        <DxFormLayoutItem Caption="CJ line" ColSpanMd="2">
-                            <Template>
-                                <DxSpinEdit T="int?" @bind-Value="@Popup.CjLine" Enabled="@CanEditDocument" />
-                            </Template>
-                        </DxFormLayoutItem>
-                        <DxFormLayoutItem Caption="CJ rel" ColSpanMd="2">
-                            <Template>
-                                <DxSpinEdit T="int?" @bind-Value="@Popup.CjRelNo" Enabled="@CanEditDocument" />
+                                <DxComboBox Data="@PopupCjOptions"
+                                            TData="PoCjForPoOption"
+                                            TValue="string"
+                                            TextFieldName="@nameof(PoCjForPoOption.DisplayText)"
+                                            ValueFieldName="@nameof(PoCjForPoOption.CompositeKey)"
+                                            Value="@Popup.CjCompositeKey"
+                                            ValueChanged="@OnPopupCjChanged"
+                                            ValueExpression="@(() => Popup.CjCompositeKey)"
+                                            SearchMode="ListSearchMode.AutoSearch"
+                                            ClearButtonDisplayMode="@(PopupRequiresCj ? DataEditorClearButtonDisplayMode.Never : DataEditorClearButtonDisplayMode.Auto)"
+                                            Enabled="@(CanEditDocument && !PopupLockedByReceipt && PopupCjApplicable)"
+                                            NullText="@(PopupCjApplicable ? "Select active CJ5 / Schedule C certificate" : "Not applicable")"
+                                            InputCssClass="@(PopupRequiresCj && CanEditDocument ? "required-field" : null)" />
+                                @if (!string.IsNullOrWhiteSpace(PopupCjHint))
+                                {
+                                    <p class="@(PopupCjHasWarning ? "sdoc-field-error mt-1 mb-0" : "sdoc-field-hint mt-1 mb-0")">@PopupCjHint</p>
+                                }
                             </Template>
                         </DxFormLayoutItem>
                         <DxFormLayoutItem Caption="Received" ColSpanMd="3">

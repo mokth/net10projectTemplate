@@ -1037,6 +1037,7 @@ public partial class PoInvoice : CommercialPageBase, IDisposable
         Remarks = Model.Remarks,
         RefNo = Model.RefNo,
         ExternalDocNo = Model.ExternalDocNo,
+        CustomsDocNo = Model.CustomsDocNo,
         PriceTolerance = Model.PriceTolerance,
         InvAddress1 = Model.InvAddress1,
         InvAddress2 = Model.InvAddress2,

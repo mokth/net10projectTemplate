@@ -98,6 +98,17 @@
                                        CssClass="erp-form-control--md" />
                         </Template>
                     </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Customs K1 No." ColSpanMd="3">
+                        <Template>
+                            <DxTextBox @bind-Text="@Header.CustomsDocNo"
+                                       @bind-Text:after="MarkDirty"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       NullText="Optional Form K1 / import ref"
+                                       maxlength="50"
+                                       ReadOnly="@(!CanEditDocument)"
+                                       CssClass="erp-form-control--md" />
+                        </Template>
+                    </DxFormLayoutItem>
                     @if (IsStockGr)
                     {
                         <DxFormLayoutItem Caption="@QaCaseCaption" ColSpanMd="3">
@@ -119,7 +130,7 @@
                             </Template>
                         </DxFormLayoutItem>
                     }
-                    <DxFormLayoutItem Caption="Remark" ColSpanMd="@(IsStockGr ? 9 : 12)">
+                    <DxFormLayoutItem Caption="Remark" ColSpanMd="@(IsStockGr ? 6 : 9)">
                         <Template>
                             <DxMemo @bind-Text="@Header.Remark"
                                     @bind-Text:after="MarkDirty"

@@ -37,6 +37,8 @@ public sealed class IvStockMasterLookupRow
     public string? TaxGroup { get; init; }
     public string? PurchaseTaxGroup { get; init; }
     public string? Classification { get; init; }
+    public bool CjItem { get; init; }
+    public string? HsCode { get; init; }
     public string? SellingGlCode { get; init; }
     public string? PurchaseGlCode { get; init; }
     public string DisplayText => string.IsNullOrWhiteSpace(IDesc) ? ICode : $"{ICode} — {IDesc}";
@@ -721,6 +723,8 @@ public sealed class IvInventoryLookupService : IIvInventoryLookupService
             TaxGroup = x.TaxGroup,
             PurchaseTaxGroup = x.PurchaseTaxGroup,
             Classification = x.Classification,
+            CjItem = x.CjItem,
+            HsCode = x.HsCode,
             SellingGlCode = x.SellingGlCode,
             PurchaseGlCode = x.PurchaseGlCode
         };

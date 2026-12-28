@@ -230,6 +230,8 @@
             Icon="fa-solid fa-list-check" />
       <Menu Code="PO_SUPPLIER_SUBGROUP" Name="Supplier Subgroups" Route="/purchase/lookups/SUPPLIER_SUBGROUP" SortOrder="8"
             Icon="fa-solid fa-list-check" />
+      <Menu Code="PO_CJ" Name="CJ5 / SST Exemption" Route="/purchase/cj-certificates" SortOrder="9"
+            Icon="fa-solid fa-file-shield" />
       <Menu Code="PO_VENDOR_ITEM" Name="Supplier Price List" Route="/purchase/vendor-items" SortOrder="10"
             Icon="fa-solid fa-hand-holding-dollar" />
     </Menu>
@@ -290,6 +292,8 @@
               IsActive="false" Icon="fa-solid fa-phone" />
       <Menu Code="PO_PROC_KPI" Name="Procurement KPI" Route="/purchase/inquiry/kpi" SortOrder="11"
             IsActive="false" Icon="fa-solid fa-chart-column" />
+      <Menu Code="PO_CJ_REPORT" Name="CJ5 / Jadual C Report" Route="/purchase/inquiry/cj5-report" SortOrder="13"
+            Icon="fa-solid fa-scale-balanced" />
       <Menu Code="PO_PRICE_ANALYSIS" Name="Purchase Price Analysis" Route="/purchase/inquiry/price-analysis" SortOrder="14"
             Icon="fa-solid fa-magnifying-glass-dollar" />
       <Menu Code="PO_COST_VARIANCE" Name="Purchase Cost &amp; Variance (PPV)" Route="/purchase/inquiry/cost-variance" SortOrder="15"
@@ -410,9 +414,11 @@
 
   <!-- ─── Security / Administration ─────────────────────────────── -->
   <Menu Code="SECURITY" Name="Administration" SortOrder="8" Icon="fa-solid fa-shield-halved">
-    <!-- Demos kept in XML for dev/test; gated out of production navigation elsewhere -->
-    <Menu Code="ADMIN_DEMO" Name="Admin Demo" Route="/admin-demo" SortOrder="0"
-          AlwaysVisible="true" IsActive="false" Icon="fa-solid fa-flask" />
+    <!-- Legacy intermediate group + demo kept in XML for MenuCodes/DB parity; gated out of production navigation -->
+    <Menu Code="ADMIN" Name="Administration" SortOrder="0" IsActive="false" Icon="fa-solid fa-gears">
+      <Menu Code="ADMIN_DEMO" Name="Admin Demo" Route="/admin-demo" SortOrder="0"
+            AlwaysVisible="true" IsActive="false" Icon="fa-solid fa-flask" />
+    </Menu>
     <Menu Code="ADMIN_USERS" Name="User Accounts" Route="/adminuser" SortOrder="1"
           Icon="fa-solid fa-users-gear" />
     <Menu Code="ADMIN_ROLES" Name="Roles" Route="/admin/roles" SortOrder="2"

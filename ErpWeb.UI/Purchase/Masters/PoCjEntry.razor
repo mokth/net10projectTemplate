@@ -1,0 +1,473 @@
+@page "/purchase/cj-certificates/{Mode:regex(^(new|edit|view)$)}"
+@page "/purchase/cj-certificates/{Mode:regex(^(new|edit|view)$)}/{RelNo:int}/{*CjNo}"
+@inherits PageBase
+
+<PageTitle>@PageHeading</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PurchaseCj">
+    <div class="iv-page pocj-page">
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="iv-toast iv-toast--ok" role="status">
+                <span>@StatusMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true">
+                <i class="fa-solid fa-file-shield"></i>
+            </div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Purchase · JKDM MySST Schedule C</p>
+                <h1 class="iv-title">@PageHeading</h1>
+                <div class="iv-chips">
+                    <span class="iv-chip">@ModeChip</span>
+                    @if (!IsNewMode && !string.IsNullOrWhiteSpace(Model.CjNo))
+                    {
+                        <span class="iv-chip">@Model.CjNo (R@(Model.RelNo))</span>
+                    }
+                    <span class="iv-chip">@PoCjScheduleCodes.ShortLabelOf(Model.ScheduleCode)</span>
+                    <span class="iv-status @(Model.IsActive ? "is-on" : "is-off")">
+                        @(Model.IsActive ? ExpiryBadgeText : "INACTIVE")
+                    </span>
+                </div>
+            </div>
+            <div class="iv-hero__kpi">
+                <span>Remaining quota</span>
+                <strong>@TotalRemainingQty.ToString("n4")</strong>
+            </div>
+        </header>
+
+        @if (IsLoading)
+        {
+            <section class="iv-card">
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            </section>
+        }
+        else
+        {
+            <section class="iv-card">
+                <h2 class="iv-card__title">Exemption Certificate Details</h2>
+                <DxFormLayout SizeMode="SizeMode.Small" CssClass="erp-form-scope">
+                    <DxFormLayoutItem Caption="@(IsNewMode ? "Certificate / CJ no. *" : "Certificate / CJ no.")" ColSpanMd="4">
+                        <Template>
+                            <DxTextBox Text="@Model.CjNo"
+                                       TextChanged="@OnCjNoChanged"
+                                       TextExpression="@(() => Model.CjNo)"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       ReadOnly="@(!IsNewMode)"
+                                       MaxLength="50"
+                                       NullText="e.g. C1-W10-2601-01-00001234"
+                                       InputCssClass="@(IsNewMode ? "required-field code-style" : "code-style")" />
+                            @FieldError("CjNo")
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="@(IsNewMode ? "Release no. *" : "Release no.")" ColSpanMd="2">
+                        <Template>
+                            <DxSpinEdit Value="@Model.RelNo"
+                                        ValueChanged="@((int v) => { Model.RelNo = v < 1 ? 1 : v; MarkDirty(); })"
+                                        ValueExpression="@(() => Model.RelNo)"
+                                        MinValue="1"
+                                        ReadOnly="@(!IsNewMode)"
+                                        ShowSpinButtons="@IsNewMode"
+                                        InputCssClass="@(IsNewMode ? "required-field" : null)" />
+                            @FieldError("RelNo")
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="@(CanEditDocument ? "Schedule type *" : "Schedule type")" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@PoCjScheduleCodes.Options"
+                                        TData="PoCjScheduleOption"
+                                        TValue="string"
+                                        TextFieldName="@nameof(PoCjScheduleOption.Label)"
+                                        ValueFieldName="@nameof(PoCjScheduleOption.Code)"
+                                        Value="@Model.ScheduleCode"
+                                        ValueChanged="@((string v) => { Model.ScheduleCode = v; MarkDirty(); })"
+                                        ValueExpression="@(() => Model.ScheduleCode)"
+                                        Enabled="@CanEditDocument"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never"
+                                        InputCssClass="@(CanEditDocument ? "required-field" : null)" />
+                            @FieldError("ScheduleCode")
+                        </Template>
+                    </DxFormLayoutItem>
+
+                    <DxFormLayoutItem Caption="@(CanEditDocument ? "Effective from *" : "Effective from")" ColSpanMd="3" BeginRow="true">
+                        <Template>
+                            <DxDateEdit T="DateTime?"
+                                        Date="@Model.CjDtFrom"
+                                        DateChanged="@((DateTime? d) => { Model.CjDtFrom = d; MarkDirty(); })"
+                                        DateExpression="@(() => Model.CjDtFrom)"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        Enabled="@CanEditDocument"
+                                        InputCssClass="@(CanEditDocument ? "required-field" : null)" />
+                            @FieldError("CjDtFrom")
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="@(CanEditDocument ? "Effective to *" : "Effective to")" ColSpanMd="3">
+                        <Template>
+                            <DxDateEdit T="DateTime?"
+                                        Date="@Model.CjDtTo"
+                                        DateChanged="@((DateTime? d) => { Model.CjDtTo = d; MarkDirty(); })"
+                                        DateExpression="@(() => Model.CjDtTo)"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        Enabled="@CanEditDocument"
+                                        InputCssClass="@(CanEditDocument ? "required-field" : null)" />
+                            @FieldError("CjDtTo")
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Active" ColSpanMd="2">
+                        <Template>
+                            <DxCheckBox Checked="@Model.IsActive"
+                                        CheckedChanged="@((bool v) => { Model.IsActive = v; MarkDirty(); })"
+                                        CheckedExpression="@(() => Model.IsActive)"
+                                        Enabled="@CanEditDocument"
+                                        AllowIndeterminateState="false" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Summary" ColSpanMd="4">
+                        <Template>
+                            <div class="pocj-kpi-inline">
+                                <span>Approved <strong>@TotalApprovedQty.ToString("n4")</strong></span>
+                                <span>Committed <strong>@TotalConsumedQty.ToString("n4")</strong></span>
+                            </div>
+                        </Template>
+                    </DxFormLayoutItem>
+
+                    <DxFormLayoutItem Caption="Remarks" ColSpanMd="12" BeginRow="true">
+                        <Template>
+                            <DxMemo Text="@Model.Remark"
+                                    TextChanged="@((string? v) => { Model.Remark = v; MarkDirty(); })"
+                                    TextExpression="@(() => Model.Remark)"
+                                    BindValueMode="BindValueMode.OnInput"
+                                    Rows="2"
+                                    MaxLength="500"
+                                    Enabled="@CanEditDocument"
+                                    NullText="Optional JKDM approval notes, controlling station, or renewal remarks" />
+                            @FieldError("Remark")
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </section>
+
+            <section class="iv-card">
+                <div class="pocj-lines-head">
+                    <div>
+                        <h2 class="iv-card__title mb-0">Approved Raw Materials / Components</h2>
+                        <p class="pocj-lines-sub">Quantities are tracked in each item's Standard UOM so multi-pack POs convert accurately.</p>
+                    </div>
+                    @if (CanEditDocument)
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                  Text="Add item"
+                                  IconCssClass="fa-solid fa-plus"
+                                  Click="@OpenNewLinePopup"
+                                  Enabled="@(!IsSubmitting)" />
+                    }
+                </div>
+
+                @FieldError("Lines")
+
+                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                        Data="@Lines"
+                        KeyFieldName="@nameof(PoCjLineVm.UiKey)"
+                        ShowFilterRow="false"
+                        ShowGroupPanel="false"
+                        ShowSearchBox="false"
+                        TextWrapEnabled="false"
+                        PageSize="25"
+                        CssClass="sdoc-line-grid">
+                    <Columns>
+                        @if (CanEditDocument)
+                        {
+                            <DxGridCommandColumn Width="88px"
+                                                 MinWidth="80"
+                                                 Caption="Actions"
+                                                 VisibleIndex="0"
+                                                 FixedPosition="GridColumnFixedPosition.Left"
+                                                 NewButtonVisible="false"
+                                                 EditButtonVisible="false"
+                                                 DeleteButtonVisible="false">
+                                <CellDisplayTemplate>
+                                    @{
+                                        var row = (PoCjLineVm)context.DataItem;
+                                    }
+                                    <div class="sdoc-row-actions">
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                  IconCssClass="fa-solid fa-pen"
+                                                  Click="@(() => OpenEditLinePopup(row))"
+                                                  title="Edit approved item" />
+                                        <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                                                  RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                  IconCssClass="fa-solid fa-trash"
+                                                  Click="@(() => RemoveLine(row))"
+                                                  Enabled="@CanDeleteLine(row)"
+                                                  title="@(CanDeleteLine(row) ? "Remove item line" : "Cannot remove item referenced by Purchase Orders")" />
+                                    </div>
+                                </CellDisplayTemplate>
+                            </DxGridCommandColumn>
+                        }
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.Line)" Caption="#" Width="56px" MinWidth="50" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.ICode)" Caption="Item" Width="240px" MinWidth="180">
+                            <CellDisplayTemplate>
+                                @{
+                                    var item = (PoCjLineVm)context.DataItem;
+                                }
+                                <div class="sdoc-cell-stack">
+                                    <span class="sdoc-cell-stack__primary">@item.ICode</span>
+                                    <span class="sdoc-cell-stack__secondary">@item.IDesc</span>
+                                </div>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.HsCode)" Caption="HS Tariff Code" Width="140px" MinWidth="120" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.ApprovedUom)" Caption="Std UOM" Width="90px" MinWidth="80" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.CjdOrderQty)" Caption="Approved Qty" Width="140px" MinWidth="120" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.ConsumedStdQty)" Caption="PO Committed" Width="140px" MinWidth="120" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.RemainingStdQty)" Caption="Remaining Balance" Width="150px" MinWidth="130" DisplayFormat="n4" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLineVm.LinkedPoCount)" Caption="Linked POs" Width="120px" MinWidth="105">
+                            <CellDisplayTemplate>
+                                @{
+                                    var lineRow = (PoCjLineVm)context.DataItem;
+                                }
+                                @if (!IsNewMode && lineRow.LinkedPoCount > 0)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                              RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                              SizeMode="SizeMode.Small"
+                                              Text="@($"{lineRow.LinkedPoCount} PO(s)")"
+                                              Click="@(() => OpenLinkedPosAsync(lineRow.ICode))" />
+                                }
+                                else
+                                {
+                                    <span class="text-muted">0</span>
+                                }
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                    </Columns>
+                    <EmptyDataAreaTemplate>
+                        <div class="sdoc-empty">
+                            <h3>No approved items added</h3>
+                            <p>@(CanEditDocument ? "Click 'Add item' to register raw materials, components, or packaging covered by this MySST certificate." : "No items are registered on this certificate.")</p>
+                        </div>
+                    </EmptyDataAreaTemplate>
+                </DxGrid>
+            </section>
+
+            @if (!IsNewMode)
+            {
+                <section class="iv-card">
+                    <h2 class="iv-card__title">Audit</h2>
+                    <div class="iv-audit">
+                        <span>Created @(Model.CreatedBy ?? "—") · @FormatUtc(Model.CreatedDate)</span>
+                        <span>Updated @(Model.ModifiedBy ?? "—") · @FormatUtc(Model.ModifiedDate)</span>
+                    </div>
+                </section>
+            }
+
+            <footer class="iv-footer pocj-footer">
+                <p class="iv-footer__hint">@FooterHint</p>
+                <div class="iv-footer__actions">
+                    @if (!CanEditDocument)
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="Back"
+                                  IconCssClass="fa-solid fa-arrow-left"
+                                  Click="@OnBack" />
+                        @if (ShowNewInReadOnly)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New Certificate"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewCertificate" />
+                        }
+                    }
+                    else
+                    {
+                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                  Text="@(IsCleanEditMode ? "Back" : "Cancel")"
+                                  IconCssClass="@(IsCleanEditMode ? "fa-solid fa-arrow-left" : "fa-solid fa-xmark")"
+                                  Click="@OnCancelAsync"
+                                  Enabled="@(!IsSubmitting)" />
+                        @if (IsCleanEditMode && CanAddPermission)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="New Certificate"
+                                      IconCssClass="fa-solid fa-plus"
+                                      Click="@OnNewCertificate"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
+                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                  Text="@(IsSubmitting ? "Saving…" : "Save")"
+                                  IconCssClass="fa-solid fa-floppy-disk"
+                                  Click="@OnSaveAsync"
+                                  Enabled="@CanSave" />
+                    }
+                </div>
+            </footer>
+        }
+    </div>
+
+    <DxPopup HeaderText="@LinePopupTitle"
+             CloseOnOutsideClick="false"
+             Width="680px"
+             ShowFooter="true"
+             CssClass="common-popup"
+             @bind-Visible="@LinePopupVisible">
+        <BodyContentTemplate Context="filterPopupContext">
+            <div class="iv-popup-body">
+                @if (!string.IsNullOrWhiteSpace(LinePopupError))
+                {
+                    <p class="sdoc-popup-error" role="alert">@LinePopupError</p>
+                }
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Item *" ColSpanMd="8">
+                        <Template>
+                            <IvStockMasterPicker ICode="@LinePopup.ICode"
+                                                 SecondaryName="@LinePopup.IDesc"
+                                                 Selected="@OnLineItemSelected"
+                                                 Cleared="@OnLineItemCleared"
+                                                 Enabled="@CanEditPopupItem"
+                                                 NullText="Select stock item"
+                                                 InputCssClass="w-100 required-field" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Std UOM" ColSpanMd="4">
+                        <Template>
+                            <DxTextBox Text="@LinePopup.ApprovedUom"
+                                       ReadOnly="true"
+                                       ValidationEnabled="false"
+                                       NullText="Auto from item" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Description" ColSpanMd="8" BeginRow="true">
+                        <Template>
+                            <DxTextBox @bind-Text="@LinePopup.IDesc"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       MaxLength="200" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="HS tariff code" ColSpanMd="4">
+                        <Template>
+                            <DxTextBox @bind-Text="@LinePopup.HsCode"
+                                       BindValueMode="BindValueMode.OnInput"
+                                       MaxLength="20"
+                                       NullText="e.g. 3901.10.0000" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Approved qty (Std UOM) *" ColSpanMd="6" BeginRow="true">
+                        <Template>
+                            <DxSpinEdit Value="@LinePopup.CjdOrderQty"
+                                        ValueChanged="@((decimal v) => LinePopup.CjdOrderQty = v)"
+                                        ValueExpression="@(() => LinePopup.CjdOrderQty)"
+                                        DisplayFormat="n4"
+                                        MinValue="0m"
+                                        Increment="100m"
+                                        InputCssClass="required-field" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Quota balance preview" ColSpanMd="6">
+                        <Template>
+                            <div class="pocj-balance-preview @(LinePopup.RemainingStdQty < 0m ? "is-over" : null)">
+                                <span>PO committed: <strong>@LinePopup.ConsumedStdQty.ToString("n4")</strong></span>
+                                <span>Remaining: <strong>@LinePopup.RemainingStdQty.ToString("n4") @LinePopup.ApprovedUom</strong></span>
+                            </div>
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                      Text="Cancel"
+                      Click="@(() => LinePopupVisible = false)" />
+            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                      Text="@(_editingLine is null ? "Add item" : "Update item")"
+                      Click="@SaveLinePopup" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup HeaderText="@($"Linked Purchase Orders — {LinkedPosItemFilter}")"
+             CloseOnOutsideClick="false"
+             Width="860px"
+             ShowFooter="true"
+             CssClass="common-popup"
+             @bind-Visible="@LinkedPosPopupVisible">
+        <BodyContentTemplate Context="linkedPoPopupContext">
+            <div class="iv-popup-body">
+                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                        Data="@LinkedPos"
+                        KeyFieldName="@nameof(PoCjLinkedPoRow.PoNo)"
+                        ShowSearchBox="false"
+                        ShowFilterRow="false"
+                        ShowGroupPanel="false"
+                        TextWrapEnabled="false"
+                        PageSize="10"
+                        CssClass="sdoc-line-grid">
+                    <Columns>
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PoNo)" Caption="PO No." Width="140px">
+                            <CellDisplayTemplate>
+                                @{
+                                    var po = (PoCjLinkedPoRow)context.DataItem;
+                                }
+                                <a href="@($"/purchase/orders/view/{Uri.EscapeDataString(po.PoNo)}/{po.PoRelNo}")">@po.PoNo (R@(po.PoRelNo))</a>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PoDate)" Caption="PO Date" DisplayFormat="dd/MM/yyyy" Width="110px" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.VendName)" Caption="Supplier" MinWidth="180" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.Status)" Caption="Status" Width="105px" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PoPurQty)" Caption="Order Qty" DisplayFormat="n4" Width="115px" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PurchaseUom)" Caption="Pur UOM" Width="85px" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.ConsumedStdQty)" Caption="CJ5 Consumed" DisplayFormat="n4" Width="130px" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.StdUom)" Caption="Std UOM" Width="85px" />
+                    </Columns>
+                </DxGrid>
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                      Text="Close"
+                      Click="@(() => LinkedPosPopupVisible = false)" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup HeaderText="Discard changes?"
+             CloseOnOutsideClick="false"
+             Width="420px"
+             ShowFooter="true"
+             CssClass="common-popup"
+             @bind-Visible="@ConfirmDiscardVisible">
+        <BodyContentTemplate>
+            <p class="mb-0">You have unsaved changes on this CJ5 / Schedule C certificate. Discard them?</p>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                      Text="Keep editing"
+                      Click="@(() => ConfirmDiscardVisible = false)" />
+            <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                      Text="Discard"
+                      Click="@ConfirmDiscard" />
+        </FooterContentTemplate>
+    </DxPopup>
+</MenuAuthorize>
+
+@code {
+    private RenderFragment FieldError(string field) => __builder =>
+    {
+        if (ValidationErrors.TryGetValue(field, out var message) && !string.IsNullOrWhiteSpace(message))
+        {
+            <p class="sdoc-field-error">@message</p>
+        }
+    };
+}

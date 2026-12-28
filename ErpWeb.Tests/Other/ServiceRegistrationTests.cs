@@ -69,6 +69,8 @@ public class ServiceRegistrationTests
     [InlineData(typeof(IProcurementApprovalGuard))]
     [InlineData(typeof(IPoPrService))]
     [InlineData(typeof(IPoOrderService))]
+    [InlineData(typeof(IPoCjService))]
+    [InlineData(typeof(IPoCjReportService))]
     [InlineData(typeof(IPoPrAttachmentService))]
     [InlineData(typeof(IPoOrderAttachmentService))]
     [InlineData(typeof(IIvInventoryPostingService))]

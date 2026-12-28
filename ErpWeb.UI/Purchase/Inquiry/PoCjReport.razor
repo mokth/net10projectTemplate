@@ -1,0 +1,462 @@
+@page "/purchase/inquiry/cj5-report"
+@inherits PageBase
+
+<PageTitle>CJ5 / Jadual C Report</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PurchaseCjReport">
+    <div class="iv-page pocjr-page">
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="iv-toast iv-toast--ok" role="status">
+                <span>@StatusMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true">
+                <i class="fa-solid fa-scale-balanced"></i>
+            </div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Purchase Inquiry · JKDM Sales Tax Exemption</p>
+                <h1 class="iv-title">CJ5 / MySST Jadual C Report</h1>
+                <div class="iv-chips">
+                    <span class="iv-chip">Active certs: @QuotaSummary.ActiveCertificates</span>
+                    <span class="iv-chip">Expiring ≤ 30d: @QuotaSummary.ExpiringWithin30Days</span>
+                    <span class="iv-chip">Low quota (&lt; 15%): @QuotaSummary.LowQuotaLines</span>
+                    @if (QuotaSummary.OverReceivedLines > 0)
+                    {
+                        <span class="iv-chip">Over-received: @QuotaSummary.OverReceivedLines</span>
+                    }
+                </div>
+            </div>
+            <div class="iv-hero__kpi">
+                <span>Tracked lines</span>
+                <strong>@QuotaSummary.TotalCount.ToString("N0")</strong>
+            </div>
+        </header>
+
+        <section class="iv-card">
+            <DxTabs @bind-ActiveTabIndex="@ActiveTabIndex">
+                <DxTabPage Text="1. QUOTA & PO COMMITMENTS">
+                    <div class="pocjr-tab">
+                        <div class="iv-toolbar-row">
+                            <div class="iv-toolbar-row__search erp-inline-search">
+                                <label class="erp-inline-search__caption" for="po-cj-quota-search">Search</label>
+                                <div class="erp-inline-search__editor">
+                                    <DxTextBox InputId="po-cj-quota-search"
+                                               Text="@QuotaSearchText"
+                                               TextChanged="OnQuotaSearchChanged"
+                                               TextExpression="@(() => QuotaSearchText)"
+                                               BindValueMode="BindValueMode.OnInput"
+                                               NullText="Search certificate / CJ no., item code, description, HS tariff code…"
+                                               ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                               CssClass="w-100" />
+                                </div>
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          IconCssClass="fa-solid fa-magnifying-glass"
+                                          CssClass="erp-inline-search__button"
+                                          Click="@LoadQuotaSummaryAsync"
+                                          aria-label="Search CJ5 quota lines"
+                                          title="Search CJ5 quota lines" />
+                            </div>
+                            <div class="pocjr-toolbar-actions">
+                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                          Text="FILTER"
+                                          IconCssClass="fa-solid fa-filter"
+                                          Click="@OpenQuotaFilterPopup" />
+                                @if (CanExport)
+                                {
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                              Text="Export Quota (.xlsx)"
+                                              IconCssClass="fa-solid fa-file-excel"
+                                              Click="@ExportQuotaExcel" />
+                                }
+                            </div>
+                        </div>
+
+                        @if (IsLoadingQuota)
+                        {
+                            <div class="iv-skeleton" aria-busy="true">
+                                <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                                <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                                <div class="iv-skeleton__line"></div>
+                            </div>
+                        }
+                        else
+                        {
+                            <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                    Data="@QuotaSummary.Rows"
+                                    KeyFieldName="@nameof(PoCjQuotaLineRow.RowKey)"
+                                    ShowSearchBox="false"
+                                    ShowFilterRow="false"
+                                    ShowGroupPanel="false"
+                                    TextWrapEnabled="false"
+                                    PageSize="25"
+                                    CssClass="sdoc-line-grid">
+                                <Columns>
+                                    <DxGridCommandColumn Width="72px"
+                                                         MinWidth="68"
+                                                         Caption="View"
+                                                         VisibleIndex="0"
+                                                         FixedPosition="GridColumnFixedPosition.Left"
+                                                         NewButtonVisible="false"
+                                                         EditButtonVisible="false"
+                                                         DeleteButtonVisible="false">
+                                        <CellDisplayTemplate>
+                                            @{
+                                                var r = (PoCjQuotaLineRow)context.DataItem;
+                                            }
+                                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                      RenderStyleMode="ButtonRenderStyleMode.Text"
+                                                      IconCssClass="fa-solid fa-file-invoice"
+                                                      Click="@(() => JumpToStatementAsync(r))"
+                                                      title="Open JKDM statement for this certificate" />
+                                        </CellDisplayTemplate>
+                                    </DxGridCommandColumn>
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.CjNo)" Caption="Certificate / CJ No." Width="180px" MinWidth="150">
+                                        <CellDisplayTemplate>
+                                            @{
+                                                var cert = (PoCjQuotaLineRow)context.DataItem;
+                                            }
+                                            <a href="@($"/purchase/cj-certificates/view/{cert.RelNo}/{Uri.EscapeDataString(cert.CjNo)}")">@cert.CjNo (R@(cert.RelNo))</a>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.ScheduleCode)" Caption="Schedule" Width="90px" MinWidth="80" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.CjDtTo)" Caption="Valid To" DisplayFormat="dd/MM/yyyy" Width="110px" MinWidth="100" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.ExpiryState)" Caption="State" Width="110px" MinWidth="95" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.ICode)" Caption="Item" Width="220px" MinWidth="180">
+                                        <CellDisplayTemplate>
+                                            @{
+                                                var item = (PoCjQuotaLineRow)context.DataItem;
+                                            }
+                                            <div class="sdoc-cell-stack">
+                                                <span class="sdoc-cell-stack__primary">@item.ICode</span>
+                                                <span class="sdoc-cell-stack__secondary">@item.IDesc</span>
+                                            </div>
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.HsCode)" Caption="HS Code" Width="125px" MinWidth="110" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.ApprovedUom)" Caption="UOM" Width="75px" MinWidth="65" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.ApprovedStdQty)" Caption="Approved" DisplayFormat="n4" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.PoCommittedStdQty)" Caption="PO Committed" DisplayFormat="n4" Width="130px" TextAlignment="GridTextAlignment.Right" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.GrnReceivedStdQty)" Caption="GRN Received" DisplayFormat="n4" Width="130px" TextAlignment="GridTextAlignment.Right" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.RemainingStdQty)" Caption="Remaining" DisplayFormat="n4" Width="130px" TextAlignment="GridTextAlignment.Right" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.UsagePct)" Caption="Usage %" DisplayFormat="n1" Width="90px" TextAlignment="GridTextAlignment.Right" />
+                                    <DxGridDataColumn FieldName="@nameof(PoCjQuotaLineRow.LinkedPoCount)" Caption="POs" Width="95px">
+                                        <CellDisplayTemplate>
+                                            @{
+                                                var lineRow = (PoCjQuotaLineRow)context.DataItem;
+                                            }
+                                            @if (lineRow.LinkedPoCount > 0)
+                                            {
+                                                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                          RenderStyleMode="ButtonRenderStyleMode.Outline"
+                                                          SizeMode="SizeMode.Small"
+                                                          Text="@($"{lineRow.LinkedPoCount} PO(s)")"
+                                                          Click="@(() => OpenLinkedPosAsync(lineRow.CjNo, lineRow.RelNo, lineRow.ICode))" />
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">0</span>
+                                            }
+                                        </CellDisplayTemplate>
+                                    </DxGridDataColumn>
+                                </Columns>
+                                <EmptyDataAreaTemplate>
+                                    <div class="sdoc-empty">
+                                        <h3>No CJ5 / Schedule C quota lines found</h3>
+                                        <p>Register a MySST Schedule C exemption certificate under Purchase → Master → CJ5 / SST Exemption.</p>
+                                    </div>
+                                </EmptyDataAreaTemplate>
+                            </DxGrid>
+                        }
+                    </div>
+                </DxTabPage>
+
+                <DxTabPage Text="2. JKDM AUDIT STATEMENT (JADUAL C-01 / BORANG C.J.5)">
+                    <div class="pocjr-tab">
+                        <div class="pocjr-statement-controls">
+                            <DxFormLayout SizeMode="SizeMode.Small" CssClass="erp-form-scope">
+                                <DxFormLayoutItem Caption="Certificate / CJ no. *" ColSpanMd="5">
+                                    <Template>
+                                        <DxComboBox Data="@CertificatePickerRows"
+                                                    TData="PoCjPickerVm"
+                                                    TValue="string"
+                                                    TextFieldName="@nameof(PoCjPickerVm.DisplayText)"
+                                                    ValueFieldName="@nameof(PoCjPickerVm.CompositeKey)"
+                                                    Value="@SelectedCertCompositeKey"
+                                                    ValueChanged="@OnStatementCertChangedAsync"
+                                                    ValueExpression="@(() => SelectedCertCompositeKey)"
+                                                    SearchMode="ListSearchMode.AutoSearch"
+                                                    NullText="Select CJ5 / Schedule C certificate"
+                                                    InputCssClass="required-field" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Period from *" ColSpanMd="2">
+                                    <Template>
+                                        <DxDateEdit T="DateTime?"
+                                                    @bind-Date="@StatementFrom"
+                                                    DisplayFormat="dd/MM/yyyy"
+                                                    InputCssClass="required-field" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Period to *" ColSpanMd="2">
+                                    <Template>
+                                        <DxDateEdit T="DateTime?"
+                                                    @bind-Date="@StatementTo"
+                                                    DisplayFormat="dd/MM/yyyy"
+                                                    InputCssClass="required-field" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                                <DxFormLayoutItem Caption="Format preview" ColSpanMd="3">
+                                    <Template>
+                                        <DxComboBox Data="@StatementFormatOptions"
+                                                    TextFieldName="@nameof(FilterOption.Name)"
+                                                    ValueFieldName="@nameof(FilterOption.Key)"
+                                                    @bind-Value="@SelectedStatementFormat"
+                                                    ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never" />
+                                    </Template>
+                                </DxFormLayoutItem>
+                            </DxFormLayout>
+
+                            <div class="pocjr-quarter-bar">
+                                <div class="pocjr-quarters">
+                                    <span class="pocjr-quarters__label">MySST 3-month quarters:</span>
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" SizeMode="SizeMode.Small" Text="Q1 (Months 1–3)" Click="@(() => ApplyQuarterPresetAsync(1))" Enabled="@(!string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" SizeMode="SizeMode.Small" Text="Q2 (Months 4–6)" Click="@(() => ApplyQuarterPresetAsync(2))" Enabled="@(!string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" SizeMode="SizeMode.Small" Text="Q3 (Months 7–9)" Click="@(() => ApplyQuarterPresetAsync(3))" Enabled="@(!string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" SizeMode="SizeMode.Small" Text="Q4 (Months 10–12)" Click="@(() => ApplyQuarterPresetAsync(4))" Enabled="@(!string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" SizeMode="SizeMode.Small" Text="Full Certificate Period" Click="@ApplyFullPeriodPresetAsync" Enabled="@(!string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                </div>
+                                <div class="pocjr-export-actions">
+                                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                              Text="@(IsLoadingStatement ? "Loading…" : "Generate Preview")"
+                                              IconCssClass="fa-solid fa-magnifying-glass-chart"
+                                              Click="@LoadStatementAsync"
+                                              Enabled="@(!IsLoadingStatement && !string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                    @if (CanExport)
+                                    {
+                                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                                  Text="Export Jadual C-01 (.xlsx)"
+                                                  IconCssClass="fa-solid fa-file-excel"
+                                                  Click="@ExportJadualC01Excel"
+                                                  Enabled="@(!string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                        <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                                  Text="Export Classic C.J.5 (.xlsx)"
+                                                  IconCssClass="fa-solid fa-table"
+                                                  Click="@ExportClassicCj5Excel"
+                                                  Enabled="@(!string.IsNullOrWhiteSpace(SelectedCertCompositeKey))" />
+                                    }
+                                </div>
+                            </div>
+                        </div>
+
+                        @if (IsLoadingStatement)
+                        {
+                            <div class="iv-skeleton" aria-busy="true">
+                                <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                                <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                                <div class="iv-skeleton__line"></div>
+                            </div>
+                        }
+                        else if (Statement is null)
+                        {
+                            <div class="sdoc-empty">
+                                <h3>Select a certificate to preview JKDM statement</h3>
+                                <p>Choose an exemption certificate above and click 'Generate Preview' or export directly to Excel.</p>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="pocjr-cert-banner">
+                                <div>
+                                    <strong>@Statement.CompanyName</strong>
+                                    @if (!string.IsNullOrWhiteSpace(Statement.CompanyRegNo))
+                                    {
+                                        <span> (@Statement.CompanyRegNo)</span>
+                                    }
+                                    <span> · SST No: @(Statement.CompanySstNo ?? "—")</span>
+                                </div>
+                                <div>
+                                    <span>Cert: <strong>@Statement.CjNo (R@(Statement.RelNo))</strong></span>
+                                    <span> · @PoCjScheduleCodes.ShortLabelOf(Statement.ScheduleCode)</span>
+                                    <span> · Period: <strong>@Statement.PeriodFrom.ToString("dd/MM/yyyy") – @Statement.PeriodTo.ToString("dd/MM/yyyy")</strong></span>
+                                </div>
+                            </div>
+
+                            @if (SelectedStatementFormat == "JADUAL_C01")
+                            {
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                        Data="@Statement.JadualC01Rows"
+                                        KeyFieldName="@nameof(PoCjJadualC01Row.Bil)"
+                                        ShowSearchBox="false"
+                                        ShowFilterRow="false"
+                                        ShowGroupPanel="false"
+                                        TextWrapEnabled="false"
+                                        PageSize="25"
+                                        CssClass="sdoc-line-grid">
+                                    <Columns>
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.Bil)" Caption="Bil." Width="56px" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.ICode)" Caption="Perihal Barang (Item / HS)" Width="220px" MinWidth="180">
+                                            <CellDisplayTemplate>
+                                                @{
+                                                    var row = (PoCjJadualC01Row)context.DataItem;
+                                                }
+                                                <div class="sdoc-cell-stack">
+                                                    <span class="sdoc-cell-stack__primary">@row.ICode (@row.Uom) @(string.IsNullOrWhiteSpace(row.HsCode) ? "" : $"· HS {row.HsCode}")</span>
+                                                    <span class="sdoc-cell-stack__secondary">@row.IDesc</span>
+                                                </div>
+                                            </CellDisplayTemplate>
+                                        </DxGridDataColumn>
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.SupplierName)" Caption="Nama Pembekal" Width="190px" MinWidth="150" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.OpeningQty)" Caption="Stok Mula (Qty)" DisplayFormat="n4" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                        @if (Statement.CanViewCost)
+                                        {
+                                            <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.OpeningValueRm)" Caption="Stok Mula (RM)" DisplayFormat="n2" Width="120px" TextAlignment="GridTextAlignment.Right" />
+                                        }
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.PurchaseRefDisplay)" Caption="Tarikh / Invois / DO / Borang K1" Width="250px" MinWidth="210" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.PurchaseQty)" Caption="Belian / Import (Qty)" DisplayFormat="n4" Width="135px" TextAlignment="GridTextAlignment.Right" />
+                                        @if (Statement.CanViewCost)
+                                        {
+                                            <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.PurchaseValueRm)" Caption="Belian / Import (RM)" DisplayFormat="n2" Width="130px" TextAlignment="GridTextAlignment.Right" />
+                                        }
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.MfgTaxableQty)" Caption="Guna Pengilangan (Qty)" DisplayFormat="n4" Width="145px" TextAlignment="GridTextAlignment.Right" />
+                                        @if (Statement.CanViewCost)
+                                        {
+                                            <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.MfgTaxableValueRm)" Caption="Guna Pengilangan (RM)" DisplayFormat="n2" Width="145px" TextAlignment="GridTextAlignment.Right" />
+                                        }
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.ScrapOrOtherQty)" Caption="Sisa / Lain (Qty)" DisplayFormat="n4" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.ClosingQty)" Caption="Baki Akhir (Qty)" DisplayFormat="n4" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                        @if (Statement.CanViewCost)
+                                        {
+                                            <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.ClosingValueRm)" Caption="Baki Akhir (RM)" DisplayFormat="n2" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                        }
+                                        <DxGridDataColumn FieldName="@nameof(PoCjJadualC01Row.ScheduleNote)" Caption="Catatan" Width="105px" />
+                                    </Columns>
+                                </DxGrid>
+                            }
+                            else
+                            {
+                                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                                        Data="@Statement.ClassicCj5Rows"
+                                        KeyFieldName="@nameof(PoCjClassicCj5Row.RowNo)"
+                                        ShowSearchBox="false"
+                                        ShowFilterRow="false"
+                                        ShowGroupPanel="false"
+                                        TextWrapEnabled="false"
+                                        PageSize="25"
+                                        CssClass="sdoc-line-grid">
+                                    <Columns>
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.PurchaseDate)" Caption="Tarikh" DisplayFormat="dd/MM/yyyy" Width="105px" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.ICode)" Caption="Barang" Width="170px" MinWidth="140" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.SupplierCj5)" Caption="Pembekal (CJ5)" Width="180px" MinWidth="150" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.SupplierCj5a)" Caption="Pembekal (CJ5A)" Width="150px" MinWidth="130" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.DocAndK1Ref)" Caption="No. Invois / DO / Borang K1" Width="240px" MinWidth="200" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.QtyCj5)" Caption="Kuantiti (CJ5)" DisplayFormat="n4" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.QtyCj5a)" Caption="Kuantiti (CJ5A)" DisplayFormat="n4" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                        @if (Statement.CanViewCost)
+                                        {
+                                            <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.UnitPriceRm)" Caption="Harga (RM)" DisplayFormat="n4" Width="115px" TextAlignment="GridTextAlignment.Right" />
+                                        }
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.RemainingCj5Balance)" Caption="Baki C.J.5" DisplayFormat="n4" Width="125px" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.MfgUsedQty)" Caption="Digunakan Pengilangan" DisplayFormat="n4" Width="150px" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.OtherUsedQty)" Caption="Cara Lain" DisplayFormat="n4" Width="115px" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.StockBalanceQty)" Caption="Baki Dalam Stok" DisplayFormat="n4" Width="130px" TextAlignment="GridTextAlignment.Right" />
+                                        <DxGridDataColumn FieldName="@nameof(PoCjClassicCj5Row.ScrapQty)" Caption="Sisa" DisplayFormat="n4" Width="105px" TextAlignment="GridTextAlignment.Right" />
+                                    </Columns>
+                                </DxGrid>
+                            }
+                        }
+                    </div>
+                </DxTabPage>
+            </DxTabs>
+        </section>
+    </div>
+
+    <DxPopup HeaderText="Filter CJ5 quota summary"
+             CloseOnOutsideClick="false"
+             Width="500px"
+             ShowFooter="true"
+             CssClass="common-popup"
+             @bind-Visible="@QuotaFilterVisible">
+        <BodyContentTemplate Context="filterPopupContext">
+            <div class="iv-popup-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Status" ColSpanMd="12">
+                        <Template>
+                            <DxComboBox Data="@QuotaStatusOptions"
+                                        TextFieldName="@nameof(FilterOption.Name)"
+                                        ValueFieldName="@nameof(FilterOption.Key)"
+                                        @bind-Value="@DraftQuotaStatus"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Never" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Schedule type" ColSpanMd="12">
+                        <Template>
+                            <DxComboBox Data="@PoCjScheduleCodes.Options"
+                                        TextFieldName="@nameof(PoCjScheduleOption.Label)"
+                                        ValueFieldName="@nameof(PoCjScheduleOption.Code)"
+                                        @bind-Value="@DraftQuotaSchedule"
+                                        NullText="All schedule types"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="@ClearQuotaFilterAsync" />
+            <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="@ApplyQuotaFilterAsync" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup HeaderText="@($"Linked Purchase Orders — {LinkedPopupTitle}")"
+             CloseOnOutsideClick="false"
+             Width="860px"
+             ShowFooter="true"
+             CssClass="common-popup"
+             @bind-Visible="@LinkedPosVisible">
+        <BodyContentTemplate Context="linkedPoPopupContext">
+            <div class="iv-popup-body">
+                <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                        Data="@LinkedPos"
+                        KeyFieldName="@nameof(PoCjLinkedPoRow.PoNo)"
+                        ShowSearchBox="false"
+                        ShowFilterRow="false"
+                        ShowGroupPanel="false"
+                        TextWrapEnabled="false"
+                        PageSize="10"
+                        CssClass="sdoc-line-grid">
+                    <Columns>
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PoNo)" Caption="PO No." Width="140px">
+                            <CellDisplayTemplate>
+                                @{
+                                    var po = (PoCjLinkedPoRow)context.DataItem;
+                                }
+                                <a href="@($"/purchase/orders/view/{Uri.EscapeDataString(po.PoNo)}/{po.PoRelNo}")">@po.PoNo (R@(po.PoRelNo))</a>
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PoDate)" Caption="PO Date" DisplayFormat="dd/MM/yyyy" Width="110px" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.VendName)" Caption="Supplier" MinWidth="180" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.Status)" Caption="Status" Width="105px" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PoPurQty)" Caption="Order Qty" DisplayFormat="n4" Width="115px" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.PurchaseUom)" Caption="Pur UOM" Width="85px" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.ConsumedStdQty)" Caption="CJ5 Consumed" DisplayFormat="n4" Width="130px" TextAlignment="GridTextAlignment.Right" />
+                        <DxGridDataColumn FieldName="@nameof(PoCjLinkedPoRow.StdUom)" Caption="Std UOM" Width="85px" />
+                    </Columns>
+                </DxGrid>
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => LinkedPosVisible = false)" />
+        </FooterContentTemplate>
+    </DxPopup>
+</MenuAuthorize>

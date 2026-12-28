@@ -1,0 +1,54 @@
+.pocj-lines-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.pocj-lines-sub {
+    margin: 0.2rem 0 0;
+    font-size: 0.82rem;
+    color: var(--muted);
+}
+
+.pocj-kpi-inline {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+    font-size: 0.85rem;
+    color: var(--muted);
+    padding-top: 0.25rem;
+}
+
+.pocj-kpi-inline strong {
+    color: var(--text);
+}
+
+.pocj-balance-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: 0.35rem 0.6rem;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    font-size: 0.82rem;
+    color: var(--muted);
+}
+
+.pocj-balance-preview strong {
+    color: var(--text);
+}
+
+.pocj-balance-preview.is-over {
+    border-color: var(--danger);
+    color: var(--danger);
+}
+
+.pocj-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+}

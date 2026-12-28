@@ -46,6 +46,7 @@ public class PoInvoiceConfiguration : IEntityTypeConfiguration<PoInvoice>
         builder.Property(e => e.CurrRate).HasPrecision(18, 6);
         builder.Property(e => e.RefNo).HasMaxLength(50);
         builder.Property(e => e.ExternalDocNo).HasMaxLength(50);
+        builder.Property(e => e.CustomsDocNo).HasMaxLength(50);
         builder.Property(e => e.PriceTolerance).HasPrecision(18, 4);
         builder.Property(e => e.CostingRevision).HasDefaultValue(0);
         builder.Property(e => e.PostedDate).HasColumnType("datetime2");

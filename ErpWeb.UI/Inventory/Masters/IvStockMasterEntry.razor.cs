@@ -1165,6 +1165,8 @@ public partial class IvStockMasterEntry : PageBase
             TaxGroup = source.TaxGroup,
             PurchaseTaxGroup = source.PurchaseTaxGroup,
             Classification = source.Classification,
+            CjItem = source.CjItem,
+            HsCode = source.HsCode,
             Size = source.Size,
             Color = source.Color,
             RowVersion = source.RowVersion,

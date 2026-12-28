@@ -730,19 +730,20 @@ public sealed partial class PoOrderService : IPoOrderService
 						}
 						else
 						{
-							ApplyCjConsumption(Array.Empty<PreparedLine>(), prepared.Lines, -1, out string cjError);
+							DateTime poDate = request.PoDate?.Date ?? _dates.Today.Date;
+							var (cjError, cjIncreasedKeys) = await ValidateCjDemandBeforeFlushAsync(
+								db, context.CompanyCode, context.BranchCode, poDate, Array.Empty<PreparedLine>(), prepared.Lines, cancellationToken);
 							if (cjError != null)
 							{
 								await tx.RollbackAsync(cancellationToken);
 								await DiscardDraftSafeAsync(tempDocId, cancellationToken);
-								poOrderOperationResult = PoOrderOperationResult.Fail(cjError);
+								poOrderOperationResult = PoOrderOperationResult.Fail(cjError, PoOrderErrorKind.BusinessRule);
 							}
 							else
 							{
 								var extensionHeader = CaptureExtensionHeader(request.SiRemark);
 								await ValidateExtensionAsync(extensionPin.Snapshot!, extensionHeader, prepared.Lines!, cancellationToken);
 
-								DateTime poDate = request.PoDate?.Date ?? _dates.Today.Date;
 								string supplierPrefix = await ResolveSupplierPrefixAsync(db, context.CompanyCode, context.BranchCode, request.VendCode, cancellationToken);
 								DocumentNumberResult issued;
 								try
@@ -810,8 +811,17 @@ public sealed partial class PoOrderService : IPoOrderService
 								TouchRowVersion(db, header);
 								db.PoOrders.Add(header);
                                 ApplyFieldChanges(db, header, [], fieldChanges, context.UserId!, DateTime.UtcNow);
-								// Persist PO lines first so LivePoConsumedForPrAsync (and PR stamps) see this document.
+								// Persist PO lines first so LivePoConsumedForPrAsync (and PR/CJ stamps) see this document.
 								await db.SaveChangesAsync(cancellationToken);
+								string? cjStampError = await RecalculateAndValidateCjBalancesAsync(
+									db, context.CompanyCode, context.BranchCode, CollectCjKeys(header.Details), cjIncreasedKeys, cancellationToken);
+								if (cjStampError != null)
+								{
+									await tx.RollbackAsync(cancellationToken);
+									await DiscardDraftSafeAsync(tempDocId, cancellationToken);
+									poOrderOperationResult = PoOrderOperationResult.Fail(cjStampError, PoOrderErrorKind.BusinessRule);
+									goto end_IL_05b5;
+								}
 								await StampPrConsumptionAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), header.PoNo, cancellationToken);
 								if (sourcingHook is not null)
 								{
@@ -942,54 +952,48 @@ public sealed partial class PoOrderService : IPoOrderService
 						else
 						{
 							await LockConsumptionAsync(db, context.CompanyCode, context.BranchCode, header.Details, Array.Empty<PreparedLine>(), cancellationToken);
-							ApplyCjConsumption(header.Details.Select(MapExistingLine).ToList(), Array.Empty<PreparedLine>(), 1, out string cjError);
-							if (cjError != null)
+							IReadOnlyList<(string CjNo, int RelNo)> cjKeys = CollectCjKeys(header.Details);
+							if (_approval is not null)
 							{
-								await tx.RollbackAsync(cancellationToken);
-								poOrderOperationResult = PoOrderOperationResult.Fail(cjError);
-							}
-							else
-							{
-								if (_approval is not null)
-								{
-									await _approval.LockInstancesAsync(
-										db,
-										context.CompanyCode,
-										context.BranchCode,
-										ProcurementApprovalDocTypes.Po,
-										[(header.PoNo, header.PoRelNo)],
-										cancellationToken);
-									await _approval.ClosePendingOnDocumentCancelAsync(
-										db,
-										context.CompanyCode,
-										context.BranchCode,
-										ProcurementApprovalDocTypes.Po,
-										header.PoNo,
-										header.PoRelNo,
-										context.UserId ?? string.Empty,
-										cancellationToken);
-								}
-
-								PoStatusPolicy.Cancel(header);
-								header.ModifiedDate = _dates.Now;
-								header.ModifiedBy = Truncate(context.UserId, 20);
-								TouchRowVersion(db, header);
-								await PoSourcingTargetLifecycleSync.OnTargetCancelledOrDeletedAsync(
+								await _approval.LockInstancesAsync(
 									db,
 									context.CompanyCode,
 									context.BranchCode,
-									PoSourcingConversionTargetTypes.Po,
+									ProcurementApprovalDocTypes.Po,
+									[(header.PoNo, header.PoRelNo)],
+									cancellationToken);
+								await _approval.ClosePendingOnDocumentCancelAsync(
+									db,
+									context.CompanyCode,
+									context.BranchCode,
+									ProcurementApprovalDocTypes.Po,
 									header.PoNo,
 									header.PoRelNo,
-									actionVerb: "cancelled",
-									actorUserId: context.UserId ?? string.Empty,
-									nowUtc: DateTime.UtcNow,
-									cancellationToken: cancellationToken);
-								await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), cancellationToken);
-								await db.SaveChangesAsync(cancellationToken);
-								await tx.CommitAsync(cancellationToken);
-								poOrderOperationResult = await GetAsync(header.PoNo, cancellationToken);
+									context.UserId ?? string.Empty,
+									cancellationToken);
 							}
+
+							PoStatusPolicy.Cancel(header);
+							header.ModifiedDate = _dates.Now;
+							header.ModifiedBy = Truncate(context.UserId, 20);
+							TouchRowVersion(db, header);
+							await PoSourcingTargetLifecycleSync.OnTargetCancelledOrDeletedAsync(
+								db,
+								context.CompanyCode,
+								context.BranchCode,
+								PoSourcingConversionTargetTypes.Po,
+								header.PoNo,
+								header.PoRelNo,
+								actionVerb: "cancelled",
+								actorUserId: context.UserId ?? string.Empty,
+								nowUtc: DateTime.UtcNow,
+								cancellationToken: cancellationToken);
+							await db.SaveChangesAsync(cancellationToken);
+							await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), cancellationToken);
+							await RecalculateAndValidateCjBalancesAsync(db, context.CompanyCode, context.BranchCode, cjKeys, null, cancellationToken);
+							await db.SaveChangesAsync(cancellationToken);
+							await tx.CommitAsync(cancellationToken);
+							poOrderOperationResult = await GetAsync(header.PoNo, cancellationToken);
 						}
 					}
 				}
@@ -1063,7 +1067,6 @@ public sealed partial class PoOrderService : IPoOrderService
 						else
 						{
 							await LockConsumptionAsync(db, context.CompanyCode, context.BranchCode, header.Details, Array.Empty<PreparedLine>(), cancellationToken);
-							ApplyCjConsumption(header.Details.Select(MapExistingLine).ToList(), Array.Empty<PreparedLine>(), 1, out string _);
 							if (_approval is not null)
 							{
 								await _approval.LockInstancesAsync(
@@ -1085,6 +1088,7 @@ public sealed partial class PoOrderService : IPoOrderService
 							}
 
 							IReadOnlyList<(string PrNo, short Line)> prKeys = CollectPrKeys(header.Details);
+							IReadOnlyList<(string CjNo, int RelNo)> cjKeys = CollectCjKeys(header.Details);
 							List<PoAttachFile> attachRows = await db.PoAttachFiles.Where((PoAttachFile x) => x.CompanyCode == ((UserContext)context).CompanyCode && x.BranchCode == ((UserContext)context).BranchCode && x.DocKey == "PO" && x.DocId == header.PoNo).ToListAsync(cancellationToken);
 							IReadOnlyList<(string DocName, string? DocName2)> attachFiles = attachRows.Select((PoAttachFile x) => (DocName: x.DocName, DocPath: x.DocPath)).ToList();
 							if (attachRows.Count > 0)
@@ -1108,6 +1112,7 @@ public sealed partial class PoOrderService : IPoOrderService
 							// does not still count the deleted PO's lines when recalculating PR status.
 							await db.SaveChangesAsync(cancellationToken);
 							await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, prKeys, cancellationToken);
+							await RecalculateAndValidateCjBalancesAsync(db, context.CompanyCode, context.BranchCode, cjKeys, null, cancellationToken);
 							await db.SaveChangesAsync(cancellationToken);
 							await tx.CommitAsync(cancellationToken);
 							await _attachments.DeletePhysicalForDocAsync(context.CompanyCode, context.BranchCode, header.PoNo, attachFiles, cancellationToken);
@@ -1353,11 +1358,13 @@ public sealed partial class PoOrderService : IPoOrderService
 							else
 							{
 								List<PreparedLine> oldPrepared = header.Details.Select(MapExistingLine).ToList();
-								ApplyCjConsumption(oldPrepared, prepared.Lines, 1, out string cjError);
+								DateTime effectivePoDate = request.PoDate?.Date ?? header.PoDate ?? _dates.Today.Date;
+								var (cjError, cjIncreasedKeys) = await ValidateCjDemandBeforeFlushAsync(
+									db, context.CompanyCode, context.BranchCode, effectivePoDate, oldPrepared, prepared.Lines, cancellationToken);
 								if (cjError != null)
 								{
 									await tx.RollbackAsync(cancellationToken);
-									poOrderOperationResult = PoOrderOperationResult.Fail(cjError);
+									poOrderOperationResult = PoOrderOperationResult.Fail(cjError, PoOrderErrorKind.BusinessRule);
 								}
 								else
 								{
@@ -1365,6 +1372,10 @@ public sealed partial class PoOrderService : IPoOrderService
 									await ValidateExtensionAsync(extensionPin.Snapshot!, extensionHeader, prepared.Lines!, cancellationToken);
 
 									IReadOnlyList<(string PrNo, short Line)> oldPrKeys = CollectPrKeys(header.Details);
+									List<(string CjNo, int RelNo)> affectedCjKeys = CollectCjKeys(header.Details)
+										.Concat(CollectCjKeys(prepared.Lines))
+										.Distinct()
+										.ToList();
 									if (revise)
 									{
 										PoOrder newHeader = new PoOrder
@@ -1460,6 +1471,14 @@ public sealed partial class PoOrderService : IPoOrderService
 										await StampAttachRevNoAsync(db, context.CompanyCode, context.BranchCode, newHeader.PoNo, newHeader.PoRelNo, cancellationToken);
 										// Persist cancelled prior rev + new rev so LivePoConsumed sees CANCELLED exclude correctly.
 										await db.SaveChangesAsync(cancellationToken);
+										string? cjReviseError = await RecalculateAndValidateCjBalancesAsync(
+											db, context.CompanyCode, context.BranchCode, affectedCjKeys, cjIncreasedKeys, cancellationToken);
+										if (cjReviseError != null)
+										{
+											await tx.RollbackAsync(cancellationToken);
+											poOrderOperationResult = PoOrderOperationResult.Fail(cjReviseError, PoOrderErrorKind.BusinessRule);
+											goto end_IL_0604;
+										}
 										await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, oldPrKeys.Concat(CollectPrKeys(newHeader.Details)).ToList(), cancellationToken);
 										await StampPrConsumptionAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(newHeader.Details), newHeader.PoNo, cancellationToken);
 										await db.SaveChangesAsync(cancellationToken);
@@ -1543,6 +1562,14 @@ public sealed partial class PoOrderService : IPoOrderService
                                                 ApplyFieldChanges(db, header, existingFields, fieldChanges, context.UserId!, DateTime.UtcNow);
                                             }
 											await db.SaveChangesAsync(cancellationToken);
+											string? cjUpdateError = await RecalculateAndValidateCjBalancesAsync(
+												db, context.CompanyCode, context.BranchCode, affectedCjKeys, cjIncreasedKeys, cancellationToken);
+											if (cjUpdateError != null)
+											{
+												await tx.RollbackAsync(cancellationToken);
+												poOrderOperationResult = PoOrderOperationResult.Fail(cjUpdateError, PoOrderErrorKind.BusinessRule);
+												goto end_IL_0604;
+											}
 											await RecalculatePrStampsAsync(db, context.CompanyCode, context.BranchCode, oldPrKeys.Concat(CollectPrKeys(header.Details)).ToList(), cancellationToken);
 											await StampPrConsumptionAsync(db, context.CompanyCode, context.BranchCode, CollectPrKeys(header.Details), header.PoNo, cancellationToken);
 											await db.SaveChangesAsync(cancellationToken);
@@ -1610,6 +1637,13 @@ public sealed partial class PoOrderService : IPoOrderService
 					{
 						header = locked.Header;
 						IReadOnlyDictionary<string, string?> itemTypes = await LoadItemTypesAsync(db, context.CompanyCode, header.Details.Select((PoOrderDetail x) => x.ICode), cancellationToken);
+						IReadOnlyList<(string CjNo, int RelNo)> statusCjKeys = CollectCjKeys(header.Details);
+						HashSet<(string CjNo, int RelNo, string ICode)>? reopenIncreasedCjKeys = null;
+						if (statusCjKeys.Count > 0)
+						{
+							await _repository.LockCjHeadersAsync(db, context.CompanyCode, context.BranchCode, statusCjKeys, cancellationToken);
+							await _repository.LockCjDetailsByHeaderAsync(db, context.CompanyCode, context.BranchCode, statusCjKeys, cancellationToken);
+						}
 						if (forceClose)
 						{
 							if (!string.Equals(header.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase) && PoOrderCalc.HasRemainingBalance(header.Details, (PoOrderDetail d) => IsServiceLine(d, itemTypes)))
@@ -1670,6 +1704,37 @@ public sealed partial class PoOrderService : IPoOrderService
 						}
 						else
 						{
+							List<PreparedLine> closedLines = header.Details.Select(d =>
+							{
+								var mapped = MapExistingLine(d);
+								var closedStd = PoCjRules.ComputeLineConsumedStdQty(PoOrderStatuses.Closed, d.PoQty, d.RecvQty, d.ReturnQty, d.PackSz);
+								return new PreparedLine
+								{
+									ExistingLineNo = mapped.ExistingLineNo,
+									ICode = mapped.ICode,
+									PoQty = closedStd,
+									PoPurQty = mapped.PoPurQty,
+									CjNo = mapped.CjNo,
+									CjRelNo = mapped.CjRelNo
+								};
+							}).ToList();
+							List<PreparedLine> reopenedLines = header.Details.Select(MapExistingLine).ToList();
+							var (reopenCjError, increasedKeys) = await ValidateCjDemandBeforeFlushAsync(
+								db,
+								context.CompanyCode,
+								context.BranchCode,
+								header.PoDate?.Date ?? _dates.Today.Date,
+								closedLines,
+								reopenedLines,
+								cancellationToken);
+							if (reopenCjError != null)
+							{
+								await tx.RollbackAsync(cancellationToken);
+								poOrderOperationResult = PoOrderOperationResult.Fail(reopenCjError, PoOrderErrorKind.BusinessRule);
+								goto end_IL_0263;
+							}
+
+							reopenIncreasedCjKeys = increasedKeys;
 							string error = PoStatusPolicy.Reopen(header, (PoOrderDetail d) => IsServiceLine(d, itemTypes));
 							if (error == null)
 							{
@@ -1678,15 +1743,33 @@ public sealed partial class PoOrderService : IPoOrderService
 							await tx.RollbackAsync(cancellationToken);
 							poOrderOperationResult = PoOrderOperationResult.Fail(error);
 						}
+						goto end_IL_0263;
+						IL_064d:
+						header.ModifiedDate = _dates.Now;
+						header.ModifiedBy = Truncate(context.UserId, 20);
+						TouchRowVersion(db, header);
+						await db.SaveChangesAsync(cancellationToken);
+						if (statusCjKeys.Count > 0)
+						{
+							string? statusCjError = await RecalculateAndValidateCjBalancesAsync(
+								db,
+								context.CompanyCode,
+								context.BranchCode,
+								statusCjKeys,
+								forceClose ? null : reopenIncreasedCjKeys,
+								cancellationToken);
+							if (statusCjError != null)
+							{
+								await tx.RollbackAsync(cancellationToken);
+								poOrderOperationResult = PoOrderOperationResult.Fail(statusCjError, PoOrderErrorKind.BusinessRule);
+								goto end_IL_0263;
+							}
+
+							await db.SaveChangesAsync(cancellationToken);
+						}
+						await tx.CommitAsync(cancellationToken);
+						poOrderOperationResult = await GetAsync(header.PoNo, header.PoRelNo, cancellationToken);
 					}
-					goto end_IL_0263;
-					IL_064d:
-					header.ModifiedDate = _dates.Now;
-					header.ModifiedBy = Truncate(context.UserId, 20);
-					TouchRowVersion(db, header);
-					await db.SaveChangesAsync(cancellationToken);
-					await tx.CommitAsync(cancellationToken);
-					poOrderOperationResult = await GetAsync(header.PoNo, header.PoRelNo, cancellationToken);
 					end_IL_0263:;
 				}
 				catch (DbUpdateConcurrencyException)
@@ -1938,7 +2021,37 @@ public sealed partial class PoOrderService : IPoOrderService
 			{
 				errors[prefix + ".CurCode"] = "Currency is required.";
 			}
-			string taxGroup = TruncateOptional(src.TaxGroup, 20) ?? TruncateOptional(resolved.TaxGroup, 20) ?? TruncateOptional(request.TaxGrpCode, 20);
+			string? normalizedCjNo = TruncateOptional(src.CjNo, 50)?.ToUpperInvariant();
+			int? normalizedCjRelNo = string.IsNullOrWhiteSpace(normalizedCjNo)
+				? null
+				: ((src.CjRelNo.HasValue && src.CjRelNo.Value > 0) ? src.CjRelNo.Value : 1);
+			if (existing != null && existing.RecvQty > 0m)
+			{
+				string existingCjNo = PoCjRules.NormalizeCjNo(existing.CjNo);
+				int existingCjRel = string.IsNullOrWhiteSpace(existingCjNo) ? 0 : (existing.CjRelNo is > 0 ? existing.CjRelNo.Value : 1);
+				if (!string.Equals(existingCjNo, normalizedCjNo ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+					|| existingCjRel != (normalizedCjRelNo ?? 0))
+				{
+					errors[prefix + ".CjNo"] = "Received line CJ5 certificate cannot be changed.";
+				}
+			}
+
+			string? explicitSrcTaxGroup = TruncateOptional(src.TaxGroup, 20);
+			string? taxGroup;
+			if (!string.IsNullOrWhiteSpace(normalizedCjNo) && string.IsNullOrWhiteSpace(explicitSrcTaxGroup))
+			{
+				taxGroup = taxGroups
+					.Where(kv => kv.Value == 0m)
+					.OrderByDescending(kv => kv.Key.Contains("EXEMPT", StringComparison.OrdinalIgnoreCase) || kv.Key.Contains("CJ", StringComparison.OrdinalIgnoreCase))
+					.ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+					.Select(kv => kv.Key)
+					.FirstOrDefault();
+			}
+			else
+			{
+				taxGroup = explicitSrcTaxGroup ?? TruncateOptional(resolved.TaxGroup, 20) ?? TruncateOptional(request.TaxGrpCode, 20);
+			}
+
 			decimal taxPercent = default(decimal);
 			if (!string.IsNullOrWhiteSpace(taxGroup))
 			{
@@ -1949,6 +2062,10 @@ public sealed partial class PoOrderService : IPoOrderService
 				else if (taxPercent < 0m)
 				{
 					errors[prefix + ".TaxGroup"] = "Tax rate cannot be negative.";
+				}
+				else if (!string.IsNullOrWhiteSpace(normalizedCjNo) && taxPercent > 0m)
+				{
+					errors[prefix + ".TaxGroup"] = "CJ5 tax-exempt lines must use a 0% tax group (or blank tax group).";
 				}
 			}
 			bool sameICode = existing != null && string.Equals(existing.ICode?.Trim(), iCode, StringComparison.OrdinalIgnoreCase);
@@ -1982,6 +2099,21 @@ public sealed partial class PoOrderService : IPoOrderService
 			decimal overRecv = PoOrderCalc.ComputeOverRecv(purchaseQty, retainedRecv, retainedReturn);
 			bool oneTime = src.OneTime ?? request.OneTime ?? resolved.IsIndirect;
 			EnforceDocumentMode(ref documentInclusive, ref documentOneTime, isInclusive, oneTime, prefix, errors);
+			bool isStockLine = !resolved.IsIndirect && resolved.Stock != null && resolved.Stock.StockControl;
+			bool isServiceLine = PoOrderCalc.IsServiceIType(resolved.IType);
+			if ((!isStockLine || isServiceLine || oneTime) && !string.IsNullOrWhiteSpace(normalizedCjNo))
+			{
+				errors[prefix + ".CjNo"] = "CJ5 / Schedule C exemption applies only to stock-controlled raw-material/component lines.";
+			}
+			else
+			{
+				bool? vendorCjOverride = await ResolveVendorCjOverrideAsync(db, companyCode, branchCode, iCode, request.VendCode, cancellationToken);
+				bool requiresCj5 = PoCjRules.ResolveRequiresCj5(resolved.Stock?.CjItem ?? false, vendorCjOverride, isStockLine, isServiceLine, oneTime);
+				if (requiresCj5 && string.IsNullOrWhiteSpace(normalizedCjNo) && !(existing != null && existing.RecvQty > 0m))
+				{
+					errors[prefix + ".CjNo"] = $"CJ5 / Schedule C exemption certificate is required for item '{iCode}'.";
+				}
+			}
 			decimal moq = await ResolveMoqAsync(db, companyCode, branchCode, iCode, request.VendCode, purchaseUom, resolved, cancellationToken);
 			if (moq > 0m && purchaseQty < moq)
 			{
@@ -2034,8 +2166,8 @@ public sealed partial class PoOrderService : IPoOrderService
 				NetAmount = netAmount,
 				ItemDiscount1 = src.ItemDiscount1,
 				DiscountType1 = TruncateOptional(src.DiscountType1, 20),
-				CjNo = TruncateOptional(src.CjNo, 30),
-				CjRelNo = src.CjRelNo,
+				CjNo = normalizedCjNo,
+				CjRelNo = normalizedCjRelNo,
 				CjLine = src.CjLine,
 				ProjId = TruncateOptional(src.ProjId ?? request.ProjId, 20),
 				VendorPartNo = TruncateOptional(src.VendorPartNo ?? resolved.VendorPartNo, 50),
@@ -2077,12 +2209,15 @@ public sealed partial class PoOrderService : IPoOrderService
 
 		await _repository.LockPrDetailsAsync(db, companyCode, branchCode, prKeys, cancellationToken);
 
-		var cjKeys = oldLines.Select(x => (CjNo: x.CjNo, CjRelNo: x.CjRelNo, Line: (int?)null))
-			.Concat(newLines.Select(x => (CjNo: x.CjNo, CjRelNo: x.CjRelNo, Line: x.CjLine)))
-			.Where(x => !string.IsNullOrWhiteSpace(x.CjNo) && x.CjRelNo is not null && x.Line is not null)
-			.Select(x => (CjNo: x.CjNo!, RelNo: x.CjRelNo!.Value, Line: x.Line!.Value))
+		var cjHeaderKeys = CollectCjKeys(oldLines)
+			.Concat(CollectCjKeys(newLines))
+			.Distinct()
 			.ToList();
-		await _repository.LockCjDetailsAsync(db, companyCode, branchCode, cjKeys, cancellationToken);
+		if (cjHeaderKeys.Count > 0)
+		{
+			await _repository.LockCjHeadersAsync(db, companyCode, branchCode, cjHeaderKeys, cancellationToken);
+			await _repository.LockCjDetailsByHeaderAsync(db, companyCode, branchCode, cjHeaderKeys, cancellationToken);
+		}
 	}
 
 	private async Task<PoOrderOperationResult?> ValidateAndApplyPrConsumptionAsync(AppDbContext db, string companyCode, string branchCode, (string PoNo, short PoRelNo)? excludePo, IReadOnlyList<PreparedLine> requested, CancellationToken cancellationToken)
@@ -2141,26 +2276,237 @@ public sealed partial class PoOrderService : IPoOrderService
 		return null;
 	}
 
-	private void ApplyCjConsumption(IReadOnlyList<PreparedLine> oldLines, IReadOnlyList<PreparedLine> newLines, int sign, out string? error)
+	private static IReadOnlyList<(string CjNo, int RelNo)> CollectCjKeys(IEnumerable<PoOrderDetail> details)
 	{
-		error = null;
-		Dictionary<(string, int, int), decimal> dictionary = (from x in oldLines
-			where !string.IsNullOrWhiteSpace(x.CjNo) && x.CjRelNo.HasValue && x.CjLine.HasValue
-			group x by (x.CjNo, x.CjRelNo.Value, x.CjLine.Value)).ToDictionary((IGrouping<(string, int, int), PreparedLine> g) => g.Key, (IGrouping<(string, int, int), PreparedLine> g) => g.Sum((PreparedLine x) => x.PoPurQty));
-		Dictionary<(string, int, int), decimal> dictionary2 = (from x in newLines
-			where !string.IsNullOrWhiteSpace(x.CjNo) && x.CjRelNo.HasValue && x.CjLine.HasValue
-			group x by (x.CjNo, x.CjRelNo.Value, x.CjLine.Value)).ToDictionary((IGrouping<(string, int, int), PreparedLine> g) => g.Key, (IGrouping<(string, int, int), PreparedLine> g) => g.Sum((PreparedLine x) => x.PoPurQty));
-		foreach (var item in dictionary.Keys.Union(dictionary2.Keys))
+		return details
+			.Where(x => !string.IsNullOrWhiteSpace(x.CjNo))
+			.Select(x => (CjNo: PoCjRules.NormalizeCjNo(x.CjNo), RelNo: (x.CjRelNo.HasValue && x.CjRelNo.Value > 0) ? x.CjRelNo.Value : 1))
+			.Where(x => x.CjNo.Length > 0)
+			.Distinct()
+			.ToList();
+	}
+
+	private static IReadOnlyList<(string CjNo, int RelNo)> CollectCjKeys(IEnumerable<PreparedLine> lines)
+	{
+		return lines
+			.Where(x => !string.IsNullOrWhiteSpace(x.CjNo))
+			.Select(x => (CjNo: PoCjRules.NormalizeCjNo(x.CjNo), RelNo: (x.CjRelNo.HasValue && x.CjRelNo.Value > 0) ? x.CjRelNo.Value : 1))
+			.Where(x => x.CjNo.Length > 0)
+			.Distinct()
+			.ToList();
+	}
+
+	private async Task<bool?> ResolveVendorCjOverrideAsync(
+		AppDbContext db,
+		string companyCode,
+		string branchCode,
+		string iCode,
+		string? vendorCd,
+		CancellationToken cancellationToken)
+	{
+		if (string.IsNullOrWhiteSpace(vendorCd))
 		{
-			decimal value;
-			decimal num = (dictionary.TryGetValue(item, out value) ? value : 0m);
-			decimal value2;
-			decimal num2 = (dictionary2.TryGetValue(item, out value2) ? value2 : 0m);
-			decimal num3 = (num2 - num) * (decimal)sign;
-			if (!(num3 == 0m))
+			return null;
+		}
+
+		string vendor = vendorCd.Trim();
+		List<PoVendorByItem> rows = await db.PoVendorByItems.AsNoTracking()
+			.Where(x => x.CompanyCode == companyCode && x.ICode == iCode && x.Vendor == vendor)
+			.ToListAsync(cancellationToken);
+
+		return rows
+			.Where(x => !PoPrCalc.IsInactiveVendorItemStatus(x.Status))
+			.OrderByDescending(x => string.Equals(x.BranchCode, branchCode, StringComparison.OrdinalIgnoreCase))
+			.ThenByDescending(x => x.ModifiedDate)
+			.ThenByDescending(x => x.Id)
+			.Select(x => x.CjItem)
+			.FirstOrDefault(x => x.HasValue);
+	}
+
+	private static async Task<(string? Error, HashSet<(string CjNo, int RelNo, string ICode)> IncreasedKeys)> ValidateCjDemandBeforeFlushAsync(
+		AppDbContext db,
+		string companyCode,
+		string branchCode,
+		DateTime poDate,
+		IReadOnlyList<PreparedLine> oldLines,
+		IReadOnlyList<PreparedLine> newLines,
+		CancellationToken cancellationToken)
+	{
+		var increased = new HashSet<(string CjNo, int RelNo, string ICode)>();
+		var oldDemand = oldLines
+			.Where(x => !string.IsNullOrWhiteSpace(x.CjNo) && !string.IsNullOrWhiteSpace(x.ICode))
+			.GroupBy(x => (
+				CjNo: PoCjRules.NormalizeCjNo(x.CjNo),
+				RelNo: (x.CjRelNo.HasValue && x.CjRelNo.Value > 0) ? x.CjRelNo.Value : 1,
+				ICode: x.ICode.Trim().ToUpperInvariant()))
+			.ToDictionary(g => g.Key, g => PoOrderCalc.RoundQty(g.Sum(x => x.PoQty)));
+
+		var newDemand = newLines
+			.Where(x => !string.IsNullOrWhiteSpace(x.CjNo) && !string.IsNullOrWhiteSpace(x.ICode))
+			.GroupBy(x => (
+				CjNo: PoCjRules.NormalizeCjNo(x.CjNo),
+				RelNo: (x.CjRelNo.HasValue && x.CjRelNo.Value > 0) ? x.CjRelNo.Value : 1,
+				ICode: x.ICode.Trim().ToUpperInvariant()))
+			.ToDictionary(g => g.Key, g => PoOrderCalc.RoundQty(g.Sum(x => x.PoQty)));
+
+		if (newDemand.Count == 0)
+		{
+			return (null, increased);
+		}
+
+		DateTime effectiveDate = poDate.Date;
+		foreach (var kv in newDemand)
+		{
+			var key = kv.Key;
+			decimal reqQty = kv.Value;
+			decimal prevQty = oldDemand.GetValueOrDefault(key);
+
+			PoCj? cjHeader = db.PoCjs.Local.FirstOrDefault(x =>
+					string.Equals(x.CompanyCode, companyCode, StringComparison.OrdinalIgnoreCase)
+					&& string.Equals(x.BranchCode, branchCode, StringComparison.OrdinalIgnoreCase)
+					&& string.Equals(x.CjNo, key.CjNo, StringComparison.OrdinalIgnoreCase)
+					&& x.RelNo == key.RelNo)
+				?? await db.PoCjs.FirstOrDefaultAsync(x =>
+					x.CompanyCode == companyCode
+					&& x.BranchCode == branchCode
+					&& x.CjNo == key.CjNo
+					&& x.RelNo == key.RelNo,
+					cancellationToken);
+
+			if (cjHeader == null)
 			{
+				return ($"CJ5 / Schedule C certificate '{key.CjNo}' (Release {key.RelNo}) was not found.", increased);
+			}
+
+			PoCjDetail? cjDetail = db.PoCjDetails.Local.FirstOrDefault(x =>
+					string.Equals(x.CompanyCode, companyCode, StringComparison.OrdinalIgnoreCase)
+					&& string.Equals(x.BranchCode, branchCode, StringComparison.OrdinalIgnoreCase)
+					&& string.Equals(x.CjNo, key.CjNo, StringComparison.OrdinalIgnoreCase)
+					&& x.RelNo == key.RelNo
+					&& string.Equals(x.ICode?.Trim(), key.ICode, StringComparison.OrdinalIgnoreCase))
+				?? await db.PoCjDetails.FirstOrDefaultAsync(x =>
+					x.CompanyCode == companyCode
+					&& x.BranchCode == branchCode
+					&& x.CjNo == key.CjNo
+					&& x.RelNo == key.RelNo
+					&& x.ICode == key.ICode,
+					cancellationToken);
+
+			if (cjDetail == null)
+			{
+				return ($"CJ5 / Schedule C certificate '{key.CjNo}' (Release {key.RelNo}) does not include item '{key.ICode}'.", increased);
+			}
+
+			if (reqQty > prevQty)
+			{
+				increased.Add(key);
+				if (!cjHeader.IsActive)
+				{
+					return ($"CJ5 / Schedule C certificate '{key.CjNo}' (Release {key.RelNo}) is inactive.", increased);
+				}
+
+				if ((cjHeader.CjDtFrom.HasValue && effectiveDate < cjHeader.CjDtFrom.Value.Date)
+					|| (cjHeader.CjDtTo.HasValue && effectiveDate > cjHeader.CjDtTo.Value.Date))
+				{
+					return (
+						$"PO date {effectiveDate:dd/MM/yyyy} is outside the validity window ({cjHeader.CjDtFrom:dd/MM/yyyy} to {cjHeader.CjDtTo:dd/MM/yyyy}) of certificate '{key.CjNo}'.",
+						increased);
+				}
 			}
 		}
+
+		return (null, increased);
+	}
+
+	private static async Task<string?> RecalculateAndValidateCjBalancesAsync(
+		AppDbContext db,
+		string companyCode,
+		string branchCode,
+		IReadOnlyCollection<(string CjNo, int RelNo)> affectedHeaders,
+		IReadOnlySet<(string CjNo, int RelNo, string ICode)>? increasedKeys,
+		CancellationToken cancellationToken)
+	{
+		if (affectedHeaders == null || affectedHeaders.Count == 0)
+		{
+			return null;
+		}
+
+		foreach (var key in affectedHeaders.OrderBy(k => k.CjNo, StringComparer.OrdinalIgnoreCase).ThenBy(k => k.RelNo))
+		{
+			PoCj? header = db.PoCjs.Local.FirstOrDefault(x =>
+					string.Equals(x.CompanyCode, companyCode, StringComparison.OrdinalIgnoreCase)
+					&& string.Equals(x.BranchCode, branchCode, StringComparison.OrdinalIgnoreCase)
+					&& string.Equals(x.CjNo, key.CjNo, StringComparison.OrdinalIgnoreCase)
+					&& x.RelNo == key.RelNo)
+				?? await db.PoCjs.FirstOrDefaultAsync(x =>
+					x.CompanyCode == companyCode
+					&& x.BranchCode == branchCode
+					&& x.CjNo == key.CjNo
+					&& x.RelNo == key.RelNo,
+					cancellationToken);
+			if (header == null)
+			{
+				continue;
+			}
+
+			List<PoCjDetail> details = await db.PoCjDetails
+				.Where(x => x.CompanyCode == companyCode
+					&& x.BranchCode == branchCode
+					&& x.CjNo == key.CjNo
+					&& x.RelNo == key.RelNo)
+				.OrderBy(x => x.Line)
+				.ToListAsync(cancellationToken);
+
+			var poLines = await db.PoOrderDetails.AsNoTracking()
+				.Where(d => d.CompanyCode == companyCode
+					&& d.BranchCode == branchCode
+					&& d.CjNo == key.CjNo
+					&& d.CjRelNo == key.RelNo
+					&& d.Order.Status != PoOrderStatuses.Cancelled)
+				.Select(d => new
+				{
+					d.ICode,
+					d.PoQty,
+					d.RecvQty,
+					d.ReturnQty,
+					d.PackSz,
+					d.Order.Status
+				})
+				.ToListAsync(cancellationToken);
+
+			var consumedByItem = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+			foreach (var p in poLines)
+			{
+				string itemCode = (p.ICode ?? string.Empty).Trim();
+				if (itemCode.Length == 0)
+				{
+					continue;
+				}
+
+				decimal consumed = PoCjRules.ComputeLineConsumedStdQty(p.Status, p.PoQty, p.RecvQty, p.ReturnQty, p.PackSz);
+				consumedByItem[itemCode] = PoOrderCalc.RoundQty(consumedByItem.GetValueOrDefault(itemCode) + consumed);
+			}
+
+			foreach (PoCjDetail detail in details)
+			{
+				string itemCode = (detail.ICode ?? string.Empty).Trim();
+				decimal liveConsumed = consumedByItem.GetValueOrDefault(itemCode);
+				if (increasedKeys != null
+					&& increasedKeys.Contains((key.CjNo, key.RelNo, itemCode.ToUpperInvariant()))
+					&& liveConsumed > detail.CjdOrderQty)
+				{
+					string uom = string.IsNullOrWhiteSpace(detail.ApprovedUom) ? "Std UOM" : detail.ApprovedUom;
+					return $"Insufficient CJ5 quota on certificate '{key.CjNo}' (Release {key.RelNo}) for item '{itemCode}': total committed {liveConsumed:n4} {uom} exceeds approved {detail.CjdOrderQty:n4} {uom}.";
+				}
+
+				detail.CjdBalQty = PoOrderCalc.RoundQty(detail.CjdOrderQty - liveConsumed);
+			}
+
+			header.CjBalQty = PoOrderCalc.RoundQty(details.Sum(x => x.CjdBalQty));
+			TouchRowVersion(db, header);
+		}
+
+		return null;
 	}
 
 	private static bool HasAnyLineActivity(PoOrder header) =>
@@ -3121,6 +3467,14 @@ public sealed partial class PoOrderService : IPoOrderService
 	}
 
 	private static void TouchRowVersion(AppDbContext db, PoOrder header)
+	{
+		if (!db.Database.IsSqlServer())
+		{
+			header.RowVersion = Guid.NewGuid().ToByteArray();
+		}
+	}
+
+	private static void TouchRowVersion(AppDbContext db, PoCj header)
 	{
 		if (!db.Database.IsSqlServer())
 		{

@@ -2590,6 +2590,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         public string? VendorName { get; init; }
         public string? Currency { get; init; }
         public decimal CurrRate { get; init; } = 1m;
+        public string? ResolvedCustomsDocNo { get; init; }
         public List<PoInvoiceDetail>? Lines { get; init; }
 
         public static PrepareOutcome Fail(string message, IReadOnlyDictionary<string, string>? errors = null) =>
@@ -2960,12 +2961,46 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             return PrepareOutcome.Fail(ValidationMessageFormat.JoinMessages(errors), errors);
         }
 
+        string? resolvedCustomsDocNo = null;
+        if (string.IsNullOrWhiteSpace(request.CustomsDocNo))
+        {
+            var matchedPoNos = prepared
+                .Where(x => !string.IsNullOrWhiteSpace(x.PoNo))
+                .Select(x => x.PoNo!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (matchedPoNos.Count > 0)
+            {
+                var grK1Refs = await (
+                    from d in db.IvTrxBatchDetails.AsNoTracking()
+                    join b in db.IvTrxBatches.AsNoTracking() on d.BatchId equals b.Id
+                    where b.CompanyCode == companyCode
+                        && b.BranchCode == branchCode
+                        && b.BatchStatus == IvBatchStatuses.Posted
+                        && !b.DeletedAtUtc.HasValue
+                        && (b.TrxType == IvTrxTypes.GoodsReceive || b.TrxType == IvTrxTypes.NonStockGoodsReceive)
+                        && d.PoNo != null
+                        && matchedPoNos.Contains(d.PoNo)
+                        && b.CustomsDocNo != null
+                        && b.CustomsDocNo != ""
+                    select b.CustomsDocNo!)
+                    .Distinct()
+                    .Take(2)
+                    .ToListAsync(cancellationToken);
+                if (grK1Refs.Count == 1)
+                {
+                    resolvedCustomsDocNo = TruncateOptional(grK1Refs[0], 50)?.ToUpperInvariant();
+                }
+            }
+        }
+
         return new PrepareOutcome
         {
             Ok = true,
             VendorName = vendor!.SuppName,
             Currency = currency,
             CurrRate = currRate,
+            ResolvedCustomsDocNo = resolvedCustomsDocNo,
             Lines = prepared
         };
     }
@@ -3012,6 +3047,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         invoice.Remarks = TruncateOptional(request.Remarks, 500);
         invoice.RefNo = TruncateOptional(request.RefNo, 50);
         invoice.ExternalDocNo = TruncateOptional(request.ExternalDocNo, 50);
+        invoice.CustomsDocNo = TruncateOptional(request.CustomsDocNo, 50)?.ToUpperInvariant() ?? prepared.ResolvedCustomsDocNo;
         invoice.PriceTolerance = request.PriceTolerance;
         invoice.InvAddress1 = TruncateOptional(request.InvAddress1, 100);
         invoice.InvAddress2 = TruncateOptional(request.InvAddress2, 100);
@@ -3066,6 +3102,7 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             Remarks = entity.Remarks,
             RefNo = entity.RefNo,
             ExternalDocNo = entity.ExternalDocNo,
+            CustomsDocNo = entity.CustomsDocNo,
             PriceTolerance = entity.PriceTolerance,
             InvAddress1 = entity.InvAddress1,
             InvAddress2 = entity.InvAddress2,

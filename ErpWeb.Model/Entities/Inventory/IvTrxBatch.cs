@@ -10,6 +10,8 @@ public class IvTrxBatch
     public string TrxType { get; set; } = string.Empty;
     public string BatchStatus { get; set; } = string.Empty;
     public string? RefNo { get; set; }
+    /// <summary>Optional Malaysian Customs declaration reference (e.g. Form K1 / K2) for imported goods receipts.</summary>
+    public string? CustomsDocNo { get; set; }
     public string? Remarks { get; set; }
     /// <summary>Supplier code snapshot for Misc Receipt (MR). Null for other trx types / legacy rows.</summary>
     public string? VendCode { get; set; }

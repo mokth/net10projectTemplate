@@ -42,6 +42,20 @@ public interface IPoOrderRepository
         IEnumerable<string> prNos,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<PoCj>> LockCjHeadersAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IEnumerable<(string CjNo, int RelNo)> keys,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<PoCjDetail>> LockCjDetailsByHeaderAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IEnumerable<(string CjNo, int RelNo)> keys,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<PoCjDetail>> LockCjDetailsAsync(
         AppDbContext db,
         string companyCode,
@@ -273,6 +287,115 @@ WHERE CompanyCode = {company}
             {
                 result.Add(row);
             }
+        }
+
+        return result;
+    }
+
+    public async Task<IReadOnlyList<PoCj>> LockCjHeadersAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IEnumerable<(string CjNo, int RelNo)> keys,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var company = (companyCode ?? string.Empty).Trim();
+        var branch = (branchCode ?? string.Empty).Trim();
+        var ordered = keys
+            .Select(k => (CjNo: (k.CjNo ?? string.Empty).Trim().ToUpperInvariant(), k.RelNo))
+            .Where(k => k.CjNo.Length > 0)
+            .Distinct()
+            .OrderBy(k => k.CjNo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(k => k.RelNo)
+            .ToList();
+
+        var result = new List<PoCj>();
+        foreach (var key in ordered)
+        {
+            PoCj? row;
+            if (db.Database.IsSqlServer())
+            {
+                row = await db.PoCjs
+                    .FromSqlInterpolated($@"
+SELECT *
+FROM dbo.POCJ WITH (UPDLOCK, HOLDLOCK)
+WHERE CompanyCode = {company}
+  AND BranchCode = {branch}
+  AND CJNo = {key.CjNo}
+  AND RelNo = {key.RelNo}")
+                    .AsTracking()
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+            else
+            {
+                row = await db.PoCjs
+                    .FirstOrDefaultAsync(
+                        x => x.CompanyCode == company
+                            && x.BranchCode == branch
+                            && x.CjNo == key.CjNo
+                            && x.RelNo == key.RelNo,
+                        cancellationToken);
+            }
+
+            if (row is not null)
+            {
+                result.Add(row);
+            }
+        }
+
+        return result;
+    }
+
+    public async Task<IReadOnlyList<PoCjDetail>> LockCjDetailsByHeaderAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IEnumerable<(string CjNo, int RelNo)> keys,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var company = (companyCode ?? string.Empty).Trim();
+        var branch = (branchCode ?? string.Empty).Trim();
+        var ordered = keys
+            .Select(k => (CjNo: (k.CjNo ?? string.Empty).Trim().ToUpperInvariant(), k.RelNo))
+            .Where(k => k.CjNo.Length > 0)
+            .Distinct()
+            .OrderBy(k => k.CjNo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(k => k.RelNo)
+            .ToList();
+
+        var result = new List<PoCjDetail>();
+        foreach (var key in ordered)
+        {
+            List<PoCjDetail> rows;
+            if (db.Database.IsSqlServer())
+            {
+                rows = await db.PoCjDetails
+                    .FromSqlInterpolated($@"
+SELECT *
+FROM dbo.POCJDetail WITH (UPDLOCK, HOLDLOCK)
+WHERE CompanyCode = {company}
+  AND BranchCode = {branch}
+  AND CJNo = {key.CjNo}
+  AND RelNo = {key.RelNo}
+ORDER BY Line")
+                    .AsTracking()
+                    .ToListAsync(cancellationToken);
+            }
+            else
+            {
+                rows = await db.PoCjDetails
+                    .Where(
+                        x => x.CompanyCode == company
+                            && x.BranchCode == branch
+                            && x.CjNo == key.CjNo
+                            && x.RelNo == key.RelNo)
+                    .OrderBy(x => x.Line)
+                    .ToListAsync(cancellationToken);
+            }
+
+            result.AddRange(rows);
         }
 
         return result;

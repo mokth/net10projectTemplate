@@ -54,6 +54,8 @@ public class IvStockMasterConfiguration : IEntityTypeConfiguration<IvStockMaster
         builder.Property(e => e.TaxGroup).HasMaxLength(20);
         builder.Property(e => e.PurchaseTaxGroup).HasMaxLength(20);
         builder.Property(e => e.Classification).HasMaxLength(50);
+        builder.Property(e => e.CjItem).HasDefaultValue(false).ValueGeneratedNever();
+        builder.Property(e => e.HsCode).HasMaxLength(20);
         builder.Property(e => e.BranchCode).HasMaxLength(5);
         builder.Property(e => e.LocationCode).HasMaxLength(10);
         builder.Property(e => e.IsActive).HasColumnName("Active").HasDefaultValue(true).ValueGeneratedNever();

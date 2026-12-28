@@ -36,6 +36,8 @@ public class IvStockMaster
     public string? TaxGroup { get; set; }
     public string? PurchaseTaxGroup { get; set; }
     public string? Classification { get; set; }
+    public bool CjItem { get; set; }
+    public string? HsCode { get; set; }
     public string? BranchCode { get; set; }
     public string? LocationCode { get; set; }
 

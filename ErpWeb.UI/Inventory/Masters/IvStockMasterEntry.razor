@@ -191,6 +191,8 @@
                             @Detail("Purchase GL", Model.PurchaseGlCode)
                             @Detail("Tax group", Model.TaxGroup)
                             @Detail("Purchase tax group", Model.PurchaseTaxGroup)
+                            @Detail("Requires CJ5 / SST exemption", Model.CjItem ? "Yes" : "No")
+                            @Detail("HS tariff code", Model.HsCode)
                         </div>
                     </div>
                 </section>
@@ -659,6 +661,16 @@
                                 <div class="iv-field">
                                     <label class="iv-field__label">Purchase tax group</label>
                                     <DxTextBox @bind-Text="@Model.PurchaseTaxGroup" maxlength="20" />
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">HS tariff code</label>
+                                    <DxTextBox @bind-Text="@Model.HsCode"
+                                               maxlength="20"
+                                               NullText="e.g. 3901.10.0000" />
+                                </div>
+                                <div class="iv-field">
+                                    <label class="iv-field__label">Requires CJ5 / SST exemption</label>
+                                    <DxCheckBox @bind-Checked="@Model.CjItem" AllowIndeterminateState="false" />
                                 </div>
                             </div>
                         </div>

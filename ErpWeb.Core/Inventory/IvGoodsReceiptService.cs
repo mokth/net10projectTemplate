@@ -538,6 +538,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             TrxDate = batch.TrxDtTime,
             BatchStatus = batch.BatchStatus,
             RefNo = batch.RefNo,
+            CustomsDocNo = batch.CustomsDocNo,
             Remark = batch.Remarks,
             Lines = batch.Details.OrderBy(x => x.TrxLineNo).Select(d =>
             {
@@ -639,6 +640,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             TrxType = trxType,
             BatchStatus = IvBatchStatuses.New,
             RefNo = NormalizeRefNo(request.RefNo, batchNo),
+            CustomsDocNo = TruncateOptional(request.CustomsDocNo, 50)?.ToUpperInvariant(),
             Remarks = TruncateOptional(request.Remark, 250),
             LocationCode = context.LocationCode,
             CreatedDate = now,
@@ -762,6 +764,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         batch.TrxType = trxType;
         batch.TrxDtTime = trxDate;
         batch.RefNo = NormalizeRefNo(request.RefNo, batch.BatchNo);
+        batch.CustomsDocNo = TruncateOptional(request.CustomsDocNo, 50)?.ToUpperInvariant();
         batch.Remarks = TruncateOptional(request.Remark, 250);
         batch.ModifiedDate = now;
         batch.ModifiedBy = userId;

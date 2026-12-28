@@ -84,6 +84,7 @@ public sealed class IvGoodsReceiptDocument
     public DateTime TrxDate { get; set; }
     public string BatchStatus { get; init; } = string.Empty;
     public string? RefNo { get; set; }
+    public string? CustomsDocNo { get; set; }
     public string? Remark { get; set; }
     public IReadOnlyList<IvGoodsReceiptLineDto> Lines { get; init; } = [];
 }
@@ -119,6 +120,7 @@ public sealed class IvGoodsReceiptSaveRequest
     public string TrxType { get; set; } = IvTrxTypes.GoodsReceive;
     public DateTime TrxDate { get; set; }
     public string? RefNo { get; set; }
+    public string? CustomsDocNo { get; set; }
     public string? Remark { get; set; }
     public string? QaCaseNo { get; set; }
     public Guid? QaDeliveryInstanceId { get; set; }

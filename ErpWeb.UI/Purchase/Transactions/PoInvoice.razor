@@ -193,14 +193,19 @@ else
                                                     NullText="Select department" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="Ref no." ColSpanMd="3">
+                            <DxFormLayoutItem Caption="Ref no." ColSpanMd="2">
                                 <Template>
                                     <DxTextBox @bind-Text="Model.RefNo" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" MaxLength="50" />
                                 </Template>
                             </DxFormLayoutItem>
-                            <DxFormLayoutItem Caption="External doc no." ColSpanMd="3">
+                            <DxFormLayoutItem Caption="External doc no." ColSpanMd="2">
                                 <Template>
                                     <DxTextBox @bind-Text="Model.ExternalDocNo" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" MaxLength="50" />
+                                </Template>
+                            </DxFormLayoutItem>
+                            <DxFormLayoutItem Caption="Customs K1 no." ColSpanMd="2">
+                                <Template>
+                                    <DxTextBox @bind-Text="Model.CustomsDocNo" @bind-Text:after="MarkDirty" BindValueMode="BindValueMode.OnInput" Enabled="@IsEditable" MaxLength="50" NullText="Optional Form K1" />
                                 </Template>
                             </DxFormLayoutItem>
                         </Items>

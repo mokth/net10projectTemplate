@@ -20,6 +20,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     [Parameter] public int? PoRelNo { get; set; }
 
     [Inject] private IPoOrderService Orders { get; set; } = default!;
+    [Inject] private IPoCjService CjService { get; set; } = default!;
     [Inject] private IPoOrderAttachmentService Attachments { get; set; } = default!;
     [Inject] private IProcurementApprovalService Approval { get; set; } = default!;
     [Inject] private IPoPriceBenchmarkService PriceBenchmarks { get; set; } = default!;
@@ -42,6 +43,15 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected bool ConcurrencyVisible;
     protected string? PopupError;
     protected string? PrPickerError;
+    protected bool PopupCjApplicable;
+    protected bool PopupRequiresCj;
+    protected string? PopupDefaultZeroTaxGroupCode;
+    protected IReadOnlyList<PoCjForPoOption> PopupCjOptions { get; set; } = [];
+    protected bool PopupCjHasWarning =>
+        (PopupRequiresCj && string.IsNullOrWhiteSpace(Popup.CjNo))
+        || (SelectedPopupCjOption is { IsHistorical: false } opt && PopupDraftTotalForSelectedCj > opt.AvailableStdQty)
+        || (!string.IsNullOrWhiteSpace(Popup.CjNo) && ResolveTaxPercent(Popup.TaxGroup) > 0m);
+    protected string? PopupCjHint => BuildPopupCjHint();
     protected bool CanAddPermission;
     protected bool CanEditPermission;
     protected bool CanSubmitPermission;
@@ -490,6 +500,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         }
 
         ApplyDocument(copy.Document);
+        await AutoAssignCjForDraftLinesAsync();
         TempDocId = temp.TempDocId;
         AttachmentRows = [];
         await RefreshDocumentBenchmarksAsync();
@@ -775,6 +786,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
             DiscountType1 = "%"
         };
         PopupError = null;
+        ResetPopupCjState();
         PopupVisible = true;
     }
 
@@ -789,8 +801,10 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         Popup = line.Clone();
         PopupError = null;
         PopupBenchmark = null;
+        ResetPopupCjState();
         PopupVisible = true;
         await LoadPopupBenchmarkAsync(applyAgreedDefaults: false);
+        await RefreshPopupCjEligibilityAsync(autoSelect: false);
     }
 
     protected async Task RemoveLine(PoOrderLineVm line)
@@ -819,8 +833,11 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
 
         Popup.ICode = null;
         Popup.IDesc = null;
+        Popup.CjNo = null;
+        Popup.CjRelNo = null;
         PopupBenchmark = null;
         ++_popupBenchmarkSeq;
+        ResetPopupCjState();
         RecalcPopupDerived();
     }
 
@@ -839,6 +856,9 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         Popup.PurchaseUom = item.PurchaseUom;
         Popup.StdUom = item.StdUom;
         Popup.PackSz = item.PackSz == 0m ? 1m : item.PackSz;
+        Popup.OneTime = item.IsIndirect ? true : OneTime;
+        Popup.CjNo = null;
+        Popup.CjRelNo = null;
         if (CanViewCost)
         {
             Popup.PoUnitPrice = item.UnitPrice ?? 0m;
@@ -849,6 +869,24 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         Popup.CurCode = CurCode;
         RecalcPopupDerived();
         await LoadPopupBenchmarkAsync(applyAgreedDefaults: true);
+        await RefreshPopupCjEligibilityAsync(autoSelect: true);
+    }
+
+    protected void OnPopupCjChanged(string? compositeKey)
+    {
+        if (PoCjRules.TryParseCompositeKey(compositeKey, out var cjNo, out var relNo))
+        {
+            Popup.CjNo = cjNo;
+            Popup.CjRelNo = relNo;
+            ApplyZeroTaxForCjLine(Popup, PopupDefaultZeroTaxGroupCode);
+        }
+        else
+        {
+            Popup.CjNo = null;
+            Popup.CjRelNo = null;
+        }
+
+        RecalcPopupDerived();
     }
 
     protected void OnPopupQtyOrPriceChanged()
@@ -884,6 +922,26 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         if (PopupLockedByReceipt && _editingLine is not null && Popup.PoPurQty < _editingLine.PoPurQty)
         {
             PopupError = "Received line purchase quantity can only be increased.";
+            return;
+        }
+
+        if (PopupRequiresCj && string.IsNullOrWhiteSpace(Popup.CjNo) && !PopupLockedByReceipt)
+        {
+            PopupError = "CJ5 / Schedule C exemption certificate is required for this item.";
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(Popup.CjNo) && ResolveTaxPercent(Popup.TaxGroup) > 0m)
+        {
+            PopupError = "CJ5 tax-exempt lines must use a 0% tax group (or blank tax group).";
+            return;
+        }
+
+        RecalcPopupDerived();
+        if (SelectedPopupCjOption is { IsHistorical: false } cjOpt && PopupDraftTotalForSelectedCj > cjOpt.AvailableStdQty)
+        {
+            PopupError =
+                $"Total quantity on this PO ({PopupDraftTotalForSelectedCj:n4} {Popup.StdUom}) exceeds available CJ5 quota ({cjOpt.AvailableStdQty:n4} {cjOpt.ApprovedUom}) on {cjOpt.CjNo}.";
             return;
         }
 
@@ -1000,20 +1058,188 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
             return;
         }
 
+        var added = new List<PoOrderLineVm>(selected.Count);
         foreach (var line in selected)
         {
             var vm = PoOrderLineVm.FromPrLine(line);
             vm.CurCode = CurCode ?? line.Currency;
             vm.IsInclusive = Lines.FirstOrDefault()?.IsInclusive ?? line.IsInclusive;
             RecalcLine(vm);
+            added.Add(vm);
             Lines.Add(vm);
         }
 
+        await AutoAssignCjForLinesAsync(added);
         Renumber();
         RecalcDocument();
         MarkDirty();
         PrPickerVisible = false;
         await RefreshDocumentBenchmarksAsync();
+    }
+
+    private PoCjForPoOption? SelectedPopupCjOption =>
+        string.IsNullOrWhiteSpace(Popup.CjNo)
+            ? null
+            : PopupCjOptions.FirstOrDefault(x =>
+                string.Equals(x.CjNo, Popup.CjNo, StringComparison.OrdinalIgnoreCase)
+                && x.RelNo == (Popup.CjRelNo is > 0 ? Popup.CjRelNo.Value : 1));
+
+    private decimal PopupDraftTotalForSelectedCj
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(Popup.CjNo) || string.IsNullOrWhiteSpace(Popup.ICode))
+            {
+                return 0m;
+            }
+
+            var rel = Popup.CjRelNo is > 0 ? Popup.CjRelNo.Value : 1;
+            var otherOnDraft = Lines
+                .Where(x => !ReferenceEquals(x, _editingLine)
+                    && string.Equals(x.ICode, Popup.ICode, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(x.CjNo, Popup.CjNo, StringComparison.OrdinalIgnoreCase)
+                    && (x.CjRelNo is > 0 ? x.CjRelNo.Value : 1) == rel)
+                .Sum(x => x.PoQty);
+            var thisStdQty = PoOrderCalc.ComputeStdQty(Popup.PoPurQty, PoOrderCalc.EffectivePackSize(Popup.PackSz));
+            return PoOrderCalc.RoundQty(otherOnDraft + thisStdQty);
+        }
+    }
+
+    private void ResetPopupCjState()
+    {
+        PopupCjApplicable = false;
+        PopupRequiresCj = false;
+        PopupDefaultZeroTaxGroupCode = null;
+        PopupCjOptions = [];
+    }
+
+    private async Task RefreshPopupCjEligibilityAsync(bool autoSelect)
+    {
+        if (string.IsNullOrWhiteSpace(Popup.ICode) || Popup.OneTime == true)
+        {
+            ResetPopupCjState();
+            return;
+        }
+
+        (string PoNo, short PoRelNo)? exclude = (!IsNewMode && !IsCopyMode && !string.IsNullOrWhiteSpace(PoNo))
+            ? (PoNo!, PoRelNoDisplay)
+            : null;
+        var effectivePoDate = PoDate?.Date ?? Dates.Today.Date;
+        var res = await CjService.GetEligibleForPoLineAsync(
+            Popup.ICode,
+            VendCode,
+            effectivePoDate,
+            exclude,
+            Popup.CjNo,
+            Popup.CjRelNo,
+            _cts.Token);
+        if (_disposed || !res.Succeeded || res.Value is null)
+        {
+            return;
+        }
+
+        var elig = res.Value;
+        PopupCjApplicable = elig.IsApplicable && (elig.RequiresCj5 || elig.Certificates.Count > 0 || !string.IsNullOrWhiteSpace(Popup.CjNo));
+        PopupRequiresCj = elig.RequiresCj5;
+        PopupDefaultZeroTaxGroupCode = elig.DefaultZeroTaxGroupCode;
+        PopupCjOptions = elig.Certificates;
+
+        if (autoSelect && elig.RequiresCj5 && !string.IsNullOrWhiteSpace(elig.AutoSelectedCjNo))
+        {
+            Popup.CjNo = elig.AutoSelectedCjNo;
+            Popup.CjRelNo = elig.AutoSelectedRelNo ?? 1;
+            ApplyZeroTaxForCjLine(Popup, elig.DefaultZeroTaxGroupCode);
+            RecalcPopupDerived();
+        }
+    }
+
+    private Task AutoAssignCjForDraftLinesAsync() => AutoAssignCjForLinesAsync(Lines);
+
+    private async Task AutoAssignCjForLinesAsync(IReadOnlyList<PoOrderLineVm> targetLines)
+    {
+        if (targetLines.Count == 0)
+        {
+            return;
+        }
+
+        var effectivePoDate = PoDate?.Date ?? Dates.Today.Date;
+        foreach (var line in targetLines)
+        {
+            if (string.IsNullOrWhiteSpace(line.ICode) || line.OneTime == true || !string.IsNullOrWhiteSpace(line.CjNo))
+            {
+                continue;
+            }
+
+            var res = await CjService.GetEligibleForPoLineAsync(line.ICode, VendCode, effectivePoDate, null, null, null, _cts.Token);
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (res.Succeeded && res.Value is { RequiresCj5: true } elig && !string.IsNullOrWhiteSpace(elig.AutoSelectedCjNo))
+            {
+                line.CjNo = elig.AutoSelectedCjNo;
+                line.CjRelNo = elig.AutoSelectedRelNo ?? 1;
+                ApplyZeroTaxForCjLine(line, elig.DefaultZeroTaxGroupCode);
+                RecalcLine(line);
+            }
+        }
+    }
+
+    private void ApplyZeroTaxForCjLine(PoOrderLineVm line, string? preferredZeroGroup)
+    {
+        if (ResolveTaxPercent(line.TaxGroup) <= 0m)
+        {
+            return;
+        }
+
+        var fallbackZero = preferredZeroGroup
+            ?? TaxGroups.FirstOrDefault(x => x.Percentage == 0m)?.TaxGrCode;
+        line.TaxGroup = fallbackZero;
+    }
+
+    private string? BuildPopupCjHint()
+    {
+        if (!PopupCjApplicable)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(Popup.CjNo))
+        {
+            if (PopupRequiresCj)
+            {
+                return PopupCjOptions.Count == 0
+                    ? $"No active CJ5 / Schedule C certificate found for {Popup.ICode} on {PoDate ?? Dates.Today:dd/MM/yyyy}."
+                    : "Select an active CJ5 / Schedule C exemption certificate.";
+            }
+
+            return PopupCjOptions.Count > 0
+                ? $"{PopupCjOptions.Count} active CJ5 / Schedule C certificate(s) available for optional selection."
+                : null;
+        }
+
+        if (ResolveTaxPercent(Popup.TaxGroup) > 0m)
+        {
+            return "CJ5-exempted lines must use a 0% tax group.";
+        }
+
+        var opt = SelectedPopupCjOption;
+        if (opt is null)
+        {
+            return null;
+        }
+
+        var lineStd = PoOrderCalc.ComputeStdQty(Popup.PoPurQty, PoOrderCalc.EffectivePackSize(Popup.PackSz));
+        var uom = opt.ApprovedUom ?? Popup.StdUom ?? "Std UOM";
+        if (!opt.IsHistorical && PopupDraftTotalForSelectedCj > opt.AvailableStdQty)
+        {
+            return $"Order requires {PopupDraftTotalForSelectedCj:n4} {uom}, exceeding available quota ({opt.AvailableStdQty:n4} {uom}).";
+        }
+
+        return opt.IsHistorical
+            ? $"Historical certificate {opt.CjNo} (R{opt.RelNo})."
+            : $"This line: {lineStd:n4} {uom} · Available: {opt.AvailableStdQty:n4} / {opt.ApprovedStdQty:n4} {uom} · Valid until {opt.CjDtTo:dd/MM/yyyy}";
     }
 
     protected async Task OnSaveAsync()
@@ -1858,6 +2084,8 @@ public sealed class PoOrderLineVm
     public bool IsReceived => RecvQty > 0m;
     public bool HasPartialInvoice => InvoicedQty > 0m && InvoiceableQty > 0m;
     public string PrReference => string.IsNullOrWhiteSpace(PrNo) ? string.Empty : $"{PrNo}/{PrLineNo}";
+    public string CjCompositeKey => PoCjRules.FormatCompositeKey(CjNo, CjRelNo);
+    public string CjDisplay => string.IsNullOrWhiteSpace(CjNo) ? string.Empty : $"{CjNo} (R{(CjRelNo is > 0 ? CjRelNo.Value : 1)})";
 
     public static PoOrderLineVm FromDto(PoOrderLineDto dto) =>
         new()

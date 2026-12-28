@@ -366,6 +366,9 @@ public static class CoreServiceCollectionExtensions
 
         services.AddScoped<IPoMasterRefService, PoMasterRefService>();
 
+        services.AddScoped<IPoCjService, PoCjService>();
+        services.AddScoped<IPoCjReportService, PoCjReportService>();
+
         services.AddScoped<IProcurementApprovalService, ProcurementApprovalService>();
         services.AddScoped<IProcurementApprovalGuard>(sp => sp.GetRequiredService<IProcurementApprovalService>());
 

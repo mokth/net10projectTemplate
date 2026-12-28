@@ -2021,6 +2021,8 @@ public sealed class IvStockMasterService : IIvStockMasterService
         entity.TaxGroup = TruncateOptional(model.TaxGroup, 20);
         entity.PurchaseTaxGroup = TruncateOptional(model.PurchaseTaxGroup, 20);
         entity.Classification = TruncateOptional(classification, 50);
+        entity.CjItem = model.CjItem;
+        entity.HsCode = TruncateOptional(NullIfWhiteSpace(model.HsCode), 20)?.ToUpperInvariant();
         entity.Size = TruncateOptional(model.Size, 50);
         entity.Color = TruncateOptional(model.Color, 50);
     }
@@ -2139,6 +2141,8 @@ public sealed class IvStockMasterService : IIvStockMasterService
             TaxGroup = x.TaxGroup,
             PurchaseTaxGroup = x.PurchaseTaxGroup,
             Classification = x.Classification,
+            CjItem = x.CjItem,
+            HsCode = x.HsCode,
             Size = x.Size,
             Color = x.Color,
             RowVersion = x.RowVersion,
