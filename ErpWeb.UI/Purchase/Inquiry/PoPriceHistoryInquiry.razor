@@ -27,12 +27,30 @@
                 <p class="iv-eyebrow">Purchase · Inquiry</p>
                 <h1 class="iv-title">Purchase Price History</h1>
                 <div class="iv-chips" aria-busy="@SummaryLoading">
-                    <span class="iv-chip">Posted invoice lines only</span>
-                    <span class="iv-chip">Latest: @(SummaryLoading ? "…" : FormatPrice(Summary.LatestNetUnitPrice))</span>
-                    <span class="iv-chip">Previous: @(SummaryLoading ? "…" : FormatPrice(Summary.PreviousNetUnitPrice))</span>
-                    <span class="iv-chip">Min: @(SummaryLoading ? "…" : FormatPrice(Summary.MinNetUnitPrice))</span>
-                    <span class="iv-chip">Max: @(SummaryLoading ? "…" : FormatPrice(Summary.MaxNetUnitPrice))</span>
-                    <span class="iv-chip">Avg: @(SummaryLoading ? "…" : FormatPrice(Summary.AvgNetUnitPrice))</span>
+                    <span class="iv-chip">@(NetCreditNotes ? "Posted INV net of linked CN" : "Posted invoice lines only")</span>
+                    @if (!string.IsNullOrWhiteSpace(Summary.NormalizedStdUom))
+                    {
+                        <span class="iv-chip">Basis: MYR / @Summary.NormalizedStdUom</span>
+                        <span class="iv-chip">Latest: @(SummaryLoading ? "…" : FormatPrice(Summary.LatestLocalStdUnitPrice))</span>
+                        <span class="iv-chip">Previous: @(SummaryLoading ? "…" : FormatPrice(Summary.PreviousLocalStdUnitPrice))</span>
+                        @if (!SummaryLoading && Summary.LatestVsPreviousLocalPct is decimal vsPrev)
+                        {
+                            <span class="iv-chip @(vsPrev > 0m ? "iv-chip--active" : string.Empty)">
+                                @(vsPrev > 0m ? $"▲ +{vsPrev:n2}%" : (vsPrev < 0m ? $"▼ {vsPrev:n2}%" : "0.00%"))
+                            </span>
+                        }
+                        <span class="iv-chip">Min: @(SummaryLoading ? "…" : FormatPrice(Summary.MinLocalStdUnitPrice))</span>
+                        <span class="iv-chip">Max: @(SummaryLoading ? "…" : FormatPrice(Summary.MaxLocalStdUnitPrice))</span>
+                        <span class="iv-chip">W.Avg: @(SummaryLoading ? "…" : FormatPrice(Summary.WeightedAvgLocalStdUnitPrice))</span>
+                    }
+                    else
+                    {
+                        <span class="iv-chip">Latest: @(SummaryLoading ? "…" : FormatPrice(Summary.LatestNetUnitPrice))</span>
+                        <span class="iv-chip">Previous: @(SummaryLoading ? "…" : FormatPrice(Summary.PreviousNetUnitPrice))</span>
+                        <span class="iv-chip">Min: @(SummaryLoading ? "…" : FormatPrice(Summary.MinNetUnitPrice))</span>
+                        <span class="iv-chip">Max: @(SummaryLoading ? "…" : FormatPrice(Summary.MaxNetUnitPrice))</span>
+                        <span class="iv-chip">Avg: @(SummaryLoading ? "…" : FormatPrice(Summary.AvgNetUnitPrice))</span>
+                    }
                     @if (!string.IsNullOrWhiteSpace(ScopeBranchCode))
                     {
                         <span class="iv-chip">Branch: @ScopeBranchCode</span>
@@ -44,16 +62,72 @@
         <section class="iv-card">
             <div class="iv-toolbar-row">
                 <div class="iv-toolbar-row__search">
-                    <IvCodeComboBox Data="@SupplierOptions"
-                                    Value="@SuppCode"
-                                    ValueChanged="@(async (string? v) => await OnSupplierChangedAsync(v))"
-                                    NullText="All suppliers" />
+                    <PoSupplierPicker SuppCode="@SuppCode"
+                                      SuppCodeChanged="@OnSupplierChangedAsync"
+                                      NullText="All suppliers" />
                 </div>
+                <div class="iv-toolbar-row__search">
+                    <IvStockMasterPicker ICode="@ItemCode"
+                                         ICodeChanged="@OnToolbarItemChangedAsync"
+                                         NullText="Filter one item for MYR trend chart…" />
+                </div>
+                <DxCheckBox Checked="@NetCreditNotes"
+                            CheckedChanged="@(async (bool v) => await OnNetCreditNotesChangedAsync(v))"
+                            CheckedExpression="@(() => NetCreditNotes)">
+                    Net linked CN
+                </DxCheckBox>
+                @if (!string.IsNullOrWhiteSpace(ItemCode))
+                {
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="@(ShowChart ? "HIDE CHART" : "TREND CHART")"
+                              IconCssClass="fa-solid fa-chart-line"
+                              Click="@ToggleChart" />
+                }
                 <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                           Text="FILTER"
                           IconCssClass="fa-solid fa-filter"
                           Click="@OpenFilterPopup" />
             </div>
+
+            @if (ShowChart && !string.IsNullOrWhiteSpace(ItemCode))
+            {
+                <div class="mb-3 p-3 border rounded">
+                    @if (TrendLoading)
+                    {
+                        <p class="iv-subtitle mb-0">Loading MYR / base-UOM price trend…</p>
+                    }
+                    else if (TrendPoints.Count == 0)
+                    {
+                        <p class="iv-subtitle mb-0">No posted invoices with valid exchange rate and base UOM quantity in this period for @ItemCode.</p>
+                    }
+                    else
+                    {
+                        <DxChart T="PoPurchasePriceTrendPoint"
+                                 Data="@TrendPoints"
+                                 Width="100%"
+                                 Height="280px"
+                                 LabelOverlap="ChartLabelOverlap.Hide">
+                            <DxChartTitle Text="@($"MYR Net Price per {TrendStdUom} — {ItemCode}")" />
+                            @foreach (var supplier in TrendSupplierSeries)
+                            {
+                                var currentSupplier = supplier;
+                                <DxChartLineSeries T="PoPurchasePriceTrendPoint"
+                                                   TArgument="DateTime"
+                                                   TValue="decimal"
+                                                   Name="@currentSupplier"
+                                                   Filter="@((PoPurchasePriceTrendPoint p) => p.SupplierLabel == currentSupplier)"
+                                                   ArgumentField="@((PoPurchasePriceTrendPoint p) => p.DocDate)"
+                                                   ValueField="@((PoPurchasePriceTrendPoint p) => p.LocalNetStdUnitPrice)">
+                                    <DxChartSeriesPoint Visible="true" />
+                                </DxChartLineSeries>
+                            }
+                            <DxChartLegend Position="RelativePosition.Outside"
+                                           HorizontalAlignment="HorizontalAlignment.Right" />
+                            <DxChartTooltip Enabled="true" />
+                        </DxChart>
+                    }
+                </div>
+            }
 
             @if (IsBootstrapping)
             {
@@ -70,7 +144,7 @@
                                       Columns="@Columns"
                                       Buttons="@Buttons"
                                       ActionButtons="@ActionButtons"
-                                      KeyName="@nameof(PoPurchasePriceHistoryRow.DocNo)"
+                                      KeyName="@nameof(PoPurchasePriceHistoryRow.RowKey)"
                                       GridKey="po-price-history"
                                       Title="Purchase price history"
                                       CustomDataSource="@DataSource"
@@ -89,8 +163,8 @@
         </section>
 
         <p class="iv-subtitle">
-            Unit price is the posted invoice line price. Net unit is NetAmount ÷ Qty.
-            Summary statistics use NetUnitPrice only (Qty = 0 excluded). CurrRate ≤ 0 yields no local amount.
+            Unit price is the posted invoice line price (Ex-Tax). Net / Std UOM normalizes pack sizes &amp; FOC quantities; MYR / Std UOM multiplies by persisted invoice CurrRate.
+            Select an item to view multi-supplier MYR/base-UOM weighted averages and price trend chart.
         </p>
     </div>
 
@@ -132,7 +206,7 @@
                     </DxFormLayoutItem>
                 </DxFormLayout>
                 <p class="iv-popup-hint">
-                    An empty field means <strong>all</strong>. Only POSTED Type=INV lines are included.
+                    An empty field means <strong>all</strong>. Only POSTED Type=INV lines are included (enable "Net linked CN" to subtract linked posted Type=CN adjustments).
                     Date filter applies to invoice date.
                 </p>
             </div>

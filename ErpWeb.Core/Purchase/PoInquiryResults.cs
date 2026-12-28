@@ -41,6 +41,15 @@ public sealed class PoInquiryQuery
     /// <summary>Company-local "today" for overdue ETA. UI stamps from <c>ICurrentDateService</c>.</summary>
     public DateTime? AsOfDate { get; set; }
 
+    /// <summary>When true on Price History, nets linked posted PoInvoice Type=CN adjustments against source INV lines.</summary>
+    public bool NetCreditNotes { get; set; }
+
+    /// <summary>Prior baseline window in months for Price Creep Watchlist (default 3).</summary>
+    public int BaselineMonths { get; set; } = 3;
+
+    /// <summary>Minimum target gross margin % for Margin Erosion Watchlist (default 15%).</summary>
+    public decimal TargetMarginPct { get; set; } = 15m;
+
     public int Skip { get; set; }
     public int Take { get; set; }
 }
@@ -82,6 +91,18 @@ public static class PoInquiryWorkbenchPresets
     public const string OtifFail = "OTIF_FAIL";
     public const string InFull = "IN_FULL";
     public const string NotInFull = "NOT_IN_FULL";
+
+    // Price Analysis (Price Creep Watchlist)
+    public const string IncreasesOnly = "INCREASES_ONLY";
+    public const string DecreasesOnly = "DECREASES_ONLY";
+    public const string SpikeOver5Pct = "SPIKE_OVER_5_PCT";
+    public const string NewBuys = "NEW_BUYS";
+
+    // Margin Erosion Watchlist
+    public const string AtRiskMargin = "AT_RISK";
+    public const string NegativeMargin = "NEGATIVE_MARGIN";
+    public const string BelowTargetMargin = "BELOW_TARGET";
+    public const string ErodedMargin = "ERODED";
 }
 
 /// <summary>Supported delivery inquiry date bases.</summary>
@@ -356,6 +377,7 @@ public sealed class PoSbEInvoiceReconciliationRow
 /// <summary>Posted purchase invoice line price history (mirrors Sales price history).</summary>
 public sealed class PoPurchasePriceHistoryRow
 {
+    public string RowKey => $"{DocNo}|{Line}";
     public DateTime DocDate { get; set; }
     public string DocNo { get; set; } = string.Empty;
     public short Line { get; set; }
@@ -367,13 +389,19 @@ public sealed class PoPurchasePriceHistoryRow
     public short? PoRelNo { get; set; }
     public decimal Qty { get; set; }
     public string? Uom { get; set; }
+    public decimal? EffectiveStdQty { get; set; }
+    public string? StdUom { get; set; }
     public decimal UnitPrice { get; set; }
     public decimal ItemDiscAmount { get; set; }
     public decimal NetAmount { get; set; }
+    public decimal CreditNoteAdjustment { get; set; }
+    public bool HasCreditNote { get; set; }
     public decimal? NetUnitPrice { get; set; }
+    public decimal? NetStdUnitPrice { get; set; }
     public string? Currency { get; set; }
     public decimal CurrRate { get; set; }
     public decimal? LocalAmount { get; set; }
+    public decimal? LocalNetStdUnitPrice { get; set; }
 }
 
 public sealed class PoPurchasePriceHistorySummary
@@ -384,6 +412,27 @@ public sealed class PoPurchasePriceHistorySummary
     public decimal? MaxNetUnitPrice { get; set; }
     public decimal? AvgNetUnitPrice { get; set; }
     public int SampleCount { get; set; }
+
+    public string? NormalizedStdUom { get; set; }
+    public decimal? LatestLocalStdUnitPrice { get; set; }
+    public decimal? PreviousLocalStdUnitPrice { get; set; }
+    public decimal? MinLocalStdUnitPrice { get; set; }
+    public decimal? MaxLocalStdUnitPrice { get; set; }
+    public decimal? WeightedAvgLocalStdUnitPrice { get; set; }
+    public decimal? LatestVsPreviousLocalPct { get; set; }
+}
+
+public sealed class PoPurchasePriceTrendPoint
+{
+    public DateTime DocDate { get; set; }
+    public string DocNo { get; set; } = string.Empty;
+    public string VendorCode { get; set; } = string.Empty;
+    public string? VendorName { get; set; }
+    public string SupplierLabel => string.IsNullOrWhiteSpace(VendorName) ? VendorCode : $"{VendorCode} - {VendorName}";
+    public string? StdUom { get; set; }
+    public string? Currency { get; set; }
+    public decimal? NetStdUnitPrice { get; set; }
+    public decimal LocalNetStdUnitPrice { get; set; }
 }
 
 /// <summary>PO-line matching workbench row (one row per latest-revision PO line).</summary>
@@ -509,4 +558,126 @@ public sealed class PoDeliveryPerformanceRow
     public int? MaxDaysLate { get; set; }
     public decimal? AvgCompletedDaysLate { get; set; }
     public int? MaxCompletedDaysLate { get; set; }
+}
+
+// ============================ Price Analysis (Price Creep & Multi-Supplier Benchmark) ============================
+
+public sealed class PoPriceCreepRow
+{
+    public string RowKey => $"{ICode}|{StdUom}";
+    public string ICode { get; init; } = string.Empty;
+    public string? IDesc { get; init; }
+    public string StdUom { get; init; } = string.Empty;
+    public decimal PeriodStdQty { get; init; }
+    public decimal PeriodSpendMyr { get; init; }
+    public decimal PriorStdQty { get; init; }
+    public decimal? PriorWeightedAvgMyr { get; init; }
+    public decimal CurrentWeightedAvgMyr { get; init; }
+    public decimal? UnitDeltaMyr { get; init; }
+    public decimal? ChangePct { get; init; }
+    public decimal? EstimatedSpendImpactMyr { get; init; }
+    public string? TopSupplierCode { get; init; }
+    public string? TopSupplierName { get; init; }
+    public int SupplierCount { get; init; }
+    public DateTime LatestDocDate { get; init; }
+}
+
+public sealed class PoPriceCreepSummary
+{
+    public int EvaluatedItemCount { get; init; }
+    public int PriceIncreaseCount { get; init; }
+    public int PriceDecreaseCount { get; init; }
+    public int SpikeOver5PctCount { get; init; }
+    public int NewBuyCount { get; init; }
+    public decimal GrossIncreaseImpactMyr { get; init; }
+    public decimal GrossSavingsImpactMyr { get; init; }
+    public decimal NetSpendImpactMyr { get; init; }
+    public DateTime? BaselineFrom { get; init; }
+    public DateTime? BaselineTo { get; init; }
+}
+
+public sealed class PoSupplierPriceBenchmarkRow
+{
+    public string RowKey => $"{ICode}|{VendorCode}|{StdUom}";
+    public string ICode { get; init; } = string.Empty;
+    public string? IDesc { get; init; }
+    public string VendorCode { get; init; } = string.Empty;
+    public string? VendorName { get; init; }
+    public string StdUom { get; init; } = string.Empty;
+    public string? PayTerm { get; init; }
+    public string? AgreedCurrency { get; init; }
+    public decimal? AgreedUnitPrice { get; init; }
+    public string? AgreedPurUom { get; init; }
+    public decimal? PriceTolerancePct { get; init; }
+    public int? LeadTimeDays { get; init; }
+    public decimal? LatestLocalStdUnitPrice { get; init; }
+    public DateTime? LatestDocDate { get; init; }
+    public decimal? MinLocalStdUnitPrice { get; init; }
+    public decimal? WeightedAvgLocalStdUnitPrice { get; init; }
+    public decimal? MaxLocalStdUnitPrice { get; init; }
+    public decimal PurchasedStdQty { get; init; }
+    public decimal TotalSpendMyr { get; init; }
+    public int InvoiceLineCount { get; init; }
+    public bool IsLowestAvgInItem { get; init; }
+}
+
+// ============================ Margin Erosion Watchlist (Trading SKU & BOM) ============================
+
+public static class PoMarginAlertLevels
+{
+    public const string NegativeMargin = "NEGATIVE_MARGIN";
+    public const string BelowTarget = "BELOW_TARGET";
+    public const string Eroded = "ERODED";
+    public const string Healthy = "HEALTHY";
+}
+
+public sealed class PoTradingMarginErosionRow
+{
+    public string RowKey => $"{ICode}|{StdUom}";
+    public string ICode { get; init; } = string.Empty;
+    public string? IDesc { get; init; }
+    public string StdUom { get; init; } = string.Empty;
+    public decimal? MasterSellingPriceMyr { get; init; }
+    public decimal? MinListSellingPriceMyr { get; init; }
+    public decimal EffectiveSellingPriceMyr { get; init; }
+    public decimal LatestPurchaseCostMyr { get; init; }
+    public DateTime LatestPurchaseDate { get; init; }
+    public string? LatestSupplierCode { get; init; }
+    public decimal? PriorPurchaseCostMyr { get; init; }
+    public decimal? CostChangePct { get; init; }
+    public decimal CurrentGrossMarginMyr { get; init; }
+    public decimal CurrentGrossMarginPct { get; init; }
+    public decimal? PriorGrossMarginPct { get; init; }
+    public decimal? MarginDropPts { get; init; }
+    public string AlertLevel { get; init; } = PoMarginAlertLevels.Healthy;
+}
+
+public sealed class PoMarginErosionSummary
+{
+    public int EvaluatedSkuCount { get; init; }
+    public int NegativeMarginCount { get; init; }
+    public int BelowTargetCount { get; init; }
+    public int ErodedCount { get; init; }
+    public int AtRiskBomCount { get; init; }
+    public decimal TargetMarginPct { get; init; }
+}
+
+public sealed class PoBomMarginImpactRow
+{
+    public string RowKey => $"{ProdCode}|{DefinitionCode}";
+    public string ProdCode { get; init; } = string.Empty;
+    public string? ProdDesc { get; init; }
+    public string DefinitionCode { get; init; } = string.Empty;
+    public string? BaseUom { get; init; }
+    public int TotalComponents { get; init; }
+    public int PricedComponents { get; init; }
+    public decimal? FgSellingPriceMyr { get; init; }
+    public decimal CurrentBomMaterialCostMyr { get; init; }
+    public decimal? PriorBomMaterialCostMyr { get; init; }
+    public decimal? BomCostDeltaMyr { get; init; }
+    public decimal? BomCostChangePct { get; init; }
+    public decimal? FgMaterialMarginPct { get; init; }
+    public string? TopCostDriverItem { get; init; }
+    public decimal? TopCostDriverDeltaMyr { get; init; }
+    public string AlertLevel { get; init; } = PoMarginAlertLevels.Healthy;
 }

@@ -1,0 +1,220 @@
+@page "/purchase/inquiry/price-analysis"
+@inherits PoInquiryPageBase
+@using ErpWeb.Core.Purchase
+
+<PageTitle>Purchase Price Analysis</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PurchasePriceAnalysis">
+    <div class="iv-page">
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(NavMessage))
+        {
+            <div class="iv-toast iv-toast--warn" role="status">
+                <span>@NavMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissNavMessage" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-magnifying-glass-dollar"></i></div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Purchase · Management Analytics</p>
+                <h1 class="iv-title">Purchase Price Analysis</h1>
+                @if (ActiveTabIndex == 0)
+                {
+                    <div class="iv-chips" aria-busy="@SummaryLoading">
+                        <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.IncreasesOnly)" @onclick="() => OnCreepPresetAsync(PoInquiryWorkbenchPresets.IncreasesOnly)">
+                            Price Increases (@(SummaryLoading ? "…" : CreepSummary.PriceIncreaseCount.ToString("N0")))
+                        </button>
+                        <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.SpikeOver5Pct)" @onclick="() => OnCreepPresetAsync(PoInquiryWorkbenchPresets.SpikeOver5Pct)">
+                            Spikes ≥ 5% (@(SummaryLoading ? "…" : CreepSummary.SpikeOver5PctCount.ToString("N0")))
+                        </button>
+                        <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.DecreasesOnly)" @onclick="() => OnCreepPresetAsync(PoInquiryWorkbenchPresets.DecreasesOnly)">
+                            Savings / Drops (@(SummaryLoading ? "…" : CreepSummary.PriceDecreaseCount.ToString("N0")))
+                        </button>
+                        <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.NewBuys)" @onclick="() => OnCreepPresetAsync(PoInquiryWorkbenchPresets.NewBuys)">
+                            First / New Buys (@(SummaryLoading ? "…" : CreepSummary.NewBuyCount.ToString("N0")))
+                        </button>
+                        <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.All)" @onclick="() => OnCreepPresetAsync(PoInquiryWorkbenchPresets.All)">
+                            All Items (@(SummaryLoading ? "…" : CreepSummary.EvaluatedItemCount.ToString("N0")))
+                        </button>
+                    </div>
+                    <div class="iv-chips mt-1" aria-busy="@SummaryLoading">
+                        <span class="iv-chip @(CreepSummary.GrossIncreaseImpactMyr > 0m ? "iv-chip--active" : string.Empty)">
+                            Extra Cost Impact: +MYR @(SummaryLoading ? "…" : CreepSummary.GrossIncreaseImpactMyr.ToString("N2"))
+                        </span>
+                        <span class="iv-chip">
+                            Price Drop Savings: -MYR @(SummaryLoading ? "…" : CreepSummary.GrossSavingsImpactMyr.ToString("N2"))
+                        </span>
+                        <span class="iv-chip">
+                            Baseline: @(CreepSummary.BaselineFrom?.ToString("dd/MM/yyyy") ?? "—") to @(CreepSummary.BaselineTo?.ToString("dd/MM/yyyy") ?? "—") (@BaselineMonths M)
+                        </span>
+                    </div>
+                }
+                else
+                {
+                    <div class="iv-chips">
+                        <span class="iv-chip">Multi-supplier comparison normalized to MYR / Base UOM (net of linked CN)</span>
+                        @if (!string.IsNullOrWhiteSpace(ItemCode))
+                        {
+                            <span class="iv-chip iv-chip--active">Item: @ItemCode</span>
+                        }
+                    </div>
+                }
+            </div>
+        </header>
+
+        <section class="iv-card">
+            <DxTabs ActiveTabIndex="@ActiveTabIndex"
+                    ActiveTabIndexChanged="@OnTabChangedAsync">
+                <DxTabPage Text="Price Creep Watchlist (MYR Impact)" />
+                <DxTabPage Text="Multi-Supplier Item Benchmark" />
+            </DxTabs>
+
+            <div class="iv-toolbar-row mt-3">
+                <div class="iv-toolbar-row__search erp-inline-search">
+                    <label class="erp-inline-search__caption" for="po-price-analysis-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="po-price-analysis-search"
+                                   Text="@(SearchText ?? string.Empty)"
+                                   TextChanged="@OnInlineSearchChanged"
+                                   TextExpression="@(() => SearchText)"
+                                   BindValueMode="BindValueMode.OnInput"
+                                   NullText="Search item code, description, supplier…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   CssClass="w-100" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@ReloadAsync"
+                              aria-label="Search purchase price analysis"
+                              title="Search purchase price analysis" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="FILTER"
+                          IconCssClass="fa-solid fa-filter"
+                          Click="@OpenFilterPopup" />
+            </div>
+
+            @if (IsBootstrapping)
+            {
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            }
+            else if (ActiveTabIndex == 0)
+            {
+                <div class="iv-list-desktop">
+                    <CommonDataGridEx T="PoPriceCreepRow"
+                                      Columns="@CreepColumns"
+                                      Buttons="@Buttons"
+                                      ActionButtons="@CreepActionButtons"
+                                      KeyName="@nameof(PoPriceCreepRow.RowKey)"
+                                      GridKey="po-price-creep-watchlist"
+                                      Title="Price creep watchlist · ranked by MYR spend impact"
+                                      CustomDataSource="@CreepDataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
+                                      ShowSearchBox="false"
+                                      ShowFilterRow="false"
+                                      ShowGroupPanel="false"
+                                      allowSelect="false"
+                                      OnGridInstance="@OnGridInstance"
+                                      OnButtonEventHandle="@OnCreepButtonClick"
+                                      OnActionEventHandle="@OnCreepActionClickAsync" />
+                </div>
+            }
+            else
+            {
+                <div class="iv-list-desktop">
+                    <CommonDataGridEx T="PoSupplierPriceBenchmarkRow"
+                                      Columns="@SupplierBenchmarkColumns"
+                                      Buttons="@Buttons"
+                                      ActionButtons="@SupplierBenchmarkActionButtons"
+                                      KeyName="@nameof(PoSupplierPriceBenchmarkRow.RowKey)"
+                                      GridKey="po-supplier-price-benchmark"
+                                      Title="Multi-supplier item price benchmark (MYR / Base UOM)"
+                                      CustomDataSource="@SupplierBenchmarkDataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
+                                      ShowSearchBox="false"
+                                      ShowFilterRow="false"
+                                      ShowGroupPanel="false"
+                                      allowSelect="false"
+                                      OnGridInstance="@OnBenchmarkGridInstance"
+                                      OnButtonEventHandle="@OnBenchmarkButtonClick"
+                                      OnActionEventHandle="@OnBenchmarkActionClick" />
+                </div>
+            }
+        </section>
+
+        <p class="iv-subtitle">
+            Compares weighted-average MYR unit cost per Base UOM across posted Purchase Invoices (net of linked Credit Notes).
+            Foreign currencies are converted using persisted invoice CurrRate; mixed-UOM purchases are normalized via pack size / StdQty.
+        </p>
+    </div>
+
+    <DxPopup HeaderText="Filter purchase price analysis"
+             CloseOnOutsideClick="false"
+             Width="min(94vw, 720px)"
+             CssClass="common-popup"
+             @bind-Visible="@FilterPopupVisible">
+        <Content>
+            <div class="iv-popup-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Period from" ColSpanMd="6">
+                        <Template>
+                            <DxDateEdit @bind-Date="@DraftDateFrom"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Period to" ColSpanMd="6">
+                        <Template>
+                            <DxDateEdit @bind-Date="@DraftDateTo"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Prior baseline (months)" ColSpanMd="4">
+                        <Template>
+                            <DxComboBox Data="@BaselineMonthOptions"
+                                        @bind-Value="@DraftBaselineMonths" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Supplier" ColSpanMd="4">
+                        <Template>
+                            <PoSupplierPicker SuppCode="@DraftSuppCode"
+                                              SuppCodeChanged="@OnDraftSuppChangedAsync"
+                                              NullText="All suppliers" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Item" ColSpanMd="4">
+                        <Template>
+                            <IvStockMasterPicker ICode="@DraftItemCode"
+                                                 ICodeChanged="@OnDraftItemChangedAsync"
+                                                 NullText="All items" />
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="@ClearAnalysisFiltersAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="@ApplyAnalysisFiltersAsync" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+</MenuAuthorize>

@@ -50,6 +50,7 @@ public class PoOrderDetail
     public bool? Trim { get; set; }
     public string? ToWarehouse { get; set; }
     public string? Requester { get; set; }
+    public string? PriceOverrideReason { get; set; }
 
     public PoOrder Order { get; set; } = null!;
 }

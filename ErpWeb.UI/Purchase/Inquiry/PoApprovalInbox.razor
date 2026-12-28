@@ -171,7 +171,7 @@
 
 <DxPopup HeaderText="Approval"
          CloseOnOutsideClick="false"
-         Width="min(94vw, 720px)"
+         Width="min(94vw, 820px)"
          CssClass="common-popup"
          @bind-Visible="@PreviewVisible">
     <Content>
@@ -220,6 +220,75 @@
                         </DxFormLayoutItem>
                     }
                 </DxFormLayout>
+
+                @if (!Preview.AmountHidden && Preview.PriceBenchmark is { CostHidden: false, EvaluatedLineCount: > 0 } pb)
+                {
+                    <h3 class="iv-card__title mt-3">Purchase Price Check</h3>
+                    <div class="iv-chips mb-2">
+                        @if (pb.AboveReferenceCount > 0)
+                        {
+                            <span class="iv-chip iv-chip--active">
+                                @pb.AboveReferenceCount of @pb.EvaluatedLineCount above ref (+@(pb.Currency ?? "MYR") @pb.EstimatedExtraSpendDocCurrency.ToString("n2"))
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="iv-chip">0 lines above reference price</span>
+                        }
+                        @if (pb.ExceedsToleranceCount > 0)
+                        {
+                            <span class="iv-chip iv-chip--active">@pb.ExceedsToleranceCount tolerance breach(es)</span>
+                        }
+                        @if (pb.BelowReferenceCount > 0)
+                        {
+                            <span class="iv-chip">@pb.BelowReferenceCount below reference</span>
+                        }
+                        @if (pb.FirstBuyCount > 0)
+                        {
+                            <span class="iv-chip">@pb.FirstBuyCount first buy</span>
+                        }
+                    </div>
+                    <DxGrid Data="@pb.Lines"
+                            KeyFieldName="@nameof(PoLinePriceEvaluation.LineNo)"
+                            ColumnResizeMode="GridColumnResizeMode.ColumnsContainer"
+                            TextWrapEnabled="false"
+                            ShowSearchBox="false"
+                            ShowFilterRow="false"
+                            ShowGroupPanel="false"
+                            PageSize="8">
+                        <Columns>
+                            <DxGridDataColumn FieldName="@nameof(PoLinePriceEvaluation.LineNo)" Caption="#" Width="52px" MinWidth="48" />
+                            <DxGridDataColumn FieldName="@nameof(PoLinePriceEvaluation.ItemCode)" Caption="Item" Width="140px" MinWidth="120" />
+                            <DxGridDataColumn FieldName="@nameof(PoLinePriceEvaluation.CandidateStdUnitPrice)" Caption="PO Net / Std" DisplayFormat="n4" Width="120px" MinWidth="105" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(PoLinePriceEvaluation.ReferenceStdUnitPrice)" Caption="Ref / Std" DisplayFormat="n4" Width="120px" MinWidth="105" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn Caption="Variance" Width="180px" MinWidth="150">
+                                <CellDisplayTemplate>
+                                    @{
+                                        var evLine = (PoLinePriceEvaluation)context.DataItem;
+                                    }
+                                    @if (evLine.ReferenceSource == PoPriceReferenceSources.FirstBuy)
+                                    {
+                                        <span class="iv-chip">FIRST BUY</span>
+                                    }
+                                    else if (evLine.VariancePct is decimal vp)
+                                    {
+                                        <span>
+                                            @(vp > 0m ? $"▲ +{vp:n2}%" : (vp < 0m ? $"▼ {vp:n2}%" : "0.00%"))
+                                            @(evLine.ExceedsTolerance ? " · TOL!" : string.Empty)
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span>—</span>
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn FieldName="@nameof(PoLinePriceEvaluation.ExtraSpendDocCurrency)" Caption="Impact" DisplayFormat="n2" Width="115px" MinWidth="100" TextAlignment="GridTextAlignment.Right" />
+                            <DxGridDataColumn FieldName="@nameof(PoLinePriceEvaluation.PriceOverrideReason)" Caption="Override Reason" Width="200px" MinWidth="160" />
+                        </Columns>
+                    </DxGrid>
+                }
+
                 <h3 class="iv-card__title mt-3">History</h3>
                 @if (Preview.History.Count == 0)
                 {

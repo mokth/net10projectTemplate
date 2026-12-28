@@ -156,6 +156,8 @@ public sealed partial class PoOrderService : IPoOrderService
 		public string? ToWarehouse { get; init; }
 
 		public string? Requester { get; init; }
+
+		public string? PriceOverrideReason { get; init; }
 	}
 
 	private sealed record ResolvedItem(bool IsIndirect, string ICode, string? IDesc, string? IType, string? PurchaseUom, string? StdUom, decimal PackSz, decimal UnitPrice, string? TaxGroup, string? Category, string? VendorPartNo, string? Currency, string? DefWarehouse, IvStockMaster? Stock = null)
@@ -1985,6 +1987,16 @@ public sealed partial class PoOrderService : IPoOrderService
 			{
 				errors[prefix + ".PoPurQty"] = $"Quantity must be at least MOQ ({moq}).";
 			}
+			string? priceOverrideReason = TruncateOptional(src.PriceOverrideReason, 200);
+			if (!(existing != null && existing.RecvQty > 0m))
+			{
+				var priceBreach = await PoPriceBenchmarkService.CheckVendorContractToleranceBreachAsync(
+					db, companyCode, branchCode, request.VendCode, currency, iCode, purchaseUom, stdQty, poStdUom, netAmount, cancellationToken);
+				if (priceBreach is not null && string.IsNullOrWhiteSpace(priceOverrideReason))
+				{
+					errors[prefix + ".PriceOverrideReason"] = $"Unit price exceeds supplier agreed price by +{priceBreach.VariancePct:n2}% (tolerance ±{priceBreach.TolerancePct:n2}%). Enter a price override reason.";
+				}
+			}
 			prepared.Add(new PreparedLine
 			{
 				RequestOrder = i,
@@ -2031,7 +2043,8 @@ public sealed partial class PoOrderService : IPoOrderService
 				TaxAmount = taxAmount,
 				IsInclusive = isInclusive,
 				ToWarehouse = (TruncateOptional(src.ToWarehouse, 20) ?? TruncateOptional(resolved.DefWarehouse, 20)),
-				Requester = TruncateOptional(src.Requester, 50)
+				Requester = TruncateOptional(src.Requester, 50),
+				PriceOverrideReason = priceOverrideReason
 			});
 			existingDetail = null;
 			qtyError = null;
@@ -2478,7 +2491,8 @@ public sealed partial class PoOrderService : IPoOrderService
 			TaxAmount = x.TaxAmount,
 			IsInclusive = x.IsInclusive,
 			ToWarehouse = x.ToWarehouse,
-			Requester = x.Requester
+			Requester = x.Requester,
+			PriceOverrideReason = x.PriceOverrideReason
 		};
 	}
 
@@ -2590,6 +2604,7 @@ public sealed partial class PoOrderService : IPoOrderService
 		detail.IsInclusive = line.IsInclusive;
 		detail.ToWarehouse = line.ToWarehouse;
 		detail.Requester = line.Requester;
+		detail.PriceOverrideReason = line.PriceOverrideReason;
 	}
 
 	private PoOrderListRow MapListRow(PoOrder header, IReadOnlyDictionary<string, string?> itemTypes, bool canEdit, bool canDelete, bool canCancel, bool canRevise, bool canClose, bool canReopen, string? rawApprovalStatus, bool approvalPolicyEnabled)
@@ -2783,7 +2798,8 @@ public sealed partial class PoOrderService : IPoOrderService
 			TaxAmount = x.TaxAmount,
 			IsInclusive = x.IsInclusive,
 			ToWarehouse = x.ToWarehouse,
-			Requester = x.Requester
+			Requester = x.Requester,
+			PriceOverrideReason = x.PriceOverrideReason
 		};
 	}
 
@@ -2836,7 +2852,8 @@ public sealed partial class PoOrderService : IPoOrderService
 				TaxAmount = x.TaxAmount,
 				IsInclusive = x.IsInclusive,
 				ToWarehouse = x.ToWarehouse,
-				Requester = x.Requester
+				Requester = x.Requester,
+				PriceOverrideReason = (resetPrAndReceive ? null : x.PriceOverrideReason)
 			};
 		}).ToList();
 		(decimal, decimal, decimal) tuple = PoOrderCalc.SumTotals(list.Select((PoOrderLineDto x) => (NetAmount: x.NetAmount, TaxAmount: x.TaxAmount)));

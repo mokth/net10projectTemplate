@@ -11,7 +11,7 @@ namespace ErpWeb.Core.Purchase;
 /// Purchase reference masters (Buyer, Buying Term, Category, Authorised, PurItem).
 /// Phase-1 CanDelete* does not check references (e.g. PoSupplier.BuyingTerm / CategoryCode).
 /// </summary>
-public sealed class PoMasterRefService : IPoMasterRefService
+public sealed partial class PoMasterRefService : IPoMasterRefService
 {
     public const int MaxExportRows = 50_000;
 

@@ -64,6 +64,8 @@ public sealed partial class PoPurchaseInquiryService
                 x.l.PoNo,
                 x.l.PoRelNo,
                 x.l.Qty,
+                x.l.StdQty,
+                x.l.StdCustPsize,
                 x.l.StdUom,
                 x.l.SellingUom,
                 x.l.UnitPrice,
@@ -76,10 +78,22 @@ public sealed partial class PoPurchaseInquiryService
             })
             .ToListAsync(cancellationToken);
 
-        var rows = materialised.Select(x => MapPriceHistoryRow(
-            x.DocDate, x.DocNo, x.Line, x.VendorCode, x.VendorName, x.ICode, x.IDesc,
-            x.PoNo, x.PoRelNo, x.Qty, x.StdUom, x.SellingUom, x.UnitPrice, x.Amount,
-            x.NetAmount, x.TaxAmt, x.IsInclusive, x.Currency, x.CurrRate)).ToList();
+        var cnLookup = await LoadLinkedCreditNotesAsync(
+            db,
+            company,
+            branch,
+            materialised.Select(m => m.DocNo).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            cancellationToken);
+
+        var rows = materialised.Select(x =>
+        {
+            cnLookup.TryGetValue($"{x.DocNo.Trim().ToUpperInvariant()}|{x.Line}", out var cnAdj);
+            return MapPriceHistoryRow(
+                x.DocDate, x.DocNo, x.Line, x.VendorCode, x.VendorName, x.ICode, x.IDesc,
+                x.PoNo, x.PoRelNo, x.Qty, x.StdQty, x.StdCustPsize, x.StdUom, x.SellingUom,
+                x.UnitPrice, x.Amount, x.NetAmount, x.TaxAmt, x.IsInclusive,
+                x.Currency, x.CurrRate, cnAdj.CnNet, cnAdj.CnCount > 0, prepared.NetCreditNotes);
+        }).ToList();
 
         return IvMasterOperationResult<PoInquiryPage<PoPurchasePriceHistoryRow>>.Ok(
             new PoInquiryPage<PoPurchasePriceHistoryRow> { Rows = rows, TotalCount = total });
@@ -120,12 +134,84 @@ public sealed partial class PoPurchaseInquiryService
             .OrderByDescending(x => x.h.DocDate)
             .ThenByDescending(x => x.h.DocNo)
             .ThenByDescending(x => x.l.Line)
-            .Select(x => new { x.l.Qty, x.l.NetAmount })
+            .Select(x => new
+            {
+                x.h.DocNo,
+                x.l.Line,
+                x.l.Qty,
+                x.l.StdQty,
+                x.l.StdCustPsize,
+                x.l.SellingUom,
+                x.l.StdUom,
+                x.l.NetAmount,
+                x.h.CurrRate
+            })
             .ToListAsync(cancellationToken);
 
-        var prices = ordered
-            .Select(x => x.NetAmount / x.Qty)
+        Dictionary<string, (decimal CnNet, int CnCount)> cnLookup = new(StringComparer.OrdinalIgnoreCase);
+        if (prepared.NetCreditNotes && ordered.Count > 0)
+        {
+            cnLookup = await LoadLinkedCreditNotesAsync(
+                db,
+                company,
+                branch,
+                ordered.Select(x => x.DocNo).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+                cancellationToken);
+        }
+
+        var prices = new List<decimal>(ordered.Count);
+        var localStdSamples = new List<(string StdUom, decimal StdQty, decimal LocalAmount, decimal LocalUnit)>();
+
+        foreach (var row in ordered)
+        {
+            decimal effectiveNet = row.NetAmount;
+            if (prepared.NetCreditNotes
+                && cnLookup.TryGetValue($"{row.DocNo.Trim().ToUpperInvariant()}|{row.Line}", out var cn))
+            {
+                effectiveNet = Math.Max(0m, row.NetAmount - cn.CnNet);
+            }
+
+            prices.Add(effectiveNet / row.Qty);
+
+            var effStdQty = PoPriceNormalizationCalc.ResolveEffectiveStdQty(
+                row.Qty, row.StdQty, row.StdCustPsize, row.SellingUom, row.StdUom);
+            var resolvedStdUom = !string.IsNullOrWhiteSpace(row.StdUom)
+                ? row.StdUom!.Trim()
+                : (!string.IsNullOrWhiteSpace(row.SellingUom) ? row.SellingUom!.Trim() : null);
+            var localStdUnit = PoPriceNormalizationCalc.ComputeLocalUnitPrice(effectiveNet, row.CurrRate, effStdQty);
+            if (resolvedStdUom is not null && effStdQty is > 0m && row.CurrRate > 0m && localStdUnit is decimal lu)
+            {
+                localStdSamples.Add((resolvedStdUom, effStdQty.Value, effectiveNet * row.CurrRate, lu));
+            }
+        }
+
+        string? uniformStdUom = null;
+        decimal? latestLocal = null;
+        decimal? prevLocal = null;
+        decimal? minLocal = null;
+        decimal? maxLocal = null;
+        decimal? weightedAvgLocal = null;
+        decimal? vsPrevPct = null;
+
+        var distinctStdUoms = localStdSamples
+            .Select(s => s.StdUom)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        if (distinctStdUoms.Count == 1 && localStdSamples.Count > 0)
+        {
+            uniformStdUom = distinctStdUoms[0].ToUpperInvariant();
+            latestLocal = localStdSamples[0].LocalUnit;
+            prevLocal = localStdSamples.Count > 1 ? localStdSamples[1].LocalUnit : null;
+            minLocal = localStdSamples.Min(x => x.LocalUnit);
+            maxLocal = localStdSamples.Max(x => x.LocalUnit);
+            var totalStdQty = localStdSamples.Sum(x => x.StdQty);
+            var totalLocalAmt = localStdSamples.Sum(x => x.LocalAmount);
+            weightedAvgLocal = totalStdQty > 0m
+                ? decimal.Round(totalLocalAmt / totalStdQty, PriceDecimals, MidpointRounding.AwayFromZero)
+                : null;
+            vsPrevPct = PoPriceNormalizationCalc.ComputeVariancePct(latestLocal, prevLocal);
+        }
 
         var summary = new PoPurchasePriceHistorySummary
         {
@@ -134,10 +220,161 @@ public sealed partial class PoPurchaseInquiryService
             PreviousNetUnitPrice = prices.Count > 1 ? prices[1] : null,
             MinNetUnitPrice = prices.Count > 0 ? prices.Min() : null,
             MaxNetUnitPrice = prices.Count > 0 ? prices.Max() : null,
-            AvgNetUnitPrice = prices.Count > 0 ? prices.Average() : null
+            AvgNetUnitPrice = prices.Count > 0 ? prices.Average() : null,
+            NormalizedStdUom = uniformStdUom,
+            LatestLocalStdUnitPrice = latestLocal,
+            PreviousLocalStdUnitPrice = prevLocal,
+            MinLocalStdUnitPrice = minLocal,
+            MaxLocalStdUnitPrice = maxLocal,
+            WeightedAvgLocalStdUnitPrice = weightedAvgLocal,
+            LatestVsPreviousLocalPct = vsPrevPct
         };
 
         return IvMasterOperationResult<PoPurchasePriceHistorySummary>.Ok(summary);
+    }
+
+    public async Task<IvMasterOperationResult<IReadOnlyList<PoPurchasePriceTrendPoint>>> GetPurchasePriceTrendAsync(
+        string menuCode,
+        PoInquiryQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var gate = await GateAsync(menuCode, cancellationToken);
+        if (!gate.Succeeded)
+        {
+            return Fail<IReadOnlyList<PoPurchasePriceTrendPoint>>(gate);
+        }
+
+        var prepared = query ?? new PoInquiryQuery();
+        var itemCode = Normalize(prepared.ItemCode);
+        if (itemCode is null)
+        {
+            return IvMasterOperationResult<IReadOnlyList<PoPurchasePriceTrendPoint>>.Ok([]);
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var company = gate.CompanyCode!;
+        var branch = gate.BranchCode!;
+
+        var slice =
+            from h in db.PoInvoices.AsNoTracking()
+            from l in h.Details
+            where h.CompanyCode == company
+                  && h.BranchCode == branch
+                  && h.Status == PoInvoiceStatuses.Posted
+                  && h.Type == PoInvoiceTypes.Invoice
+                  && l.ICode == itemCode
+                  && l.Qty > 0m
+                  && h.CurrRate > 0m
+            select new { h, l };
+
+        slice = ApplyDate(slice, x => x.h.DocDate, prepared);
+        slice = ApplyText(slice, x => x.h.VendorCode, prepared.SuppCode);
+        slice = ApplyText(slice, x => x.h.Currency, prepared.Currency);
+
+        var raw = await slice
+            .OrderByDescending(x => x.h.DocDate)
+            .ThenByDescending(x => x.h.DocNo)
+            .ThenByDescending(x => x.l.Line)
+            .Take(500)
+            .Select(x => new
+            {
+                x.h.DocDate,
+                x.h.DocNo,
+                x.l.Line,
+                x.h.VendorCode,
+                x.h.VendorName,
+                x.h.Currency,
+                x.h.CurrRate,
+                x.l.Qty,
+                x.l.StdQty,
+                x.l.StdCustPsize,
+                x.l.SellingUom,
+                x.l.StdUom,
+                x.l.NetAmount
+            })
+            .ToListAsync(cancellationToken);
+
+        Dictionary<string, (decimal CnNet, int CnCount)> cnLookup = new(StringComparer.OrdinalIgnoreCase);
+        if (prepared.NetCreditNotes && raw.Count > 0)
+        {
+            cnLookup = await LoadLinkedCreditNotesAsync(
+                db,
+                company,
+                branch,
+                raw.Select(x => x.DocNo).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+                cancellationToken);
+        }
+
+        var points = new List<PoPurchasePriceTrendPoint>();
+        foreach (var r in raw.OrderBy(x => x.DocDate).ThenBy(x => x.DocNo).ThenBy(x => x.Line))
+        {
+            var effectiveNet = r.NetAmount;
+            if (prepared.NetCreditNotes
+                && cnLookup.TryGetValue($"{r.DocNo.Trim().ToUpperInvariant()}|{r.Line}", out var cn))
+            {
+                effectiveNet = Math.Max(0m, r.NetAmount - cn.CnNet);
+            }
+
+            var effStdQty = PoPriceNormalizationCalc.ResolveEffectiveStdQty(
+                r.Qty, r.StdQty, r.StdCustPsize, r.SellingUom, r.StdUom);
+            var localUnit = PoPriceNormalizationCalc.ComputeLocalUnitPrice(effectiveNet, r.CurrRate, effStdQty);
+            if (localUnit is not decimal lu || lu <= 0m)
+            {
+                continue;
+            }
+
+            points.Add(new PoPurchasePriceTrendPoint
+            {
+                DocDate = r.DocDate.Date,
+                DocNo = r.DocNo,
+                VendorCode = string.IsNullOrWhiteSpace(r.VendorCode) ? "UNKNOWN" : r.VendorCode.Trim(),
+                VendorName = r.VendorName,
+                StdUom = !string.IsNullOrWhiteSpace(r.StdUom) ? r.StdUom : r.SellingUom,
+                Currency = r.Currency,
+                NetStdUnitPrice = PoPriceNormalizationCalc.ComputeUnitPrice(effectiveNet, effStdQty),
+                LocalNetStdUnitPrice = lu
+            });
+        }
+
+        return IvMasterOperationResult<IReadOnlyList<PoPurchasePriceTrendPoint>>.Ok(points);
+    }
+
+    private static async Task<Dictionary<string, (decimal CnNet, int CnCount)>> LoadLinkedCreditNotesAsync(
+        AppDbContext db,
+        string company,
+        string branch,
+        string[] invoiceDocNos,
+        CancellationToken cancellationToken)
+    {
+        if (invoiceDocNos.Length == 0)
+        {
+            return new Dictionary<string, (decimal, int)>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        var cnLines = await (
+            from h in db.PoInvoices.AsNoTracking()
+            from l in h.Details
+            where h.CompanyCode == company
+                  && h.BranchCode == branch
+                  && h.Status == PoInvoiceStatuses.Posted
+                  && h.Type == PoInvoiceTypes.CreditNote
+                  && h.InvNo != null
+                  && invoiceDocNos.Contains(h.InvNo)
+                  && l.ReferencedInvoiceLineNo != null
+            select new
+            {
+                h.InvNo,
+                RefLine = l.ReferencedInvoiceLineNo!.Value,
+                l.NetAmount
+            })
+            .ToListAsync(cancellationToken);
+
+        return cnLines
+            .GroupBy(x => $"{x.InvNo!.Trim().ToUpperInvariant()}|{x.RefLine}", StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g => (g.Sum(c => Math.Abs(c.NetAmount)), g.Count()),
+                StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -168,6 +405,8 @@ public sealed partial class PoPurchaseInquiryService
         string? poNo,
         short? poRelNo,
         decimal qty,
+        decimal stdQty,
+        decimal stdCustPsize,
         string? stdUom,
         string? sellingUom,
         decimal unitPrice,
@@ -176,8 +415,17 @@ public sealed partial class PoPurchaseInquiryService
         decimal taxAmt,
         bool isInclusive,
         string? currency,
-        decimal currRate) =>
-        new()
+        decimal currRate,
+        decimal cnNetAdjustment,
+        bool hasCn,
+        bool netCreditNotes)
+    {
+        var effectiveNet = netCreditNotes ? Math.Max(0m, netAmount - cnNetAdjustment) : netAmount;
+        var resolvedStdUom = !string.IsNullOrWhiteSpace(stdUom) ? stdUom : sellingUom;
+        var resolvedUom = !string.IsNullOrWhiteSpace(sellingUom) ? sellingUom : stdUom;
+        var effStdQty = PoPriceNormalizationCalc.ResolveEffectiveStdQty(qty, stdQty, stdCustPsize, sellingUom, stdUom);
+
+        return new PoPurchasePriceHistoryRow
         {
             DocDate = docDate,
             DocNo = docNo,
@@ -190,14 +438,21 @@ public sealed partial class PoPurchaseInquiryService
             PoRelNo = poRelNo,
             Qty = qty,
             Uom = !string.IsNullOrWhiteSpace(stdUom) ? stdUom : sellingUom,
+            EffectiveStdQty = effStdQty,
+            StdUom = resolvedStdUom,
             UnitPrice = unitPrice,
             ItemDiscAmount = ComputeItemDiscAmount(amount, netAmount, taxAmt, isInclusive),
-            NetAmount = netAmount,
-            NetUnitPrice = qty != 0m ? netAmount / qty : null,
+            NetAmount = effectiveNet,
+            CreditNoteAdjustment = cnNetAdjustment,
+            HasCreditNote = hasCn,
+            NetUnitPrice = qty != 0m ? effectiveNet / qty : null,
+            NetStdUnitPrice = PoPriceNormalizationCalc.ComputeUnitPrice(effectiveNet, effStdQty),
             Currency = currency,
             CurrRate = currRate,
-            LocalAmount = ComputeLocalAmount(netAmount, currRate)
+            LocalAmount = ComputeLocalAmount(effectiveNet, currRate),
+            LocalNetStdUnitPrice = PoPriceNormalizationCalc.ComputeLocalUnitPrice(effectiveNet, currRate, effStdQty)
         };
+    }
 
     // ============================ PO Matching ============================
 

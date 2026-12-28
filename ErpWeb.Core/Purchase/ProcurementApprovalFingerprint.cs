@@ -57,7 +57,13 @@ public static class ProcurementApprovalFingerprint
                 .Append(F(d.ItemDiscount1)).Append(',')
                 .Append(d.DiscountType1).Append(',')
                 .Append(d.PrNo).Append(',')
-                .Append(d.PrLineNo).Append(';');
+                .Append(d.PrLineNo);
+            if (!string.IsNullOrWhiteSpace(d.PriceOverrideReason))
+            {
+                sb.Append(',').Append(d.PriceOverrideReason.Trim());
+            }
+
+            sb.Append(';');
         }
 
         return Hash(sb.ToString());

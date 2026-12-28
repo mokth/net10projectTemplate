@@ -28,7 +28,9 @@ public sealed partial class PoPurchaseInquiryService : IPoPurchaseInquiryService
         MenuCodes.PurchaseMatching,
         MenuCodes.PurchaseDeliveryPerformance,
         MenuCodes.PurchaseWorkbench,
-        MenuCodes.PurchaseKpi
+        MenuCodes.PurchaseKpi,
+        MenuCodes.PurchasePriceAnalysis,
+        MenuCodes.PurchaseMarginErosion
     };
 
     private const int DefaultPageSize = 50;

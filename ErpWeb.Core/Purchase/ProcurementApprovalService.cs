@@ -20,14 +20,18 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
     private readonly IAccessRightService _accessRights;
+    private readonly IPoPriceBenchmarkService? _priceBenchmarks;
+
     public ProcurementApprovalService(
         IDbContextFactory<AppDbContext> dbFactory,
         IInventoryTenantContext tenant,
-        IAccessRightService accessRights)
+        IAccessRightService accessRights,
+        IPoPriceBenchmarkService? priceBenchmarks = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
         _accessRights = accessRights;
+        _priceBenchmarks = priceBenchmarks;
     }
 
     public async Task<ProcurementApprovalResult> GetPolicyAsync(string docType, CancellationToken cancellationToken = default)
@@ -339,6 +343,8 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
             }
 
             await db.Entry(header).Collection(x => x.Details).LoadAsync(cancellationToken);
+            var priceBreaches = await PoPriceBenchmarkService.FindPoContractToleranceBreachesAsync(
+                db, scope.CompanyCode, scope.BranchCode!, header, cancellationToken);
             var result = await SubmitLockedAsync(
                 db, scope, type, docNo, header.PoRelNo, header.CreatedBy, header.CreatedDate,
                 header.Status, RecvOrConsumed: header.Details.Any(x => x.RecvQty > 0m),
@@ -346,7 +352,8 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
                 ProcurementApprovalFingerprint.TotalsForPo(header),
                 header.Discount,
                 request.IdempotencyKey,
-                cancellationToken);
+                cancellationToken,
+                hasPriceToleranceBreach: priceBreaches.Count > 0);
             if (!result.Succeeded)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -772,6 +779,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
         string? vendorOrRequester = null;
         string currency = instance?.Currency ?? string.Empty;
         decimal total = instance?.Total ?? 0m;
+        PoDocumentPriceBenchmarkSummary? priceBenchmark = null;
         if (type == ProcurementApprovalDocTypes.Pr)
         {
             var header = await db.PoPrs.AsNoTracking().Include(x => x.Details)
@@ -801,6 +809,35 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
             var t = ProcurementApprovalFingerprint.TotalsForPo(header);
             currency = t.Currency;
             total = t.Total;
+
+            if (canViewCost && _priceBenchmarks is not null && header.Details.Count > 0)
+            {
+                var lineInputs = header.Details
+                    .OrderBy(d => d.Line)
+                    .Select(d => new PoLinePriceCheckInput
+                    {
+                        LineNo = d.Line,
+                        ItemCode = d.ICode,
+                        Description = d.IDesc,
+                        PurchaseQty = d.PoPurQty,
+                        PurchaseUom = d.PurchaseUom,
+                        PackSize = d.PackSz,
+                        StdQty = d.PoQty,
+                        StdUom = d.StdUom,
+                        UnitPrice = d.PoUnitPrice,
+                        NetAmount = d.NetAmount,
+                        PriceOverrideReason = d.PriceOverrideReason
+                    })
+                    .ToList();
+
+                priceBenchmark = await _priceBenchmarks.EvaluatePoLinesAsync(
+                    MenuCodes.PurchaseOrder,
+                    header.VendCode,
+                    currency,
+                    lineInputs,
+                    header.PoDate,
+                    cancellationToken);
+            }
         }
 
         var history = await db.ProcurementApprovalEvents.AsNoTracking()
@@ -821,6 +858,7 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
                 Currency = currency,
                 Total = canViewCost ? total : null,
                 AmountHidden = !canViewCost,
+                PriceBenchmark = canViewCost ? priceBenchmark : null,
                 Instance = instance is null ? null : MapInstance(instance),
                 History = history.Select(MapEvent).ToList()
             }
@@ -1070,7 +1108,8 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
         (decimal Gross, decimal Taxes, decimal Total, string Currency) totals,
         decimal headerDiscount,
         string? idempotencyKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool hasPriceToleranceBreach = false)
     {
         if (headerDiscount != 0m)
         {
@@ -1129,6 +1168,17 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
         if (band is null)
         {
             return ProcurementApprovalResult.Fail("No approval amount band covers this document total.");
+        }
+
+        var escalatedForPriceBreach = false;
+        if (band.NotRequired && hasPriceToleranceBreach)
+        {
+            var escalationBand = bands.FirstOrDefault(x => !x.NotRequired && x.Levels.Count > 0);
+            if (escalationBand is not null)
+            {
+                band = escalationBand;
+                escalatedForPriceBreach = true;
+            }
         }
 
         var maxCycle = await db.ProcurementApprovalInstances
@@ -1196,7 +1246,10 @@ public sealed class ProcurementApprovalService : IProcurementApprovalService
 
             instance.Status = ProcurementApprovalStatuses.Pending;
             instance.CurrentLevel = band.Levels.Min(x => x.Sequence);
-            AddEvent(instance, actor, ProcurementApprovalEventTypes.Submitted, null, instance.Status, null, idempotencyKey, now);
+            var submitReason = escalatedForPriceBreach
+                ? "Escalated from no-approval band: PO line exceeds supplier agreed price tolerance."
+                : (hasPriceToleranceBreach ? "Contains line(s) exceeding supplier agreed price tolerance." : null);
+            AddEvent(instance, actor, ProcurementApprovalEventTypes.Submitted, null, instance.Status, submitReason, idempotencyKey, now);
         }
 
         Touch(db, instance);

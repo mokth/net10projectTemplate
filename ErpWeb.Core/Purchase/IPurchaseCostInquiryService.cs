@@ -1,6 +1,17 @@
+using ErpWeb.Core.Inventory;
 using ErpWeb.Model.Entities.Purchase;
 
 namespace ErpWeb.Core.Purchase;
+
+public static class PurchaseCostInquiryPresets
+{
+    public const string All = "ALL";
+    public const string UnfavourablePpv = "UNFAVOURABLE_PPV";
+    public const string FavourablePpv = "FAVOURABLE_PPV";
+    public const string WithLandedCost = "WITH_LANDED_COST";
+    public const string ConsumedVariance = "CONSUMED_VARIANCE";
+    public const string Unresolved = "UNRESOLVED";
+}
 
 /// <summary>
 /// Read-only procurement costing inquiry. The report is intentionally built from immutable
@@ -9,6 +20,11 @@ namespace ErpWeb.Core.Purchase;
 public interface IPurchaseCostInquiryService
 {
     Task<PurchaseCostInquiryPage> SearchAsync(
+        PurchaseCostInquiryQuery? query = null,
+        CancellationToken cancellationToken = default);
+
+    Task<IvMasterOperationResult<PurchaseCostInquiryPage>> SearchAuthorizedAsync(
+        string menuCode,
         PurchaseCostInquiryQuery? query = null,
         CancellationToken cancellationToken = default);
 }
@@ -21,6 +37,7 @@ public sealed class PurchaseCostInquiryQuery
     public string? PoNo { get; set; }
     public string? ItemCode { get; set; }
     public string? PiDocNo { get; set; }
+    public string? Preset { get; set; }
     public bool IncludeUnresolvedRows { get; set; } = true;
     public int Skip { get; set; }
     public int Take { get; set; } = 50;
@@ -57,6 +74,7 @@ public sealed class PurchaseCostInquiryTotals
 /// </summary>
 public sealed class PurchaseCostInquiryRow
 {
+    public string RowKey => $"{PiDocNo}|{PiLineNo}|{PoNo}|{PoRelNo}|{PoLineNo}";
     public string VendorCode { get; init; } = string.Empty;
     public string? VendorName { get; init; }
     public string PoNo { get; init; } = string.Empty;
@@ -77,6 +95,10 @@ public sealed class PurchaseCostInquiryRow
     public decimal InventoryCapitalizedVariance { get; init; }
     public decimal ConsumedVariance { get; init; }
     public decimal LandedCost { get; init; }
+    public decimal? EffectiveLandedUnitCost =>
+        SettledBaseQty > 0m
+            ? decimal.Round((PiActualCost + LandedCost) / SettledBaseQty, 6, MidpointRounding.AwayFromZero)
+            : null;
 
     public string CostMethod { get; init; } = string.Empty;
     public string ValuationStatus { get; init; } = string.Empty;

@@ -230,6 +230,8 @@
             Icon="fa-solid fa-list-check" />
       <Menu Code="PO_SUPPLIER_SUBGROUP" Name="Supplier Subgroups" Route="/purchase/lookups/SUPPLIER_SUBGROUP" SortOrder="8"
             Icon="fa-solid fa-list-check" />
+      <Menu Code="PO_VENDOR_ITEM" Name="Supplier Price List" Route="/purchase/vendor-items" SortOrder="10"
+            Icon="fa-solid fa-hand-holding-dollar" />
     </Menu>
     <Menu Code="PO_TRANSACTIONS" Name="Transactions" SortOrder="2" Icon="fa-solid fa-arrows-rotate">
       <Menu Code="PO_PR" Name="Purchase Requisition" Route="/purchase/requisitions" SortOrder="1"
@@ -288,6 +290,12 @@
               IsActive="false" Icon="fa-solid fa-phone" />
       <Menu Code="PO_PROC_KPI" Name="Procurement KPI" Route="/purchase/inquiry/kpi" SortOrder="11"
             IsActive="false" Icon="fa-solid fa-chart-column" />
+      <Menu Code="PO_PRICE_ANALYSIS" Name="Purchase Price Analysis" Route="/purchase/inquiry/price-analysis" SortOrder="14"
+            Icon="fa-solid fa-magnifying-glass-dollar" />
+      <Menu Code="PO_COST_VARIANCE" Name="Purchase Cost &amp; Variance (PPV)" Route="/purchase/inquiry/cost-variance" SortOrder="15"
+            Icon="fa-solid fa-scale-unbalanced" />
+      <Menu Code="PO_MARGIN_EROSION" Name="Margin Erosion Watchlist" Route="/purchase/inquiry/margin-erosion" SortOrder="16"
+            Icon="fa-solid fa-triangle-exclamation" />
     </Menu>
     <Menu Code="DYN_RPT_PO" Name="Dynamic Reports" Route="/reports/dynamic/procurement" SortOrder="5"
           Icon="fa-solid fa-chart-column" />

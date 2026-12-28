@@ -22,6 +22,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     [Inject] private IPoOrderService Orders { get; set; } = default!;
     [Inject] private IPoOrderAttachmentService Attachments { get; set; } = default!;
     [Inject] private IProcurementApprovalService Approval { get; set; } = default!;
+    [Inject] private IPoPriceBenchmarkService PriceBenchmarks { get; set; } = default!;
     [Inject] private ICurrentDateService Dates { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
     [Inject] private IJSRuntime JsRuntime { get; set; } = default!;
@@ -166,8 +167,58 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected IReadOnlyList<PoOrderShipToLookupRow> ShipToOptions => _shipToOptions;
     protected int? ShipToLine => _shipToLine;
     protected PoOrderLineVm Popup { get; set; } = new();
+    protected PoItemPriceBenchmark? PopupBenchmark { get; private set; }
+    protected PoDocumentPriceBenchmarkSummary? DocumentBenchmark { get; private set; }
+    private readonly Dictionary<short, PoLinePriceEvaluation> _lineEvaluations = new();
+    private int _popupBenchmarkSeq;
+    private int _docBenchmarkSeq;
 
     protected IReadOnlyList<string> DiscountTypes { get; } = ["%", "AMOUNT"];
+    protected IReadOnlyList<string> PriceOverridePresets { get; } =
+    [
+        "Urgent spot buy",
+        "Supplier price revision",
+        "Small MOQ surcharge",
+        "FX / Freight surge"
+    ];
+
+    protected bool PopupRequiresOverrideReason
+    {
+        get
+        {
+            if (!CanViewCost
+                || PopupLockedByReceipt
+                || PopupBenchmark?.AgreedVendorPrice is not { } ag
+                || ag.StdUnitPrice is not decimal agreedStd
+                || agreedStd <= 0m
+                || ag.PriceTolerancePct <= 0m)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ag.Currency) && !string.IsNullOrWhiteSpace(CurCode)
+                && !string.Equals(ag.Currency, CurCode, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var effStdQty = PoPriceNormalizationCalc.ResolveEffectiveStdQty(
+                Popup.PoPurQty, 0m, Popup.PackSz, Popup.PurchaseUom, Popup.StdUom);
+            var candStd = PoPriceNormalizationCalc.ComputeUnitPrice(PopupCalc.NetAmount, effStdQty);
+            var varPct = PoPriceNormalizationCalc.ComputeVariancePct(candStd, agreedStd);
+            return varPct is decimal vp && vp > ag.PriceTolerancePct;
+        }
+    }
+
+    protected void ApplyPriceOverridePreset(string preset)
+    {
+        if (!CanEditDocument)
+        {
+            return;
+        }
+
+        Popup.PriceOverrideReason = preset;
+    }
 
     protected bool IsNewMode => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsEditMode => string.Equals(Mode, "edit", StringComparison.OrdinalIgnoreCase);
@@ -361,6 +412,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         TempDocId = null;
         await LoadApprovalAsync();
         await LoadAttachmentsAsync();
+        await RefreshDocumentBenchmarksAsync();
         if (PostSaveNotices.TryConsume(Navigation, out var savedNotice))
         {
             StatusMessage = savedNotice;
@@ -406,6 +458,8 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         Revisions = [];
         Gross = Taxes = Total = 0m;
         _rowVersion = [];
+        DocumentBenchmark = null;
+        _lineEvaluations.Clear();
     }
 
     private async Task InitializeCopyAsync()
@@ -438,6 +492,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         ApplyDocument(copy.Document);
         TempDocId = temp.TempDocId;
         AttachmentRows = [];
+        await RefreshDocumentBenchmarksAsync();
         StatusMessage = $"Copied from {PoNo}";
     }
 
@@ -566,6 +621,8 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         _pendingVendCode = null;
         Lines.Clear();
         _clearLinesOnSupplierChange = true;
+        DocumentBenchmark = null;
+        _lineEvaluations.Clear();
         await ApplySupplierAsync(next);
         RecalcDocument();
         MarkDirty();
@@ -705,6 +762,8 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         }
 
         _editingLine = null;
+        PopupBenchmark = null;
+        ++_popupBenchmarkSeq;
         Popup = new PoOrderLineVm
         {
             PoPurQty = 1m,
@@ -719,7 +778,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         PopupVisible = true;
     }
 
-    protected void EditLine(PoOrderLineVm line)
+    protected async Task EditLine(PoOrderLineVm line)
     {
         if (!CanEditLine(line))
         {
@@ -729,10 +788,12 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         _editingLine = line;
         Popup = line.Clone();
         PopupError = null;
+        PopupBenchmark = null;
         PopupVisible = true;
+        await LoadPopupBenchmarkAsync(applyAgreedDefaults: false);
     }
 
-    protected void RemoveLine(PoOrderLineVm line)
+    protected async Task RemoveLine(PoOrderLineVm line)
     {
         if (!CanDeleteLine(line))
         {
@@ -743,6 +804,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         Renumber();
         RecalcDocument();
         MarkDirty();
+        await RefreshDocumentBenchmarksAsync();
     }
 
     protected bool CanEditLine(PoOrderLineVm line) => CanMutateLines;
@@ -757,10 +819,12 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
 
         Popup.ICode = null;
         Popup.IDesc = null;
+        PopupBenchmark = null;
+        ++_popupBenchmarkSeq;
         RecalcPopupDerived();
     }
 
-    protected void OnPopupItemSelected(PoPurchasingItemLookupRow item)
+    protected async Task OnPopupItemSelected(PoPurchasingItemLookupRow item)
     {
         if (!CanEditPopupIdentity)
         {
@@ -784,6 +848,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         Popup.ToWarehouse = item.DefWarehouse ?? Popup.ToWarehouse;
         Popup.CurCode = CurCode;
         RecalcPopupDerived();
+        await LoadPopupBenchmarkAsync(applyAgreedDefaults: true);
     }
 
     protected void OnPopupQtyOrPriceChanged()
@@ -796,7 +861,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         RecalcPopupDerived();
     }
 
-    protected void OnPopupSave()
+    protected async Task OnPopupSave()
     {
         if (string.IsNullOrWhiteSpace(Popup.ICode))
         {
@@ -832,6 +897,12 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
             }
         }
 
+        if (PopupRequiresOverrideReason && string.IsNullOrWhiteSpace(Popup.PriceOverrideReason))
+        {
+            PopupError = "Unit price exceeds supplier agreed price tolerance. Please provide a Price Override Reason.";
+            return;
+        }
+
         Popup.EtaDate = Popup.EtaDate?.Date;
         Popup.CurCode = CurCode;
         RecalcPopupDerived();
@@ -855,6 +926,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         RecalcDocument();
         MarkDirty();
         PopupVisible = false;
+        await RefreshDocumentBenchmarksAsync();
     }
 
     protected async Task OpenPrPickerAsync()
@@ -919,7 +991,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         line.RemainingQty > 0m
         && (string.IsNullOrWhiteSpace(VendCode) || string.Equals(line.VendorCd, VendCode, StringComparison.OrdinalIgnoreCase));
 
-    protected void AddSelectedPrLines()
+    protected async Task AddSelectedPrLines()
     {
         var selected = PrRemainingLines.Where(x => x.Selected && CanUsePrLine(x)).ToList();
         if (selected.Count == 0)
@@ -941,6 +1013,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         RecalcDocument();
         MarkDirty();
         PrPickerVisible = false;
+        await RefreshDocumentBenchmarksAsync();
     }
 
     protected async Task OnSaveAsync()
@@ -1009,6 +1082,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
             }
 
             await LoadApprovalAsync();
+            await RefreshDocumentBenchmarksAsync();
             StatusMessage = savedMessage;
         }
         finally
@@ -1057,6 +1131,176 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
             PoNo,
             (short)PoRelNoDisplay,
             _cts.Token);
+    }
+
+    protected PoLinePriceEvaluation? GetLinePriceEvaluation(short lineNo) =>
+        CanViewCost && _lineEvaluations.TryGetValue(lineNo, out var eval) ? eval : null;
+
+    protected decimal? GetPopupLiveVariancePct(out string referenceLabel, out bool exceedsTolerance)
+    {
+        referenceLabel = string.Empty;
+        exceedsTolerance = false;
+        if (!CanViewCost || PopupBenchmark is null || PopupBenchmark.CostHidden)
+        {
+            return null;
+        }
+
+        var effStdQty = PoPriceNormalizationCalc.ResolveEffectiveStdQty(
+            Popup.PoPurQty, 0m, Popup.PackSz, Popup.PurchaseUom, Popup.StdUom);
+        var candStdPrice = PoPriceNormalizationCalc.ComputeUnitPrice(PopupCalc.NetAmount, effStdQty);
+        if (candStdPrice is null)
+        {
+            return null;
+        }
+
+        decimal? refPrice = null;
+        if (PopupBenchmark.LastPaidSameVendor?.NetStdUnitPrice is decimal pSame && pSame > 0m
+            && string.Equals(CurCode, PopupBenchmark.LastPaidSameVendor.Currency, StringComparison.OrdinalIgnoreCase))
+        {
+            refPrice = pSame;
+            referenceLabel = "vs Last Paid (Supplier)";
+        }
+        else if (string.Equals(CurCode, "MYR", StringComparison.OrdinalIgnoreCase)
+                 && PopupBenchmark.LastPaidSameVendor?.LocalNetStdUnitPrice is decimal pSameMyr && pSameMyr > 0m)
+        {
+            refPrice = pSameMyr;
+            referenceLabel = "vs Last Paid (MYR)";
+        }
+        else if (PopupBenchmark.AgreedVendorPrice?.StdUnitPrice is decimal pAgreed && pAgreed > 0m
+                 && (string.IsNullOrWhiteSpace(PopupBenchmark.AgreedVendorPrice.Currency)
+                     || string.Equals(CurCode, PopupBenchmark.AgreedVendorPrice.Currency, StringComparison.OrdinalIgnoreCase)))
+        {
+            refPrice = pAgreed;
+            referenceLabel = "vs Agreed Price";
+        }
+        else if (PopupBenchmark.LastPaidAnyVendor?.NetStdUnitPrice is decimal pAny && pAny > 0m
+                 && string.Equals(CurCode, PopupBenchmark.LastPaidAnyVendor.Currency, StringComparison.OrdinalIgnoreCase))
+        {
+            refPrice = pAny;
+            referenceLabel = $"vs Last ({PopupBenchmark.LastPaidAnyVendor.VendorCode})";
+        }
+        else if (string.Equals(CurCode, "MYR", StringComparison.OrdinalIgnoreCase)
+                 && PopupBenchmark.LastPaidAnyVendor?.LocalNetStdUnitPrice is decimal pAnyMyr && pAnyMyr > 0m)
+        {
+            refPrice = pAnyMyr;
+            referenceLabel = $"vs Last ({PopupBenchmark.LastPaidAnyVendor.VendorCode})";
+        }
+
+        var pct = PoPriceNormalizationCalc.ComputeVariancePct(candStdPrice, refPrice);
+        var tol = PopupBenchmark.AgreedVendorPrice?.PriceTolerancePct ?? 0m;
+        if (pct is decimal vp && vp > tol)
+        {
+            exceedsTolerance = true;
+        }
+
+        return pct;
+    }
+
+    private async Task LoadPopupBenchmarkAsync(bool applyAgreedDefaults)
+    {
+        if (!CanViewCost || string.IsNullOrWhiteSpace(Popup.ICode))
+        {
+            PopupBenchmark = null;
+            return;
+        }
+
+        var seq = ++_popupBenchmarkSeq;
+        var bench = await PriceBenchmarks.GetItemBenchmarkAsync(
+            MenuCodes.PurchaseOrder,
+            new PoPriceBenchmarkRequest
+            {
+                ItemCode = Popup.ICode,
+                VendorCode = VendCode,
+                Currency = CurCode,
+                PurchaseUom = Popup.PurchaseUom,
+                PackSize = Popup.PackSz,
+                StdUom = Popup.StdUom,
+                AsOfDate = PoDate ?? Dates.Today
+            },
+            _cts.Token);
+
+        if (_disposed || seq != _popupBenchmarkSeq)
+        {
+            return;
+        }
+
+        PopupBenchmark = bench;
+
+        if (applyAgreedDefaults && CanEditDocument && bench.AgreedVendorPrice is { } agreed)
+        {
+            var curMatches = string.IsNullOrWhiteSpace(agreed.Currency)
+                             || string.Equals(agreed.Currency, CurCode, StringComparison.OrdinalIgnoreCase);
+            if (curMatches && agreed.UnitPrice > 0m)
+            {
+                var uomMatches = string.IsNullOrWhiteSpace(agreed.PurchaseUom)
+                                 || string.Equals(agreed.PurchaseUom, Popup.PurchaseUom, StringComparison.OrdinalIgnoreCase);
+                if (uomMatches)
+                {
+                    Popup.PoUnitPrice = agreed.UnitPrice;
+                }
+                else if (agreed.StdUnitPrice is decimal stdPrice && Popup.PackSz > 0m)
+                {
+                    Popup.PoUnitPrice = decimal.Round(stdPrice * Popup.PackSz, 4, MidpointRounding.AwayFromZero);
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(Popup.VendorPartNo) && !string.IsNullOrWhiteSpace(agreed.VendorPartNo))
+            {
+                Popup.VendorPartNo = agreed.VendorPartNo;
+            }
+
+            if (Popup.EtaDate is null && agreed.LeadTimeDays is > 0)
+            {
+                Popup.EtaDate = (PoDate ?? Dates.Today).Date.AddDays(agreed.LeadTimeDays.Value);
+            }
+
+            RecalcPopupDerived();
+        }
+    }
+
+    private async Task RefreshDocumentBenchmarksAsync()
+    {
+        if (!CanViewCost || Lines.Count == 0)
+        {
+            DocumentBenchmark = null;
+            _lineEvaluations.Clear();
+            return;
+        }
+
+        var seq = ++_docBenchmarkSeq;
+        var inputs = Lines.Select(l => new PoLinePriceCheckInput
+        {
+            LineNo = l.Line,
+            ItemCode = l.ICode,
+            Description = l.IDesc,
+            PurchaseQty = l.PoPurQty,
+            PurchaseUom = l.PurchaseUom,
+            PackSize = l.PackSz,
+            StdQty = PoOrderCalc.ComputeStdQty(l.PoPurQty, l.PackSz <= 0m ? 1m : l.PackSz),
+            StdUom = l.StdUom,
+            UnitPrice = l.PoUnitPrice,
+            NetAmount = l.NetAmount
+        }).ToList();
+
+        var summary = await PriceBenchmarks.EvaluatePoLinesAsync(
+            MenuCodes.PurchaseOrder,
+            VendCode,
+            CurCode,
+            inputs,
+            PoDate ?? Dates.Today,
+            _cts.Token);
+
+        if (_disposed || seq != _docBenchmarkSeq)
+        {
+            return;
+        }
+
+        DocumentBenchmark = summary;
+        _lineEvaluations.Clear();
+        foreach (var ev in summary.Lines)
+        {
+            _lineEvaluations[ev.LineNo] = ev;
+        }
     }
 
     protected async Task OnSubmitApprovalAsync()
@@ -1159,6 +1403,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         ApplyDocument(result.Document);
         await LoadApprovalAsync();
         await LoadAttachmentsAsync();
+        await RefreshDocumentBenchmarksAsync();
         _isDirty = false;
         ValidationErrors.Clear();
         StatusMessage = "Loaded latest version.";
@@ -1609,6 +1854,7 @@ public sealed class PoOrderLineVm
     public bool IsInclusive { get; set; }
     public string? ToWarehouse { get; set; }
     public string? Requester { get; set; }
+    public string? PriceOverrideReason { get; set; }
     public bool IsReceived => RecvQty > 0m;
     public bool HasPartialInvoice => InvoicedQty > 0m && InvoiceableQty > 0m;
     public string PrReference => string.IsNullOrWhiteSpace(PrNo) ? string.Empty : $"{PrNo}/{PrLineNo}";
@@ -1662,7 +1908,8 @@ public sealed class PoOrderLineVm
             TaxAmount = dto.TaxAmount,
             IsInclusive = dto.IsInclusive,
             ToWarehouse = dto.ToWarehouse,
-            Requester = dto.Requester
+            Requester = dto.Requester,
+            PriceOverrideReason = dto.PriceOverrideReason
         };
 
     public static PoOrderLineVm FromPrLine(PoPrRemainingLineVm dto) =>
@@ -1735,7 +1982,8 @@ public sealed class PoOrderLineVm
             TaxAmount = TaxAmount,
             IsInclusive = IsInclusive,
             ToWarehouse = ToWarehouse,
-            Requester = Requester
+            Requester = Requester,
+            PriceOverrideReason = PriceOverrideReason
         };
 
     public PoOrderLineVm Clone()

@@ -1,0 +1,176 @@
+@page "/purchase/inquiry/cost-variance"
+@inherits PoInquiryPageBase
+@using ErpWeb.Core.Purchase
+
+<PageTitle>Purchase Cost &amp; Variance (PPV)</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PurchaseCostVariance">
+    <div class="iv-page">
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(NavMessage))
+        {
+            <div class="iv-toast iv-toast--warn" role="status">
+                <span>@NavMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissNavMessage" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-scale-unbalanced"></i></div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Purchase · Costing Inquiry</p>
+                <h1 class="iv-title">Purchase Cost &amp; Variance (PPV)</h1>
+                <div class="iv-chips" aria-busy="@TotalsLoading">
+                    <button type="button" class="@PresetChipClass(PurchaseCostInquiryPresets.All)" @onclick="() => OnPresetClickAsync(PurchaseCostInquiryPresets.All)">
+                        All (@(TotalsLoading ? "…" : TotalCount.ToString("N0")))
+                    </button>
+                    <button type="button" class="@PresetChipClass(PurchaseCostInquiryPresets.UnfavourablePpv)" @onclick="() => OnPresetClickAsync(PurchaseCostInquiryPresets.UnfavourablePpv)">
+                        PI &gt; GR PPV
+                    </button>
+                    <button type="button" class="@PresetChipClass(PurchaseCostInquiryPresets.FavourablePpv)" @onclick="() => OnPresetClickAsync(PurchaseCostInquiryPresets.FavourablePpv)">
+                        PI &lt; GR PPV
+                    </button>
+                    <button type="button" class="@PresetChipClass(PurchaseCostInquiryPresets.WithLandedCost)" @onclick="() => OnPresetClickAsync(PurchaseCostInquiryPresets.WithLandedCost)">
+                        With Landed Cost
+                    </button>
+                    <button type="button" class="@PresetChipClass(PurchaseCostInquiryPresets.ConsumedVariance)" @onclick="() => OnPresetClickAsync(PurchaseCostInquiryPresets.ConsumedVariance)">
+                        Consumed Variance
+                    </button>
+                    <button type="button" class="@PresetChipClass(PurchaseCostInquiryPresets.Unresolved)" @onclick="() => OnPresetClickAsync(PurchaseCostInquiryPresets.Unresolved)">
+                        Unresolved (@(TotalsLoading ? "…" : Totals.UnresolvedLineCount.ToString("N0")))
+                    </button>
+                </div>
+                <div class="iv-chips mt-1" aria-busy="@TotalsLoading">
+                    <span class="iv-chip">GR Cost: MYR @(TotalsLoading ? "…" : Totals.GrReceiptCost.ToString("N2"))</span>
+                    <span class="iv-chip">PI Actual: MYR @(TotalsLoading ? "…" : Totals.PiActualCost.ToString("N2"))</span>
+                    <span class="iv-chip @(Totals.PiVariance > 0m ? "iv-chip--active" : string.Empty)">
+                        PPV: MYR @(TotalsLoading ? "…" : Totals.PiVariance.ToString("N2"))
+                    </span>
+                    <span class="iv-chip">Landed: MYR @(TotalsLoading ? "…" : Totals.LandedCost.ToString("N2"))</span>
+                    <span class="iv-chip">Cap. to Stock: MYR @(TotalsLoading ? "…" : Totals.InventoryCapitalizedVariance.ToString("N2"))</span>
+                    <span class="iv-chip">Consumed Var: MYR @(TotalsLoading ? "…" : Totals.ConsumedVariance.ToString("N2"))</span>
+                    @if (!string.IsNullOrWhiteSpace(ScopeBranchCode))
+                    {
+                        <span class="iv-chip">Branch: @ScopeBranchCode</span>
+                    }
+                </div>
+            </div>
+        </header>
+
+        <section class="iv-card">
+            <div class="iv-toolbar-row">
+                <div class="iv-toolbar-row__search">
+                    <PoSupplierPicker SuppCode="@SuppCode"
+                                      SuppCodeChanged="@OnSupplierChangedAsync"
+                                      NullText="All suppliers" />
+                </div>
+                <div class="iv-toolbar-row__search">
+                    <IvStockMasterPicker ICode="@ItemCode"
+                                         ICodeChanged="@OnToolbarItemChangedAsync"
+                                         NullText="All items" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="FILTER"
+                          IconCssClass="fa-solid fa-filter"
+                          Click="@OpenFilterPopup" />
+            </div>
+
+            @if (IsBootstrapping)
+            {
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            }
+            else
+            {
+                <div class="iv-list-desktop">
+                    <CommonDataGridEx T="PurchaseCostInquiryRow"
+                                      Columns="@Columns"
+                                      Buttons="@Buttons"
+                                      ActionButtons="@ActionButtons"
+                                      KeyName="@nameof(PurchaseCostInquiryRow.RowKey)"
+                                      GridKey="po-cost-variance"
+                                      Title="Purchase cost settlement, PPV & landed cost"
+                                      CustomDataSource="@DataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
+                                      ShowSearchBox="false"
+                                      ShowFilterRow="false"
+                                      ShowGroupPanel="false"
+                                      allowSelect="false"
+                                      OnGridInstance="@OnGridInstance"
+                                      OnButtonEventHandle="@OnButtonClick"
+                                      OnActionEventHandle="@OnActionClick" />
+                </div>
+            }
+        </section>
+
+        <p class="iv-subtitle">
+            Built from immutable sealed receipt-cost settlements and purchase cost adjustments in MYR base currency.
+            PO Provisional Cost is shown in the original PO currency when exact purchase-to-base UOM conversion is verifiable.
+        </p>
+    </div>
+
+    <DxPopup HeaderText="Filter purchase cost &amp; variance"
+             CloseOnOutsideClick="false"
+             Width="min(94vw, 720px)"
+             CssClass="common-popup"
+             @bind-Visible="@FilterPopupVisible">
+        <Content>
+            <div class="iv-popup-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="PI Date from" ColSpanMd="6">
+                        <Template>
+                            <DxDateEdit @bind-Date="@DraftDateFrom"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="PI Date to" ColSpanMd="6">
+                        <Template>
+                            <DxDateEdit @bind-Date="@DraftDateTo"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="PO No." ColSpanMd="6">
+                        <Template>
+                            <DxTextBox @bind-Text="@DraftPoNo"
+                                       NullText="All POs"
+                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Invoice Doc No." ColSpanMd="6">
+                        <Template>
+                            <DxTextBox @bind-Text="@DraftPiDocNo"
+                                       NullText="All posted purchase invoices"
+                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Include unresolved" ColSpanMd="12">
+                        <Template>
+                            <DxCheckBox @bind-Checked="@DraftIncludeUnresolved">
+                                Show invoices without sealed receipt valuation evidence
+                            </DxCheckBox>
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="@ClearCostFiltersAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="@ApplyCostFiltersAsync" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+</MenuAuthorize>

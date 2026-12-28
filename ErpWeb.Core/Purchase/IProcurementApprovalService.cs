@@ -110,6 +110,7 @@ public sealed class ProcurementApprovalPreview
     public string Currency { get; init; } = string.Empty;
     public decimal? Total { get; init; }
     public bool AmountHidden { get; init; }
+    public PoDocumentPriceBenchmarkSummary? PriceBenchmark { get; init; }
     public ProcurementApprovalInstanceDto? Instance { get; init; }
     public IReadOnlyList<ProcurementApprovalEventRow> History { get; init; } = [];
 }

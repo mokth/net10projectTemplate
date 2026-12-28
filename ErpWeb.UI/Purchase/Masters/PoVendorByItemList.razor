@@ -1,0 +1,350 @@
+@page "/purchase/vendor-items"
+@inherits PageBase
+
+<PageTitle>Supplier Price List</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PurchaseVendorByItem">
+    <div class="iv-page">
+        @if (!string.IsNullOrWhiteSpace(StatusMessage))
+        {
+            <div class="iv-toast iv-toast--ok" role="status">
+                <span>@StatusMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage) && !PopupVisible)
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-hand-holding-dollar"></i></div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Purchase · Master</p>
+                <h1 class="iv-title">Supplier Price List</h1>
+                <div class="iv-chips">
+                    <span class="iv-chip">@TotalCount.ToString("N0") agreed item-supplier price(s)</span>
+                    @if (HasActiveFilters)
+                    {
+                        <span class="iv-chip iv-chip--active">Filtered</span>
+                    }
+                    @if (!CanViewCost)
+                    {
+                        <span class="iv-chip">Prices hidden (VIEW_COST required)</span>
+                    }
+                </div>
+            </div>
+        </header>
+
+        <section class="iv-card">
+            <div class="iv-toolbar-row">
+                <div class="iv-toolbar-row__search erp-inline-search">
+                    <label class="erp-inline-search__caption" for="po-vendor-item-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="po-vendor-item-search"
+                                   Text="@SearchText"
+                                   TextChanged="@OnSearchTextChanged"
+                                   TextExpression="@(() => SearchText)"
+                                   BindValueMode="BindValueMode.OnInput"
+                                   NullText="Search supplier, item code, description, vendor part no…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   CssClass="w-100" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@ApplySearchAsync"
+                              aria-label="Search supplier price list"
+                              title="Search supplier price list" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="FILTER"
+                          IconCssClass="fa-solid fa-filter"
+                          Click="@OpenFilterPopup" />
+            </div>
+
+            @if (IsBootstrapping)
+            {
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            }
+            else
+            {
+                <div class="iv-list-desktop">
+                    <CommonDataGridEx T="PoVendorByItemListRow"
+                                      Columns="@Columns"
+                                      Buttons="@ToolbarButtons"
+                                      ActionButtons="@RowActionButtons"
+                                      KeyName="@nameof(PoVendorByItemListRow.Id)"
+                                      GridKey="po-vendor-by-item-list"
+                                      Title="Supplier price list"
+                                      CustomDataSource="@DataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
+                                      ShowSearchBox="false"
+                                      ShowFilterRow="false"
+                                      ShowGroupPanel="false"
+                                      allowSelect="true"
+                                      OnGridInstance="@OnGridInstance"
+                                      OnSelectionsEventHandle="@OnSelectionsChanged"
+                                      OnButtonEventHandle="@OnToolbarButtonAsync"
+                                      OnActionEventHandle="@OnRowActionAsync" />
+                </div>
+            }
+        </section>
+
+        <p class="iv-subtitle">
+            Maintains supplier agreed unit prices, purchase UOM/pack size, lead time, and PO/invoice price tolerance %.
+            Leave Branch blank to apply company-wide, or set a Branch code for branch-specific pricing.
+        </p>
+    </div>
+
+    <DxPopup HeaderText="Filter supplier price list"
+             CloseOnOutsideClick="false"
+             Width="min(94vw, 680px)"
+             CssClass="common-popup"
+             @bind-Visible="@FilterPopupVisible">
+        <Content>
+            <div class="iv-popup-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Supplier" ColSpanMd="6">
+                        <Template>
+                            <PoSupplierPicker SuppCode="@DraftVendorCode"
+                                              SuppCodeChanged="@OnDraftVendorChangedAsync"
+                                              NullText="All suppliers" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Item" ColSpanMd="6">
+                        <Template>
+                            <PoPurchasingItemPicker ICode="@DraftItemCode"
+                                                    ICodeChanged="@OnDraftItemChangedAsync"
+                                                    MenuCode="@MenuCodes.PurchaseVendorByItem"
+                                                    ShowUnitPrice="@CanViewCost"
+                                                    NullText="All items" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Currency" ColSpanMd="6">
+                        <Template>
+                            <DxTextBox @bind-Text="@DraftCurrency"
+                                       NullText="All currencies (e.g. MYR, USD)"
+                                       ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Status" ColSpanMd="6">
+                        <Template>
+                            <DxComboBox Data="@StatusOptions"
+                                        @bind-Value="@DraftStatus"
+                                        NullText="All statuses"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="@ClearFiltersAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="@ApplyFiltersAsync" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+
+    <DxPopup HeaderText="@PopupHeaderText"
+             CloseOnOutsideClick="false"
+             Width="min(94vw, 840px)"
+             CssClass="common-popup"
+             @bind-Visible="@PopupVisible">
+        <Content>
+            <EditForm Model="@EditModel" Context="vendorItemForm" OnValidSubmit="@HandleValidSubmitAsync">
+                <div class="iv-popup-body">
+                    @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+                    {
+                        <p class="iv-popup-error" role="alert">@ErrorMessage</p>
+                    }
+                    <DxFormLayout SizeMode="SizeMode.Small">
+                        <DxFormLayoutItem Caption="Supplier *" ColSpanMd="6">
+                            <Template>
+                                <PoSupplierPicker SuppCode="@EditModel.Vendor"
+                                                  Selected="@OnEditSupplierSelected"
+                                                  Cleared="@OnEditSupplierCleared"
+                                                  Enabled="@(EditEnabled && !IsEditMode)"
+                                                  NullText="Select supplier"
+                                                  InputCssClass="w-100 required-field" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Item *" ColSpanMd="6">
+                            <Template>
+                                <PoPurchasingItemPicker ICode="@EditModel.ICode"
+                                                        SecondaryName="@EditModel.IDesc"
+                                                        Selected="@OnEditItemSelected"
+                                                        Cleared="@OnEditItemCleared"
+                                                        Enabled="@(EditEnabled && !IsEditMode)"
+                                                        MenuCode="@MenuCodes.PurchaseVendorByItem"
+                                                        ShowUnitPrice="@CanViewCost"
+                                                        NullText="Select item"
+                                                        InputCssClass="w-100 required-field" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Item description" ColSpanMd="8">
+                            <Template>
+                                <DxTextBox @bind-Text="@EditModel.IDesc"
+                                           MaxLength="200"
+                                           ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Vendor part no." ColSpanMd="4">
+                            <Template>
+                                <DxTextBox @bind-Text="@EditModel.VendorPartNo"
+                                           MaxLength="50"
+                                           ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Currency" ColSpanMd="3">
+                            <Template>
+                                <DxTextBox @bind-Text="@EditModel.Currency"
+                                           MaxLength="20"
+                                           ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        @if (CanViewCost)
+                        {
+                            <DxFormLayoutItem Caption="Agreed unit price" ColSpanMd="3">
+                                <Template>
+                                    <DxSpinEdit @bind-Value="@EditModel.UnitPrice"
+                                                MinValue="0m"
+                                                DisplayFormat="n4"
+                                                ShowSpinButtons="false"
+                                                ReadOnly="@(!EditEnabled)" />
+                                </Template>
+                            </DxFormLayoutItem>
+                        }
+                        <DxFormLayoutItem Caption="Purchase UOM" ColSpanMd="3">
+                            <Template>
+                                <DxTextBox @bind-Text="@EditModel.PurUom"
+                                           MaxLength="10"
+                                           ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Pack size (to Std UOM)" ColSpanMd="3">
+                            <Template>
+                                <DxSpinEdit @bind-Value="@EditModel.PackSize"
+                                            MinValue="0.0001m"
+                                            DisplayFormat="n4"
+                                            ShowSpinButtons="false"
+                                            ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Lead time (days)" ColSpanMd="3">
+                            <Template>
+                                <DxSpinEdit @bind-Value="@EditModel.LeadTime"
+                                            MinValue="0"
+                                            ShowSpinButtons="false"
+                                            ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Price tolerance %" ColSpanMd="3">
+                            <Template>
+                                <DxSpinEdit @bind-Value="@EditModel.PriceTolerance"
+                                            MinValue="0m"
+                                            MaxValue="100m"
+                                            DisplayFormat="n2"
+                                            ShowSpinButtons="false"
+                                            ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Qty tolerance %" ColSpanMd="3">
+                            <Template>
+                                <DxSpinEdit @bind-Value="@EditModel.Tolerance"
+                                            MinValue="0m"
+                                            MaxValue="100m"
+                                            DisplayFormat="n2"
+                                            ShowSpinButtons="false"
+                                            ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Status" ColSpanMd="3">
+                            <Template>
+                                <DxComboBox Data="@StatusOptions"
+                                            @bind-Value="@EditModel.Status"
+                                            ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="Branch (blank = all)" ColSpanMd="4">
+                            <Template>
+                                <DxTextBox @bind-Text="@EditModel.BranchCode"
+                                           MaxLength="10"
+                                           NullText="All branches"
+                                           ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                        <DxFormLayoutItem Caption="PO line note" ColSpanMd="8">
+                            <Template>
+                                <DxTextBox @bind-Text="@EditModel.PoDesc"
+                                           MaxLength="200"
+                                           ReadOnly="@(!EditEnabled)" />
+                            </Template>
+                        </DxFormLayoutItem>
+                    </DxFormLayout>
+                </div>
+                <div class="iv-popup-footer">
+                    <div class="iv-popup-footer__actions">
+                        @if (EditEnabled)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="Cancel"
+                                      Click="@ClosePopup"
+                                      Enabled="@(!IsSubmitting)" />
+                            <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                      Text="@(IsSubmitting ? "Saving…" : "Save")"
+                                      SubmitFormOnClick="true"
+                                      Enabled="@(!IsSubmitting)" />
+                        }
+                        else
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                                      Text="Close"
+                                      Click="@ClosePopup" />
+                            @if (CanEdit)
+                            {
+                                <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                                          Text="Edit"
+                                          Click="@SwitchViewToEdit" />
+                            }
+                        }
+                    </div>
+                </div>
+            </EditForm>
+        </Content>
+    </DxPopup>
+
+    <DxPopup HeaderText="Confirm Delete"
+             CloseOnOutsideClick="false"
+             Width="440px"
+             CssClass="common-popup"
+             @bind-Visible="@ConfirmDeleteVisible">
+        <Content>
+            <div class="iv-popup-body">
+                <p>@ConfirmDeleteMessage</p>
+            </div>
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Cancel"
+                              Click="@CloseConfirmDelete"
+                              Enabled="@(!IsSubmitting)" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Danger"
+                              Text="@(IsSubmitting ? "Deleting…" : "Delete")"
+                              Click="@ConfirmDeleteAsync"
+                              Enabled="@(!IsSubmitting)" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+</MenuAuthorize>

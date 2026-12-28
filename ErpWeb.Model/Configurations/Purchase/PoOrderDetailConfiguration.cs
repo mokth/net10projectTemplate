@@ -55,6 +55,7 @@ public class PoOrderDetailConfiguration : IEntityTypeConfiguration<PoOrderDetail
         builder.Property(e => e.M2UnitPrice).HasColumnName("M2UnitPrice").HasPrecision(18, 4);
         builder.Property(e => e.ToWarehouse).HasMaxLength(20);
         builder.Property(e => e.Requester).HasMaxLength(50);
+        builder.Property(e => e.PriceOverrideReason).HasMaxLength(200);
 
         // Match FK_PODetail_POOrder in scripts/create-po-order.sql.
         // Without this mapping the Order navigation resolves through a convention

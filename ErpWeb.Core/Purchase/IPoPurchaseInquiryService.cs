@@ -63,6 +63,9 @@ public interface IPoPurchaseInquiryService
     Task<IvMasterOperationResult<PoPurchasePriceHistorySummary>> GetPurchasePriceHistorySummaryAsync(
         string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
 
+    Task<IvMasterOperationResult<IReadOnlyList<PoPurchasePriceTrendPoint>>> GetPurchasePriceTrendAsync(
+        string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
+
     Task<IvMasterOperationResult<PoInquiryPage<PoMatchingRow>>> GetPoMatchingAsync(
         string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
 
@@ -85,5 +88,25 @@ public interface IPoPurchaseInquiryService
 
     /// <summary>Compatibility alias — supplier summary from the same filtered line population.</summary>
     Task<IvMasterOperationResult<PoInquiryPage<PoDeliveryPerformanceRow>>> GetSupplierDeliveryPerformanceAsync(
+        string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
+
+    // Price Analysis (requires ACCESS + VIEW_COST)
+    Task<IvMasterOperationResult<PoInquiryPage<PoPriceCreepRow>>> GetPriceCreepWatchlistAsync(
+        string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
+
+    Task<IvMasterOperationResult<PoPriceCreepSummary>> GetPriceCreepSummaryAsync(
+        string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
+
+    Task<IvMasterOperationResult<PoInquiryPage<PoSupplierPriceBenchmarkRow>>> GetSupplierPriceBenchmarkAsync(
+        string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
+
+    // Margin Erosion Watchlist (Phase 3.2 — requires ACCESS + VIEW_COST)
+    Task<IvMasterOperationResult<PoInquiryPage<PoTradingMarginErosionRow>>> GetTradingMarginErosionAsync(
+        string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
+
+    Task<IvMasterOperationResult<PoInquiryPage<PoBomMarginImpactRow>>> GetBomMarginImpactAsync(
+        string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
+
+    Task<IvMasterOperationResult<PoMarginErosionSummary>> GetMarginErosionSummaryAsync(
         string menuCode, PoInquiryQuery query, CancellationToken cancellationToken = default);
 }

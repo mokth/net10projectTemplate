@@ -21,6 +21,13 @@ public static class PoMasterRefExportWorkbooks
         "Currency", "Unit Price", "MOQ", "Status"
     ];
 
+    public static readonly string[] VendorByItemHeaders =
+    [
+        "Id", "Branch", "Supplier", "Supplier Name", "Item Code", "Description",
+        "Vendor Part No", "Currency", "Agreed Unit Price", "Pur UOM", "Pack Size",
+        "Lead Time (Days)", "Qty Tolerance %", "Price Tolerance %", "Status"
+    ];
+
     public static byte[] BuildBuyers(IReadOnlyList<PoBuyerListRow> rows) =>
         Build("Buyers", BuyerHeaders, rows.Select(r => new[]
         {
@@ -68,6 +75,26 @@ public static class PoMasterRefExportWorkbooks
             CellText(r.Currency),
             CellText(r.UnitPrice?.ToString(CultureInfo.InvariantCulture)),
             CellText(r.Moq.ToString(CultureInfo.InvariantCulture)),
+            CellText(r.Status)
+        }).ToList());
+
+    public static byte[] BuildVendorByItems(IReadOnlyList<PoVendorByItemListRow> rows) =>
+        Build("SupplierPriceList", VendorByItemHeaders, rows.Select(r => new[]
+        {
+            CellText(r.Id.ToString(CultureInfo.InvariantCulture)),
+            CellText(r.BranchCode),
+            CellText(r.Vendor),
+            CellText(r.VendorName),
+            CellText(r.ICode),
+            CellText(r.IDesc),
+            CellText(r.VendorPartNo),
+            CellText(r.Currency),
+            CellText(r.CostHidden ? string.Empty : r.UnitPrice?.ToString(CultureInfo.InvariantCulture)),
+            CellText(r.PurUom),
+            CellText(r.PackSize.ToString(CultureInfo.InvariantCulture)),
+            CellText(r.LeadTime?.ToString(CultureInfo.InvariantCulture)),
+            CellText(r.Tolerance.ToString(CultureInfo.InvariantCulture)),
+            CellText(r.PriceTolerance.ToString(CultureInfo.InvariantCulture)),
             CellText(r.Status)
         }).ToList());
 

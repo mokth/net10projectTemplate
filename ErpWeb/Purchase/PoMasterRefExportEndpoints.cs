@@ -14,6 +14,7 @@ public static class PoMasterRefExportEndpoints
         endpoints.MapGet("/purchase/categories/export", ExportCategoriesAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/authorised/export", ExportAuthorisedAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/items/export", ExportPurItemsAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/purchase/vendor-items/export", ExportVendorByItemsAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         return endpoints;
     }
 
@@ -55,6 +56,15 @@ public static class PoMasterRefExportEndpoints
     {
         var result = await masters.ExportPurItemsAsync(cancellationToken);
         return ToFile(result, "PoPurItems", PoMasterRefExportWorkbooks.BuildPurItems);
+    }
+
+    private static async Task<IResult> ExportVendorByItemsAsync(
+        [AsParameters] PoVendorByItemQuery query,
+        [FromServices] IPoMasterRefService masters,
+        CancellationToken cancellationToken)
+    {
+        var result = await masters.ExportVendorByItemsAsync(query, cancellationToken);
+        return ToFile(result, "PoSupplierPriceList", PoMasterRefExportWorkbooks.BuildVendorByItems);
     }
 
     private static IResult ToFile<TRow>(

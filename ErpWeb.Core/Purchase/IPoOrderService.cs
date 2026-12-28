@@ -287,6 +287,7 @@ public sealed class PoOrderLineDto
     public bool IsInclusive { get; set; }
     public string? ToWarehouse { get; set; }
     public string? Requester { get; set; }
+    public string? PriceOverrideReason { get; set; }
     public bool IsReceived => RecvQty > 0m;
 }
 

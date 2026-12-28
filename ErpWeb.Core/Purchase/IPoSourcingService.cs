@@ -461,6 +461,13 @@ public sealed class PoSourcingHistoricalPriceRefDto
     public string? LastSupplierCode { get; init; }
     public string? LastCurrency { get; init; }
     public decimal? LastUnitPrice { get; init; }
+    public string? LastPaidInvoiceNo { get; init; }
+    public DateTime? LastPaidInvoiceDate { get; init; }
+    public string? LastPaidSupplierCode { get; init; }
+    public decimal? LastPaidLocalStdUnitPrice { get; init; }
+    public string? LastPaidStdUom { get; init; }
+    public decimal? Lowest12MLocalStdUnitPrice { get; init; }
+    public string? Lowest12MSupplierCode { get; init; }
 }
 
 public sealed class PoSourcingSaveRequest

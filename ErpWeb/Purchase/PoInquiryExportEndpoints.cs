@@ -32,6 +32,11 @@ public static class PoInquiryExportEndpoints
         endpoints.MapGet("/purchase/inquiry/einvoice/export", ExportEInvoiceAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/inquiry/einvoice-reconciliation/export", ExportEInvoiceReconciliationAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/inquiry/price-history/export", ExportPriceHistoryAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/purchase/inquiry/cost-variance/export", ExportCostVarianceAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/purchase/inquiry/price-analysis/creep/export", ExportPriceCreepAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/purchase/inquiry/price-analysis/suppliers/export", ExportSupplierBenchmarkAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/purchase/inquiry/margin-erosion/trading/export", ExportTradingMarginErosionAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        endpoints.MapGet("/purchase/inquiry/margin-erosion/bom/export", ExportBomMarginImpactAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/inquiry/matching/export", ExportMatchingAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/inquiry/delivery-performance/export", ExportDeliveryPerformanceLinesAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/inquiry/delivery-performance/summary/export", ExportDeliveryPerformanceSummaryAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
@@ -583,7 +588,8 @@ public static class PoInquiryExportEndpoints
             new[]
             {
                 "Date", "Invoice", "Supplier", "Supplier name", "Item", "Description", "PO no.",
-                "Qty", "UOM", "Unit price", "Discount", "Net unit", "Currency", "Rate", "Local amount"
+                "Qty", "UOM", "Unit price", "Discount", "CN Adj.", "Net unit",
+                "Std Qty", "Std UOM", "Net / Std", "Currency", "Rate", "Local amount", "MYR / Std"
             }
         };
         rows.AddRange(page.Rows.Select(x => new[]
@@ -599,13 +605,278 @@ public static class PoInquiryExportEndpoints
             x.Uom ?? string.Empty,
             Qty(x.UnitPrice),
             Money(x.ItemDiscAmount),
+            Money(x.CreditNoteAdjustment),
             x.NetUnitPrice is decimal nup ? Qty(nup) : string.Empty,
+            x.EffectiveStdQty is decimal sq ? Qty(sq) : string.Empty,
+            x.StdUom ?? string.Empty,
+            x.NetStdUnitPrice is decimal nsp ? Qty(nsp) : string.Empty,
             x.Currency ?? string.Empty,
             Qty(x.CurrRate),
-            x.LocalAmount is decimal la ? Money(la) : string.Empty
+            x.LocalAmount is decimal la ? Money(la) : string.Empty,
+            x.LocalNetStdUnitPrice is decimal lns ? Qty(lns) : string.Empty
         }));
 
         return Csv(rows, "PoPurchasePriceHistory");
+    }
+
+    private static async Task<IResult> ExportCostVarianceAsync(
+        [AsParameters] PurchaseCostInquiryQuery query,
+        [FromServices] IPurchaseCostInquiryService costInquiry,
+        CancellationToken cancellationToken)
+    {
+        query.Skip = 0;
+        query.Take = MaxExportRows;
+        var result = await costInquiry.SearchAuthorizedAsync(
+            MenuCodes.PurchaseCostVariance, query, cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ToProblem(result.ErrorCode, result.Message);
+        }
+
+        var page = result.Data!;
+        if (page.TotalCount > MaxExportRows)
+        {
+            return TooManyRows(page.TotalCount);
+        }
+
+        var rows = new List<string[]>
+        {
+            new[]
+            {
+                "PI Date", "Invoice", "PI Line", "Supplier", "Supplier Name", "PO No.", "PO Rev", "PO Line",
+                "Item", "Settled Base Qty", "PO Curr", "PO Provisional Cost",
+                "GR Receipt Cost (MYR)", "PI Actual Cost (MYR)", "PPV Variance (MYR)",
+                "Landed Cost (MYR)", "Effective Landed / Std (MYR)",
+                "Capitalized Stock Var (MYR)", "Consumed Var (MYR)", "Cost Method", "Status"
+            }
+        };
+        rows.AddRange(page.Rows.Select(x => new[]
+        {
+            Date(x.PiDate),
+            x.PiDocNo,
+            x.PiLineNo.ToString(CultureInfo.InvariantCulture),
+            x.VendorCode,
+            x.VendorName ?? string.Empty,
+            x.PoNo,
+            x.PoRelNo?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            x.PoLineNo?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            x.ItemCode,
+            Qty(x.SettledBaseQty),
+            x.CurrencyCode ?? string.Empty,
+            x.PoProvisionalCost is decimal prov ? Money(prov) : string.Empty,
+            Money(x.GrReceiptCost),
+            Money(x.PiActualCost),
+            Money(x.PiVariance),
+            Money(x.LandedCost),
+            x.EffectiveLandedUnitCost is decimal eluc ? Qty(eluc) : string.Empty,
+            Money(x.InventoryCapitalizedVariance),
+            Money(x.ConsumedVariance),
+            x.CostMethod,
+            x.ValuationStatus
+        }));
+
+        return Csv(rows, "PoCostVariance");
+    }
+
+    private static async Task<IResult> ExportPriceCreepAsync(
+        [AsParameters] PoInquiryQuery query,
+        [FromServices] IPoPurchaseInquiryService inquiry,
+        CancellationToken cancellationToken)
+    {
+        var result = await inquiry.GetPriceCreepWatchlistAsync(
+            MenuCodes.PurchasePriceAnalysis, ForExport(query), cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ToProblem(result.ErrorCode, result.Message);
+        }
+
+        var page = result.Data!;
+        if (page.TotalCount > MaxExportRows)
+        {
+            return TooManyRows(page.TotalCount);
+        }
+
+        var rows = new List<string[]>
+        {
+            new[]
+            {
+                "Item", "Description", "Std UOM", "Period Qty", "Prior Avg (MYR)", "Current Avg (MYR)",
+                "Unit Delta (MYR)", "Change %", "Est. MYR Spend Impact", "Period Spend (MYR)",
+                "Top Supplier", "Top Supplier Name", "Supplier Count", "Latest PI Date"
+            }
+        };
+        rows.AddRange(page.Rows.Select(x => new[]
+        {
+            x.ICode,
+            x.IDesc ?? string.Empty,
+            x.StdUom,
+            Qty(x.PeriodStdQty),
+            x.PriorWeightedAvgMyr is decimal pa ? Qty(pa) : string.Empty,
+            Qty(x.CurrentWeightedAvgMyr),
+            x.UnitDeltaMyr is decimal ud ? Qty(ud) : string.Empty,
+            x.ChangePct is decimal cp ? Money(cp) : string.Empty,
+            x.EstimatedSpendImpactMyr is decimal imp ? Money(imp) : string.Empty,
+            Money(x.PeriodSpendMyr),
+            x.TopSupplierCode ?? string.Empty,
+            x.TopSupplierName ?? string.Empty,
+            x.SupplierCount.ToString(CultureInfo.InvariantCulture),
+            Date(x.LatestDocDate)
+        }));
+
+        return Csv(rows, "PoPriceCreepWatchlist");
+    }
+
+    private static async Task<IResult> ExportSupplierBenchmarkAsync(
+        [AsParameters] PoInquiryQuery query,
+        [FromServices] IPoPurchaseInquiryService inquiry,
+        CancellationToken cancellationToken)
+    {
+        var result = await inquiry.GetSupplierPriceBenchmarkAsync(
+            MenuCodes.PurchasePriceAnalysis, ForExport(query), cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ToProblem(result.ErrorCode, result.Message);
+        }
+
+        var page = result.Data!;
+        if (page.TotalCount > MaxExportRows)
+        {
+            return TooManyRows(page.TotalCount);
+        }
+
+        var rows = new List<string[]>
+        {
+            new[]
+            {
+                "Item", "Description", "Supplier", "Supplier Name", "Lowest Avg", "Std UOM",
+                "W.Avg MYR/Std", "Latest MYR/Std", "Latest Date", "Min MYR/Std", "Max MYR/Std",
+                "Agreed Currency", "Agreed Price", "Price Tolerance %", "Lead Time (Days)", "Pay Term",
+                "Purchased Std Qty", "Total Spend (MYR)", "Invoice Lines"
+            }
+        };
+        rows.AddRange(page.Rows.Select(x => new[]
+        {
+            x.ICode,
+            x.IDesc ?? string.Empty,
+            x.VendorCode,
+            x.VendorName ?? string.Empty,
+            x.IsLowestAvgInItem ? "Y" : "N",
+            x.StdUom,
+            x.WeightedAvgLocalStdUnitPrice is decimal wa ? Qty(wa) : string.Empty,
+            x.LatestLocalStdUnitPrice is decimal la ? Qty(la) : string.Empty,
+            x.LatestDocDate is DateTime ld ? Date(ld) : string.Empty,
+            x.MinLocalStdUnitPrice is decimal mn ? Qty(mn) : string.Empty,
+            x.MaxLocalStdUnitPrice is decimal mx ? Qty(mx) : string.Empty,
+            x.AgreedCurrency ?? string.Empty,
+            x.AgreedUnitPrice is decimal ap ? Qty(ap) : string.Empty,
+            x.PriceTolerancePct is decimal pt ? Money(pt) : string.Empty,
+            x.LeadTimeDays?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            x.PayTerm ?? string.Empty,
+            Qty(x.PurchasedStdQty),
+            Money(x.TotalSpendMyr),
+            x.InvoiceLineCount.ToString(CultureInfo.InvariantCulture)
+        }));
+
+        return Csv(rows, "PoSupplierPriceBenchmark");
+    }
+
+    private static async Task<IResult> ExportTradingMarginErosionAsync(
+        [AsParameters] PoInquiryQuery query,
+        [FromServices] IPoPurchaseInquiryService inquiry,
+        CancellationToken cancellationToken)
+    {
+        var result = await inquiry.GetTradingMarginErosionAsync(
+            MenuCodes.PurchaseMarginErosion, ForExport(query), cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ToProblem(result.ErrorCode, result.Message);
+        }
+
+        var page = result.Data!;
+        if (page.TotalCount > MaxExportRows)
+        {
+            return TooManyRows(page.TotalCount);
+        }
+
+        var rows = new List<string[]>
+        {
+            new[]
+            {
+                "Alert", "Item", "Description", "Std UOM", "Effective Selling (MYR)",
+                "Latest Purchase Cost (MYR)", "Prior Cost (MYR)", "Cost Change %",
+                "Gross Margin (MYR)", "Gross Margin %", "Prior Margin %", "Margin Drop (pts)",
+                "Latest Supplier", "Latest PI Date"
+            }
+        };
+        rows.AddRange(page.Rows.Select(x => new[]
+        {
+            x.AlertLevel,
+            x.ICode,
+            x.IDesc ?? string.Empty,
+            x.StdUom,
+            Qty(x.EffectiveSellingPriceMyr),
+            Qty(x.LatestPurchaseCostMyr),
+            x.PriorPurchaseCostMyr is decimal pc ? Qty(pc) : string.Empty,
+            x.CostChangePct is decimal cc ? Money(cc) : string.Empty,
+            Qty(x.CurrentGrossMarginMyr),
+            Money(x.CurrentGrossMarginPct),
+            x.PriorGrossMarginPct is decimal pm ? Money(pm) : string.Empty,
+            x.MarginDropPts is decimal dp ? Money(dp) : string.Empty,
+            x.LatestSupplierCode ?? string.Empty,
+            Date(x.LatestPurchaseDate)
+        }));
+
+        return Csv(rows, "PoTradingMarginErosion");
+    }
+
+    private static async Task<IResult> ExportBomMarginImpactAsync(
+        [AsParameters] PoInquiryQuery query,
+        [FromServices] IPoPurchaseInquiryService inquiry,
+        CancellationToken cancellationToken)
+    {
+        var result = await inquiry.GetBomMarginImpactAsync(
+            MenuCodes.PurchaseMarginErosion, ForExport(query), cancellationToken);
+        if (!result.Succeeded)
+        {
+            return ToProblem(result.ErrorCode, result.Message);
+        }
+
+        var page = result.Data!;
+        if (page.TotalCount > MaxExportRows)
+        {
+            return TooManyRows(page.TotalCount);
+        }
+
+        var rows = new List<string[]>
+        {
+            new[]
+            {
+                "Alert", "Finished Good", "Description", "BOM Definition", "Base UOM",
+                "FG Selling (MYR)", "Current BOM Mat Cost (MYR)", "Prior BOM Mat Cost (MYR)",
+                "BOM Delta (MYR)", "BOM Delta %", "Material Margin %",
+                "Top Cost Driver", "Driver Delta (MYR)", "Priced Components", "Total Components"
+            }
+        };
+        rows.AddRange(page.Rows.Select(x => new[]
+        {
+            x.AlertLevel,
+            x.ProdCode,
+            x.ProdDesc ?? string.Empty,
+            x.DefinitionCode,
+            x.BaseUom ?? string.Empty,
+            x.FgSellingPriceMyr is decimal fs ? Qty(fs) : string.Empty,
+            Qty(x.CurrentBomMaterialCostMyr),
+            x.PriorBomMaterialCostMyr is decimal pb ? Qty(pb) : string.Empty,
+            x.BomCostDeltaMyr is decimal bd ? Qty(bd) : string.Empty,
+            x.BomCostChangePct is decimal bc ? Money(bc) : string.Empty,
+            x.FgMaterialMarginPct is decimal fm ? Money(fm) : string.Empty,
+            x.TopCostDriverItem ?? string.Empty,
+            x.TopCostDriverDeltaMyr is decimal td ? Qty(td) : string.Empty,
+            x.PricedComponents.ToString(CultureInfo.InvariantCulture),
+            x.TotalComponents.ToString(CultureInfo.InvariantCulture)
+        }));
+
+        return Csv(rows, "PoBomMarginImpact");
     }
 
     private static async Task<IResult> ExportMatchingAsync(

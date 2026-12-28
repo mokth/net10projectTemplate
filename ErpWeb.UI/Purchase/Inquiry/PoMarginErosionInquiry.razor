@@ -1,0 +1,198 @@
+@page "/purchase/inquiry/margin-erosion"
+@inherits PoInquiryPageBase
+@using ErpWeb.Core.Purchase
+
+<PageTitle>Margin Erosion Watchlist</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PurchaseMarginErosion">
+    <div class="iv-page">
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissError" aria-label="Dismiss">×</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(NavMessage))
+        {
+            <div class="iv-toast iv-toast--warn" role="status">
+                <span>@NavMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="DismissNavMessage" aria-label="Dismiss">×</button>
+            </div>
+        }
+
+        <header class="iv-hero">
+            <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-triangle-exclamation"></i></div>
+            <div class="iv-hero__copy">
+                <p class="iv-eyebrow">Purchase · Margin Protection</p>
+                <h1 class="iv-title">Margin Erosion Watchlist</h1>
+                <div class="iv-chips" aria-busy="@SummaryLoading">
+                    <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.AtRiskMargin)" @onclick="() => OnMarginPresetAsync(PoInquiryWorkbenchPresets.AtRiskMargin)">
+                        At Risk (@(SummaryLoading ? "…" : (Summary.NegativeMarginCount + Summary.BelowTargetCount + Summary.ErodedCount).ToString("N0")))
+                    </button>
+                    <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.NegativeMargin)" @onclick="() => OnMarginPresetAsync(PoInquiryWorkbenchPresets.NegativeMargin)">
+                        Negative Margin (@(SummaryLoading ? "…" : Summary.NegativeMarginCount.ToString("N0")))
+                    </button>
+                    <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.BelowTargetMargin)" @onclick="() => OnMarginPresetAsync(PoInquiryWorkbenchPresets.BelowTargetMargin)">
+                        Below @TargetMarginPct.ToString("N0")% Target (@(SummaryLoading ? "…" : Summary.BelowTargetCount.ToString("N0")))
+                    </button>
+                    <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.ErodedMargin)" @onclick="() => OnMarginPresetAsync(PoInquiryWorkbenchPresets.ErodedMargin)">
+                        Eroded ≥ 3pts (@(SummaryLoading ? "…" : Summary.ErodedCount.ToString("N0")))
+                    </button>
+                    <button type="button" class="@ChipClass(PoInquiryWorkbenchPresets.All)" @onclick="() => OnMarginPresetAsync(PoInquiryWorkbenchPresets.All)">
+                        All Evaluated (@(SummaryLoading ? "…" : Summary.EvaluatedSkuCount.ToString("N0")))
+                    </button>
+                    <span class="iv-chip">At-Risk BOM FGs: @(SummaryLoading ? "…" : Summary.AtRiskBomCount.ToString("N0"))</span>
+                </div>
+            </div>
+        </header>
+
+        <section class="iv-card">
+            <DxTabs ActiveTabIndex="@ActiveTabIndex"
+                    ActiveTabIndexChanged="@OnTabChangedAsync">
+                <DxTabPage Text="Trading SKU Margin Erosion" />
+                <DxTabPage Text="Manufactured BOM Cost Impact" />
+            </DxTabs>
+
+            <div class="iv-toolbar-row mt-3">
+                <div class="iv-toolbar-row__search erp-inline-search">
+                    <label class="erp-inline-search__caption" for="po-margin-erosion-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="po-margin-erosion-search"
+                                   Text="@(SearchText ?? string.Empty)"
+                                   TextChanged="@OnInlineSearchChanged"
+                                   TextExpression="@(() => SearchText)"
+                                   BindValueMode="BindValueMode.OnInput"
+                                   NullText="Search item code, finished good, description…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   CssClass="w-100" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@ReloadAsync"
+                              aria-label="Search margin erosion watchlist"
+                              title="Search margin erosion watchlist" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="FILTER"
+                          IconCssClass="fa-solid fa-filter"
+                          Click="@OpenFilterPopup" />
+            </div>
+
+            @if (IsBootstrapping)
+            {
+                <div class="iv-skeleton" aria-busy="true">
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--md"></div>
+                    <div class="iv-skeleton__line"></div>
+                </div>
+            }
+            else if (ActiveTabIndex == 0)
+            {
+                <div class="iv-list-desktop">
+                    <CommonDataGridEx T="PoTradingMarginErosionRow"
+                                      Columns="@TradingColumns"
+                                      Buttons="@Buttons"
+                                      ActionButtons="@TradingActionButtons"
+                                      KeyName="@nameof(PoTradingMarginErosionRow.RowKey)"
+                                      GridKey="po-margin-erosion-trading"
+                                      Title="Trading SKU margin erosion · latest MYR purchase cost vs selling price"
+                                      CustomDataSource="@TradingDataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
+                                      ShowSearchBox="false"
+                                      ShowFilterRow="false"
+                                      ShowGroupPanel="false"
+                                      allowSelect="false"
+                                      OnGridInstance="@OnGridInstance"
+                                      OnButtonEventHandle="@OnTradingButtonClick"
+                                      OnActionEventHandle="@OnTradingActionClick" />
+                </div>
+            }
+            else
+            {
+                <div class="iv-list-desktop">
+                    <CommonDataGridEx T="PoBomMarginImpactRow"
+                                      Columns="@BomColumns"
+                                      Buttons="@Buttons"
+                                      ActionButtons="@BomActionButtons"
+                                      KeyName="@nameof(PoBomMarginImpactRow.RowKey)"
+                                      GridKey="po-margin-erosion-bom"
+                                      Title="Manufactured BOM material cost impact · active BOM roll-up"
+                                      CustomDataSource="@BomDataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
+                                      ShowSearchBox="false"
+                                      ShowFilterRow="false"
+                                      ShowGroupPanel="false"
+                                      allowSelect="false"
+                                      OnGridInstance="@OnBomGridInstance"
+                                      OnButtonEventHandle="@OnBomButtonClick"
+                                      OnActionEventHandle="@OnBomActionClick" />
+                </div>
+            }
+        </section>
+
+        <p class="iv-subtitle">
+            Compares latest posted MYR/Base-UOM purchase cost (net of linked CN) against Item Master Selling Price / lowest active MYR Customer Price List and active BOM material structures (including scrap %).
+            Advisory cost-to-margin monitor — does not modify Sales pricing or Inventory valuation.
+        </p>
+    </div>
+
+    <DxPopup HeaderText="Filter margin erosion watchlist"
+             CloseOnOutsideClick="false"
+             Width="min(94vw, 720px)"
+             CssClass="common-popup"
+             @bind-Visible="@FilterPopupVisible">
+        <Content>
+            <div class="iv-popup-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Purchase from" ColSpanMd="6">
+                        <Template>
+                            <DxDateEdit @bind-Date="@DraftDateFrom"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Purchase to" ColSpanMd="6">
+                        <Template>
+                            <DxDateEdit @bind-Date="@DraftDateTo"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Min target gross margin %" ColSpanMd="4">
+                        <Template>
+                            <DxSpinEdit @bind-Value="@DraftTargetMarginPct"
+                                        MinValue="1m"
+                                        MaxValue="95m"
+                                        DisplayFormat="n1" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Prior baseline (months)" ColSpanMd="4">
+                        <Template>
+                            <DxComboBox Data="@BaselineMonthOptions"
+                                        @bind-Value="@DraftBaselineMonths" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Item" ColSpanMd="4">
+                        <Template>
+                            <IvStockMasterPicker ICode="@DraftItemCode"
+                                                 ICodeChanged="@OnDraftItemChangedAsync"
+                                                 NullText="All items" />
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Clear" Click="@ClearMarginFiltersAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Apply" Click="@ApplyMarginFiltersAsync" />
+                </div>
+            </div>
+        </Content>
+    </DxPopup>
+</MenuAuthorize>

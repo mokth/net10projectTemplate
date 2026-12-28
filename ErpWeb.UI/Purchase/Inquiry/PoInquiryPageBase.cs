@@ -366,6 +366,9 @@ public sealed class PoInquiryGridDataSource<T> : GridCustomDataSource
         DeliveryDateBasis = source.DeliveryDateBasis,
         WorkbenchPreset = source.WorkbenchPreset,
         AsOfDate = source.AsOfDate,
+        NetCreditNotes = source.NetCreditNotes,
+        BaselineMonths = source.BaselineMonths,
+        TargetMarginPct = source.TargetMarginPct,
         Skip = source.Skip,
         Take = source.Take
     };

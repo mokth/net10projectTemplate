@@ -476,6 +476,35 @@ else
 
                 @FieldError("Lines")
 
+                @if (CanViewCost && DocumentBenchmark is { CostHidden: false, EvaluatedLineCount: > 0 } docBench)
+                {
+                    <div class="poorder-price-summary" role="status">
+                        <span class="poorder-price-summary__title"><i class="fa-solid fa-scale-unbalanced" aria-hidden="true"></i> Price check:</span>
+                        @if (docBench.AboveReferenceCount > 0)
+                        {
+                            <span class="poorder-flag poorder-flag--price-up">
+                                @docBench.AboveReferenceCount of @docBench.EvaluatedLineCount above ref (+@(docBench.Currency ?? CurCode ?? "MYR") @docBench.EstimatedExtraSpendDocCurrency.ToString("n2"))
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="poorder-flag poorder-flag--price-ok">0 lines above reference price</span>
+                        }
+                        @if (docBench.ExceedsToleranceCount > 0)
+                        {
+                            <span class="poorder-flag poorder-flag--overinv">@docBench.ExceedsToleranceCount exceeds vendor tolerance</span>
+                        }
+                        @if (docBench.BelowReferenceCount > 0)
+                        {
+                            <span class="poorder-flag poorder-flag--price-down">@docBench.BelowReferenceCount below reference</span>
+                        }
+                        @if (docBench.FirstBuyCount > 0)
+                        {
+                            <span class="poorder-flag poorder-flag--partial-inv">@docBench.FirstBuyCount first buy</span>
+                        }
+                    </div>
+                }
+
                 <DxGrid ColumnResizeMode="GridColumnResizeMode.ColumnsContainer" Data="@Lines"
                         KeyFieldName="@nameof(PoOrderLineVm.UiKey)"
                         ShowFilterRow="false"
@@ -517,9 +546,27 @@ else
                                 <div class="sdoc-cell-stack">
                                     <span class="sdoc-cell-stack__primary">@itemLine.ICode</span>
                                     <span class="sdoc-cell-stack__secondary">@itemLine.IDesc</span>
-                                    @if (itemLine.OverRecvQty > 0m || itemLine.HasPartialInvoice || itemLine.OverInvoicedQty > 0m)
+                                    @{
+                                        var priceEval = GetLinePriceEvaluation(itemLine.Line);
+                                    }
+                                    @if (itemLine.OverRecvQty > 0m || itemLine.HasPartialInvoice || itemLine.OverInvoicedQty > 0m || priceEval is not null)
                                     {
                                         <div class="poorder-line-flags">
+                                            @if (priceEval is not null)
+                                            {
+                                                @if (priceEval.ReferenceSource == PoPriceReferenceSources.FirstBuy)
+                                                {
+                                                    <span class="poorder-flag poorder-flag--partial-inv" title="No posted purchase invoice or agreed supplier price on record">FIRST BUY</span>
+                                                }
+                                                else if (priceEval.VariancePct is decimal lineVarPct)
+                                                {
+                                                    <span class="poorder-flag @(priceEval.ExceedsTolerance ? "poorder-flag--overinv" : (lineVarPct > 0m ? "poorder-flag--price-up" : (lineVarPct < 0m ? "poorder-flag--price-down" : "poorder-flag--price-ok")))"
+                                                          title="@($"Ref: {priceEval.ReferenceCurrency} {priceEval.ReferenceStdUnitPrice:n4}/{priceEval.CandidateStdUom ?? "Std"} ({priceEval.ReferenceSource})")">
+                                                        @(lineVarPct > 0m ? $"▲ +{lineVarPct:n1}%" : (lineVarPct < 0m ? $"▼ {lineVarPct:n1}%" : "0.0%"))
+                                                        @(priceEval.ExceedsTolerance ? " · TOL!" : string.Empty)
+                                                    </span>
+                                                }
+                                            }
                                             @if (itemLine.OverRecvQty > 0m)
                                             {
                                                 <span class="poorder-flag poorder-flag--overrecv">@itemLine.OverRecvQty.ToString("n4") over-received</span>
@@ -886,8 +933,97 @@ else
                                 <DxTextBox @bind-Text="@Popup.Remarks" Enabled="@CanEditDocument" MaxLength="250" />
                             </Template>
                         </DxFormLayoutItem>
+                        @if (CanViewCost && (PopupRequiresOverrideReason || !string.IsNullOrWhiteSpace(Popup.PriceOverrideReason)))
+                        {
+                            <DxFormLayoutItem Caption="@(PopupRequiresOverrideReason ? "Price override reason *" : "Price override reason")" ColSpanMd="12">
+                                <Template>
+                                    <DxTextBox @bind-Text="@Popup.PriceOverrideReason"
+                                               Enabled="@CanEditDocument"
+                                               MaxLength="200"
+                                               NullText="Explain why unit price exceeds supplier agreed price tolerance…"
+                                               InputCssClass="@(PopupRequiresOverrideReason ? "required-field" : null)" />
+                                    @if (CanEditDocument)
+                                    {
+                                        <div class="poorder-line-flags mt-1">
+                                            @foreach (var preset in PriceOverridePresets)
+                                            {
+                                                var currentPreset = preset;
+                                                <button type="button"
+                                                        class="poorder-collapse-toggle"
+                                                        @onclick="@(() => ApplyPriceOverridePreset(currentPreset))">
+                                                    @currentPreset
+                                                </button>
+                                            }
+                                        </div>
+                                    }
+                                </Template>
+                            </DxFormLayoutItem>
+                        }
                         @if (CanViewCost)
                         {
+                            @if (PopupBenchmark is { CostHidden: false } pb && !string.IsNullOrWhiteSpace(Popup.ICode))
+                            {
+                                <DxFormLayoutItem Caption="Benchmark" ColSpanMd="12">
+                                    <Template>
+                                        @{
+                                            var livePct = GetPopupLiveVariancePct(out var liveRefLabel, out var liveTolBreach);
+                                        }
+                                        <div class="poorder-bench-strip">
+                                            <div class="poorder-bench-strip__cell">
+                                                <span class="poorder-bench-strip__label">Agreed (Supplier)</span>
+                                                <strong>
+                                                    @(pb.AgreedVendorPrice is { } ag
+                                                        ? $"{ag.Currency ?? CurCode} {ag.UnitPrice:n4} / {ag.PurchaseUom ?? Popup.PurchaseUom ?? "UOM"}"
+                                                        : "—")
+                                                </strong>
+                                                @if (pb.AgreedVendorPrice is { } agMeta)
+                                                {
+                                                    <small>Tol ±@agMeta.PriceTolerancePct.ToString("n1")%@(agMeta.LeadTimeDays is int lt ? $" · Lead {lt}d" : string.Empty)</small>
+                                                }
+                                            </div>
+                                            <div class="poorder-bench-strip__cell">
+                                                <span class="poorder-bench-strip__label">Last Paid (This Supplier)</span>
+                                                <strong>
+                                                    @(pb.LastPaidSameVendor is { } ls && ls.NetStdUnitPrice is decimal lsP
+                                                        ? $"{ls.Currency} {lsP:n4} / {ls.StdUom ?? "Std"}"
+                                                        : "—")
+                                                </strong>
+                                                @if (pb.LastPaidSameVendor is { } lsMeta)
+                                                {
+                                                    <small>@lsMeta.DocDate.ToString("dd/MM/yyyy") · @lsMeta.DocNo@(lsMeta.HasCreditNoteAdjustment ? " (CN net)" : string.Empty)</small>
+                                                }
+                                            </div>
+                                            <div class="poorder-bench-strip__cell">
+                                                <span class="poorder-bench-strip__label">12M Best (Any Supplier)</span>
+                                                <strong>
+                                                    @(pb.LowestPaidAnyVendor12M is { } lw && lw.LocalNetStdUnitPrice is decimal lwMyr
+                                                        ? $"MYR {lwMyr:n4} / {lw.StdUom ?? "Std"}"
+                                                        : "—")
+                                                </strong>
+                                                @if (pb.LowestPaidAnyVendor12M is { } lwMeta)
+                                                {
+                                                    <small>@(lwMeta.VendorName ?? lwMeta.VendorCode) · @lwMeta.DocDate.ToString("dd/MM/yyyy")</small>
+                                                }
+                                            </div>
+                                            <div class="poorder-bench-strip__cell">
+                                                <span class="poorder-bench-strip__label">Live Variance</span>
+                                                @if (livePct is decimal lp)
+                                                {
+                                                    <span class="poorder-flag @(liveTolBreach ? "poorder-flag--overinv" : (lp > 0m ? "poorder-flag--price-up" : (lp < 0m ? "poorder-flag--price-down" : "poorder-flag--price-ok")))">
+                                                        @(lp > 0m ? $"▲ +{lp:n2}%" : (lp < 0m ? $"▼ {lp:n2}%" : "0.00%"))@(liveTolBreach ? " · TOL!" : string.Empty)
+                                                    </span>
+                                                    <small>@liveRefLabel</small>
+                                                }
+                                                else
+                                                {
+                                                    <span class="poorder-flag poorder-flag--partial-inv">FIRST BUY</span>
+                                                    <small>No matching currency baseline</small>
+                                                }
+                                            </div>
+                                        </div>
+                                    </Template>
+                                </DxFormLayoutItem>
+                            }
                             <DxFormLayoutItem Caption="Preview" ColSpanMd="12">
                                 <Template>
                                     <div class="sdoc-amount-preview">

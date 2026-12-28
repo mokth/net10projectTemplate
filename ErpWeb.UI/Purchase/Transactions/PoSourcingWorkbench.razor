@@ -422,6 +422,7 @@
                                     <tr>
                                         <th>Line / Item</th>
                                         <th>Requested Qty</th>
+                                        <th>Paid Benchmark (MYR)</th>
                                         @foreach (var qs in distinctOffersHeader)
                                         {
                                             <th>
@@ -447,6 +448,28 @@
                                             </td>
                                             <td>
                                                 @lineRow.RequestedQty.ToString("n4") @lineRow.RequestedUom
+                                            </td>
+                                            <td>
+                                                @if (!Lookups.CanViewCost)
+                                                {
+                                                    <span class="text-muted">[Cost Redacted]</span>
+                                                }
+                                                else if (Comparison.HistoricalPricesByLine.TryGetValue(lineRow.SourcingLineId, out var hist)
+                                                         && hist.LastPaidLocalStdUnitPrice is decimal lastMyr)
+                                                {
+                                                    <div><strong>MYR @lastMyr.ToString("n4") / @(hist.LastPaidStdUom ?? lineRow.StdUom)</strong></div>
+                                                    <small class="text-muted">
+                                                        Last: @(hist.LastPaidSupplierCode ?? "—") (@(hist.LastPaidInvoiceDate?.ToString("dd/MM/yyyy") ?? "—"))
+                                                    </small>
+                                                    @if (hist.Lowest12MLocalStdUnitPrice is decimal low12)
+                                                    {
+                                                        <div><small class="text-muted">12M Low: MYR @low12.ToString("n4") (@(hist.Lowest12MSupplierCode ?? "—"))</small></div>
+                                                    }
+                                                }
+                                                else
+                                                {
+                                                    <span class="text-muted">First buy / no PI</span>
+                                                }
                                             </td>
                                             @foreach (var qs in distinctOffersHeader)
                                             {
@@ -483,6 +506,21 @@
                                                         @if (cell.IsLowestComparableOffer)
                                                         {
                                                             <span class="posrc-badge posrc-badge--low">Lowest Landed</span>
+                                                        }
+                                                        @if (Lookups.CanViewCost
+                                                             && cell.IsComparable
+                                                             && string.Equals(BaseCurrency, "MYR", StringComparison.OrdinalIgnoreCase)
+                                                             && Comparison.HistoricalPricesByLine.TryGetValue(lineRow.SourcingLineId, out var cellHist)
+                                                             && cellHist.LastPaidLocalStdUnitPrice is decimal refMyr
+                                                             && refMyr > 0m)
+                                                        {
+                                                            var diffPct = PoPriceNormalizationCalc.ComputeVariancePct(cell.NormalizedBaseUnitCost, refMyr);
+                                                            if (diffPct is decimal dp)
+                                                            {
+                                                                <span class="posrc-badge @(dp > 0m ? "posrc-badge--warn" : "posrc-badge--low")">
+                                                                    @(dp > 0m ? $"▲ +{dp:n1}% vs Last" : $"▼ {dp:n1}% vs Last")
+                                                                </span>
+                                                            }
                                                         }
                                                         @if (cell.IsShortestLeadTimeOffer)
                                                         {

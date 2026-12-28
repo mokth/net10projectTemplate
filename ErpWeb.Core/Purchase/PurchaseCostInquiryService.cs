@@ -1,4 +1,5 @@
 using ErpWeb.Core.Inventory;
+using ErpWeb.Core.Menus;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Purchase;
@@ -19,17 +20,51 @@ namespace ErpWeb.Core.Purchase;
 public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
 {
     private const decimal Epsilon = 0.0000005m;
-    private const int MaxPageSize = 5000;
+    private const int MaxPageSize = 50_000;
 
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IInventoryTenantContext _tenant;
+    private readonly IAccessRightService? _accessRights;
 
     public PurchaseCostInquiryService(
         IDbContextFactory<AppDbContext> dbFactory,
-        IInventoryTenantContext tenant)
+        IInventoryTenantContext tenant,
+        IAccessRightService? accessRights = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
+        _accessRights = accessRights;
+    }
+
+    public async Task<IvMasterOperationResult<PurchaseCostInquiryPage>> SearchAuthorizedAsync(
+        string menuCode,
+        PurchaseCostInquiryQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        var menu = Normalize(menuCode);
+        if (!string.Equals(menu, MenuCodes.PurchaseCostVariance, StringComparison.OrdinalIgnoreCase))
+        {
+            return IvMasterOperationResult<PurchaseCostInquiryPage>.Fail(
+                IvMasterErrorCode.Validation, $"Unknown cost inquiry menu '{menuCode}'.");
+        }
+
+        var scope = _tenant.TryBranchScope();
+        if (scope is null || string.IsNullOrWhiteSpace(scope.BranchCode))
+        {
+            return IvMasterOperationResult<PurchaseCostInquiryPage>.Fail(
+                IvMasterErrorCode.InvalidScope, "Invalid company or branch context.");
+        }
+
+        if (_accessRights is null
+            || !await _accessRights.CanAsync(MenuCodes.PurchaseCostVariance, PermissionCodes.Access, cancellationToken)
+            || !await _accessRights.CanAsync(MenuCodes.PurchaseCostVariance, PermissionCodes.ViewCost, cancellationToken))
+        {
+            return IvMasterOperationResult<PurchaseCostInquiryPage>.Fail(
+                IvMasterErrorCode.AccessDenied, "Not authorized (ACCESS and VIEW_COST required).");
+        }
+
+        var page = await SearchAsync(query, cancellationToken);
+        return IvMasterOperationResult<PurchaseCostInquiryPage>.Ok(page);
     }
 
     public async Task<PurchaseCostInquiryPage> SearchAsync(
@@ -231,11 +266,12 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
             }
         }
 
-        rows = rows
+        rows = ApplyPreset(rows, Normalize(query.Preset))
             .Where(x => query.IncludeUnresolvedRows || !string.Equals(x.ValuationStatus, "UNRESOLVED", StringComparison.Ordinal))
             .Where(x => itemCode is null || string.Equals(x.ItemCode, itemCode, StringComparison.OrdinalIgnoreCase))
             .Where(x => poNo is null || string.Equals(x.PoNo, poNo, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(x => x.VendorCode, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(x => x.PiDate)
+            .ThenBy(x => x.VendorCode, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.PoNo, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.PoRelNo)
             .ThenBy(x => x.PoLineNo)
@@ -521,6 +557,43 @@ public sealed class PurchaseCostInquiryService : IPurchaseCostInquiryService
             Money(materialized.Sum(x => x.ReceiptValuationBaseAmount)),
             Money(materialized.Sum(x => x.AllocatedActualBaseAmount)),
             materialized.SelectMany(x => x.FactIds).ToHashSet());
+    }
+
+    private static IEnumerable<PurchaseCostInquiryRow> ApplyPreset(
+        IEnumerable<PurchaseCostInquiryRow> rows,
+        string? preset)
+    {
+        if (preset is null || string.Equals(preset, PurchaseCostInquiryPresets.All, StringComparison.OrdinalIgnoreCase))
+        {
+            return rows;
+        }
+
+        if (string.Equals(preset, PurchaseCostInquiryPresets.UnfavourablePpv, StringComparison.OrdinalIgnoreCase))
+        {
+            return rows.Where(x => x.PiVariance > Epsilon);
+        }
+
+        if (string.Equals(preset, PurchaseCostInquiryPresets.FavourablePpv, StringComparison.OrdinalIgnoreCase))
+        {
+            return rows.Where(x => x.PiVariance < -Epsilon);
+        }
+
+        if (string.Equals(preset, PurchaseCostInquiryPresets.WithLandedCost, StringComparison.OrdinalIgnoreCase))
+        {
+            return rows.Where(x => Math.Abs(x.LandedCost) > Epsilon);
+        }
+
+        if (string.Equals(preset, PurchaseCostInquiryPresets.ConsumedVariance, StringComparison.OrdinalIgnoreCase))
+        {
+            return rows.Where(x => Math.Abs(x.ConsumedVariance) > Epsilon);
+        }
+
+        if (string.Equals(preset, PurchaseCostInquiryPresets.Unresolved, StringComparison.OrdinalIgnoreCase))
+        {
+            return rows.Where(x => !string.Equals(x.ValuationStatus, "VALUED", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return rows;
     }
 
     private static PurchaseCostInquiryPage EmptyPage() =>

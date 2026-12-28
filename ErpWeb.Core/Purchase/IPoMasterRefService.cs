@@ -47,6 +47,77 @@ public interface IPoMasterRefService
     Task<IvMasterOperationResult<PoPurItemEditVm>> SavePurItemAsync(PoPurItemEditVm model, bool isNew, CancellationToken cancellationToken = default);
     Task<DeleteCheckResult> CanDeletePurItemsAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default);
     Task<IvMasterOperationResult<object>> DeletePurItemsAsync(IReadOnlyList<IvMasterKeyToken> items, CancellationToken cancellationToken = default);
+
+    // Supplier Price List / Vendor-by-Item (PK = Id, server-paged, VIEW_COST gated for UnitPrice)
+    Task<IvMasterOperationResult<PoInquiryPage<PoVendorByItemListRow>>> SearchVendorByItemsAsync(
+        PoVendorByItemQuery query, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<IReadOnlyList<PoVendorByItemListRow>>> ExportVendorByItemsAsync(
+        PoVendorByItemQuery? query = null, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<PoVendorByItemEditVm>> GetVendorByItemAsync(int id, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<PoVendorByItemEditVm>> SaveVendorByItemAsync(PoVendorByItemEditVm model, bool isNew, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<object>> DeleteVendorByItemsAsync(IReadOnlyList<IvMasterKeyToken> items, CancellationToken cancellationToken = default);
+}
+
+public sealed class PoVendorByItemQuery
+{
+    public string? SearchText { get; set; }
+    public string? VendorCode { get; set; }
+    public string? ItemCode { get; set; }
+    public string? Currency { get; set; }
+    public string? Status { get; set; }
+    public int Skip { get; set; }
+    public int Take { get; set; } = 50;
+}
+
+public sealed class PoVendorByItemListRow
+{
+    public int Id { get; init; }
+    public string? BranchCode { get; init; }
+    public string Vendor { get; init; } = string.Empty;
+    public string? VendorName { get; init; }
+    public string ICode { get; init; } = string.Empty;
+    public string? IDesc { get; init; }
+    public string? VendorPartNo { get; init; }
+    public string? Currency { get; init; }
+    public decimal? UnitPrice { get; init; }
+    public bool CostHidden { get; init; }
+    public string? PurUom { get; init; }
+    public decimal PackSize { get; init; }
+    public int? LeadTime { get; init; }
+    public decimal Tolerance { get; init; }
+    public decimal PriceTolerance { get; init; }
+    public string? Status { get; init; }
+    public byte[] RowVersion { get; init; } = [];
+    public DateTime? CreatedDate { get; init; }
+    public string? CreatedBy { get; init; }
+    public DateTime? ModifiedDate { get; init; }
+    public string? ModifiedBy { get; init; }
+}
+
+public sealed class PoVendorByItemEditVm
+{
+    public int Id { get; set; }
+    public string? BranchCode { get; set; }
+    public string Vendor { get; set; } = string.Empty;
+    public string? VendorName { get; set; }
+    public string ICode { get; set; } = string.Empty;
+    public string? IDesc { get; set; }
+    public string? VendorPartNo { get; set; }
+    public string? Currency { get; set; } = "MYR";
+    public decimal? UnitPrice { get; set; }
+    public string? PurUom { get; set; }
+    public decimal PackSize { get; set; } = 1m;
+    public int? LeadTime { get; set; }
+    public decimal Tolerance { get; set; }
+    public decimal PriceTolerance { get; set; }
+    public string? Buyer { get; set; }
+    public string? Status { get; set; } = "ACTIVE";
+    public string? PoDesc { get; set; }
+    public byte[]? RowVersion { get; set; }
+    public DateTime? CreatedDate { get; set; }
+    public string? CreatedBy { get; set; }
+    public DateTime? ModifiedDate { get; set; }
+    public string? ModifiedBy { get; set; }
 }
 
 public sealed class PoBuyerListRow

@@ -558,19 +558,79 @@ public sealed partial class PoSourcingService
                     })
                     .ToListAsync(cancellationToken);
 
+                var postedInvLines = await (
+                    from h in db.PoInvoices.AsNoTracking()
+                    from l in h.Details
+                    where h.CompanyCode == company
+                          && h.BranchCode == branch
+                          && h.DeletedAtUtc == null
+                          && h.Status == PoInvoiceStatuses.Posted
+                          && h.Type == PoInvoiceTypes.Invoice
+                          && l.Qty > 0m
+                          && itemCodes.Contains(l.ICode)
+                    orderby h.DocDate descending, h.DocNo descending, l.Line descending
+                    select new
+                    {
+                        h.DocNo,
+                        h.DocDate,
+                        h.VendorCode,
+                        h.CurrRate,
+                        l.ICode,
+                        l.Qty,
+                        l.SellingUom,
+                        l.StdQty,
+                        l.StdUom,
+                        l.StdCustPsize,
+                        l.NetAmount
+                    })
+                    .ToListAsync(cancellationToken);
+
+                var cutoff12M = _dates.Today.Date.AddMonths(-12);
+
                 foreach (var rfqLine in lines.Where(l => !string.IsNullOrWhiteSpace(l.ICode)))
                 {
                     var match = recentPoLines.FirstOrDefault(p => string.Equals(p.ICode, rfqLine.ICode, StringComparison.OrdinalIgnoreCase));
-                    if (match is not null)
+                    var itemInvs = postedInvLines
+                        .Where(p => string.Equals(p.ICode, rfqLine.ICode, StringComparison.OrdinalIgnoreCase))
+                        .Select(p =>
+                        {
+                            var effStd = PoPriceNormalizationCalc.ResolveEffectiveStdQty(
+                                p.Qty, p.StdQty, p.StdCustPsize, p.SellingUom, p.StdUom);
+                            return new
+                            {
+                                p.DocNo,
+                                p.DocDate,
+                                p.VendorCode,
+                                StdUom = string.IsNullOrWhiteSpace(p.StdUom) ? p.SellingUom : p.StdUom,
+                                LocalStdPrice = PoPriceNormalizationCalc.ComputeLocalUnitPrice(p.NetAmount, p.CurrRate, effStd)
+                            };
+                        })
+                        .ToList();
+
+                    var latestPaid = itemInvs.FirstOrDefault(x => x.LocalStdPrice is > 0m);
+                    var lowest12M = itemInvs
+                        .Where(x => x.DocDate.Date >= cutoff12M && x.LocalStdPrice is > 0m)
+                        .OrderBy(x => x.LocalStdPrice!.Value)
+                        .ThenByDescending(x => x.DocDate)
+                        .FirstOrDefault();
+
+                    if (match is not null || latestPaid is not null)
                     {
                         historicalPrices[rfqLine.SourcingLineId] = new PoSourcingHistoricalPriceRefDto
                         {
                             SourcingLineId = rfqLine.SourcingLineId,
-                            LastDocNo = match.PoNo,
-                            LastDocDate = match.PoDate,
-                            LastSupplierCode = match.VendCode,
-                            LastCurrency = match.CurCode,
-                            LastUnitPrice = match.PoUnitPrice
+                            LastDocNo = match?.PoNo ?? latestPaid?.DocNo,
+                            LastDocDate = match?.PoDate ?? latestPaid?.DocDate,
+                            LastSupplierCode = match?.VendCode ?? latestPaid?.VendorCode,
+                            LastCurrency = match?.CurCode,
+                            LastUnitPrice = match?.PoUnitPrice,
+                            LastPaidInvoiceNo = latestPaid?.DocNo,
+                            LastPaidInvoiceDate = latestPaid?.DocDate,
+                            LastPaidSupplierCode = latestPaid?.VendorCode,
+                            LastPaidLocalStdUnitPrice = latestPaid?.LocalStdPrice,
+                            LastPaidStdUom = latestPaid?.StdUom,
+                            Lowest12MLocalStdUnitPrice = lowest12M?.LocalStdPrice,
+                            Lowest12MSupplierCode = lowest12M?.VendorCode
                         };
                     }
                 }
