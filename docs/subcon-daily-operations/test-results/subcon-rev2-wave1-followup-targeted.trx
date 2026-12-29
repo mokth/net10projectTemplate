@@ -1,0 +1,168 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="68fe22db-0de8-4206-9c89-8eded104374b" name="Mokth@MOKTH 2026-12-29 08:35:29" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-29T08:35:29.7993291+08:00" queuing="2026-12-29T08:35:29.7993297+08:00" start="2026-12-29T08:35:03.3638830+08:00" finish="2026-12-29T08:35:39.0735345+08:00" />
+  <TestSettings name="default" id="999f8565-e68e-44ee-83f4-849b4bcc4674">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-29_08_35_29" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="dc687d32-8561-4fc3-8e13-5b559307d869" testId="31066028-57e0-fc7e-9e45-7b77d3e19633" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 21)" computerName="MOKTH" duration="00:00:00.9471780" startTime="2026-12-29T08:35:35.7591958+08:00" endTime="2026-12-29T08:35:36.7162499+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="dc687d32-8561-4fc3-8e13-5b559307d869" />
+    <UnitTestResult executionId="0313ed65-909a-4c2a-a34c-ce0520564f1d" testId="aae2d6c1-b171-85cb-4cee-d2008281ae8b" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 20)" computerName="MOKTH" duration="00:00:00.5274919" startTime="2026-12-29T08:35:37.4744734+08:00" endTime="2026-12-29T08:35:38.0167557+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="0313ed65-909a-4c2a-a34c-ce0520564f1d">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ&#xD;
+Expected: 10&#xD;
+Actual:   0</Message>
+          <StackTrace>   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 3671&#xD;
+   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 3685&#xD;
+   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(Int32 length) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 283&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="66237196-0891-4ded-aa4a-a1d2352cce3f" testId="505aa468-a121-3daf-3579-965fcd16a0c5" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receive_back_rollback_preserves_new_sales_or_delivery_request_reservation(deliveryRequest: False)" computerName="MOKTH" duration="00:00:01.9121701" startTime="2026-12-29T08:35:32.4032055+08:00" endTime="2026-12-29T08:35:34.3378266+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="66237196-0891-4ded-aa4a-a1d2352cce3f" />
+    <UnitTestResult executionId="7369f34e-b320-4f28-b4b9-829fc23553b0" testId="136a325d-1fcc-07ad-ecb4-0040ee789d58" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receive_back_rollback_preserves_new_sales_or_delivery_request_reservation(deliveryRequest: True)" computerName="MOKTH" duration="00:00:02.6492749" startTime="2026-12-29T08:35:29.7608587+08:00" endTime="2026-12-29T08:35:32.3994046+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7369f34e-b320-4f28-b4b9-829fc23553b0" />
+    <UnitTestResult executionId="5a1ec288-be33-4867-8f60-7d0aa906ffc7" testId="2c3c0cb4-0967-68f7-d24b-5fda3085e529" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Planning_only_assembly_job_cannot_post_even_with_live_policy" computerName="MOKTH" duration="00:00:00.3495249" startTime="2026-12-29T08:35:38.5775175+08:00" endTime="2026-12-29T08:35:38.9370266+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5a1ec288-be33-4867-8f60-7d0aa906ffc7" />
+    <UnitTestResult executionId="5c6e940c-e902-4c86-9e7e-a244c6810dfc" testId="1c3dbaa8-0a38-04bc-ba5e-54cbe81e0672" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Latest_first_receipt_reversal_workflow_can_restore_dispatch_before_correction" computerName="MOKTH" duration="00:00:12.2801711" startTime="2026-12-29T08:35:15.4134394+08:00" endTime="2026-12-29T08:35:29.7279689+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5c6e940c-e902-4c86-9e7e-a244c6810dfc" />
+    <UnitTestResult executionId="2f858245-0e27-429f-8adf-c24bd6139857" testId="daa0613b-b0e8-24e3-2e15-4b0fa8a28eec" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Processing_job_history_cannot_be_edited_or_deleted_and_cancel_is_atomic" computerName="MOKTH" duration="00:00:00.5476715" startTime="2026-12-29T08:35:38.0189326+08:00" endTime="2026-12-29T08:35:38.5763562+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2f858245-0e27-429f-8adf-c24bd6139857">
+      <Output>
+        <ErrorInfo>
+          <Message>The subcontract job and send-out link are inconsistent. Reconciliation is required.</Message>
+          <StackTrace>   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Processing_job_history_cannot_be_edited_or_deleted_and_cancel_is_atomic() in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 305&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="25d5db95-4f6b-4c72-ad25-6e2f38bdee6c" testId="0c2c2177-7ff7-6a3f-6bb6-df1c6f534ff4" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 10)" computerName="MOKTH" duration="00:00:00.7374168" startTime="2026-12-29T08:35:36.7165315+08:00" endTime="2026-12-29T08:35:37.4718006+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="25d5db95-4f6b-4c72-ad25-6e2f38bdee6c">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ&#xD;
+Expected: 10&#xD;
+Actual:   0</Message>
+          <StackTrace>   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 3671&#xD;
+   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 3685&#xD;
+   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(Int32 length) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 283&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="5a569989-e96e-4fbf-bba8-1e75d2110360" testId="d7d903f8-6662-fcb3-bcc3-61f987c26930" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 11)" computerName="MOKTH" duration="00:00:01.3774837" startTime="2026-12-29T08:35:34.3393399+08:00" endTime="2026-12-29T08:35:35.7493500+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5a569989-e96e-4fbf-bba8-1e75d2110360">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ&#xD;
+Expected: 10&#xD;
+Actual:   0</Message>
+          <StackTrace>   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 3671&#xD;
+   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 3685&#xD;
+   at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(Int32 length) in C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs:line 283&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 21)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="31066028-57e0-fc7e-9e45-7b77d3e19633">
+      <Execution id="dc687d32-8561-4fc3-8e13-5b559307d869" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Supplier_code_boundaries_and_implicit_bin_collision_are_enforced" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receive_back_rollback_preserves_new_sales_or_delivery_request_reservation(deliveryRequest: False)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="505aa468-a121-3daf-3579-965fcd16a0c5">
+      <Execution id="66237196-0891-4ded-aa4a-a1d2352cce3f" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Receive_back_rollback_preserves_new_sales_or_delivery_request_reservation" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Planning_only_assembly_job_cannot_post_even_with_live_policy" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="2c3c0cb4-0967-68f7-d24b-5fda3085e529">
+      <Execution id="5a1ec288-be33-4867-8f60-7d0aa906ffc7" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Planning_only_assembly_job_cannot_post_even_with_live_policy" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 20)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="aae2d6c1-b171-85cb-4cee-d2008281ae8b">
+      <Execution id="0313ed65-909a-4c2a-a34c-ce0520564f1d" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Supplier_code_boundaries_and_implicit_bin_collision_are_enforced" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Latest_first_receipt_reversal_workflow_can_restore_dispatch_before_correction" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="1c3dbaa8-0a38-04bc-ba5e-54cbe81e0672">
+      <Execution id="5c6e940c-e902-4c86-9e7e-a244c6810dfc" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Latest_first_receipt_reversal_workflow_can_restore_dispatch_before_correction" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receive_back_rollback_preserves_new_sales_or_delivery_request_reservation(deliveryRequest: True)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="136a325d-1fcc-07ad-ecb4-0040ee789d58">
+      <Execution id="7369f34e-b320-4f28-b4b9-829fc23553b0" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Receive_back_rollback_preserves_new_sales_or_delivery_request_reservation" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Processing_job_history_cannot_be_edited_or_deleted_and_cancel_is_atomic" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="daa0613b-b0e8-24e3-2e15-4b0fa8a28eec">
+      <Execution id="2f858245-0e27-429f-8adf-c24bd6139857" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Processing_job_history_cannot_be_edited_or_deleted_and_cancel_is_atomic" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 11)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="d7d903f8-6662-fcb3-bcc3-61f987c26930">
+      <Execution id="5a569989-e96e-4fbf-bba8-1e75d2110360" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Supplier_code_boundaries_and_implicit_bin_collision_are_enforced" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 10)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="0c2c2177-7ff7-6a3f-6bb6-df1c6f534ff4">
+      <Execution id="25d5db95-4f6b-4c72-ad25-6e2f38bdee6c" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Supplier_code_boundaries_and_implicit_bin_collision_are_enforced" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="31066028-57e0-fc7e-9e45-7b77d3e19633" executionId="dc687d32-8561-4fc3-8e13-5b559307d869" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="aae2d6c1-b171-85cb-4cee-d2008281ae8b" executionId="0313ed65-909a-4c2a-a34c-ce0520564f1d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="505aa468-a121-3daf-3579-965fcd16a0c5" executionId="66237196-0891-4ded-aa4a-a1d2352cce3f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="136a325d-1fcc-07ad-ecb4-0040ee789d58" executionId="7369f34e-b320-4f28-b4b9-829fc23553b0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2c3c0cb4-0967-68f7-d24b-5fda3085e529" executionId="5a1ec288-be33-4867-8f60-7d0aa906ffc7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1c3dbaa8-0a38-04bc-ba5e-54cbe81e0672" executionId="5c6e940c-e902-4c86-9e7e-a244c6810dfc" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="daa0613b-b0e8-24e3-2e15-4b0fa8a28eec" executionId="2f858245-0e27-429f-8adf-c24bd6139857" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0c2c2177-7ff7-6a3f-6bb6-df1c6f534ff4" executionId="25d5db95-4f6b-4c72-ad25-6e2f38bdee6c" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d7d903f8-6662-fcb3-bcc3-61f987c26930" executionId="5a569989-e96e-4fbf-bba8-1e75d2110360" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="9" executed="9" passed="5" failed="4" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:10.61]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:11.47]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:11.55]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:31.93]       Assert.Equal() Failure: Values differ&#xD;
+[xUnit.net 00:00:31.94]       Expected: 10&#xD;
+[xUnit.net 00:00:31.94]       Actual:   0&#xD;
+[xUnit.net 00:00:31.94]       Stack Trace:&#xD;
+[xUnit.net 00:00:31.94]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(3671,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method)&#xD;
+[xUnit.net 00:00:31.94]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(3685,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method)&#xD;
+[xUnit.net 00:00:31.94]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(283,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(Int32 length)&#xD;
+[xUnit.net 00:00:31.94]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:33.65]       Assert.Equal() Failure: Values differ&#xD;
+[xUnit.net 00:00:33.66]       Expected: 10&#xD;
+[xUnit.net 00:00:33.66]       Actual:   0&#xD;
+[xUnit.net 00:00:33.66]       Stack Trace:&#xD;
+[xUnit.net 00:00:33.66]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(3671,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method)&#xD;
+[xUnit.net 00:00:33.66]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(3685,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method)&#xD;
+[xUnit.net 00:00:33.66]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(283,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(Int32 length)&#xD;
+[xUnit.net 00:00:33.66]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:34.20]       Assert.Equal() Failure: Values differ&#xD;
+[xUnit.net 00:00:34.20]       Expected: 10&#xD;
+[xUnit.net 00:00:34.20]       Actual:   0&#xD;
+[xUnit.net 00:00:34.20]       Stack Trace:&#xD;
+[xUnit.net 00:00:34.20]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(3671,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method)&#xD;
+[xUnit.net 00:00:34.20]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(3685,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.AssertStockAndValueAsync(Decimal mainQty, Decimal subconQty, Decimal expectedValue, String method)&#xD;
+[xUnit.net 00:00:34.20]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(283,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(Int32 length)&#xD;
+[xUnit.net 00:00:34.20]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:34.76]       The subcontract job and send-out link are inconsistent. Reconciliation is required.&#xD;
+[xUnit.net 00:00:34.76]       Stack Trace:&#xD;
+[xUnit.net 00:00:34.76]         C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\Subcon\SubconLiveCustodyPostingTests.cs(305,0): at ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Processing_job_history_cannot_be_edited_or_deleted_and_cancel_is_atomic()&#xD;
+[xUnit.net 00:00:34.76]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:35.14]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="MOKTH" outcome="Error" timestamp="2026-12-29T08:35:35.7531564+08:00">
+        <Text>[xUnit.net 00:00:31.93]     ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 11) [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="MOKTH" outcome="Error" timestamp="2026-12-29T08:35:37.4730136+08:00">
+        <Text>[xUnit.net 00:00:33.65]     ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 10) [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="MOKTH" outcome="Error" timestamp="2026-12-29T08:35:38.0175879+08:00">
+        <Text>[xUnit.net 00:00:34.20]     ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Supplier_code_boundaries_and_implicit_bin_collision_are_enforced(length: 20) [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="MOKTH" outcome="Error" timestamp="2026-12-29T08:35:38.5770244+08:00">
+        <Text>[xUnit.net 00:00:34.76]     ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Processing_job_history_cannot_be_edited_or_deleted_and_cancel_is_atomic [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

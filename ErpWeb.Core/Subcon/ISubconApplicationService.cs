@@ -34,6 +34,8 @@ public interface ISubconApplicationService
 
     Task<SubconResult> RollbackReceiptAsync(SubconKeyCommand command, CancellationToken cancellationToken = default);
 
+    Task<SubconResult> CancelDraftAsync(SubconCancelDraftCommand command, CancellationToken cancellationToken = default);
+
     Task<SubconResult> GetCustodyReconciliationAsync(string? supplierCode = null, CancellationToken cancellationToken = default);
 
     Task<SubconResult> SearchDispatchLinesAsync(SubconDispatchLineLookupQuery query, CancellationToken cancellationToken = default);

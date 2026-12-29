@@ -169,6 +169,9 @@ public sealed class SubconDispatchDto
     public short? PoLineNo { get; init; }
     public string? Remarks { get; init; }
     public int DocumentRevision { get; init; }
+    public DateTime? CancelledAtUtc { get; init; }
+    public string? CancelledBy { get; init; }
+    public string? CancelReason { get; init; }
     public DateTime? PostedDate { get; init; }
     public string? PostedBy { get; init; }
     public int? PostedTrxBatchNo { get; init; }
@@ -241,6 +244,9 @@ public sealed class SubconReceiptDto
     public string? SupplierName { get; init; }
     public string? Remarks { get; init; }
     public int DocumentRevision { get; init; }
+    public DateTime? CancelledAtUtc { get; init; }
+    public string? CancelledBy { get; init; }
+    public string? CancelReason { get; init; }
     public DateTime? PostedDate { get; init; }
     public string? PostedBy { get; init; }
     public int? PostedTrxBatchNo { get; init; }
@@ -291,6 +297,15 @@ public sealed class SubconKeyCommand
     public string DocNo { get; init; } = string.Empty;
     public byte[]? RowVersion { get; init; }
     public Guid? RequestId { get; init; }
+}
+
+public sealed class SubconCancelDraftCommand
+{
+    public string DocKind { get; init; } = string.Empty;
+    public string DocNo { get; init; } = string.Empty;
+    public byte[]? RowVersion { get; init; }
+    public int ExpectedRevision { get; init; }
+    public string Reason { get; init; } = string.Empty;
 }
 
 public sealed class SubconCustodyReconciliationRow
@@ -417,6 +432,7 @@ public sealed class SubconJobSaveCommand
     public short? PoLineNo { get; init; }
     public string? Remarks { get; init; }
     public byte[]? RowVersion { get; init; }
+    public byte[]? DispatchRowVersion { get; init; }
     public IReadOnlyList<SubconJobMaterialSaveCommand> Materials { get; init; } = [];
     public IReadOnlyList<SubconJobOutputSaveCommand> Outputs { get; init; } = [];
 }

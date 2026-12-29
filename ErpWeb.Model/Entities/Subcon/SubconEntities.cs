@@ -48,6 +48,9 @@ public class SubconDispatch
     public DateTime? RollbackDate { get; set; }
     public string? RollbackBy { get; set; }
     public int RollbackCount { get; set; }
+    public DateTime? CancelledAtUtc { get; set; }
+    public string? CancelledBy { get; set; }
+    public string? CancelReason { get; set; }
     public DateTime CreatedDate { get; set; }
     public string CreatedBy { get; set; } = string.Empty;
     public DateTime? ModifiedDate { get; set; }
@@ -108,6 +111,9 @@ public class SubconReceipt
     public DateTime? RollbackDate { get; set; }
     public string? RollbackBy { get; set; }
     public int RollbackCount { get; set; }
+    public DateTime? CancelledAtUtc { get; set; }
+    public string? CancelledBy { get; set; }
+    public string? CancelReason { get; set; }
     public DateTime CreatedDate { get; set; }
     public string CreatedBy { get; set; } = string.Empty;
     public DateTime? ModifiedDate { get; set; }

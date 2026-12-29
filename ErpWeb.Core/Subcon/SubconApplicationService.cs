@@ -129,7 +129,74 @@ public sealed class SubconApplicationService : ISubconApplicationService
             }
         }
 
-        var published = await LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        // An exclusive policy lock must precede the custody check: an update lock alone
+        // is compatible with a posting transaction holding a shared policy lock.
+        var published = db.Database.IsSqlServer()
+            ? await db.SubconPolicies.FromSqlInterpolated(
+                $"SELECT * FROM dbo.SubconPolicy WITH (XLOCK, HOLDLOCK) WHERE CompanyCode = {scope.CompanyCode} AND IsPublished = 1")
+                .SingleOrDefaultAsync(cancellationToken)
+            : await LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
+
+        if (published is { SubconEnabled: true, InventoryCustodyPostEnabled: true }
+            && (!command.SubconEnabled || !enableInventoryCustody))
+        {
+            var allocations = db.Database.IsSqlServer()
+                ? db.SubconCustodyAllocations.FromSqlInterpolated(
+                    $"SELECT * FROM dbo.SubconCustodyAllocation WITH (READCOMMITTEDLOCK) WHERE CompanyCode = {scope.CompanyCode}")
+                : db.SubconCustodyAllocations.Where(x => x.CompanyCode == scope.CompanyCode);
+            var hasOutstanding = await allocations.AsNoTracking().AnyAsync(x => x.IsActive &&
+                (x.DispatchedBaseQty != x.ReturnedBaseQty || x.ConsumedBaseQty != 0m || x.ScrapBaseQty != 0m), cancellationToken);
+            var balances = db.Database.IsSqlServer()
+                ? db.IvBalLocs.FromSqlInterpolated(
+                    $"SELECT * FROM dbo.IvBalLoc WITH (READCOMMITTEDLOCK) WHERE CompanyCode = {scope.CompanyCode}")
+                : db.IvBalLocs.Where(x => x.CompanyCode == scope.CompanyCode);
+            var hasPhysical = await (from bal in balances.AsNoTracking()
+                join wh in db.IvWarehouses.AsNoTracking() on new { bal.CompanyCode, bal.BranchCode, WarehouseCode = bal.WhCode }
+                    equals new { wh.CompanyCode, wh.BranchCode, wh.WarehouseCode }
+                where wh.WarehouseType == "SUBCON" && bal.StdQty != 0m select bal.Id).AnyAsync(cancellationToken);
+            if (hasOutstanding || hasPhysical)
+                return SubconResult.Fail("Cannot disable subcontract posting while supplier custody remains or does not reconcile.");
+
+            // Do not switch off live custody when a fully-returned base balance still
+            // has inconsistent entered quantities or missing dispatch evidence.
+            var completed = await allocations.AsNoTracking().Where(x => x.IsActive)
+                .Select(x => new { x.DispatchLineId, x.DispatchId, x.CompanyCode, x.BranchCode, x.SupplierCode,
+                    x.DispatchedBaseQty, x.ReturnedBaseQty, x.ConsumedBaseQty, x.ScrapBaseQty,
+                    x.DispatchLine.Qty, x.DispatchLine.BaseQty, x.DispatchLine.Uom,
+                    DispatchStatus = x.Dispatch.Status, x.PostingLink.IsActive,
+                    Role = x.PostingLink.PostingRole, x.PostingLink.DocumentRevision,
+                    DispatchRevision = x.Dispatch.DocumentRevision })
+                .ToListAsync(cancellationToken);
+            var completedIds = completed.Select(x => x.DispatchLineId).Distinct().ToArray();
+            var postedReceipts = await db.SubconReceiptLines.AsNoTracking()
+                .Where(x => completedIds.Contains(x.DispatchLineId) && x.Receipt.Status == SubconStatuses.Posted)
+                .Select(x => new { x.DispatchLineId, x.DispatchId, x.Qty, x.BaseQty, x.Uom,
+                    x.Receipt.CompanyCode, x.Receipt.BranchCode, x.Receipt.SupplierCode }).ToListAsync(cancellationToken);
+            var postedByLine = postedReceipts.ToLookup(x => x.DispatchLineId);
+            if (completedIds.Length != completed.Count || completed.Any(x =>
+                {
+                    var rows = postedByLine[x.DispatchLineId].ToArray();
+                    return x.DispatchStatus != SubconStatuses.Posted || !x.IsActive ||
+                        x.Role != SubconPostingRoles.Primary || x.DocumentRevision != x.DispatchRevision ||
+                        x.BaseQty != x.DispatchedBaseQty || rows.Any(r =>
+                            r.DispatchId != x.DispatchId || r.CompanyCode != x.CompanyCode ||
+                            r.BranchCode != x.BranchCode || r.SupplierCode != x.SupplierCode ||
+                            !string.Equals(r.Uom, x.Uom, StringComparison.OrdinalIgnoreCase) ||
+                            r.Qty <= 0m || r.BaseQty is not > 0m) ||
+                        !SubconReturnQuantity.TryValidateHistory(x.Qty, x.DispatchedBaseQty,
+                            rows.Sum(r => r.Qty), rows.Sum(r => r.BaseQty.GetValueOrDefault()), x.ReturnedBaseQty,
+                            rows.Length, x.ConsumedBaseQty, x.ScrapBaseQty, out var remaining) ||
+                        remaining.Entered != 0m || remaining.Base != 0m;
+                }))
+                return SubconResult.Fail("Cannot disable subcontract posting while supplier custody evidence is inconsistent.");
+
+            var postedDispatchLines = await db.SubconDispatchLines.AsNoTracking()
+                .Where(x => x.Dispatch.CompanyCode == scope.CompanyCode && x.Dispatch.Status == SubconStatuses.Posted &&
+                    x.Dispatch.Mode == SubconModes.Inventory).Select(x => x.Uid).ToListAsync(cancellationToken);
+            if (postedDispatchLines.Any(id => !completedIds.Contains(id)))
+                return SubconResult.Fail("Cannot disable subcontract posting while a posted send-out is missing custody evidence.");
+        }
         if (published is null)
         {
             published = new SubconPolicy
@@ -160,6 +227,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         published.ModifiedDate = DateTime.UtcNow;
         published.ModifiedBy = TruncateUser(scope.UserId);
         await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return SubconResult.OkPolicy(MapPolicy(published));
     }
 
@@ -191,7 +259,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         var suppNames = suppCodes.Length == 0
             ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             : await db.PoSuppliers.AsNoTracking()
-                .Where(s => s.CompanyCode == scope.CompanyCode && suppCodes.Contains(s.SuppCode))
+                .Where(s => s.CompanyCode == scope.CompanyCode && s.BranchCode == scope.BranchCode && suppCodes.Contains(s.SuppCode))
                 .ToDictionaryAsync(s => s.SuppCode, s => s.SuppName ?? string.Empty, StringComparer.OrdinalIgnoreCase, cancellationToken);
 
         var rows = maps.Select(m => new SubconSupplierCustodyMapDto
@@ -227,7 +295,8 @@ public sealed class SubconApplicationService : ISubconApplicationService
         var whCode = (command.CustodyWarehouseCode ?? string.Empty).Trim();
         var locCode = (command.CustodyLocationCode ?? string.Empty).Trim();
 
-        if (suppCode.Length == 0 || suppCode.Length > 20)
+        if (suppCode.Length > 20) return SubconResult.Fail(SubconMessages.SupplierCodeTooLong);
+        if (suppCode.Length == 0)
         {
             return SubconResult.Fail(SubconMessages.SupplierRequired);
         }
@@ -254,7 +323,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
                 db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
 
             var supplier = await db.PoSuppliers.AsNoTracking()
-                .SingleOrDefaultAsync(x => x.CompanyCode == scope.CompanyCode && x.SuppCode == suppCode,
+                .SingleOrDefaultAsync(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.SuppCode == suppCode,
                     cancellationToken);
             if (supplier is null)
             {
@@ -335,7 +404,10 @@ public sealed class SubconApplicationService : ISubconApplicationService
                                    && x.CustodyLocationCode == loc.LocCode
                                    && x.SupplierCode != supplier.SuppCode,
                         cancellationToken);
-                if (otherMapped)
+                var policy = await LoadPublishedAsync(db, scope.CompanyCode, cancellationToken);
+                var implicitOther = policy is not null && await SubconInventoryTransferAdapter.HasImplicitCustodyOwnerAsync(
+                    db, scope, policy, supplier.SuppCode, wh.WarehouseCode, loc.LocCode, cancellationToken);
+                if (otherMapped || implicitOther)
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return SubconResult.Fail($"{SubconMessages.CustodyBinCollision} ({wh.WarehouseCode}/{loc.LocCode})");
@@ -611,11 +683,17 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await new BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+        if (command.SupplierCode.Trim().Length > 20)
+            return SubconResult.Fail(SubconMessages.SupplierCodeTooLong);
+
+        if (command.PromisedReturnDate?.Date < command.TrxDate.Date)
+            return SubconResult.Fail("Promised return date cannot precede the send-out date.");
 
         var supplier = await db.PoSuppliers.AsNoTracking().SingleOrDefaultAsync(
-            x => x.CompanyCode == scope.CompanyCode && x.SuppCode == command.SupplierCode.Trim(),
+            x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.SuppCode == command.SupplierCode.Trim(),
             cancellationToken);
-        if (supplier is null)
+        if (supplier is null || !supplier.IsActive)
         {
             return SubconResult.Fail(SubconMessages.SupplierRequired);
         }
@@ -652,6 +730,11 @@ public sealed class SubconApplicationService : ISubconApplicationService
             }
 
             entity = existing;
+            if (entity.JobId != null || await IsPrimaryJobDispatchAsync(db, scope, entity.DocNo, cancellationToken))
+                return SubconResult.Fail("This send-out belongs to a subcontract job. Edit the job instead.");
+            if (entity.DocumentRevision > 0 || await HasPostingHistoryAsync(db, SubconPostingDocKinds.Dispatch, entity.Uid, cancellationToken))
+                return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
+
 
             if (!SubconStatuses.CanEdit(entity.Status))
             {
@@ -703,11 +786,19 @@ public sealed class SubconApplicationService : ISubconApplicationService
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await new BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
         var entity = await LoadDispatchAsync(db, scope, command.DocNo, cancellationToken);
         if (entity is null)
         {
             return SubconResult.Fail(SubconMessages.DispatchNotFound);
         }
+
+        if (entity.DocumentRevision > 0 || await HasPostingHistoryAsync(db, SubconPostingDocKinds.Dispatch, entity.Uid, cancellationToken))
+            return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
+        if (entity.JobId != null || await IsPrimaryJobDispatchAsync(db, scope, entity.DocNo, cancellationToken) ||
+            await db.SubconCustodyAllocations.AnyAsync(x => x.DispatchId == entity.Uid, cancellationToken))
+            return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
 
         if (!SubconStatuses.CanEdit(entity.Status))
         {
@@ -727,6 +818,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         db.SubconDispatchLines.RemoveRange(entity.Lines);
         db.SubconDispatches.Remove(entity);
         await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return SubconResult.OkDispatch(MapDispatch(entity));
     }
 
@@ -852,9 +944,12 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await new BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+        if (command.SupplierCode.Trim().Length > 20)
+            return SubconResult.Fail(SubconMessages.SupplierCodeTooLong);
 
         var supplier = await db.PoSuppliers.AsNoTracking().SingleOrDefaultAsync(
-            x => x.CompanyCode == scope.CompanyCode && x.SuppCode == command.SupplierCode.Trim(),
+            x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.SuppCode == command.SupplierCode.Trim(),
             cancellationToken);
         if (supplier is null)
         {
@@ -886,6 +981,9 @@ public sealed class SubconApplicationService : ISubconApplicationService
             }
 
             entity = existing;
+            if (entity.DocumentRevision > 0 || await HasPostingHistoryAsync(db, SubconPostingDocKinds.Receipt, entity.Uid, cancellationToken))
+                return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
+
             if (!SubconStatuses.CanEdit(entity.Status))
             {
                 return SubconResult.Fail(SubconMessages.OnlyNewEditable);
@@ -904,7 +1002,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
                 LineNo = x.LineNo <= 0 ? idx + 1 : x.LineNo,
                 DispatchDocNo = (x.DispatchDocNo ?? string.Empty).Trim(),
                 DispatchLineNo = x.DispatchLineNo,
-                Qty = decimal.Round(x.Qty, 4, MidpointRounding.AwayFromZero),
+                Qty = x.Qty,
                 ToWarehouseCode = TrimTo(x.ToWarehouseCode, 20),
                 ToLocationCode = TrimTo(x.ToLocationCode, 10)
             })
@@ -918,7 +1016,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
         foreach (var line in normalizedLines)
         {
-            if (line.Qty <= 0m)
+            if (line.Qty <= 0m || !SubconReturnQuantity.IsValidQty(line.Qty))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SubconResult.Fail(SubconMessages.QtyRequired);
@@ -976,6 +1074,11 @@ public sealed class SubconApplicationService : ISubconApplicationService
                 await tx.RollbackAsync(cancellationToken);
                 return SubconResult.Fail("Receive-back supplier must match the send-out supplier.");
             }
+
+            if (command.TrxDate.Date < dispatch.TrxDate.Date)
+                return SubconResult.Fail("Receive-back date cannot precede the send-out date.");
+            if (!supplier.IsActive && !SubconStatuses.IsPosted(dispatch.Status))
+                return SubconResult.Fail(SubconMessages.SupplierRequired);
 
             if (dispatch.Status == SubconStatuses.Cancelled)
             {
@@ -1053,9 +1156,40 @@ public sealed class SubconApplicationService : ISubconApplicationService
             .Select(g => new { DispatchLineId = g.Key, Qty = g.Sum(x => x.Qty) })
             .ToDictionaryAsync(x => x.DispatchLineId, x => x.Qty, cancellationToken);
 
+        var activeAllocations = await db.SubconCustodyAllocations.AsNoTracking()
+            .Where(x => dispatchLineIds.Contains(x.DispatchLineId) && x.IsActive).ToListAsync(cancellationToken);
+        var receiptHistory = await db.SubconReceiptLines.AsNoTracking()
+            .Where(x => dispatchLineIds.Contains(x.DispatchLineId) && x.Receipt.Status == SubconStatuses.Posted)
+            .Select(x => new { x.DispatchId, x.DispatchLineId, x.Qty, x.BaseQty, x.Uom,
+                x.Receipt.CompanyCode, x.Receipt.BranchCode, x.Receipt.SupplierCode }).ToListAsync(cancellationToken);
         foreach (var grp in resolvedTargets.GroupBy(x => x.DispatchLine.Uid))
         {
             var dispatchLine = grp.First().DispatchLine;
+            var dispatch = grp.First().Dispatch;
+            if (SubconStatuses.IsPosted(dispatch.Status))
+            {
+                var matches = activeAllocations.Where(a => a.DispatchLineId == grp.Key).ToArray();
+                var rows = receiptHistory.Where(r => r.DispatchLineId == grp.Key).ToArray();
+                if (matches.Length != 1)
+                    return SubconResult.Fail("The send-out has missing or duplicate custody evidence. Review it before receiving.");
+                var alloc = matches[0];
+                if (alloc.CompanyCode != scope.CompanyCode || alloc.BranchCode != scope.BranchCode ||
+                    alloc.DispatchId != dispatch.Uid || alloc.SupplierCode != supplier.SuppCode ||
+                    alloc.ItemCode != dispatchLine.ItemCode || alloc.BaseUom != dispatchLine.BaseUom ||
+                    dispatchLine.BaseQty != alloc.DispatchedBaseQty ||
+                    rows.Any(r => r.DispatchId != dispatch.Uid || r.CompanyCode != scope.CompanyCode ||
+                        r.BranchCode != scope.BranchCode || r.SupplierCode != supplier.SuppCode ||
+                        r.Uom != dispatchLine.Uom || r.Qty <= 0m || r.BaseQty is not > 0m) ||
+                    !SubconReturnQuantity.TryValidateHistory(dispatchLine.Qty, alloc.DispatchedBaseQty,
+                        rows.Sum(r => r.Qty), rows.Sum(r => r.BaseQty.GetValueOrDefault()), alloc.ReturnedBaseQty,
+                        rows.Length, alloc.ConsumedBaseQty, alloc.ScrapBaseQty, out var remaining))
+                    return SubconResult.Fail("The send-out has inconsistent return quantities. Review it before receiving.");
+                foreach (var line in grp.OrderBy(x => x.LineNo))
+                {
+                    if (!SubconReturnQuantity.TryAllocate(remaining, line.Qty, out _, out remaining))
+                        return SubconResult.Fail("The receive quantity does not fit the remaining entered and base quantities.");
+                }
+            }
             var already = alreadyByLineId.GetValueOrDefault(grp.Key, 0m);
             var incomingTotal = grp.Sum(x => x.Qty);
             if (already + incomingTotal > dispatchLine.Qty)
@@ -1111,11 +1245,16 @@ public sealed class SubconApplicationService : ISubconApplicationService
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await new BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
         var entity = await LoadReceiptAsync(db, scope, command.DocNo, cancellationToken);
         if (entity is null)
         {
             return SubconResult.Fail(SubconMessages.ReceiptNotFound);
         }
+
+        if (entity.DocumentRevision > 0 || await HasPostingHistoryAsync(db, SubconPostingDocKinds.Receipt, entity.Uid, cancellationToken))
+            return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
 
         if (!SubconStatuses.CanEdit(entity.Status))
         {
@@ -1130,6 +1269,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         db.SubconReceiptLines.RemoveRange(entity.Lines);
         db.SubconReceipts.Remove(entity);
         await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return SubconResult.OkReceipt(MapReceipt(entity));
     }
 
@@ -1189,6 +1329,92 @@ public sealed class SubconApplicationService : ISubconApplicationService
         }
 
         return await _inventory.RollbackReceiptAsync(command, loaded.Receipt, scope, cancellationToken);
+    }
+
+    public async Task<SubconResult> CancelDraftAsync(SubconCancelDraftCommand command, CancellationToken cancellationToken = default)
+    {
+        var scope = RequireWrite();
+        if (scope is null) return SubconResult.Fail(SubconMessages.CompanyBranchRequired);
+        var kind = command.DocKind.Trim().ToUpperInvariant();
+        var menu = kind switch
+        {
+            SubconPostingDocKinds.Dispatch => MenuCodes.SubconSendOut,
+            SubconPostingDocKinds.Receipt => MenuCodes.SubconReceiveBack,
+            _ => null
+        };
+        if (menu is null || !await CanAsync(menu, PermissionCodes.Cancel, cancellationToken))
+            return SubconResult.Fail(SubconMessages.NotAuthorized);
+        var reason = (command.Reason ?? string.Empty).Trim();
+        if (reason.Length == 0 || reason.Length > 250)
+            return SubconResult.Fail("Enter a cancellation reason between 1 and 250 characters.");
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await new BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+        var now = DateTime.UtcNow;
+        var actor = scope.UserId.Length <= 100 ? scope.UserId : scope.UserId[..100];
+        if (kind == SubconPostingDocKinds.Dispatch)
+        {
+            var entity = await LoadDispatchAsync(db, scope, command.DocNo, cancellationToken);
+            if (entity is null) return SubconResult.Fail(SubconMessages.DispatchNotFound);
+            if (!SubconStatuses.CanEdit(entity.Status) || entity.DocumentRevision != command.ExpectedRevision ||
+                Stale(entity.RowVersion, command.RowVersion))
+                return SubconResult.Fail(SubconMessages.ChangedReload);
+            if (await SubconInventoryTransferAdapter.FindSealedReversedPrimaryAsync(db, scope, kind,
+                entity.Uid, entity.DocNo, entity.DocumentRevision, cancellationToken) is null)
+                return SubconResult.Fail("Only a previously posted and fully reversed draft can be cancelled.");
+            if (await db.SubconCustodyAllocations.AnyAsync(x => x.DispatchId == entity.Uid && x.IsActive, cancellationToken) ||
+                await db.SubconReceiptLines.AnyAsync(x => x.DispatchId == entity.Uid &&
+                    x.Receipt.Status != SubconStatuses.Cancelled, cancellationToken))
+                return SubconResult.Fail("This send-out still has linked custody or receive-back documents. Review them first.");
+
+            var owners = await db.SubconJobs.AsNoTracking().Where(j => j.CompanyCode == scope.CompanyCode &&
+                j.BranchCode == scope.BranchCode && j.PrimaryDispatchDocNo == entity.DocNo)
+                .Select(j => j.Uid).ToListAsync(cancellationToken);
+            if (owners.Count != (entity.JobId.HasValue ? 1 : 0) || owners.Any(id => id != entity.JobId))
+                return SubconResult.Fail("The subcontract job and send-out link are inconsistent. Reconciliation is required.");
+            if (entity.JobId is long jobId)
+            {
+                var job = await db.SubconJobs.SingleOrDefaultAsync(x => x.Uid == jobId && x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode, cancellationToken);
+                if (job is null || job.PrimaryDispatchDocNo != entity.DocNo || !SubconStatuses.CanEdit(job.Status) ||
+                    await db.SubconDispatches.AnyAsync(x => x.JobId == jobId && x.Uid != entity.Uid &&
+                        x.Status != SubconStatuses.Cancelled, cancellationToken) ||
+                    await db.SubconCustodyAllocations.AnyAsync(x => x.JobId == jobId && x.IsActive, cancellationToken) ||
+                    await db.SubconPostingLinks.AnyAsync(x => x.JobId == jobId && x.IsActive, cancellationToken))
+                    return SubconResult.Fail("The linked job has another active dependency or inconsistent evidence.");
+                job.Status = SubconStatuses.Cancelled;
+                job.ModifiedDate = now;
+                job.ModifiedBy = TruncateUser(scope.UserId);
+            }
+            entity.Status = SubconStatuses.Cancelled;
+            entity.CancelledAtUtc = now;
+            entity.CancelledBy = actor;
+            entity.CancelReason = reason;
+            entity.ModifiedDate = now;
+            entity.ModifiedBy = TruncateUser(scope.UserId);
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+            return SubconResult.OkDispatch(MapDispatch(entity), info: "Send-out draft cancelled; posting history retained.");
+        }
+
+        var receipt = await LoadReceiptAsync(db, scope, command.DocNo, cancellationToken);
+        if (receipt is null) return SubconResult.Fail(SubconMessages.ReceiptNotFound);
+        if (!SubconStatuses.CanEdit(receipt.Status) || receipt.DocumentRevision != command.ExpectedRevision ||
+            Stale(receipt.RowVersion, command.RowVersion))
+            return SubconResult.Fail(SubconMessages.ChangedReload);
+        if (await SubconInventoryTransferAdapter.FindSealedReversedPrimaryAsync(db, scope, kind,
+            receipt.Uid, receipt.DocNo, receipt.DocumentRevision, cancellationToken) is null)
+            return SubconResult.Fail("Only a previously posted and fully reversed draft can be cancelled.");
+        receipt.Status = SubconStatuses.Cancelled;
+        receipt.CancelledAtUtc = now;
+        receipt.CancelledBy = actor;
+        receipt.CancelReason = reason;
+        receipt.ModifiedDate = now;
+        receipt.ModifiedBy = TruncateUser(scope.UserId);
+        await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return SubconResult.OkReceipt(MapReceipt(receipt), info: "Receive-back draft cancelled; posting history retained.");
     }
 
     public async Task<SubconResult> GetCustodyReconciliationAsync(
@@ -1439,11 +1665,17 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await new BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+        if (command.SupplierCode.Trim().Length > 20)
+            return SubconResult.Fail(SubconMessages.SupplierCodeTooLong);
+
+        if (command.PromisedReturnDate?.Date < command.TrxDate.Date)
+            return SubconResult.Fail("Promised return date cannot precede the send-out date.");
 
         var supplier = await db.PoSuppliers.AsNoTracking().SingleOrDefaultAsync(
-            x => x.CompanyCode == scope.CompanyCode && x.SuppCode == command.SupplierCode.Trim(),
+            x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.SuppCode == command.SupplierCode.Trim(),
             cancellationToken);
-        if (supplier is null)
+        if (supplier is null || !supplier.IsActive)
         {
             return SubconResult.Fail(SubconMessages.SupplierRequired);
         }
@@ -1562,7 +1794,17 @@ public sealed class SubconApplicationService : ISubconApplicationService
             }
 
             dispatch = existingDispatch;
+            if (dispatch.JobId != job.Uid || !SubconStatuses.CanEdit(dispatch.Status) ||
+                await HasPostingHistoryAsync(db, SubconPostingDocKinds.Dispatch, dispatch.Uid, cancellationToken) ||
+                await db.SubconDispatches.AnyAsync(x => x.JobId == job.Uid && x.Uid != dispatch.Uid, cancellationToken))
+                return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
+            if (Stale(dispatch.RowVersion, command.DispatchRowVersion))
+                return SubconResult.Fail(SubconMessages.ChangedReload);
         }
+
+        // Set the navigation so EF persists JobId even when the new job has a temporary key.
+        // The job primary-document number alone is not a valid bidirectional link.
+        dispatch.Job = job;
 
         var dispatchLines = command.Materials.Select((m, idx) => new SubconDispatchLineSaveCommand
         {
@@ -1735,8 +1977,17 @@ public sealed class SubconApplicationService : ISubconApplicationService
         return false;
     }
 
-    private Task<bool> CanAsync(string menu, string permission, CancellationToken cancellationToken) =>
-        _access.CanAsync(menu, permission, cancellationToken);
+    private async Task<bool> CanAsync(string menu, string permission, CancellationToken cancellationToken) =>
+        (permission == PermissionCodes.Access || await _access.CanAsync(menu, PermissionCodes.Access, cancellationToken))
+        && await _access.CanAsync(menu, permission, cancellationToken);
+
+    private static Task<bool> IsPrimaryJobDispatchAsync(AppDbContext db, InventoryTenantScope scope, string docNo,
+        CancellationToken cancellationToken) => db.SubconJobs.AsNoTracking().AnyAsync(j =>
+            j.CompanyCode == scope.CompanyCode && j.BranchCode == scope.BranchCode && j.PrimaryDispatchDocNo == docNo,
+            cancellationToken);
+
+    private static Task<bool> HasPostingHistoryAsync(AppDbContext db, string kind, long docId, CancellationToken cancellationToken) =>
+        db.SubconPostingLinks.AsNoTracking().AnyAsync(x => x.DocKind == kind && x.DocId == docId, cancellationToken);
 
     private InventoryTenantScope? RequireBranch()
     {
@@ -1888,10 +2139,13 @@ public sealed class SubconApplicationService : ISubconApplicationService
         var allocatedByLineId = isNew
             ? new Dictionary<long, decimal>()
             : await db.SubconReceiptLines.AsNoTracking()
-                .Where(x => x.DispatchId == entity.Uid && x.Receipt.Status != SubconStatuses.Cancelled)
+                .Where(x => x.DispatchId == entity.Uid)
                 .GroupBy(x => x.DispatchLineId)
                 .Select(g => new { DispatchLineId = g.Key, Qty = g.Sum(r => r.Qty) })
                 .ToDictionaryAsync(x => x.DispatchLineId, x => x.Qty, cancellationToken);
+
+        var historicalLineIds = isNew ? new HashSet<long>() : (await db.SubconCustodyAllocations.AsNoTracking()
+            .Where(x => x.DispatchId == entity.Uid).Select(x => x.DispatchLineId).ToListAsync(cancellationToken)).ToHashSet();
 
         var prepared = new List<(
             int LineNo,
@@ -2021,7 +2275,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
         foreach (var existing in entity.Lines.ToList())
         {
-            var isReferenced = allocatedByLineId.TryGetValue(existing.Uid, out var allocatedQty);
+            var isReferenced = allocatedByLineId.TryGetValue(existing.Uid, out var allocatedQty) || historicalLineIds.Contains(existing.Uid);
             if (!incomingByLineNo.TryGetValue(existing.LineNo, out var updated))
             {
                 if (isReferenced)
@@ -2219,6 +2473,9 @@ public sealed class SubconApplicationService : ISubconApplicationService
         PoLineNo = entity.PoLineNo,
         Remarks = entity.Remarks,
         DocumentRevision = entity.DocumentRevision,
+        CancelledAtUtc = entity.CancelledAtUtc,
+        CancelledBy = entity.CancelledBy,
+        CancelReason = entity.CancelReason,
         PostedDate = entity.PostedDate,
         PostedBy = entity.PostedBy,
         PostedTrxBatchNo = activeLink?.TrxBatchNo,
@@ -2332,6 +2589,9 @@ public sealed class SubconApplicationService : ISubconApplicationService
         SupplierName = entity.SupplierName,
         Remarks = entity.Remarks,
         DocumentRevision = entity.DocumentRevision,
+        CancelledAtUtc = entity.CancelledAtUtc,
+        CancelledBy = entity.CancelledBy,
+        CancelReason = entity.CancelReason,
         PostedDate = entity.PostedDate,
         PostedBy = entity.PostedBy,
         PostedTrxBatchNo = activeLink?.TrxBatchNo,

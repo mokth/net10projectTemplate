@@ -423,7 +423,7 @@ internal static class InventoryLedgerTestFixture
         IInventoryValuationService? valuation = null,
         bool enableBackdatedReplay = false,
         IQaReceiptAuthorization? qaReceipt = null,
-        IQaPhysicalHoldAuthorization? qaPhysical = null)
+        IQaPhysicalHoldAuthorization? qaPhysical = null, DateTime? businessDate = null)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         return new IvInventoryPostingService(
@@ -434,7 +434,7 @@ internal static class InventoryLedgerTestFixture
             new IvStockCommonRepository(factory),
             new PoOrderRepository(),
             NullLogger<IvInventoryPostingService>.Instance,
-            currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
+            currentDate: new FixedCurrentDateService(businessDate ?? DateTime.MaxValue.Date),
             approval: TestDisabledProcurementApprovalGuard.Instance,
             historyWriter: new IvInventoryHistoryWriter(),
             coordinator: CreateCoordinator(factory, company, branch, valuation),

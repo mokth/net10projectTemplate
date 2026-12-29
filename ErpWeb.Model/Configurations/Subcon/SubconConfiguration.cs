@@ -46,6 +46,9 @@ public sealed class SubconDispatchConfiguration : IEntityTypeConfiguration<Subco
         builder.Property(x => x.Remarks).HasMaxLength(500);
         builder.Property(x => x.PostedBy).HasMaxLength(20);
         builder.Property(x => x.RollbackBy).HasMaxLength(20);
+        builder.Property(x => x.CancelledAtUtc).HasColumnType("datetime2(7)");
+        builder.Property(x => x.CancelledBy).HasMaxLength(100);
+        builder.Property(x => x.CancelReason).HasMaxLength(250);
         builder.Property(x => x.CreatedBy).HasMaxLength(20).IsRequired();
         builder.Property(x => x.ModifiedBy).HasMaxLength(20);
         builder.Property(x => x.TrxDate).HasColumnType("datetime2").IsRequired();
@@ -125,6 +128,9 @@ public sealed class SubconReceiptConfiguration : IEntityTypeConfiguration<Subcon
         builder.Property(x => x.Remarks).HasMaxLength(500);
         builder.Property(x => x.PostedBy).HasMaxLength(20);
         builder.Property(x => x.RollbackBy).HasMaxLength(20);
+        builder.Property(x => x.CancelledAtUtc).HasColumnType("datetime2(7)");
+        builder.Property(x => x.CancelledBy).HasMaxLength(100);
+        builder.Property(x => x.CancelReason).HasMaxLength(250);
         builder.Property(x => x.CreatedBy).HasMaxLength(20).IsRequired();
         builder.Property(x => x.ModifiedBy).HasMaxLength(20);
         builder.Property(x => x.TrxDate).HasColumnType("datetime2").IsRequired();

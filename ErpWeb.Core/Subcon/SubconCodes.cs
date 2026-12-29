@@ -135,7 +135,9 @@ public static class SubconMessages
         "Receive-back destination must be a company warehouse, not a subcontractor custody warehouse.";
     public const string UomConversionInvalid = "Unable to convert quantity to the item's base UOM.";
     public const string RequestIdConflict = "This request ID was already used for a different subcontract document.";
-    public const string SupplierRequired = "Select a supplier.";
+    public const string SupplierRequired = "Select an active supplier in the current branch.";
+    public const string SupplierCodeTooLong = "Supplier code must contain no more than 20 characters.";
+    public const string HistoryBoundDraft = "This document was posted before. Cancel it to keep its history, then copy it if you need a replacement.";
     public const string LineRequired = "Add at least one line.";
     public const string QtyRequired = "Enter a quantity greater than zero.";
     public const string ItemRequired = "Item is required.";

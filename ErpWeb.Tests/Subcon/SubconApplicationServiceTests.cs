@@ -24,6 +24,51 @@ public class SubconApplicationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Duplicate_supplier_code_in_other_branch_does_not_change_selected_supplier()
+    {
+        await using (var db = await _h.Factory.CreateDbContextAsync())
+        {
+            db.PoSuppliers.Add(new ErpWeb.Model.Entities.Purchase.PoSupplier
+            { CompanyCode = "DEMO", BranchCode = "B2", SuppCode = "SUP01", SuppName = "Other branch" });
+            await db.SaveChangesAsync();
+        }
+        var result = await _h.CreateService().SaveDispatchDraftAsync(SubconTestHarness.GoodDispatch());
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.Equal("Paint Co", result.Dispatch!.SupplierName);
+    }
+
+    [Fact]
+    public async Task Supplier_existing_only_in_another_branch_cannot_be_selected()
+    {
+        await using (var db = await _h.Factory.CreateDbContextAsync())
+        {
+            db.PoSuppliers.Add(new ErpWeb.Model.Entities.Purchase.PoSupplier { CompanyCode = "DEMO", BranchCode = "B2", SuppCode = "FOREIGN", SuppName = "Foreign branch", IsActive = true });
+            await db.SaveChangesAsync();
+        }
+        var result = await _h.CreateService().SaveDispatchDraftAsync(new SubconDispatchSaveCommand { TrxDate = DateTime.Today, SupplierCode = "FOREIGN", Lines = SubconTestHarness.GoodDispatch().Lines });
+        Assert.False(result.Succeeded);
+        Assert.Equal(SubconMessages.SupplierRequired, result.ErrorMessage);
+        await using var after = await _h.Factory.CreateDbContextAsync();
+        Assert.False(await after.SubconDispatches.AnyAsync());
+    }
+    [Fact]
+    public async Task Never_posted_draft_cannot_be_cancelled()
+    {
+        var svc = _h.CreateService();
+        var saved = await svc.SaveDispatchDraftAsync(SubconTestHarness.GoodDispatch());
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var cancelled = await svc.CancelDraftAsync(new SubconCancelDraftCommand
+        {
+            DocKind = SubconPostingDocKinds.Dispatch, DocNo = saved.Dispatch!.DocNo,
+            RowVersion = saved.Dispatch.RowVersion, ExpectedRevision = saved.Dispatch.DocumentRevision,
+            Reason = "Test first draft"
+        });
+        Assert.False(cancelled.Succeeded);
+        Assert.True((await svc.DeleteDispatchDraftAsync(new SubconKeyCommand
+            { DocNo = saved.Dispatch.DocNo, RowVersion = saved.Dispatch.RowVersion })).Succeeded);
+    }
+
+    [Fact]
     public async Task Policy_defaults_all_live_flags_off()
     {
         var result = await _h.CreateService().GetPolicyAsync();

@@ -32,8 +32,9 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     private static readonly DateTime Today = new(2026, 8, 26);
 
     private string? _connectionString;
+    private string? _sqlSetupFailure;
     private IDbContextFactory<AppDbContext>? _factory;
-    private string _company = "SC" + Guid.NewGuid().ToString("N")[..3].ToUpperInvariant();
+    private string _company = string.Empty;
     private const string Branch = "HQ";
 
     private static bool RequireSqlServer =>
@@ -45,9 +46,18 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _connectionString = GetSqlServerConnectionString();
-        if (_connectionString is null
-            || !IsScratchDatabase(_connectionString)
-            || !CanConnect(_connectionString))
+        if (_connectionString is null)
+        {
+            _sqlSetupFailure = "ConnectionStrings__SqlServerTestConnection is not configured in the test process.";
+            return;
+        }
+        if (!IsScratchDatabase(_connectionString))
+        {
+            _sqlSetupFailure = "The connection string is invalid or its explicitly named database does not contain 'test'. Use only a disposable test catalog.";
+            return;
+        }
+        _sqlSetupFailure = ProbeSqlServerConnection(_connectionString);
+        if (_sqlSetupFailure is not null)
         {
             return;
         }
@@ -58,6 +68,19 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         _factory = new SqlServerTestDbContextFactory(options);
         await using var db = await _factory.CreateDbContextAsync();
         await db.Database.EnsureCreatedAsync();
+
+        // The scratch catalog retains inventory/ledger evidence across test runs. Never reuse a prior tenant.
+        for (var attempt = 0; attempt < 128; attempt++)
+        {
+            var candidate = "SC" + Guid.NewGuid().ToString("N")[..3].ToUpperInvariant();
+            if (!await db.Companies.AnyAsync(c => c.CompanyCode == candidate))
+            {
+                _company = candidate;
+                break;
+            }
+        }
+        if (_company.Length == 0)
+            throw new InvalidOperationException("Could not allocate a fresh Subcon test company; use a new disposable catalog.");
 
         await InventoryLedgerTestFixture.SeedCompanyAsync(db, _company);
         await InventoryLedgerTestFixture.SeedActiveEpochAsync(db, _company, Branch);
@@ -136,7 +159,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        if (_factory is null)
+        if (_factory is null || _company.Length == 0)
         {
             return;
         }
@@ -165,6 +188,210 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
+    [Theory]
+    [InlineData("MI")]
+    [InlineData("ADJ_OUT")]
+    [InlineData("ADJ_IN")]
+    [InlineData("TR")]
+    public async Task Fractional_shared_inventory_post_rollback_repost_preserves_stock_and_cost(string movement)
+    {
+        if (SkipWithoutSqlServer()) return;
+        const decimal qty = 0.6667m;
+        const decimal price = 5m;
+        await SeedOpeningStockWacAsync(100m, price);
+        int mainId;
+        await using (var db = await _factory!.CreateDbContextAsync())
+        {
+            mainId = await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "MAIN").Select(x => x.Id).SingleAsync();
+            if (movement == "TR")
+            {
+                db.IvWarehouses.Add(new IvWarehouse
+                {
+                    CompanyCode = _company, BranchCode = Branch, WarehouseCode = "OTHER",
+                    WarehouseDesc = "Other warehouse", WarehouseType = "NORMAL", IsActive = true
+                });
+                db.IvLocations.Add(new IvLocation
+                {
+                    CompanyCode = _company, BranchCode = Branch, WarehouseCode = "OTHER",
+                    LocCode = "BIN3", LocDesc = "Other bin", IsActive = true
+                });
+                await db.SaveChangesAsync();
+            }
+        }
+
+        async Task AssertStateAsync(int batchNo, bool posted)
+        {
+            var expectedMain = !posted ? 100m : movement == "ADJ_IN" ? 100m + qty : 100m - qty;
+            var expectedOther = posted && movement == "TR" ? qty : 0m;
+            await using var db = await _factory!.CreateDbContextAsync();
+            Assert.Equal(expectedMain, await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "MAIN").Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(expectedOther, await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "OTHER").Select(x => (decimal?)x.StdQty).SingleOrDefaultAsync() ?? 0m);
+            var state = await db.StockCostStates.SingleAsync(x => x.CompanyCode == _company && x.ItemCode == "RM1");
+            Assert.Equal(expectedMain + expectedOther, state.OnHandBaseQty);
+            Assert.Equal((expectedMain + expectedOther) * price, state.InventoryValue);
+            Assert.Equal(posted ? IvBatchStatuses.Posted : IvBatchStatuses.New,
+                await db.IvTrxBatches.Where(x => x.CompanyCode == _company && x.BatchNo == batchNo).Select(x => x.BatchStatus).SingleAsync());
+        }
+
+        int batch;
+        Func<Task> post;
+        Func<Task> rollback;
+        if (movement == "MI")
+        {
+            var service = InventoryLedgerTestFixture.CreateMiscIssue(_factory!, Today, _company, Branch);
+            var saved = await service.SaveNewAsync(new IvMiscIssueSaveRequest
+            {
+                TrxDate = Today, Lines = [new IvMiscIssueLineRequest
+                {
+                    ICode = "RM1", FromBalLocId = mainId, FrWarehouse = "MAIN", FrLocation = "BIN1",
+                    IStatus = "ACTIVE", Quantity = qty, Uom = "PCS"
+                }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            batch = saved.BatchNo;
+            post = async () => { var result = await service.PostAsync([batch]); Assert.True(result.Succeeded, result.ErrorMessage); };
+            rollback = async () => { var result = await service.RollbackAsync([batch]); Assert.True(result.Succeeded, result.ErrorMessage); };
+        }
+        else if (movement == "TR")
+        {
+            var service = InventoryLedgerTestFixture.CreateStockTransfer(_factory!, Today, _company, Branch);
+            var saved = await service.SaveNewAsync(new IvStockTransferSaveRequest
+            {
+                TrxDate = Today, Lines = [new IvStockTransferLineRequest
+                {
+                    LineNo = 1, ICode = "RM1", FromBalLocId = mainId, FrWarehouse = "MAIN", FrLocation = "BIN1",
+                    ToWarehouse = "OTHER", ToLocation = "BIN3", IStatus = "ACTIVE", Quantity = qty, Uom = "PCS"
+                }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            batch = saved.BatchNo;
+            post = async () => { var result = await service.PostAsync([batch]); Assert.True(result.Succeeded, result.ErrorMessage); };
+            rollback = async () => { var result = await service.RollbackAsync([batch]); Assert.True(result.Succeeded, result.ErrorMessage); };
+        }
+        else
+        {
+            var service = InventoryLedgerTestFixture.CreateStockAdjustment(_factory!, Today, _company, Branch);
+            var saved = await service.SaveNewAsync(new IvStockAdjustmentSaveRequest
+            {
+                TrxDate = Today, Lines = [new IvStockAdjustmentLineRequest
+                {
+                    BalLocId = mainId, ICode = "RM1", Warehouse = "MAIN", Location = "BIN1", LotNo = string.Empty,
+                    AdjustQty = movement == "ADJ_IN" ? qty : -qty, Uom = "PCS", IClassCode = "RAW",
+                    IStatus = "ACTIVE", UnitPrice = price,
+                    Reason = movement == "ADJ_IN" ? IvAdjustmentReasons.Found : IvAdjustmentReasons.Shrinkage
+                }]
+            });
+            Assert.True(saved.Succeeded, saved.ErrorMessage);
+            batch = saved.BatchNo;
+            post = async () => { var result = await service.PostAsync([batch]); Assert.True(result.Succeeded, result.ErrorMessage); };
+            rollback = async () => { var result = await service.RollbackAsync([batch]); Assert.True(result.Succeeded, result.ErrorMessage); };
+        }
+
+        await AssertStateAsync(batch, posted: false);
+        await post();
+        await AssertStateAsync(batch, posted: true);
+        await rollback();
+        await AssertStateAsync(batch, posted: false);
+        await post();
+        await AssertStateAsync(batch, posted: true);
+        await rollback();
+        await AssertStateAsync(batch, posted: false);
+    }
+
+    [Fact]
+    public async Task Fractional_atomic_decrement_guard_uses_same_exact_quantity_as_update()
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(0.3333m, 5m);
+        await using var db = await _factory!.CreateDbContextAsync();
+        var balId = await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "MAIN").Select(x => x.Id).SingleAsync();
+        var repo = new IvStockPostingRepository();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        try
+        {
+            // A request larger by 0.0001 must fail; it must not round down and pass.
+            Assert.Equal(0, await repo.DecreaseBalLocQtyAsync(db, balId, _company, Branch, 0.3334m, Today));
+            Assert.Equal(0.3333m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(1, await repo.DecreaseBalLocQtyAsync(db, balId, _company, Branch, 0.3333m, Today));
+            Assert.Equal(0m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(1, await repo.IncreaseBalLocQtyAsync(db, balId, _company, Branch, 0.3333m, Today));
+            Assert.Equal(0.3333m, await db.IvBalLocs.Where(x => x.Id == balId).Select(x => x.StdQty).SingleAsync());
+        }
+        finally
+        {
+            // This is a repository-only guard probe, not a posted stock transaction.
+            await tx.RollbackAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Fractional_historical_uom_latest_first_correction_preserves_sql_decimal_and_rowversion()
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(100m, 5m);
+        await using (var db = await _factory!.CreateDbContextAsync())
+        {
+            db.MsUoms.Add(new MsUom { CompanyCode = _company, UomCode = "BOX", UomDesc = "Fractional box", IsActive = true });
+            db.IvItemUomConversions.Add(new IvItemUomConversion
+            {
+                CompanyCode = _company, ItemCode = "RM1", FromUom = "BOX", ToUom = "PCS",
+                FromQty = 3m, ToQty = 1m, RoundingScale = 4, RoundingMode = IvUomRoundingModes.AwayFromZero,
+                IsActive = true, CreatedDate = DateTime.UtcNow, CreatedBy = "tester"
+            });
+            await db.SaveChangesAsync();
+        }
+        var (svc, _) = CreateLiveService(enableBackdatedReplay: true);
+        await EnableLivePolicyAsync(svc);
+        var saved = await svc.SaveDispatchDraftAsync(new SubconDispatchSaveCommand
+        {
+            TrxDate = Today, SupplierCode = "SUP01", Lines =
+            [new SubconDispatchLineSaveCommand { LineNo = 1, ItemCode = "RM1", Uom = "BOX", Qty = 3m, WarehouseCode = "MAIN", LocationCode = "BIN1" }]
+        });
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        var send = await svc.PostDispatchAsync(new SubconKeyCommand { DocNo = saved.Dispatch!.DocNo, RowVersion = saved.Dispatch.RowVersion });
+        Assert.True(send.Succeeded, send.ErrorMessage);
+        await using (var db = await _factory!.CreateDbContextAsync())
+        {
+            (await db.IvItemUomConversions.SingleAsync(x => x.CompanyCode == _company)).ToQty = 2m;
+            await db.SaveChangesAsync();
+        }
+        async Task AssertStateAsync(decimal main, decimal custody, decimal returned)
+        {
+            await using var db = await _factory!.CreateDbContextAsync();
+            Assert.Equal(main, await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "MAIN").Select(x => x.StdQty).SingleAsync());
+            Assert.Equal(custody, await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "SUBCON").Select(x => x.StdQty).SingleAsync());
+            var state = await db.StockCostStates.SingleAsync(x => x.CompanyCode == _company && x.ItemCode == "RM1");
+            Assert.Equal(100m, state.OnHandBaseQty);
+            Assert.Equal(500m, state.InventoryValue);
+            Assert.Equal(returned, (await db.SubconCustodyAllocations.SingleAsync(x => x.CompanyCode == _company && x.IsActive)).ReturnedBaseQty);
+        }
+        await AssertStateAsync(99m, 1m, 0m);
+        var first = await PostReceiveBackAsync(svc, send.Dispatch!, 1m, Today);
+        Assert.Equal(0.3333m, first.Lines.Single().BaseQty);
+        await AssertStateAsync(99.3333m, 0.6667m, 0.3333m);
+        var last = await PostReceiveBackAsync(svc, send.Dispatch!, 2m, Today);
+        Assert.Equal(0.6667m, last.Lines.Single().BaseQty);
+        await AssertStateAsync(100m, 0m, 1m);
+
+        var refused = await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = first.DocNo, RowVersion = first.RowVersion });
+        Assert.False(refused.Succeeded);
+        Assert.Contains("latest-first", refused.ErrorMessage!);
+        await AssertStateAsync(100m, 0m, 1m);
+
+        var undoLast = await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = last.DocNo, RowVersion = last.RowVersion });
+        Assert.True(undoLast.Succeeded, undoLast.ErrorMessage);
+        await AssertStateAsync(99.3333m, 0.6667m, 0.3333m);
+        var undoFirst = await svc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = first.DocNo, RowVersion = first.RowVersion });
+        Assert.True(undoFirst.Succeeded, undoFirst.ErrorMessage);
+        await AssertStateAsync(99m, 1m, 0m);
+        var againFirst = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = first.DocNo, RowVersion = undoFirst.Receipt!.RowVersion });
+        Assert.True(againFirst.Succeeded, againFirst.ErrorMessage);
+        Assert.Equal(0.3333m, againFirst.Receipt!.Lines.Single().BaseQty);
+        var againLast = await svc.PostReceiptAsync(new SubconKeyCommand { DocNo = last.DocNo, RowVersion = undoLast.Receipt!.RowVersion });
+        Assert.True(againLast.Succeeded, againLast.ErrorMessage);
+        Assert.Equal(0.6667m, againLast.Receipt!.Lines.Single().BaseQty);
+        await AssertStateAsync(100m, 0m, 1m);
+    }
     [Fact]
     public async Task Concurrent_receipt_saves_against_same_dispatch_line_cannot_over_allocate()
     {
@@ -239,6 +466,83 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             .Where(l => l.Dispatch.CompanyCode == _company && l.Dispatch.DocNo == dispatch.Dispatch.DocNo)
             .SumAsync(l => (decimal?)l.Qty) ?? 0m;
         Assert.Equal(3m, totalAllocated);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Policy_disable_racing_custody_creation_or_reopening_allows_only_one_winner(bool reopenReceipt)
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(openingQty: 10m, unitCost: 10m);
+        var (setupSvc, _) = CreateLiveService();
+        await EnableLivePolicyAsync(setupSvc);
+        var dispatch = await SaveDispatchDraftAsync(setupSvc, qty: 10m);
+        SubconReceiptDto? receipt = null;
+        if (reopenReceipt)
+        {
+            var sent = await setupSvc.PostDispatchAsync(new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
+            Assert.True(sent.Succeeded, sent.ErrorMessage);
+            var draft = await SaveReceiptDraftAsync(setupSvc, dispatch.DocNo, qty: 10m);
+            var received = await setupSvc.PostReceiptAsync(new SubconKeyCommand { DocNo = draft.DocNo, RowVersion = draft.RowVersion });
+            Assert.True(received.Succeeded, received.ErrorMessage);
+            receipt = received.Receipt!;
+        }
+        var policy = (await setupSvc.GetPolicyAsync()).Policy!;
+        var (postingSvc, _) = CreateLiveService();
+        var (settingsSvc, _) = CreateLiveService();
+        var results = await RunSimultaneouslyAsync(
+            () => reopenReceipt
+                ? postingSvc.RollbackReceiptAsync(new SubconKeyCommand { DocNo = receipt!.DocNo, RowVersion = receipt.RowVersion, RequestId = Guid.NewGuid() })
+                : postingSvc.PostDispatchAsync(new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion, RequestId = Guid.NewGuid() }),
+            () => settingsSvc.SavePolicyAsync(new SubconPolicySaveCommand { RowVersion = policy.RowVersion, SubconEnabled = false }));
+        Assert.Equal(1, results.Count(r => r.Succeeded));
+        await using var db = await _factory!.CreateDbContextAsync();
+        var physical = await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "SUBCON")
+            .SumAsync(b => (decimal?)b.StdQty) ?? 0m;
+        var outstanding = await db.SubconCustodyAllocations.Where(a => a.CompanyCode == _company && a.IsActive)
+            .SumAsync(a => (decimal?)(a.DispatchedBaseQty - a.ReturnedBaseQty - a.ConsumedBaseQty - a.ScrapBaseQty)) ?? 0m;
+        var published = await db.SubconPolicies.SingleAsync(p => p.CompanyCode == _company && p.IsPublished);
+        Assert.Equal(results[0].Succeeded ? 10m : 0m, physical);
+        Assert.Equal(physical, outstanding);
+        Assert.Equal(results[0].Succeeded, published.InventoryCustodyPostEnabled);
+    }
+
+    [Fact]
+    public async Task Concurrent_processing_job_edit_vs_send_out_post_allows_only_one_winner()
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(openingQty: 10m, unitCost: 10m);
+        var (setup, _) = CreateLiveService();
+        await EnableLivePolicyAsync(setup);
+        SubconJobSaveCommand Command(decimal qty, string? jobNo = null, byte[]? jobVersion = null, byte[]? dispatchVersion = null) => new()
+        {
+            JobNo = jobNo, RowVersion = jobVersion, DispatchRowVersion = dispatchVersion, TrxDate = Today,
+            JobKind = SubconJobKinds.Processing, Mode = SubconModes.Inventory, SupplierCode = "SUP01",
+            Materials = [new SubconJobMaterialSaveCommand { LineNo = 1, ItemCode = "RM1", Uom = "PCS", RequiredQty = qty,
+                SendNowQty = qty, WarehouseCode = "MAIN", LocationCode = "BIN1" }]
+        };
+        var created = await setup.SaveJobDraftAsync(Command(5m));
+        Assert.True(created.Succeeded, created.ErrorMessage);
+        var job = created.Job!;
+        var dispatch = (await setup.GetDispatchAsync(job.PrimaryDispatchDocNo!)).Dispatch!;
+        var (editor, _) = CreateLiveService();
+        var (poster, _) = CreateLiveService();
+        var results = await RunSimultaneouslyAsync(
+            () => editor.SaveJobDraftAsync(Command(7m, job.JobNo, job.RowVersion, dispatch.RowVersion)),
+            () => poster.PostDispatchAsync(new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion, RequestId = Guid.NewGuid() }));
+        Assert.Equal(1, results.Count(r => r.Succeeded));
+        await using var db = await _factory!.CreateDbContextAsync();
+        var savedJob = await db.SubconJobs.Include(j => j.Materials).SingleAsync(j => j.CompanyCode == _company && j.JobNo == job.JobNo);
+        var savedDispatch = await db.SubconDispatches.Include(d => d.Lines).SingleAsync(d => d.CompanyCode == _company && d.DocNo == dispatch.DocNo);
+        Assert.Equal(savedJob.Uid, savedDispatch.JobId);
+        Assert.Equal(savedDispatch.DocNo, savedJob.PrimaryDispatchDocNo);
+        Assert.Equal(results[0].Succeeded ? 7m : 5m, savedDispatch.Lines.Single().Qty);
+        Assert.Equal(savedDispatch.Lines.Single().Qty, savedJob.Materials.Single().SendNowQty);
+        Assert.Equal(results[1].Succeeded ? SubconStatuses.Posted : SubconStatuses.New, savedDispatch.Status);
+        var physical = await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "SUBCON").SumAsync(b => (decimal?)b.StdQty) ?? 0m;
+        Assert.Equal(results[1].Succeeded ? 5m : 0m, physical);
+        Assert.Equal(results[1].Succeeded ? 1 : 0, await db.SubconCustodyAllocations.CountAsync(a => a.CompanyCode == _company && a.IsActive));
     }
 
     [Fact]
@@ -459,20 +763,36 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         Assert.Equal(SubconCustodyConstants.CustodyWarehouseType, whType);
     }
 
-    [Fact]
-    public async Task H03_Crash_injection_rolls_back_atomically_and_clears_SESSION_CONTEXT_on_pooled_connection()
+    [Theory]
+    [InlineData("stock")]
+    [InlineData("history")]
+    [InlineData("link")]
+    public async Task H03_Crash_injection_rolls_back_atomically_and_clears_SESSION_CONTEXT_on_pooled_connection(string checkpoint)
     {
         if (SkipWithoutSqlServer()) return;
 
         await SeedOpeningStockWacAsync(openingQty: 10m, unitCost: 10m);
-        var (svc, adapter) = CreateLiveService();
+        void Crash() => throw new InvalidOperationException("Simulated SQL Server crash at " + checkpoint);
+        var (svc, adapter) = CreateLiveService(configurePosting: posting =>
+        {
+            if (checkpoint == "stock") posting.TestHookAfterTrStockUpdate = Crash;
+            if (checkpoint == "history") posting.TestHookAfterTrHistory = Crash;
+        });
         await EnableLivePolicyAsync(svc);
-
         var d1 = await SaveDispatchDraftAsync(svc, qty: 6m);
-        adapter.TestHookAfterSubconLinkWrite = () => throw new InvalidOperationException("Simulated SQL Server crash before seal");
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            svc.PostDispatchAsync(new SubconKeyCommand { DocNo = d1.DocNo, RowVersion = d1.RowVersion, RequestId = Guid.NewGuid() }));
-        adapter.TestHookAfterSubconLinkWrite = null;
+        int roots, facts, histories, batches;
+        await using (var before = await _factory!.CreateDbContextAsync())
+        {
+            roots = await before.StockPostings.CountAsync(x => x.CompanyCode == _company);
+            facts = await before.StockValuationFacts.CountAsync(x => x.CompanyCode == _company);
+            histories = await before.IvTrxHistories.CountAsync(x => x.CompanyCode == _company);
+            batches = await before.IvTrxBatches.CountAsync(x => x.CompanyCode == _company);
+        }
+        if (checkpoint == "link") adapter.TestHookAfterSubconLinkWrite = Crash;
+        var requestId = Guid.NewGuid();
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.PostDispatchAsync(new SubconKeyCommand { DocNo = d1.DocNo, RowVersion = d1.RowVersion, RequestId = requestId }));
+        Assert.Contains(checkpoint, failure.Message);
 
         await using var db = await _factory!.CreateDbContextAsync();
         Assert.Equal(10m, await db.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN").Select(b => b.StdQty).SingleAsync());
@@ -481,6 +801,13 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         Assert.Equal(0, await db.SubconCustodyAllocations.CountAsync(x => x.CompanyCode == _company));
         Assert.Equal(SubconStatuses.New, await db.SubconDispatches.Where(x => x.CompanyCode == _company && x.DocNo == d1.DocNo).Select(x => x.Status).SingleAsync());
 
+        Assert.Equal(roots, await db.StockPostings.CountAsync(x => x.CompanyCode == _company));
+        Assert.Equal(facts, await db.StockValuationFacts.CountAsync(x => x.CompanyCode == _company));
+        Assert.Equal(histories, await db.IvTrxHistories.CountAsync(x => x.CompanyCode == _company));
+        Assert.Equal(batches, await db.IvTrxBatches.CountAsync(x => x.CompanyCode == _company));
+        var cost = await db.StockCostStates.SingleAsync(x => x.CompanyCode == _company && x.ItemCode == "RM1");
+        Assert.Equal(10m, cost.OnHandBaseQty);
+        Assert.Equal(100m, cost.InventoryValue);
         // Verify SESSION_CONTEXT(N'STOCK_LEDGER_V2_POSTING_ID') is NULL on a connection drawn from the SQL Server pool.
         await using var sqlConn = new SqlConnection(_connectionString);
         await sqlConn.OpenAsync();
@@ -488,6 +815,16 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         cmd.CommandText = "SELECT SESSION_CONTEXT(N'STOCK_LEDGER_V2_POSTING_ID')";
         var ctxVal = await cmd.ExecuteScalarAsync();
         Assert.True(ctxVal is null or DBNull, $"Expected NULL SESSION_CONTEXT after abort/rollback, got '{ctxVal}'.");
+        // Retry through a fresh service, with the same request and untouched row version.
+        var (retry, _) = CreateLiveService();
+        var result = await retry.PostDispatchAsync(new SubconKeyCommand
+            { DocNo = d1.DocNo, RowVersion = d1.RowVersion, RequestId = requestId });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        await using var verified = await _factory!.CreateDbContextAsync();
+        Assert.Equal(4m, await verified.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "MAIN").Select(b => b.StdQty).SingleAsync());
+        Assert.Equal(6m, await verified.IvBalLocs.Where(b => b.CompanyCode == _company && b.WhCode == "SUBCON").Select(b => b.StdQty).SingleAsync());
+        Assert.Equal(1, await verified.SubconPostingLinks.CountAsync(x => x.CompanyCode == _company));
+        Assert.Equal(1, await verified.SubconCustodyAllocations.CountAsync(x => x.CompanyCode == _company && x.IsActive));
     }
 
     [Fact]
@@ -1016,8 +1353,15 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             var receiptRollback = await Receipt().RollbackAsync([draft.BatchNo]);
             Assert.True(receiptRollback.Succeeded, receiptRollback.ErrorMessage);
             var delete = await svc.DeleteReceiptDraftAsync(new SubconKeyCommand
-                { DocNo = returnRollback.Receipt!.DocNo, RowVersion = returnRollback.Receipt.RowVersion });
-            Assert.True(delete.Succeeded, delete.ErrorMessage);
+                { DocNo = returnRollback.Receipt!.DocNo, RowVersion = returnRollback.Receipt!.RowVersion });
+            Assert.False(delete.Succeeded);
+            var cancelledReceipt = await svc.CancelDraftAsync(new SubconCancelDraftCommand
+            {
+                DocKind = SubconPostingDocKinds.Receipt, DocNo = returnRollback.Receipt!.DocNo,
+                RowVersion = returnRollback.Receipt!.RowVersion, ExpectedRevision = returnRollback.Receipt!.DocumentRevision, Reason = "Correct reversed receipt"
+            });
+            Assert.True(cancelledReceipt.Succeeded, cancelledReceipt.ErrorMessage);
+            Assert.Equal(SubconStatuses.Cancelled, cancelledReceipt.Receipt!.Status);
         }
         var dispatchRollback = await svc.RollbackDispatchAsync(new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
         Assert.True(dispatchRollback.Succeeded, dispatchRollback.ErrorMessage);
@@ -1372,8 +1716,15 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             var receiptRollback = await Receipt().RollbackAsync([draft.BatchNo]);
             Assert.True(receiptRollback.Succeeded, receiptRollback.ErrorMessage);
             var delete = await svc.DeleteReceiptDraftAsync(new SubconKeyCommand
-                { DocNo = returnRollback.Receipt!.DocNo, RowVersion = returnRollback.Receipt.RowVersion });
-            Assert.True(delete.Succeeded, delete.ErrorMessage);
+                { DocNo = returnRollback.Receipt!.DocNo, RowVersion = returnRollback.Receipt!.RowVersion });
+            Assert.False(delete.Succeeded);
+            var cancelledReceipt = await svc.CancelDraftAsync(new SubconCancelDraftCommand
+            {
+                DocKind = SubconPostingDocKinds.Receipt, DocNo = returnRollback.Receipt!.DocNo,
+                RowVersion = returnRollback.Receipt!.RowVersion, ExpectedRevision = returnRollback.Receipt!.DocumentRevision, Reason = "Correct reversed receipt"
+            });
+            Assert.True(cancelledReceipt.Succeeded, cancelledReceipt.ErrorMessage);
+            Assert.Equal(SubconStatuses.Cancelled, cancelledReceipt.Receipt!.Status);
             var parentRollback = await svc.RollbackDispatchAsync(new SubconKeyCommand { DocNo = dispatch.DocNo, RowVersion = dispatch.RowVersion });
             Assert.True(parentRollback.Succeeded, parentRollback.ErrorMessage);
             await using var end = await _factory!.CreateDbContextAsync();
@@ -1796,11 +2147,12 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             new SubconBlockedProductionSourceAdapter());
     }
 
-    private (SubconApplicationService Service, SubconInventoryTransferAdapter Adapter) CreateLiveService(bool enableBackdatedReplay = false)
+    private (SubconApplicationService Service, SubconInventoryTransferAdapter Adapter) CreateLiveService(bool enableBackdatedReplay = false, Action<IvInventoryPostingService>? configurePosting = null)
     {
         var (tenant, access) = CreateTenantAndAccess();
         var posting = InventoryLedgerTestFixture.CreateInventoryPosting(_factory!, _company, Branch, access.Object,
             enableBackdatedReplay: enableBackdatedReplay);
+        configurePosting?.Invoke(posting);
         var numbers = new RunningNumberService();
         var adapter = new SubconInventoryTransferAdapter(
             _factory!, posting, numbers, new IvUomConversionService(_factory!), new InventorySoftReservationReader());
@@ -1834,7 +2186,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
 
         if (RequireSqlServer)
         {
-            Assert.Fail("ERPWEB_REQUIRE_SQLSERVER_TESTS=1 is set, but SqlServerTestConnection is unavailable or not a scratch test DB.");
+            Assert.Fail("ERPWEB_REQUIRE_SQLSERVER_TESTS=1: SQL Server prerequisite failed. " + (_sqlSetupFailure ?? "No disposable test connection became available."));
         }
 
         return true;
@@ -1869,17 +2221,37 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         }
     }
 
-    private static bool CanConnect(string connectionString)
+    // Read-only diagnostic before EF initializes any schema. Never log the connection string or credentials.
+    private static string? ProbeSqlServerConnection(string connectionString)
     {
         try
         {
-            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connectionString).Options;
-            using var db = new AppDbContext(options);
-            return db.Database.IsSqlServer() && db.Database.CanConnect();
+            var expected = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+            using var connection = new SqlConnection(connectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT DB_NAME()";
+            var actual = command.ExecuteScalar() as string;
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase) ||
+                actual is null || !actual.Contains("test", StringComparison.OrdinalIgnoreCase))
+                return "Connected database does not match the explicitly named disposable test catalog.";
+            return null;
         }
-        catch
+        catch (SqlException ex)
         {
-            return false;
+            var guidance = ex.Number switch
+            {
+                4060 or 911 => "The named test catalog does not exist or the login cannot access it. Confirm it in SSMS.",
+                18456 or 18452 => "SQL Server rejected the login. Confirm the authentication settings and test catalog access.",
+                -2 or 2 or 26 or 40 or 53 or 258 or 11001 or 10060 or 10061 =>
+                    "The SQL instance is unreachable or the connection timed out. Verify the instance name and that its service is running.",
+                _ => "Verify the same connection in SSMS or sqlcmd; inspect the SQL Server error number."
+            };
+            return $"SQL connection failed (SQL error {ex.Number}, state {ex.State}). {guidance}";
+        }
+        catch (Exception ex)
+        {
+            return $"SQL connection could not be opened ({ex.GetType().Name}). Verify the connection setting and disposable catalog.";
         }
     }
 }

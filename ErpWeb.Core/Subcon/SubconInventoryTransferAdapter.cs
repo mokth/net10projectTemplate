@@ -78,6 +78,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             await new BranchStockTransactionLock().AcquireAsync(
                 db, scope.CompanyCode, scope.BranchCode, cancellationToken);
 
+            var policy = await LoadPublishedPolicyAsync(db, scope.CompanyCode, cancellationToken, holdLock: true);
             var entity = await LockDispatchAsync(db, scope, docNo, cancellationToken);
             if (entity is null)
             {
@@ -119,7 +120,6 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
                 }
             }
 
-            var policy = await LoadPublishedPolicyAsync(db, scope.CompanyCode, cancellationToken);
             if (policy is null || !policy.SubconEnabled || !policy.InventoryCustodyPostEnabled)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -148,6 +148,32 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SubconResult.Fail(SubconMessages.LineRequired);
+            }
+
+            if (entity.SupplierCode.Trim().Length > 20 ||
+                !await db.PoSuppliers.AsNoTracking().AnyAsync(x => x.CompanyCode == scope.CompanyCode
+                    && x.BranchCode == scope.BranchCode && x.SuppCode == entity.SupplierCode && x.IsActive, cancellationToken))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SubconResult.Fail(SubconMessages.SupplierRequired);
+            }
+
+            var owners = await db.SubconJobs.AsNoTracking().Where(j => j.CompanyCode == scope.CompanyCode &&
+                j.BranchCode == scope.BranchCode && j.PrimaryDispatchDocNo == entity.DocNo)
+                .Select(j => j.Uid).ToListAsync(cancellationToken);
+            if (owners.Count != (entity.JobId.HasValue ? 1 : 0) ||
+                owners.Any(id => id != entity.JobId))
+                return SubconResult.Fail("The subcontract job and send-out link are inconsistent. Reconciliation is required.");
+            if (entity.JobId is long jobId)
+            {
+                var job = await db.SubconJobs.AsNoTracking().SingleOrDefaultAsync(x => x.Uid == jobId, cancellationToken);
+                if (job is null || job.CompanyCode != scope.CompanyCode || job.BranchCode != scope.BranchCode
+                    || job.PrimaryDispatchDocNo != entity.DocNo || job.Status != SubconStatuses.New
+                    || SubconJobKinds.IsAssembly(job.JobKind) || job.IsManualKit)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SubconResult.Fail("This planning-only or inconsistent subcontract job cannot be posted.");
+                }
             }
 
             // Resolve and validate supplier custody warehouse + location (explicit map first; fallback only for <=10-char unmapped suppliers).
@@ -247,6 +273,29 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
                             $"Insufficient unreserved stock on balance Id {balId} (on hand {bal.StdQty:0.####}, reserved {resQty:0.####}, required {reqQty:0.####}).");
                     }
                 }
+            }
+
+            if (entity.DocumentRevision > 0)
+            {
+                var previous = await FindSealedReversedPrimaryAsync(db, scope, SubconPostingDocKinds.Dispatch,
+                    entity.Uid, entity.DocNo, entity.DocumentRevision, cancellationToken);
+                if (previous is null)
+                    return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
+                var details = await db.IvTrxBatchDetails.AsNoTracking().Where(x => x.BatchId == previous.TrxBatchId &&
+                    x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode).OrderBy(x => x.TrxLineNo).ToArrayAsync(cancellationToken);
+                if (previous.EffectiveAt.Date != entity.TrxDate.Date || details.Length != stagedLines.Count ||
+                    stagedLines.Where((x, i) => !SameEvidence(details[i].ICode, x.Line.ItemCode) ||
+                        details[i].FrStdQty != x.BaseQty || details[i].ToStdQty != x.BaseQty ||
+                        x.Line.BaseQty != x.BaseQty || !SameEvidence(details[i].FrStdUom, x.Line.BaseUom) ||
+                        !SameEvidence(details[i].FrWarehouse, x.Line.WarehouseCode) || !SameEvidence(details[i].FrLocation, x.Line.LocationCode) ||
+                        !SameEvidence(details[i].ToWarehouse, custodyWh) || !SameEvidence(details[i].ToLocation, custodyLoc) ||
+                        details[i].FromBalLocId != x.SourceBal.Id).Any())
+                    return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
+                var oldAllocations = await db.SubconCustodyAllocations.AsNoTracking().Where(x => x.PostingLinkId == previous.Uid)
+                    .ToListAsync(cancellationToken);
+                if (oldAllocations.Count != stagedLines.Count || oldAllocations.Any(x => x.IsActive ||
+                    !SameEvidence(x.SupplierCode, entity.SupplierCode) || x.DispatchId != entity.Uid))
+                    return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
             }
 
             // Stage ONE underlying Inventory TR batch inside the same SQL transaction.
@@ -726,17 +775,39 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
                 return SubconResult.Fail(SubconMessages.LineRequired);
             }
 
+            if (entity.SupplierCode.Trim().Length > 20 ||
+                !await db.PoSuppliers.AsNoTracking().AnyAsync(x => x.CompanyCode == scope.CompanyCode &&
+                    x.BranchCode == scope.BranchCode && x.SuppCode == entity.SupplierCode, cancellationToken))
+                return SubconResult.Fail(SubconMessages.SupplierRequired);
+
             var orderedLines = entity.Lines.OrderBy(x => x.LineNo).ToList();
             var dispatchLineIds = orderedLines.Select(x => x.DispatchLineId).Distinct().OrderBy(x => x).ToArray();
-            var allocationsByDispatchLine = (await LockAllocationsByDispatchLinesAsync(db, dispatchLineIds, cancellationToken))
-                .ToDictionary(x => x.DispatchLineId);
+            var lockedAllocations = await LockAllocationsByDispatchLinesAsync(db, dispatchLineIds, cancellationToken);
+            if (lockedAllocations.GroupBy(x => x.DispatchLineId).Any(g => g.Count() != 1))
+                return SubconResult.Fail("Duplicate active supplier custody allocations require reconciliation.");
+            var allocationsByDispatchLine = lockedAllocations.ToDictionary(x => x.DispatchLineId);
 
             var stagedLines = new List<(SubconReceiptLine Line, SubconCustodyAllocation Alloc, IvStockMaster Item, decimal BaseQty, decimal ConvFactor, string ToWh, string ToLoc)>(orderedLines.Count);
-            var incomingBaseByAlloc = new Dictionary<long, decimal>();
+            if (orderedLines.Select(x => x.LineNo).Distinct().Count() != orderedLines.Count)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SubconResult.Fail(SubconMessages.DuplicateLineNo);
+            }
+
+            // All affected receipt quantities are read after the branch/allocation locks.
+            var historical = await db.SubconReceiptLines.AsNoTracking()
+                .Where(x => dispatchLineIds.Contains(x.DispatchLineId) && x.ReceiptId != entity.Uid
+                    && (x.Receipt.Status == SubconStatuses.Posted || x.Receipt.Status == SubconStatuses.New))
+                .Select(x => new { x.DispatchLineId, x.DispatchId, x.Qty, x.BaseQty, x.Uom,
+                    x.Receipt.Status, x.Receipt.CompanyCode, x.Receipt.BranchCode, x.Receipt.SupplierCode })
+                .ToListAsync(cancellationToken);
+            var remainingByLine = new Dictionary<long, SubconReturnQuantity.Remaining>();
 
             foreach (var line in orderedLines)
             {
-                if (!SubconStatuses.IsPosted(line.Dispatch.Status))
+                if (line.Dispatch.CompanyCode != scope.CompanyCode || line.Dispatch.BranchCode != scope.BranchCode ||
+                    line.DispatchLine.DispatchId != line.DispatchId || !SubconModes.IsInventory(line.Dispatch.Mode) ||
+                    !SubconStatuses.IsPosted(line.Dispatch.Status))
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return SubconResult.Fail($"Line {line.LineNo}: {SubconMessages.DispatchMustBePosted}");
@@ -775,12 +846,72 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
                     return SubconResult.Fail(SubconBlockedReasons.LotControlled);
                 }
 
-                var (convOk, baseQty, convFactor, convErr) = await ResolveBaseQuantityAsync(
-                    scope.CompanyCode, alloc.ItemCode, line.Qty, line.Uom, alloc.BaseUom, cancellationToken);
-                if (!convOk)
+                if (alloc.CompanyCode != scope.CompanyCode || alloc.BranchCode != scope.BranchCode ||
+                    alloc.DispatchId != line.DispatchId || alloc.SupplierCode != entity.SupplierCode ||
+                    !SameEvidence(line.Uom, line.DispatchLine.Uom) ||
+                    !SameEvidence(alloc.ItemCode, line.DispatchLine.ItemCode) ||
+                    !SameEvidence(alloc.BaseUom, line.DispatchLine.BaseUom) ||
+                    line.DispatchLine.BaseQty != alloc.DispatchedBaseQty)
                 {
                     await tx.RollbackAsync(cancellationToken);
-                    return SubconResult.Fail($"Line {line.LineNo}: {convErr}");
+                    return SubconResult.Fail($"Line {line.LineNo}: dispatch quantity or custody evidence is inconsistent. Review this dispatch.");
+                }
+
+                if (!remainingByLine.TryGetValue(line.DispatchLineId, out var remaining))
+                {
+                    var activeLink = await db.SubconPostingLinks.AsNoTracking()
+                        .SingleOrDefaultAsync(x => x.Uid == alloc.PostingLinkId, cancellationToken);
+                    if (activeLink is null || !MatchesActiveLink(activeLink, scope.CompanyCode, scope.BranchCode!,
+                        SubconPostingDocKinds.Dispatch, line.DispatchId, line.Dispatch.DocNo,
+                        line.Dispatch.DocumentRevision, line.Dispatch.TrxDate) ||
+                        !await IsLinkedPostingSealedAsync(db, scope, activeLink.StockPostingId, SubconPostingRoles.Primary, cancellationToken))
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return SubconResult.Fail($"Line {line.LineNo}: active dispatch posting evidence was not found.");
+                    }
+
+                    var rows = historical.Where(x => x.DispatchLineId == line.DispatchLineId).ToArray();
+                    var posted = rows.Where(x => x.Status == SubconStatuses.Posted).ToArray();
+                    if (rows.Any(x => x.DispatchId != line.DispatchId || x.CompanyCode != scope.CompanyCode ||
+                            x.BranchCode != scope.BranchCode || x.SupplierCode != entity.SupplierCode ||
+                            !SameEvidence(x.Uom, line.DispatchLine.Uom) || !SubconReturnQuantity.IsValidQty(x.Qty) || x.Qty <= 0m) ||
+                        posted.Any(x => x.BaseQty is not > 0m) ||
+                        !SubconReturnQuantity.TryValidateHistory(line.DispatchLine.Qty, alloc.DispatchedBaseQty,
+                            posted.Sum(x => x.Qty), posted.Sum(x => x.BaseQty!.Value), alloc.ReturnedBaseQty, posted.Length,
+                            alloc.ConsumedBaseQty, alloc.ScrapBaseQty, out remaining))
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return SubconResult.Fail($"Line {line.LineNo}: historical return quantities are inconsistent. Review the dispatch before receiving.");
+                    }
+
+                    // Draft reservations are enforced at Save; posting allocates against actual posted custody.
+                    // In a legacy over-reserved state, the branch lock lets the first valid post win;
+                    // subsequent posts fail the same remaining entered/base validation.
+                }
+
+                decimal baseQty;
+                SubconReturnQuantity.Remaining next;
+                if (entity.DocumentRevision > 0)
+                {
+                    // A reversed receipt keeps its immutable entered/base evidence.
+                    baseQty = line.BaseQty.GetValueOrDefault();
+                    if (!SubconReturnQuantity.TryApplyExact(remaining, line.Qty, baseQty, out next))
+                    {
+                        await tx.RollbackAsync(cancellationToken);
+                        return SubconResult.Fail($"Line {line.LineNo}: original receipt quantity cannot be reposted unchanged. Cancel and copy it.");
+                    }
+                }
+                else if (!SubconReturnQuantity.TryAllocate(remaining, line.Qty, out baseQty, out next))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SubconResult.Fail($"Line {line.LineNo}: {SubconMessages.OverReturn}");
+                }
+                remainingByLine[line.DispatchLineId] = next;
+                var convFactor = decimal.Round(baseQty / line.Qty, 6, MidpointRounding.AwayFromZero);
+                if (convFactor > 999999999999.999999m)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SubconResult.Fail($"Line {line.LineNo}: return conversion factor exceeds the supported range.");
                 }
 
                 var toWh = (string.IsNullOrWhiteSpace(line.ToWarehouseCode) ? line.DispatchLine.WarehouseCode : line.ToWarehouseCode ?? string.Empty).Trim();
@@ -819,16 +950,26 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
                     }
                 }
 
-                incomingBaseByAlloc[alloc.Uid] = incomingBaseByAlloc.GetValueOrDefault(alloc.Uid) + baseQty;
-                var remainingBase = alloc.DispatchedBaseQty - alloc.ReturnedBaseQty - alloc.ConsumedBaseQty - alloc.ScrapBaseQty;
-                if (incomingBaseByAlloc[alloc.Uid] > remainingBase)
-                {
-                    await tx.RollbackAsync(cancellationToken);
-                    return SubconResult.Fail(
-                        $"Line {line.LineNo}: receive quantity ({incomingBaseByAlloc[alloc.Uid]:0.####} {alloc.BaseUom}) exceeds remaining supplier custody balance ({Math.Max(0m, remainingBase):0.####} {alloc.BaseUom}).");
-                }
 
                 stagedLines.Add((line, alloc, item, baseQty, convFactor, toWh, toLoc));
+            }
+
+            if (entity.DocumentRevision > 0)
+            {
+                var previous = await FindSealedReversedPrimaryAsync(db, scope, SubconPostingDocKinds.Receipt,
+                    entity.Uid, entity.DocNo, entity.DocumentRevision, cancellationToken);
+                if (previous is null) return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
+                var details = await db.IvTrxBatchDetails.AsNoTracking().Where(x => x.BatchId == previous.TrxBatchId &&
+                    x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode).OrderBy(x => x.TrxLineNo).ToArrayAsync(cancellationToken);
+                if (previous.EffectiveAt.Date != entity.TrxDate.Date || details.Length != stagedLines.Count ||
+                    stagedLines.Where((x, i) => !SameEvidence(details[i].ICode, x.Alloc.ItemCode) ||
+                        details[i].FrStdQty != x.BaseQty || details[i].ToStdQty != x.BaseQty ||
+                        !SameEvidence(details[i].FrStdUom, x.Alloc.BaseUom) || !SameEvidence(details[i].IStatus, x.Alloc.StockStatus) ||
+                        details[i].FromBalLocId != x.Alloc.CustodyBalLocId ||
+                        !SameEvidence(details[i].FrWarehouse, x.Alloc.CustodyWarehouseCode) ||
+                        !SameEvidence(details[i].FrLocation, x.Alloc.CustodyLocationCode) ||
+                        !SameEvidence(details[i].ToWarehouse, x.ToWh) || !SameEvidence(details[i].ToLocation, x.ToLoc)).Any())
+                    return SubconResult.Fail(SubconMessages.HistoryBoundDraft);
             }
 
             // Stage ONE underlying Inventory TR batch (Supplier Custody -> Company Warehouse).
@@ -996,6 +1137,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             await new BranchStockTransactionLock().AcquireAsync(
                 db, scope.CompanyCode, scope.BranchCode, cancellationToken);
 
+            var policy = await LoadPublishedPolicyAsync(db, scope.CompanyCode, cancellationToken, holdLock: true);
             var entity = await LockReceiptAsync(db, scope, docNo, cancellationToken);
             if (entity is null)
             {
@@ -1037,6 +1179,12 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
                 }
             }
 
+            if (policy is null || !policy.SubconEnabled || !policy.InventoryCustodyPostEnabled)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SubconResult.Fail(SubconBlockedReasons.PostingNotEnabled);
+            }
+
             if (!SubconStatuses.IsPosted(entity.Status))
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -1064,13 +1212,42 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             }
 
             var dispatchLineIds = entity.Lines.Select(x => x.DispatchLineId).Distinct().OrderBy(x => x).ToArray();
-            var allocationsByDispatchLine = (await LockAllocationsByDispatchLinesAsync(db, dispatchLineIds, cancellationToken))
-                .ToDictionary(x => x.DispatchLineId);
+            var lockedAllocations = await LockAllocationsByDispatchLinesAsync(db, dispatchLineIds, cancellationToken);
+            if (lockedAllocations.GroupBy(x => x.DispatchLineId).Any(g => g.Count() != 1))
+                return SubconResult.Fail("Duplicate active supplier custody allocations require reconciliation.");
+            var allocationsByDispatchLine = lockedAllocations.ToDictionary(x => x.DispatchLineId);
 
             if (!await MatchesReceiptRollbackEvidenceAsync(db, scope, entity, activeLink, allocationsByDispatchLine, cancellationToken))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SubconResult.Fail("The receive-back stock transfer or custody allocation no longer matches its posting.");
+            }
+
+            // Reversing a receipt removes company stock. Honor the existing sales/DR reservations.
+            if (_softReservations is not null)
+            {
+                var required = entity.Lines.GroupBy(x => x.ToBalLocId!.Value)
+                    .ToDictionary(g => g.Key, g => g.Sum(x => x.BaseQty!.Value));
+                var balances = await db.IvBalLocs.AsNoTracking()
+                    .Where(x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode &&
+                        required.Keys.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
+                var locationScope = string.IsNullOrWhiteSpace(scope.LocationCode) ? scope.BranchCode : scope.LocationCode;
+                var reserved = await _softReservations.GetReservedByBalanceAsync(db, scope.CompanyCode, scope.BranchCode,
+                    locationScope, required.Keys.ToList(), cancellationToken: cancellationToken);
+                if (required.Any(kv =>
+                {
+                    if (!balances.TryGetValue(kv.Key, out var bal) || !reserved.TryGetValue(kv.Key, out var amounts))
+                        return false; // The existing inventory rollback owns missing-stock validation.
+                    var salesOrDrReserved = IvQty.Round(amounts.NewSpReservedQty + amounts.DrReservedQty);
+                    var remaining = IvQty.Round(bal.StdQty - kv.Value);
+                    // Let the existing inventory rollback report its own QA-hold violation.
+                    return salesOrDrReserved > 0m && remaining >= amounts.QaPhysicalHoldReservedQty &&
+                        remaining < amounts.TotalReservedQty;
+                }))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return SubconResult.Fail("This return would use stock reserved for another document. Review the reservation before trying again.");
+                }
             }
 
             var begin = await _inventoryPosting.BeginPostingInTransactionAsync(
@@ -1081,7 +1258,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             if (beginFailure is not null)
             {
                 await AbortAndRollbackAsync(postingContext, tx);
-                return SubconResult.Fail(beginFailure);
+                return SubconResult.Fail(ExplainReceiptRollbackFailure(beginFailure));
             }
 
             if (activeLink.StockPostingId is not > 0 || postingContext!.Posting.ReversesPostingId != activeLink.StockPostingId
@@ -1096,7 +1273,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             if (!rollbackResult.Succeeded)
             {
                 await AbortAndRollbackAsync(postingContext, tx);
-                return SubconResult.Fail(rollbackResult.ErrorMessage ?? "Receive-back stock transfer rollback failed.");
+                return SubconResult.Fail(ExplainReceiptRollbackFailure(rollbackResult.ErrorMessage ?? "Receive-back stock transfer rollback failed."));
             }
 
             var now = DateTime.UtcNow;
@@ -1166,6 +1343,14 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
         }
     }
 
+    private static string ExplainReceiptRollbackFailure(string error)
+    {
+        // Preserve the existing WAC replay guard; only add operator guidance at the Subcon boundary.
+        const string unsupportedCustodyReplay = "Backdated WAC replay cannot yet cross a subcontractor custody transfer.";
+        return string.Equals(error, unsupportedCustodyReplay, StringComparison.Ordinal)
+            ? error + " Review later posted subcontract movements. Reverse later linked receive-backs latest-first where stock, period and QA controls permit, then retry. If still blocked, ask a supervisor to review the posting history."
+            : error;
+    }
     private static bool SameEvidence(string? first, string? second) =>
         string.Equals(first?.Trim(), second?.Trim(), StringComparison.OrdinalIgnoreCase);
 
@@ -1261,6 +1446,40 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
         return null;
     }
 
+    internal static async Task<SubconPostingLink?> FindSealedReversedPrimaryAsync(
+        AppDbContext db, InventoryTenantScope scope, string kind, long docId, string docNo,
+        int currentRevision, CancellationToken cancellationToken)
+    {
+        if (currentRevision <= 0) return null;
+        var links = await db.SubconPostingLinks.AsNoTracking().Where(x => x.CompanyCode == scope.CompanyCode
+            && x.BranchCode == scope.BranchCode && x.DocKind == kind && x.DocId == docId).ToListAsync(cancellationToken);
+        if (links.Any(x => x.IsActive)) return null;
+        var prior = links.Where(x => x.DocumentRevision == currentRevision - 1 && x.DocNo == docNo).ToArray();
+        if (prior.Length != 2) return null;
+        if (prior.Count(x => x.PostingRole == SubconPostingRoles.Primary) != 1 ||
+            prior.Count(x => x.PostingRole == SubconPostingRoles.Reversal) != 1) return null;
+        var primary = prior.Single(x => x.PostingRole == SubconPostingRoles.Primary);
+        var reversal = prior.Single(x => x.PostingRole == SubconPostingRoles.Reversal);
+        if (primary is null || reversal is null || primary.ReversedByLinkId != reversal.Uid ||
+            primary.TrxBatchId != reversal.TrxBatchId || primary.TrxBatchNo != reversal.TrxBatchNo ||
+            primary.TrxType != IvTrxTypes.StockTransfer || reversal.TrxType != primary.TrxType ||
+            primary.EffectiveAt != reversal.EffectiveAt ||
+            !await IsLinkedPostingSealedAsync(db, scope, primary.StockPostingId, SubconPostingRoles.Primary, cancellationToken) ||
+            !await IsLinkedPostingSealedAsync(db, scope, reversal.StockPostingId, SubconPostingRoles.Reversal, cancellationToken))
+            return null;
+        // The real ledger reversal must identify the same sealed primary and TR batch.
+        var batchId = primary.TrxBatchId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var primaryId = primary.StockPostingId!.Value;
+        if (!await db.StockPostings.AsNoTracking().AnyAsync(p => p.Id == primaryId &&
+                p.SourceDocumentId == batchId && p.SourceDocumentType == IvTrxTypes.StockTransfer &&
+                p.ReversesPostingId == null, cancellationToken) ||
+            !await db.StockPostings.AsNoTracking().AnyAsync(p => p.Id == reversal.StockPostingId!.Value &&
+                p.SourceDocumentId == batchId && p.SourceDocumentType == IvTrxTypes.StockTransfer &&
+                p.ReversesPostingId == primaryId, cancellationToken))
+            return null;
+        return primary;
+    }
+
     private static async Task<bool> IsLinkedPostingSealedAsync(
         AppDbContext db,
         InventoryTenantScope scope,
@@ -1278,6 +1497,17 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
                            && p.PostingRole == expectedRole
                            && p.SealedAtUtc != null,
                 cancellationToken);
+    }
+
+    internal static async Task<bool> HasImplicitCustodyOwnerAsync(AppDbContext db, InventoryTenantScope scope,
+        SubconPolicy policy, string supplierCode, string warehouse, string location, CancellationToken cancellationToken)
+    {
+        if (!SameEvidence(policy.DefaultCustodyWarehouseCode, warehouse) ||
+            SameEvidence(supplierCode, location) || location.Length > 10) return false;
+        return await db.PoSuppliers.AsNoTracking().AnyAsync(s => s.CompanyCode == scope.CompanyCode &&
+            s.BranchCode == scope.BranchCode && s.SuppCode == location && s.IsActive &&
+            !db.SubconSupplierCustodyMaps.Any(m => m.CompanyCode == scope.CompanyCode &&
+                m.BranchCode == scope.BranchCode && m.SupplierCode == s.SuppCode && m.IsActive), cancellationToken);
     }
 
     private static async Task<(bool Ok, string CustodyWh, string CustodyLoc, string? Error)> ResolveSupplierCustodyBinAsync(
@@ -1339,6 +1569,14 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             if (binClaimedByOther)
                 return (false, string.Empty, string.Empty, $"{SubconMessages.CustodyBinCollision} ({whRow.WarehouseCode}/{custodyLoc})");
         }
+
+        if (await HasImplicitCustodyOwnerAsync(db, scope, policy, supplierCode, whRow.WarehouseCode,
+                custodyLoc, cancellationToken) ||
+            await db.SubconCustodyAllocations.AsNoTracking().AnyAsync(x => x.CompanyCode == scope.CompanyCode &&
+                x.BranchCode == scope.BranchCode && x.IsActive && x.SupplierCode != supplierCode &&
+                x.CustodyWarehouseCode == whRow.WarehouseCode && x.CustodyLocationCode == custodyLoc &&
+                x.DispatchedBaseQty - x.ReturnedBaseQty - x.ConsumedBaseQty - x.ScrapBaseQty > 0m, cancellationToken))
+            return (false, string.Empty, string.Empty, SubconMessages.CustodyBinCollision);
 
         var locRow = await db.IvLocations.AsNoTracking()
             .SingleOrDefaultAsync(x => x.CompanyCode == scope.CompanyCode
@@ -1418,9 +1656,18 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
     }
 
     private static async Task<SubconPolicy?> LoadPublishedPolicyAsync(
-        AppDbContext db, string companyCode, CancellationToken cancellationToken) =>
-        await db.SubconPolicies.AsNoTracking()
+        AppDbContext db, string companyCode, CancellationToken cancellationToken, bool holdLock = false)
+    {
+        if (holdLock && db.Database.IsSqlServer())
+        {
+            return await db.SubconPolicies.FromSqlInterpolated(
+                    $"SELECT * FROM dbo.SubconPolicy WITH (HOLDLOCK) WHERE CompanyCode = {companyCode} AND IsPublished = 1")
+                .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        }
+
+        return await db.SubconPolicies.AsNoTracking()
             .SingleOrDefaultAsync(x => x.CompanyCode == companyCode && x.IsPublished, cancellationToken);
+    }
 
     private static async Task<SubconDispatch?> LockDispatchAsync(
         AppDbContext db, InventoryTenantScope scope, string docNo, CancellationToken cancellationToken)

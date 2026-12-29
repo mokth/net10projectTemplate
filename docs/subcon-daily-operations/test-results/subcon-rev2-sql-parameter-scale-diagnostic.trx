@@ -1,0 +1,34 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="64468c6c-a588-4bd9-9af6-cc2a509d4c40" name="Mokth@MOKTH 2026-12-29 10:15:29" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-29T10:15:29.1013300+08:00" queuing="2026-12-29T10:15:29.1013305+08:00" start="2026-12-29T10:15:10.8592565+08:00" finish="2026-12-29T10:15:29.1132287+08:00" />
+  <TestSettings name="default" id="7461c7d9-1c1d-4252-8585-a16b6e24ecc5">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-29_10_15_29" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="f4e72de3-0d26-4860-b5d4-6273256d2514" testId="ce5085cf-c0f7-560e-a216-735a3d8cd3d4" testName="ErpWeb.Tests.Subcon.SubconSqlParameterScaleDiagnosticTests.Raw_decimal_parameter_mapping_diagnostic" computerName="MOKTH" duration="00:00:04.9785296" startTime="2026-12-29T10:15:24.0307293+08:00" endTime="2026-12-29T10:15:28.9826057+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f4e72de3-0d26-4860-b5d4-6273256d2514" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconSqlParameterScaleDiagnosticTests.Raw_decimal_parameter_mapping_diagnostic" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="ce5085cf-c0f7-560e-a216-735a3d8cd3d4">
+      <Execution id="f4e72de3-0d26-4860-b5d4-6273256d2514" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconSqlParameterScaleDiagnosticTests" name="Raw_decimal_parameter_mapping_diagnostic" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="ce5085cf-c0f7-560e-a216-735a3d8cd3d4" executionId="f4e72de3-0d26-4860-b5d4-6273256d2514" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="1" executed="1" passed="1" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:10.64]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:12.29]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:12.35]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:17.38]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

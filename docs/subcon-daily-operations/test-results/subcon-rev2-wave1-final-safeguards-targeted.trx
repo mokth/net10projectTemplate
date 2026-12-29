@@ -1,0 +1,64 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="1f6fef5c-624c-42d2-8377-a9a3dbecd749" name="Mokth@MOKTH 2026-12-29 08:54:23" runUser="MOKTH\Mokth" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-29T08:54:23.3287454+08:00" queuing="2026-12-29T08:54:23.3287458+08:00" start="2026-12-29T08:54:01.0473802+08:00" finish="2026-12-29T08:54:28.9674238+08:00" />
+  <TestSettings name="default" id="585c0521-c35f-49b2-99a2-1131e6f722a3">
+    <Deployment runDeploymentRoot="Mokth_MOKTH_2026-12-29_08_54_23" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="f6535c1b-922e-44c1-aa89-79055474d606" testId="c188c9cb-2359-c270-5b77-71b041f89e92" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Inactive_supplier_can_return_existing_custody_but_cannot_open_new_send_out" computerName="MOKTH" duration="00:00:00.8069305" startTime="2026-12-29T08:54:28.0270602+08:00" endTime="2026-12-29T08:54:28.8504257+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f6535c1b-922e-44c1-aa89-79055474d606" />
+    <UnitTestResult executionId="7301850c-a618-4446-87e5-bebb5b824b91" testId="68013e55-08ae-e227-046c-222fbfd76f7a" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Historical_receipt_drift_is_rejected_at_save_and_post_without_inventory_mutation(matchingWrongAllocation: False)" computerName="MOKTH" duration="00:00:01.1596289" startTime="2026-12-29T08:54:26.8461230+08:00" endTime="2026-12-29T08:54:28.0267785+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7301850c-a618-4446-87e5-bebb5b824b91" />
+    <UnitTestResult executionId="69ac524e-11cc-471d-ad36-3727a7113d4d" testId="7acbb9f5-8e61-ee28-476b-e04eb601b900" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receipt_crash_after_link_write_unwinds_and_same_request_retries_once(reversal: False)" computerName="MOKTH" duration="00:00:01.2039688" startTime="2026-12-29T08:54:24.4864180+08:00" endTime="2026-12-29T08:54:25.6990145+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="69ac524e-11cc-471d-ad36-3727a7113d4d" />
+    <UnitTestResult executionId="bd273200-907c-4039-986b-35ecebc49602" testId="99f14899-7797-7a3a-55bf-f167247d0890" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Historical_receipt_drift_is_rejected_at_save_and_post_without_inventory_mutation(matchingWrongAllocation: True)" computerName="MOKTH" duration="00:00:01.1371204" startTime="2026-12-29T08:54:25.6995561+08:00" endTime="2026-12-29T08:54:26.8458296+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bd273200-907c-4039-986b-35ecebc49602" />
+    <UnitTestResult executionId="f820a693-092c-4687-8141-6b4124860b9f" testId="0b932753-7ea1-d5af-442c-8e0095ae1557" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receipt_crash_after_link_write_unwinds_and_same_request_retries_once(reversal: True)" computerName="MOKTH" duration="00:00:01.1973704" startTime="2026-12-29T08:54:23.3096369+08:00" endTime="2026-12-29T08:54:24.4849100+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f820a693-092c-4687-8141-6b4124860b9f" />
+    <UnitTestResult executionId="cb05e383-f288-4b25-afab-fd84de6f0c4e" testId="e8e65967-0a7c-9fe5-2a53-0ca1d0802c97" testName="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Cancel_requires_same_menu_access_and_cancel_reason_and_expected_revision" computerName="MOKTH" duration="00:00:08.5843454" startTime="2026-12-29T08:54:13.6905480+08:00" endTime="2026-12-29T08:54:23.2697650+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cb05e383-f288-4b25-afab-fd84de6f0c4e" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Inactive_supplier_can_return_existing_custody_but_cannot_open_new_send_out" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="c188c9cb-2359-c270-5b77-71b041f89e92">
+      <Execution id="f6535c1b-922e-44c1-aa89-79055474d606" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Inactive_supplier_can_return_existing_custody_but_cannot_open_new_send_out" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receipt_crash_after_link_write_unwinds_and_same_request_retries_once(reversal: False)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="7acbb9f5-8e61-ee28-476b-e04eb601b900">
+      <Execution id="69ac524e-11cc-471d-ad36-3727a7113d4d" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Receipt_crash_after_link_write_unwinds_and_same_request_retries_once" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Historical_receipt_drift_is_rejected_at_save_and_post_without_inventory_mutation(matchingWrongAllocation: True)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="99f14899-7797-7a3a-55bf-f167247d0890">
+      <Execution id="bd273200-907c-4039-986b-35ecebc49602" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Historical_receipt_drift_is_rejected_at_save_and_post_without_inventory_mutation" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Historical_receipt_drift_is_rejected_at_save_and_post_without_inventory_mutation(matchingWrongAllocation: False)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="68013e55-08ae-e227-046c-222fbfd76f7a">
+      <Execution id="7301850c-a618-4446-87e5-bebb5b824b91" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Historical_receipt_drift_is_rejected_at_save_and_post_without_inventory_mutation" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Cancel_requires_same_menu_access_and_cancel_reason_and_expected_revision" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="e8e65967-0a7c-9fe5-2a53-0ca1d0802c97">
+      <Execution id="cb05e383-f288-4b25-afab-fd84de6f0c4e" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Cancel_requires_same_menu_access_and_cancel_reason_and_expected_revision" />
+    </UnitTest>
+    <UnitTest name="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests.Receipt_crash_after_link_write_unwinds_and_same_request_retries_once(reversal: True)" storage="c:\wincom\net10projects\.worktree-subcon-rev2\erpweb.tests\bin\debug\net10.0\erpweb.tests.dll" id="0b932753-7ea1-d5af-442c-8e0095ae1557">
+      <Execution id="f820a693-092c-4687-8141-6b4124860b9f" />
+      <TestMethod codeBase="C:\wincom\net10projects\.worktree-subcon-rev2\ErpWeb.Tests\bin\Debug\net10.0\ErpWeb.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ErpWeb.Tests.Subcon.SubconLiveCustodyPostingTests" name="Receipt_crash_after_link_write_unwinds_and_same_request_retries_once" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="c188c9cb-2359-c270-5b77-71b041f89e92" executionId="f6535c1b-922e-44c1-aa89-79055474d606" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="68013e55-08ae-e227-046c-222fbfd76f7a" executionId="7301850c-a618-4446-87e5-bebb5b824b91" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7acbb9f5-8e61-ee28-476b-e04eb601b900" executionId="69ac524e-11cc-471d-ad36-3727a7113d4d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="99f14899-7797-7a3a-55bf-f167247d0890" executionId="bd273200-907c-4039-986b-35ecebc49602" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0b932753-7ea1-d5af-442c-8e0095ae1557" executionId="f820a693-092c-4687-8141-6b4124860b9f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e8e65967-0a7c-9fe5-2a53-0ca1d0802c97" executionId="cb05e383-f288-4b25-afab-fd84de6f0c4e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="6" executed="6" passed="6" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.16)&#xD;
+[xUnit.net 00:00:10.69]   Discovering: ErpWeb.Tests&#xD;
+[xUnit.net 00:00:11.89]   Discovered:  ErpWeb.Tests&#xD;
+[xUnit.net 00:00:11.98]   Starting:    ErpWeb.Tests&#xD;
+[xUnit.net 00:00:27.21]   Finished:    ErpWeb.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

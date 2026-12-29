@@ -679,15 +679,20 @@ WHERE ID = {id}
         var now = DateTime.UtcNow;
         if (db.Database.IsSqlServer())
         {
+            // Match IvBalLoc.StdQty (decimal(18,4)); untyped raw SQL decimals default to scale 2.
+            var quantity = new SqlParameter("@quantity", System.Data.SqlDbType.Decimal)
+            {
+                Precision = 18, Scale = 4, Value = qty
+            };
             return await db.Database.ExecuteSqlInterpolatedAsync($@"
 UPDATE dbo.IvBalLoc
-SET StdQty = StdQty - {qty},
+SET StdQty = StdQty - {quantity},
     TransDate = {transDate},
     Updated = {now}
 WHERE ID = {id}
   AND CompanyCode = {company}
   AND BranchCode = {branch}
-  AND StdQty >= {qty}", cancellationToken);
+  AND StdQty >= @quantity", cancellationToken);
         }
 
         // SQLite / tests: mutate then detach so SaveChanges cannot overwrite StdQty later.
@@ -726,9 +731,14 @@ WHERE ID = {id}
         var now = DateTime.UtcNow;
         if (db.Database.IsSqlServer())
         {
+            // Match IvBalLoc.StdQty (decimal(18,4)); untyped raw SQL decimals default to scale 2.
+            var quantity = new SqlParameter("@quantity", System.Data.SqlDbType.Decimal)
+            {
+                Precision = 18, Scale = 4, Value = qty
+            };
             return await db.Database.ExecuteSqlInterpolatedAsync($@"
 UPDATE dbo.IvBalLoc
-SET StdQty = StdQty + {qty},
+SET StdQty = StdQty + {quantity},
     TransDate = {transDate},
     Updated = {now}
 WHERE ID = {id}

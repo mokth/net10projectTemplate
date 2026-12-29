@@ -127,6 +127,7 @@ INNER JOIN dbo.Permission p ON p.PermissionId = mp.PermissionId
 WHERE r.CompanyCode = N'DEMO'
   AND r.RoleCode = N'ADMIN'
   AND r.IsActive = 1
+  AND p.PermissionCode <> N'CANCEL'
   AND NOT EXISTS (
       SELECT 1 FROM dbo.RoleMenuPermission x
       WHERE x.RoleId = r.RoleId AND x.MenuId = m.MenuId AND x.PermissionId = p.PermissionId);
