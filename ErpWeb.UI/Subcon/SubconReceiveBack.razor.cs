@@ -10,6 +10,10 @@ namespace ErpWeb.UI.Subcon;
 
 public partial class SubconReceiveBack : PageBase
 {
+    [SupplyParameterFromQuery(Name = "dispatch")] public string? DispatchQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "line")] public int? DispatchLineQuery { get; set; }
+    [Parameter] public bool ReturnMaterial { get; set; }
+    [SupplyParameterFromQuery(Name = "review")] public bool ReviewQuery { get; set; }
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public string? DocNo { get; set; }
 
@@ -23,7 +27,16 @@ public partial class SubconReceiveBack : PageBase
     private Guid? _pendingPostRequestId;
     private Guid? _pendingRollbackRequestId;
 
+    private bool _loaded;
+    private bool _mayWrite;
+    private int _lastLineNo;
     protected bool IsSubmitting;
+    private bool _saveReview;
+    protected bool CanDeletePermission;
+    protected bool CanCancelPermission;
+    protected bool DeleteConfirmVisible;
+    protected bool CancelConfirmVisible;
+    protected string CancelReason = "";
     protected bool LinePopupVisible;
     protected bool DiscardConfirmVisible;
     protected bool PostConfirmVisible;
@@ -42,18 +55,27 @@ public partial class SubconReceiveBack : PageBase
 
     protected bool IsNew => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsView => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
-    protected bool CanEditDocument => !IsView && SubconStatuses.CanEdit(Header.Status);
-    protected bool CanEditDocumentAfterView => CanEditAfterView && SubconStatuses.CanEdit(Header.Status);
-    protected bool CanPostDocument => IsView && Header.CanPost && CanPostPermission && !IsSubmitting;
-    protected bool CanRollbackDocument => IsView && Header.CanRollback && CanRollbackPermission && !IsSubmitting;
-    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0 && !string.IsNullOrWhiteSpace(Header.SupplierCode);
-    protected string PageHeading => IsNew ? "Receive Back" : $"Receive Back {Header.DocNo}";
+    protected bool CanEditDocument => _loaded && _mayWrite && !IsView && Header.DocumentRevision == 0 && SubconStatuses.CanEdit(Header.Status);
+    protected bool CanEditDocumentAfterView => _loaded && CanEditAfterView && Header.DocumentRevision == 0 && SubconStatuses.CanEdit(Header.Status);
+    protected bool CanPostDocument => _loaded && IsView && Header.CanPost && CanPostPermission && !IsSubmitting;
+    protected bool CanRollbackDocument => _loaded && IsView && Header.CanRollback && CanRollbackPermission && !IsSubmitting;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0 && Lines.All(x => x.Qty > 0m) && !string.IsNullOrWhiteSpace(Header.SupplierCode);
+    protected string TransactionTitle => ReturnMaterial ? "Return Materials" : "Receive Goods";
+    protected string ListRoute => ReturnMaterial ? "/subcon/return-materials" : "/subcon/receive-back";
+    protected string PageHeading => IsNew ? TransactionTitle : $"{TransactionTitle} {Header.DocNo}";
+    protected bool CanReviewToPost => CanSave && CanPostPermission;
+    protected bool CanDeleteDraft => _loaded && IsView && Header.DocumentRevision == 0 && SubconStatuses.CanEdit(Header.Status) && CanDeletePermission;
+    protected bool CanCancelDraft => _loaded && IsView && Header.DocumentRevision > 0 && SubconStatuses.CanEdit(Header.Status) && CanCancelPermission;
     protected string ModeChip => IsNew ? "New" : IsView ? "View" : "Edit";
     protected string DocNoDisplay => string.IsNullOrWhiteSpace(Header.DocNo) ? "(assigned on save)" : Header.DocNo;
     protected string LineCountLabel => Lines.Count == 1 ? "1 line" : $"{Lines.Count:N0} lines";
 
     protected override async Task OnPageInitializedAsync()
     {
+        _loaded = false;
+        CanDeletePermission = await AccessRights.CanAsync(MenuCodes.SubconReceiveBack, PermissionCodes.Delete);
+        CanCancelPermission = await AccessRights.CanAsync(MenuCodes.SubconReceiveBack, PermissionCodes.Cancel);
+        _mayWrite = await AccessRights.CanAsync(MenuCodes.SubconReceiveBack, IsNew ? PermissionCodes.Add : PermissionCodes.Edit);
         _pendingPostRequestId = null;
         _pendingRollbackRequestId = null;
         CanEditAfterView = await AccessRights.CanAsync(MenuCodes.SubconReceiveBack, PermissionCodes.Edit);
@@ -67,7 +89,31 @@ public partial class SubconReceiveBack : PageBase
             && await AccessRights.CanAsync(MenuCodes.InventoryStockTransfer, PermissionCodes.Rollback);
         if (IsNew)
         {
-            Header = new HeaderVm { TrxDate = Clock.Today, Status = SubconStatuses.New };
+            Header = new HeaderVm { TrxDate = Clock.Today, Status = SubconStatuses.New, ReceiptPurpose = ReturnMaterial ? SubconReceiptPurposes.ReturnMaterial : SubconReceiptPurposes.Goods, PostBlockedReason = string.Empty };
+            _loaded = true;
+            if (_mayWrite && !string.IsNullOrWhiteSpace(DispatchQuery) && DispatchLineQuery is > 0)
+            {
+                var dispatch = await Subcon.GetDispatchAsync(DispatchQuery);
+                if (dispatch.Succeeded && dispatch.Dispatch is { Status: SubconStatuses.Posted } doc)
+                {
+                    Header.SupplierCode = doc.SupplierCode;
+                    Header.SupplierName = doc.SupplierName;
+                    var lookup = await Subcon.SearchDispatchLinesAsync(new()
+                    { SupplierCode = doc.SupplierCode, SearchText = doc.DocNo, Take = 100 });
+                    var selected = lookup.DispatchLineLookup?.Rows.FirstOrDefault(x =>
+                        x.DispatchDocNo == doc.DocNo && x.DispatchLineNo == DispatchLineQuery);
+                    if (selected is not null && selected.RemainingQty > 0)
+                    {
+                        SelectDispatchLine(selected);
+                        DraftLine.LineNo = 1;
+                        Lines.Add(DraftLine);
+                        DraftLine = new();
+                        _isDirty = true;
+                    }
+                    else ErrorMessage = "The dispatch line is no longer available. Select another outstanding line.";
+                }
+                else ErrorMessage = "The requested dispatch is unavailable or has not been posted.";
+            }
             return;
         }
 
@@ -84,9 +130,17 @@ public partial class SubconReceiveBack : PageBase
             return;
         }
 
+        var isReturn = result.Receipt.ReceiptPurpose == SubconReceiptPurposes.ReturnMaterial;
+        if (isReturn != ReturnMaterial)
+        {
+            Navigation.NavigateTo($"{(isReturn ? "/subcon/return-materials" : "/subcon/receive-back")}/{Mode}/{Uri.EscapeDataString(result.Receipt.DocNo)}");
+            return;
+        }
         Header = HeaderVm.From(result.Receipt);
         Lines = result.Receipt.Lines.Select(LineVm.From).ToList();
+        _loaded = true;
         _isDirty = false;
+        PostConfirmVisible = ReviewQuery && CanPostDocument;
     }
 
     protected void OnTrxDateChanged(DateTime date)
@@ -162,6 +216,10 @@ public partial class SubconReceiveBack : PageBase
         DraftLine.DispatchDocNo = row.DispatchDocNo;
         DraftLine.DispatchLineNo = row.DispatchLineNo;
         DraftLine.Uom = row.Uom;
+        DraftLine.ItemCode = row.ItemCode;
+        DraftLine.ItemName = row.ItemName;
+        DraftLine.ToWarehouseCode = row.WarehouseCode;
+        DraftLine.ToLocationCode = row.LocationCode;
         DraftLine.RemainingQty = availableNow;
         DraftLine.Qty = availableNow;
     }
@@ -174,29 +232,39 @@ public partial class SubconReceiveBack : PageBase
             return;
         }
 
-        if (DraftLine.RemainingQty > 0m && DraftLine.Qty > DraftLine.RemainingQty)
+        if (DraftLine.Qty > DraftLine.RemainingQty)
         {
             ErrorMessage = $"You can receive only {DraftLine.RemainingQty:0.####} {DraftLine.Uom} on this dispatch.";
             return;
         }
 
-        DraftLine.LineNo = Lines.Count == 0 ? 1 : Lines.Max(x => x.LineNo) + 1;
+        DraftLine.LineNo = _lastLineNo = Math.Max(_lastLineNo, Lines.Count == 0 ? 0 : Lines.Max(x => x.LineNo)) + 1;
         Lines.Add(DraftLine);
         DraftLine = new LineVm();
         _isDirty = true;
         LinePopupVisible = false;
     }
 
+    protected void ChangeLineQty(LineVm line, decimal value)
+    {
+        if (!CanEditDocument) return;
+        line.Qty = value;
+        _isDirty = true;
+    }
+
     protected void RemoveLine(LineVm line)
     {
         Lines.Remove(line);
-        var n = 1;
-        foreach (var remaining in Lines)
-        {
-            remaining.LineNo = n++;
-        }
+        _lastLineNo = Math.Max(_lastLineNo, line.LineNo);
+        // Preserve persisted line identity.
 
         _isDirty = true;
+    }
+
+    protected async Task OnSaveReviewAsync()
+    {
+        _saveReview = true;
+        try { await OnSaveAsync(); } finally { _saveReview = false; }
     }
 
     protected async Task OnSaveAsync()
@@ -207,9 +275,12 @@ public partial class SubconReceiveBack : PageBase
         }
 
         IsSubmitting = true;
+        try
+        {
         var result = await Subcon.SaveReceiptDraftAsync(new SubconReceiptSaveCommand
         {
             DocNo = IsNew ? null : Header.DocNo,
+            ReceiptPurpose = Header.ReceiptPurpose,
             TrxDate = Header.TrxDate,
             SupplierCode = Header.SupplierCode,
             Remarks = Header.Remarks,
@@ -219,10 +290,11 @@ public partial class SubconReceiveBack : PageBase
                 LineNo = x.LineNo,
                 DispatchDocNo = x.DispatchDocNo,
                 DispatchLineNo = x.DispatchLineNo,
-                Qty = x.Qty
+                Qty = x.Qty,
+                ToWarehouseCode = x.ToWarehouseCode,
+                ToLocationCode = x.ToLocationCode
             }).ToArray()
         });
-        IsSubmitting = false;
         if (!result.Succeeded || result.Receipt is null)
         {
             ErrorMessage = result.ErrorMessage;
@@ -230,7 +302,41 @@ public partial class SubconReceiveBack : PageBase
         }
 
         _isDirty = false;
-        Navigation.NavigateTo($"/subcon/receive-back/view/{result.Receipt.DocNo}");
+        Navigation.NavigateTo(_saveReview
+            ? $"{ListRoute}/view/{Uri.EscapeDataString(result.Receipt.DocNo)}?review=true"
+            : ListRoute);
+        }
+        finally { IsSubmitting = false; }
+    }
+
+    protected async Task ConfirmDeleteAsync()
+    {
+        if (!CanDeleteDraft || IsSubmitting) return;
+        IsSubmitting = true;
+        try
+        {
+            var result = await Subcon.DeleteReceiptDraftAsync(new() { DocNo = Header.DocNo, RowVersion = Header.RowVersion });
+            if (result.Succeeded) Navigation.NavigateTo(ListRoute);
+            else ErrorMessage = result.ErrorMessage;
+        }
+        finally { IsSubmitting = false; DeleteConfirmVisible = false; }
+    }
+
+    protected async Task ConfirmCancelAsync()
+    {
+        if (!CanCancelDraft || IsSubmitting || string.IsNullOrWhiteSpace(CancelReason)) return;
+        IsSubmitting = true;
+        try
+        {
+            var result = await Subcon.CancelDraftAsync(new()
+            {
+                DocKind = SubconPostingDocKinds.Receipt, DocNo = Header.DocNo,
+                ExpectedRevision = Header.DocumentRevision, RowVersion = Header.RowVersion, Reason = CancelReason
+            });
+            if (result.Succeeded) Navigation.NavigateTo(ListRoute);
+            else ErrorMessage = result.ErrorMessage;
+        }
+        finally { IsSubmitting = false; CancelConfirmVisible = false; }
     }
 
     protected void OnCancel()
@@ -241,14 +347,14 @@ public partial class SubconReceiveBack : PageBase
             return;
         }
 
-        Navigation.NavigateTo("/subcon/receive-back");
+        Navigation.NavigateTo(ListRoute);
     }
 
     protected void ConfirmDiscard()
     {
         DiscardConfirmVisible = false;
         _isDirty = false;
-        Navigation.NavigateTo("/subcon/receive-back");
+        Navigation.NavigateTo(ListRoute);
     }
 
     protected async Task ConfirmPostAsync()
@@ -331,6 +437,8 @@ public partial class SubconReceiveBack : PageBase
 
     protected sealed class HeaderVm
     {
+        public string? ReceiptPurpose { get; set; }
+        public int DocumentRevision { get; set; }
         public string DocNo { get; set; } = string.Empty;
         public DateTime TrxDate { get; set; }
         public string Status { get; set; } = SubconStatuses.New;
@@ -347,6 +455,8 @@ public partial class SubconReceiveBack : PageBase
         public static HeaderVm From(SubconReceiptDto dto) => new()
         {
             DocNo = dto.DocNo,
+            ReceiptPurpose = dto.ReceiptPurpose,
+            DocumentRevision = dto.DocumentRevision,
             TrxDate = dto.TrxDate,
             Status = dto.Status,
             SupplierCode = dto.SupplierCode,
@@ -366,8 +476,12 @@ public partial class SubconReceiveBack : PageBase
         public int LineNo { get; set; }
         public string DispatchDocNo { get; set; } = string.Empty;
         public int DispatchLineNo { get; set; } = 1;
+        public string? ItemCode { get; set; }
+        public string? ItemName { get; set; }
         public decimal Qty { get; set; }
         public decimal RemainingQty { get; set; }
+        public string? ToWarehouseCode { get; set; }
+        public string? ToLocationCode { get; set; }
         public string Uom { get; set; } = string.Empty;
 
         public static LineVm From(SubconReceiptLineDto dto) => new()
@@ -375,8 +489,12 @@ public partial class SubconReceiveBack : PageBase
             LineNo = dto.LineNo,
             DispatchDocNo = dto.DispatchDocNo,
             DispatchLineNo = dto.DispatchLineNo,
+            ItemCode = dto.ItemCode,
+            ItemName = dto.ItemName,
             Qty = dto.Qty,
-            Uom = dto.Uom
+            Uom = dto.Uom,
+            ToWarehouseCode = dto.ToWarehouseCode,
+            ToLocationCode = dto.ToLocationCode
         };
     }
 }

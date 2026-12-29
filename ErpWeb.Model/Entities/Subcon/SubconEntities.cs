@@ -95,6 +95,8 @@ public class SubconDispatchLine
 /// <summary>Receive-back document (NEW draft or POSTED via atomic Inventory TR).</summary>
 public class SubconReceipt
 {
+    // Null denotes a legacy receipt whose purpose was never recorded.
+    public string? ReceiptPurpose { get; set; }
     public long Uid { get; set; }
     public string CompanyCode { get; set; } = string.Empty;
     public string BranchCode { get; set; } = string.Empty;

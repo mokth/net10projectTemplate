@@ -1,0 +1,10 @@
+@page "/subcon/receive-back/{Mode:regex(^(new|edit|view)$)}"
+@page "/subcon/receive-back/{Mode:regex(^(new|edit|view)$)}/{DocNo}"
+@inherits PageBase
+
+<SubconReceiveBack @key="(Mode, DocNo)" Mode="@Mode" DocNo="@DocNo" />
+
+@code {
+    [Parameter] public string Mode { get; set; } = "new";
+    [Parameter] public string? DocNo { get; set; }
+}

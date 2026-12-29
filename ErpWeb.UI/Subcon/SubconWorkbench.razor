@@ -1,203 +1,115 @@
 @page "/subcon"
 @inherits PageBase
 
-<PageTitle>Subcontracting</PageTitle>
-
+<PageTitle>Outstanding Inquiry</PageTitle>
 <MenuAuthorize MenuCode="@MenuCodes.SubconWorkbench">
     <div class="iv-page">
-        @if (!string.IsNullOrWhiteSpace(StatusMessage))
-        {
-            <div class="iv-toast iv-toast--ok" role="status">
-                <span>@StatusMessage</span>
-                <button type="button" class="iv-toast__close" @onclick="DismissStatus" aria-label="Dismiss">×</button>
-            </div>
-        }
-        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
-        {
-            <div class="iv-toast iv-toast--err" role="alert">
-                <span>@ErrorMessage</span>
-                <button type="button" class="iv-toast__close" @onclick="() => ErrorMessage = null" aria-label="Dismiss">×</button>
-            </div>
-        }
-
         <header class="iv-hero">
-            <div class="iv-hero__mark" aria-hidden="true">
-                <i class="fa-solid fa-handshake"></i>
-            </div>
-            <div class="iv-hero__copy">
-                <p class="iv-eyebrow">Subcontracting</p>
-                <h1 class="iv-title">Workbench</h1>
-                <div class="iv-chips">
-                    <span class="iv-chip">Draft open lines @Page.OpenLineCount.ToString("N0")</span>
-                    <span class="iv-chip">Drafts @Page.DraftCount.ToString("N0")</span>
-                    <span class="iv-chip">Overdue drafts @Page.OverdueLineCount.ToString("N0")</span>
-                    @foreach (var uom in Page.OutstandingByUom)
-                    {
-                        <span class="iv-chip">Draft qty @uom</span>
-                    }
-                    @if (HasActiveFilters)
-                    {
-                        <span class="iv-chip">Filtered</span>
-                    }
-                    <span class="iv-chip">Drafts only</span>
-                </div>
-            </div>
-            <div class="iv-hero__kpi">
-                <span>Documents</span>
-                <strong>@Page.TotalCount.ToString("N0")</strong>
-            </div>
+            <div class="iv-hero__mark" aria-hidden="true"><i class="fa-solid fa-list-check"></i></div>
+            <div class="iv-hero__copy"><p class="iv-eyebrow">Subcontracting</p><h1 class="iv-title">Outstanding Inquiry</h1></div>
         </header>
-
         <section class="iv-card">
-            <SubconPostingBanner Message="@Page.PostingBanner" />
             <div class="iv-toolbar-row">
-                <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                          Text="Assemble Product"
-                          IconCssClass="fa-solid fa-layer-group"
-                          Enabled="@CanAdd"
-                          Click="@(() => Navigation.NavigateTo("/subcon/send-out/new?kind=assembly"))" />
-                <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                          Text="Send for Processing"
-                          IconCssClass="fa-solid fa-truck-ramp-box"
-                          Enabled="@CanAdd"
-                          Click="@(() => Navigation.NavigateTo("/subcon/send-out/new?kind=processing"))" />
-                <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                          Text="Receive Goods"
-                          IconCssClass="fa-solid fa-boxes-packing"
-                          Click="@(() => Navigation.NavigateTo("/subcon/receive-back/new"))" />
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                          Text="Return Materials"
-                          IconCssClass="fa-solid fa-rotate-left"
-                          Click="@(() => Navigation.NavigateTo("/subcon/receive-back"))" />
                 <div class="iv-toolbar-row__search erp-inline-search">
-                    <label class="erp-inline-search__caption" for="subcon-workbench-search">Search</label>
+                    <label class="erp-inline-search__caption" for="subcon-outstanding-search">Search</label>
                     <div class="erp-inline-search__editor">
-                        <DxTextBox InputId="subcon-workbench-search"
-                                   Text="@SearchText"
-                                   TextChanged="OnSearchTextChanged"
-                                   TextExpression="@(() => SearchText)"
-                                   NullText="Search supplier, item, document…"
-                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
-                                   CssClass="w-100"
-                                   BindValueMode="BindValueMode.OnInput" />
+                        <DxTextBox InputId="subcon-outstanding-search" @bind-Text="SearchText" NullText="Supplier, item, dispatch, receipt or PO" BindValueMode="BindValueMode.OnInput" />
                     </div>
-                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                              IconCssClass="fa-solid fa-magnifying-glass"
-                              CssClass="erp-inline-search__button"
-                              Click="@ApplySearchAsync"
-                              aria-label="Search subcontract drafts"
-                              title="Search subcontract drafts" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary" IconCssClass="fa-solid fa-magnifying-glass" Text="Search" Click="@SearchAsync" />
                 </div>
-                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                          Text="FILTER"
-                          IconCssClass="fa-solid fa-filter"
-                          Click="@OpenFilterPopup" />
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Reconciliation" Click="@OpenReconciliationAsync" />
             </div>
-
-            @if (IsBootstrapping)
-            {
-                <div class="iv-skeleton" aria-busy="true">
-                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
-                </div>
-            }
-            else if (Page.TotalCount == 0)
-            {
-                <div class="qa-empty">
-                    <h3>No subcontract drafts yet.</h3>
-                    <p>Start at Send Out. Saving a draft does not move stock.</p>
-                    @if (CanAdd)
-                    {
-                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="Send Out"
-                                  IconCssClass="fa-solid fa-truck-ramp-box"
-                                  Click="@(() => Navigation.NavigateTo("/subcon/send-out/new"))" />
-                    }
-                </div>
-            }
+            <div class="d-flex flex-wrap gap-2 my-3" role="group" aria-label="Outstanding filters">
+                @foreach (var tab in Views)
+                {
+                    <DxButton Text="@tab" RenderStyle="@(tab == View ? ButtonRenderStyle.Primary : ButtonRenderStyle.Secondary)" Click="@(() => ChangeView(tab))" />
+                }
+            </div>
+            @if (Loading) { <p role="status">Loading outstanding quantitiesâ€¦</p> }
+            else if (!string.IsNullOrWhiteSpace(ErrorMessage)) { <div class="iv-toast iv-toast--err" role="alert">@ErrorMessage</div> }
             else
             {
-                <div class="iv-list-desktop">
-                    <CommonDataGridEx @ref="Grid"
-                                      T="SubconListRow"
-                                      Columns="@Columns"
-                                      Buttons="@Buttons"
-                                      ActionButtons="@ActionButtons"
-                                      KeyName="@nameof(SubconListRow.DocNo)"
-                                      GridKey="subcon-workbench-list"
-                                      Title="Jobs"
-                                      CustomDataSource="@DataSource"
-                                      ShowToolbarText="true"
-                                      ShowResetLayoutButton="true"
-                                      UseBuiltInExport="false"
-                                      ShowSearchBox="false"
-                                      ShowFilterRow="false"
-                                      ShowGroupPanel="false"
-                                      allowSelect="false"
-                                      OnActionEventHandle="@OnActionClick" />
-                </div>
-                <div class="iv-list-compact">
-                    @foreach (var row in Page.Rows)
-                    {
-                        <button type="button"
-                                class="iv-list-compact__item"
-                                @onclick="() => NavigateView(row.DocNo)">
-                            <span class="iv-list-compact__code">@row.DocNo</span>
-                            <span class="iv-list-compact__desc">@row.SupplierName · @row.TrxDate.ToString("dd/MM/yyyy")</span>
-                            <div class="iv-list-compact__meta">
-                                <span class="iv-status">@row.Status</span>
-                                <span class="iv-chip">@row.LineCount line(s)</span>
-                            </div>
-                        </button>
-                    }
-                </div>
+                <p class="iv-guidance">@Page.TotalCount.ToString("N0") dispatch line(s). Draft receipts reserve receiving capacity but do not reduce stock at supplier.</p>
+                @if (Page.TotalCount == 0) { <div class="qa-empty"><h3>No matching posted dispatch lines.</h3></div> }
+                else
+                {
+                    <DxGrid Data="@Page.Rows" PageSize="@PageSize" KeyFieldName="@nameof(SubconOutstandingRow.Key)" AllowSort="false" ShowFilterRow="false" TextWrapEnabled="true">
+                        <Columns>
+                            <DxGridCommandColumn Caption="Action" Width="112px" FixedPosition="GridColumnFixedPosition.Left" NewButtonVisible="false" EditButtonVisible="false" DeleteButtonVisible="false">
+                                <CellDisplayTemplate Context="cell">
+                                    @{ var row = (SubconOutstandingRow)cell.DataItem; }
+                                    @if (CanReceive && row.CanReceiveNow > 0m)
+                                    {
+                                        <DxButton Text="Receive" RenderStyle="ButtonRenderStyle.Primary" Click="@(() => Receive(row))" />
+                                    }
+                                    else if (CanViewDispatch)
+                                    {
+                                        <DxButton Text="@(row.HasException ? "Review" : "View")" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => OpenDispatch(row))" />
+                                    }
+                                    else { <span>@(row.HasException ? "Exception" : "â€”")</span> }
+                                </CellDisplayTemplate>
+                            </DxGridCommandColumn>
+                            <DxGridDataColumn Caption="Supplier" FieldName="@nameof(SubconOutstandingRow.SupplierName)" />
+                            <DxGridDataColumn Caption="Item" FieldName="@nameof(SubconOutstandingRow.ItemCode)">
+                                <CellDisplayTemplate Context="cell">
+                                    @{ var row = (SubconOutstandingRow)cell.DataItem; }
+                                    <span>@row.ItemCode â€” @row.ItemName</span>
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn Caption="At supplier" FieldName="@nameof(SubconOutstandingRow.AtSupplier)" Width="120px">
+                                <CellDisplayTemplate Context="cell">
+                                    @{ var row = (SubconOutstandingRow)cell.DataItem; }
+                                    <span>@(row.AtSupplier?.ToString("0.####") ?? "Unknown") @row.BaseUom</span>
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn Caption="Due" FieldName="@nameof(SubconOutstandingRow.DueDate)" Width="105px">
+                                <CellDisplayTemplate Context="cell">@DueLabel((SubconOutstandingRow)cell.DataItem)</CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn Caption="Dispatch / line" FieldName="@nameof(SubconOutstandingRow.DispatchDocNo)" Width="130px">
+                                <CellDisplayTemplate Context="cell">
+                                    @{ var row = (SubconOutstandingRow)cell.DataItem; }
+                                    <span>@row.DispatchDocNo / @row.LineNo</span>
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn FieldName="@nameof(SubconOutstandingRow.Sent)" Width="95px" DisplayFormat="0.####" />
+                            <DxGridDataColumn Caption="Posted back" FieldName="@nameof(SubconOutstandingRow.PostedBack)" Width="95px" DisplayFormat="0.####" />
+                            <DxGridDataColumn Caption="In drafts" FieldName="@nameof(SubconOutstandingRow.InDrafts)" Width="95px" DisplayFormat="0.####" />
+                            <DxGridDataColumn Caption="Can receive" FieldName="@nameof(SubconOutstandingRow.CanReceiveNow)" Width="110px" DisplayFormat="0.####" />
+                            <DxGridDataColumn Caption="UOM" FieldName="@nameof(SubconOutstandingRow.Uom)" Width="65px" />
+                            <DxGridDataColumn Caption="Exception" FieldName="@nameof(SubconOutstandingRow.HasException)" Width="90px">
+                                <CellDisplayTemplate Context="cell">
+                                    @if (((SubconOutstandingRow)cell.DataItem).HasException) { <span class="text-danger">Review</span> }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                        </Columns>
+                    </DxGrid>
+                    <div class="d-flex gap-2 align-items-center mt-2">
+                        <DxButton Text="Previous" Enabled="@(Skip > 0)" Click="@(() => MovePageAsync(-PageSize))" />
+                        <span>@(Skip + 1) â€“ @Math.Min(Skip + PageSize, Page.TotalCount) of @Page.TotalCount</span>
+                        <DxButton Text="Next" Enabled="@(Skip + PageSize < Page.TotalCount)" Click="@(() => MovePageAsync(PageSize))" />
+                    </div>
+                }
             }
         </section>
     </div>
-
-    <DxPopup HeaderText="Filter subcontract drafts"
-             CloseOnOutsideClick="false"
-             ShowFooter="true"
-             Width="min(480px, 95vw)"
-             CssClass="common-popup"
-             @bind-Visible="@FilterPopupVisible">
-        <BodyContentTemplate Context="popupCtx">
-            <div class="iv-popup-body">
-                <DxFormLayout SizeMode="SizeMode.Small">
-                    <DxFormLayoutItem Caption="Status" ColSpanMd="12">
-                        <Template Context="field">
-                            <DxComboBox Data="@StatusFilterOptions"
-                                        @bind-Value="@DraftStatusFilter"
-                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
-                        </Template>
-                    </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Date from" ColSpanMd="6">
-                        <Template Context="field">
-                            <DxDateEdit @bind-Date="@DraftDateFrom"
-                                        DisplayFormat="dd/MM/yyyy"
-                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
-                        </Template>
-                    </DxFormLayoutItem>
-                    <DxFormLayoutItem Caption="Date to" ColSpanMd="6">
-                        <Template Context="field">
-                            <DxDateEdit @bind-Date="@DraftDateTo"
-                                        DisplayFormat="dd/MM/yyyy"
-                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
-                        </Template>
-                    </DxFormLayoutItem>
-                </DxFormLayout>
-            </div>
+    <DxPopup HeaderText="Custody reconciliation" Width="min(1000px, 95vw)" @bind-Visible="ShowReconciliation">
+        <BodyContentTemplate>
+            @if (ReconciliationError is not null) { <p role="alert">@ReconciliationError</p> }
+            else
+            {
+                <p>Allocated custody versus physical stock by custody location.</p>
+                <DxGrid Data="@Reconciliation" ShowFilterRow="false">
+                    <Columns>
+                        <DxGridDataColumn FieldName="@nameof(SubconCustodyReconciliationRow.SupplierCode)" Caption="Supplier" />
+                        <DxGridDataColumn FieldName="@nameof(SubconCustodyReconciliationRow.ItemCode)" Caption="Item" />
+                        <DxGridDataColumn FieldName="@nameof(SubconCustodyReconciliationRow.CustodyLocationCode)" Caption="Location" />
+                        <DxGridDataColumn FieldName="@nameof(SubconCustodyReconciliationRow.AllocatedOutstandingBaseQty)" Caption="Allocated" DisplayFormat="0.####" />
+                        <DxGridDataColumn FieldName="@nameof(SubconCustodyReconciliationRow.PhysicalCustodyBaseQty)" Caption="Physical" DisplayFormat="0.####" />
+                        <DxGridDataColumn FieldName="@nameof(SubconCustodyReconciliationRow.VarianceBaseQty)" Caption="Variance" DisplayFormat="0.####" />
+                        <DxGridDataColumn FieldName="@nameof(SubconCustodyReconciliationRow.BaseUom)" Caption="UOM" />
+                    </Columns>
+                </DxGrid>
+            }
         </BodyContentTemplate>
-        <FooterContentTemplate Context="footerCtx">
-            <div class="iv-popup-footer">
-                <div class="iv-popup-footer__actions">
-                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
-                              Text="Clear"
-                              Click="@ClearFiltersAsync" />
-                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                              Text="Apply"
-                              Click="@ApplyFiltersAsync" />
-                </div>
-            </div>
-        </FooterContentTemplate>
     </DxPopup>
 </MenuAuthorize>

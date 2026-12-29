@@ -9,6 +9,7 @@ public sealed class SubconResult
     public SubconDispatchDto? Dispatch { get; init; }
     public SubconReceiptDto? Receipt { get; init; }
     public SubconListPage? ListPage { get; init; }
+    public SubconOutstandingPage? Outstanding { get; init; }
     public SubconWorkbenchPage? Workbench { get; init; }
     public SubconDispatchLineLookupPage? DispatchLineLookup { get; init; }
     public SubconJobDto? Job { get; init; }
@@ -103,6 +104,8 @@ public sealed class SubconSupplierCustodyMapSaveCommand
 
 public sealed record SubconListQuery
 {
+    public bool? AssemblyOnly { get; set; }
+    public string? ReceiptPurpose { get; set; }
     public string? SearchText { get; set; }
     public string? Status { get; set; }
     public string? Mode { get; set; }
@@ -130,6 +133,11 @@ public sealed class SubconListPage
 
 public sealed class SubconListRow
 {
+    public int DocumentRevision { get; init; }
+    public string? JobKind { get; init; }
+    public string? ReceiptPurpose { get; init; }
+    public string ReceiptPurposeLabel => ReceiptPurpose == SubconReceiptPurposes.ReturnMaterial ? "Return materials"
+        : ReceiptPurpose == SubconReceiptPurposes.Goods ? "Receive goods" : "Legacy (unclassified)";
     public string DocNo { get; init; } = string.Empty;
     public DateTime TrxDate { get; init; }
     public string Status { get; init; } = string.Empty;
@@ -157,6 +165,8 @@ public sealed class SubconWorkbenchPage
 
 public sealed class SubconDispatchDto
 {
+    public string? JobNo { get; init; }
+    public string? JobKind { get; init; }
     public string DocNo { get; init; } = string.Empty;
     public DateTime TrxDate { get; init; }
     public string Status { get; init; } = string.Empty;
@@ -237,6 +247,7 @@ public sealed class SubconDispatchLineSaveCommand
 
 public sealed class SubconReceiptDto
 {
+    public string? ReceiptPurpose { get; init; }
     public string DocNo { get; init; } = string.Empty;
     public DateTime TrxDate { get; init; }
     public string Status { get; init; } = string.Empty;
@@ -274,6 +285,7 @@ public sealed class SubconReceiptLineDto
 
 public sealed class SubconReceiptSaveCommand
 {
+    public string? ReceiptPurpose { get; init; }
     public string? DocNo { get; init; }
     public DateTime TrxDate { get; init; }
     public string SupplierCode { get; init; } = string.Empty;

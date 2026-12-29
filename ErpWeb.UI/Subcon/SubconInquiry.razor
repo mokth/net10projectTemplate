@@ -19,7 +19,7 @@
             </div>
             <div class="iv-hero__copy">
                 <p class="iv-eyebrow">Subcontracting</p>
-                <h1 class="iv-title">Inquiry / Statement</h1>
+                <h1 class="iv-title">Document Inquiry</h1>
                 <div class="iv-chips">
                     <span class="iv-chip">@TotalCountLabel</span>
                     @if (HasActiveFilters)
@@ -27,14 +27,12 @@
                         <span class="iv-chip">Filtered</span>
                     }
                     <span class="iv-chip">Read-only</span>
-                    <span class="iv-chip">Drafts only</span>
                 </div>
             </div>
         </header>
 
         <section class="iv-card">
-            <SubconPostingBanner />
-            <p class="iv-guidance">This list is a draft statement. Posted outstanding quantities stay empty until send-out posting is enabled. No cost or money columns.</p>
+            <p class="iv-guidance">Find dispatch documents by date, supplier or status. For remaining stock with suppliers, use Outstanding Inquiry.</p>
             <div class="iv-toolbar-row">
                 <div class="iv-toolbar-row__search erp-inline-search">
                     <label class="erp-inline-search__caption" for="subcon-inquiry-search">Search</label>
@@ -70,8 +68,8 @@
             else if (TotalCount == 0)
             {
                 <div class="qa-empty">
-                    <h3>No subcontract drafts to list.</h3>
-                    <p>Save a send-out draft first. This inquiry does not post stock and does not show costs.</p>
+                    <h3>No matching dispatch documents.</h3>
+                    <p>Change the filters to find a document.</p>
                 </div>
             }
             else

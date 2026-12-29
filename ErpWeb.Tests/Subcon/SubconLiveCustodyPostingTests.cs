@@ -164,6 +164,58 @@ public sealed class SubconLiveCustodyPostingTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
+    public async Task Wave2_outstanding_separates_posted_receipts_and_drafts_and_preserves_purpose()
+    {
+        await SeedCostMethodAndOpeningStockAsync("WAC");
+        var (svc, _, _) = CreateServices();
+        await EnableLiveCustodyPolicyAsync(svc);
+        var sent = await svc.SaveDispatchDraftAsync(new()
+        {
+            TrxDate = Today, PromisedReturnDate = Today.AddDays(1), SupplierCode = "SUP01",
+            Lines = [new() { LineNo = 1, ItemCode = "A100", Uom = "EA", Qty = 20m, WarehouseCode = "MAIN", LocationCode = "BIN1" }]
+        });
+        Assert.True(sent.Succeeded, sent.ErrorMessage);
+        var posted = await svc.PostDispatchAsync(new() { DocNo = sent.Dispatch!.DocNo, RowVersion = sent.Dispatch.RowVersion });
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        async Task<SubconReceiptDto> Draft(decimal qty, string purpose)
+        {
+            var result = await svc.SaveReceiptDraftAsync(new()
+            {
+                TrxDate = Today, SupplierCode = "SUP01", ReceiptPurpose = purpose,
+                Lines = [new() { LineNo = 1, DispatchDocNo = sent.Dispatch.DocNo, DispatchLineNo = 1, Qty = qty }]
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            return result.Receipt!;
+        }
+        var goods = await Draft(8m, SubconReceiptPurposes.Goods);
+        var received = await svc.PostReceiptAsync(new() { DocNo = goods.DocNo, RowVersion = goods.RowVersion });
+        Assert.True(received.Succeeded, received.ErrorMessage);
+        Assert.Equal(SubconReceiptPurposes.Goods, received.Receipt!.ReceiptPurpose);
+        var material = await Draft(3m, SubconReceiptPurposes.ReturnMaterial);
+        var result = await svc.SearchOutstandingAsync(new() { Today = Today.AddDays(2), View = "Overdue", SearchText = material.DocNo });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        var row = Assert.Single(result.Outstanding!.Rows);
+        Assert.False(row.HasException);
+        Assert.Equal(20m, row.Sent);
+        Assert.Equal(8m, row.PostedBack);
+        Assert.Equal(12m, row.AtSupplier);
+        Assert.Equal(3m, row.InDrafts);
+        Assert.Equal(9m, row.CanReceiveNow);
+        var due = await svc.SearchOutstandingAsync(new() { Today = Today.AddDays(1), View = "Due Today" });
+        Assert.Single(due.Outstanding!.Rows);
+        var next = await svc.SearchOutstandingAsync(new() { Today = Today.AddDays(2), Take = 1, Skip = 1 });
+        Assert.Equal(1, next.Outstanding!.TotalCount);
+        Assert.Empty(next.Outstanding.Rows);
+        var rolled = await svc.RollbackReceiptAsync(new() { DocNo = received.Receipt.DocNo, RowVersion = received.Receipt.RowVersion });
+        Assert.True(rolled.Succeeded, rolled.ErrorMessage);
+        Assert.Equal(SubconReceiptPurposes.Goods, rolled.Receipt!.ReceiptPurpose);
+        var after = Assert.Single((await svc.SearchOutstandingAsync(new() { Today = Today })).Outstanding!.Rows);
+        Assert.Equal(20m, after.AtSupplier);
+        Assert.Equal(11m, after.InDrafts);
+        Assert.Equal(9m, after.CanReceiveNow);
+    }
+
+    [Fact]
     public async Task Fractional_receipt_splits_close_exact_dispatch_residual_and_repost()
     {
         await SeedCostMethodAndOpeningStockAsync("WAC");

@@ -1,5 +1,3 @@
-@page "/subcon/send-out/{Mode:regex(^(new|edit|view)$)}"
-@page "/subcon/send-out/{Mode:regex(^(new|edit|view)$)}/{DocNo}"
 @inherits PageBase
 
 <PageTitle>@PageHeading</PageTitle>
@@ -43,7 +41,7 @@
 
         <section class="iv-card">
             <SubconPostingBanner Message="@Header.PostBlockedReason" />
-            <p class="iv-guidance">Who am I sending this to? What item? How much? Save keeps a draft. Stock will not move.</p>
+            <p class="iv-guidance">Save creates a draft. Stock moves only after successful posting.</p>
             <DxFormLayout SizeMode="SizeMode.Small">
                 <DxFormLayoutItem Caption="Date *" ColSpanMd="4">
                     <Template>
@@ -81,18 +79,6 @@
                 <DxFormLayoutItem Caption="Supplier name" ColSpanMd="6">
                     <Template>
                         <DxTextBox Text="@Header.SupplierName" ReadOnly="true" ValidationEnabled="false" />
-                    </Template>
-                </DxFormLayoutItem>
-                <DxFormLayoutItem Caption="Job type *" ColSpanMd="4">
-                    <Template>
-                        <DxComboBox Data="@JobKindOptions"
-                                    TextFieldName="@nameof(JobKindOption.Caption)"
-                                    ValueFieldName="@nameof(JobKindOption.Code)"
-                                    Value="@Header.JobKind"
-                                    ValueChanged="@((string v) => OnJobKindChanged(v))"
-                                    ValueExpression="@(() => Header.JobKind)"
-                                    Enabled="@(CanEditDocument && IsNew)"
-                                    InputCssClass="required-field" />
                     </Template>
                 </DxFormLayoutItem>
                 <DxFormLayoutItem Caption="Source" ColSpanMd="4">
@@ -217,10 +203,13 @@
             <footer class="iv-footer">
                 <p class="iv-footer__hint">@LineCountLabel. @(Header.CanPost ? "Ready to post to supplier custody." : Header.CanRollback ? "Posted to supplier custody." : "Post is not available.")</p>
                 <div class="iv-footer__actions">
+                    @if (SubconStatuses.CanEdit(Header.Status))
+                    {
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                               Text="Print Draft"
                               IconCssClass="fa-solid fa-print"
                               Click="@(() => DraftPreviewVisible = true)" />
+                    }
                     <DxButton RenderStyle="ButtonRenderStyle.Secondary"
                               Text="@(IsView ? "Close" : "Cancel")"
                               IconCssClass="fa-solid fa-xmark"
@@ -232,6 +221,11 @@
                                   IconCssClass="fa-solid fa-floppy-disk"
                                   Click="@OnSaveAsync"
                                   Enabled="@CanSave" />
+                        @if (CanReviewToPost)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Save &amp; Review to Post"
+                                      Click="@OnSaveReviewAsync" Enabled="@CanReviewToPost" />
+                        }
                     }
                     else
                     {
@@ -240,7 +234,15 @@
                             <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                       Text="Edit"
                                       IconCssClass="fa-solid fa-pen"
-                                      Click="@(() => Navigation.NavigateTo($"/subcon/send-out/edit/{DocNo}"))" />
+                                      Click="@(() => Navigation.NavigateTo($"{ListRoute}/edit/{Uri.EscapeDataString(DocNo ?? Header.DocNo)}"))" />
+                        }
+                        @if (CanDeleteDraft)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Delete Draft" Click="@(() => DeleteConfirmVisible = true)" />
+                        }
+                        @if (CanCancelDraft)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Cancel Draft" Click="@(() => CancelConfirmVisible = true)" />
                         }
                         @if (CanPostDocument)
                         {
@@ -410,6 +412,23 @@
         <FooterContentTemplate>
             <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => RollbackConfirmVisible = false)" />
             <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Confirm Rollback" Click="@ConfirmRollbackAsync" Enabled="@CanRollbackDocument" />
+        </FooterContentTemplate>
+    </DxPopup>
+    <DxPopup HeaderText="Delete this draft?" Width="440px" ShowFooter="true" @bind-Visible="DeleteConfirmVisible">
+        <BodyContentTemplate><p>Delete draft <strong>@Header.DocNo</strong>? This cannot be undone.</p></BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Back" Click="@(() => DeleteConfirmVisible = false)" />
+            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Confirm Delete" Enabled="@(!IsSubmitting)" Click="@ConfirmDeleteAsync" />
+        </FooterContentTemplate>
+    </DxPopup>
+    <DxPopup HeaderText="Cancel reversed draft" Width="440px" ShowFooter="true" @bind-Visible="CancelConfirmVisible">
+        <BodyContentTemplate>
+            <p>Cancel @Header.DocNo and retain its posting history. Enter a reason (maximum 250 characters).</p>
+            <DxMemo @bind-Text="CancelReason" Rows="3" />
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Back" Click="@(() => CancelConfirmVisible = false)" />
+            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Confirm Cancel" Enabled="@(!IsSubmitting && !string.IsNullOrWhiteSpace(CancelReason) && CancelReason.Trim().Length <= 250)" Click="@ConfirmCancelAsync" />
         </FooterContentTemplate>
     </DxPopup>
 </MenuAuthorize>

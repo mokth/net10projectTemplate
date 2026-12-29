@@ -181,6 +181,57 @@ public class SubconApplicationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Wave2_receipt_categories_are_exclusive_and_legacy_is_not_reclassified()
+    {
+        var svc = _h.CreateService();
+        var sent = await svc.SaveDispatchDraftAsync(SubconTestHarness.GoodDispatch(qty: 20m));
+        Assert.True(sent.Succeeded, sent.ErrorMessage);
+        SubconReceiptSaveCommand Receipt(string? purpose, SubconReceiptDto? existing = null) => new()
+        {
+            ReceiptPurpose = purpose, DocNo = existing?.DocNo, RowVersion = existing?.RowVersion,
+            TrxDate = DateTime.Today, SupplierCode = "SUP01",
+            Lines = [new() { LineNo = 1, DispatchDocNo = sent.Dispatch!.DocNo, DispatchLineNo = 1, Qty = 2m }]
+        };
+        var goods = await svc.SaveReceiptDraftAsync(Receipt(SubconReceiptPurposes.Goods));
+        var material = await svc.SaveReceiptDraftAsync(Receipt(SubconReceiptPurposes.ReturnMaterial));
+        var legacy = await svc.SaveReceiptDraftAsync(Receipt(null));
+        Assert.True(goods.Succeeded, goods.ErrorMessage);
+        Assert.True(material.Succeeded, material.ErrorMessage);
+        Assert.True(legacy.Succeeded, legacy.ErrorMessage);
+        Assert.False((await svc.SaveReceiptDraftAsync(Receipt("INVALID"))).Succeeded);
+        Assert.False((await svc.SaveReceiptDraftAsync(Receipt(SubconReceiptPurposes.Goods, material.Receipt))).Succeeded);
+        var goodsList = await svc.SearchAsync(new() { Kind = SubconListKinds.Receipt, ReceiptPurpose = SubconReceiptPurposes.Goods });
+        var returnList = await svc.SearchAsync(new() { Kind = SubconListKinds.Receipt, ReceiptPurpose = SubconReceiptPurposes.ReturnMaterial });
+        Assert.Equal(2, goodsList.ListPage!.TotalCount);
+        Assert.Contains(goodsList.ListPage.Rows, x => x.DocNo == goods.Receipt!.DocNo);
+        Assert.Contains(goodsList.ListPage.Rows, x => x.DocNo == legacy.Receipt!.DocNo && x.ReceiptPurpose == null);
+        Assert.Equal(material.Receipt!.DocNo, Assert.Single(returnList.ListPage!.Rows).DocNo);
+        Assert.Equal(SubconReceiptPurposes.ReturnMaterial, (await svc.GetReceiptAsync(material.Receipt.DocNo)).Receipt!.ReceiptPurpose);
+    }
+
+    [Fact]
+    public async Task Wave2_assembly_and_processing_lists_are_exclusive()
+    {
+        var svc = _h.CreateService();
+        var sent = await svc.SaveDispatchDraftAsync(SubconTestHarness.GoodDispatch());
+        Assert.True(sent.Succeeded, sent.ErrorMessage);
+        var assembly = await svc.SaveJobDraftAsync(new SubconJobSaveCommand
+        {
+            TrxDate = DateTime.Today, JobKind = SubconJobKinds.Assembly, SupplierCode = "SUP01",
+            TargetItemCode = "FG1", TargetUom = "PCS", TargetQty = 1m, IsManualKit = true,
+            Materials = [new() { LineNo = 1, ItemCode = "RM1", Uom = "PCS", RequiredQty = 2m, SendNowQty = 2m, WarehouseCode = "MAIN", LocationCode = "BIN1" }]
+        });
+        Assert.True(assembly.Succeeded, assembly.ErrorMessage);
+        var assemblyList = await svc.SearchAsync(new() { AssemblyOnly = true });
+        var processingList = await svc.SearchAsync(new() { AssemblyOnly = false });
+        Assert.Equal(assembly.Job!.PrimaryDispatchDocNo, Assert.Single(assemblyList.ListPage!.Rows).DocNo);
+        Assert.Equal(sent.Dispatch!.DocNo, Assert.Single(processingList.ListPage!.Rows).DocNo);
+        var loaded = await svc.GetDispatchAsync(assembly.Job.PrimaryDispatchDocNo!);
+        Assert.Equal(SubconJobKinds.Assembly, loaded.Dispatch!.JobKind);
+        Assert.Equal(assembly.Job.JobNo, loaded.Dispatch.JobNo);
+    }
+
+    [Fact]
     public async Task Receipt_draft_can_allocate_to_a_send_out_draft_without_posting()
     {
         var svc = _h.CreateService();

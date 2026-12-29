@@ -188,6 +188,53 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
+    [Fact]
+    public async Task Wave2_sql_outstanding_purpose_partial_draft_and_rollback()
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(100m, 5m);
+        var (svc, _) = CreateLiveService();
+        await EnableLivePolicyAsync(svc);
+        var dispatch = await PostDispatchAsync(svc, 20m);
+        async Task<SubconReceiptDto> Draft(decimal qty, string purpose)
+        {
+            var result = await svc.SaveReceiptDraftAsync(new()
+            {
+                TrxDate = Today, SupplierCode = "SUP01", ReceiptPurpose = purpose,
+                Lines = [new() { LineNo = 1, DispatchDocNo = dispatch.DocNo, DispatchLineNo = 1, Qty = qty }]
+            });
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            return result.Receipt!;
+        }
+        var goods = await Draft(8m, SubconReceiptPurposes.Goods);
+        var posted = await svc.PostReceiptAsync(new() { DocNo = goods.DocNo, RowVersion = goods.RowVersion });
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        Assert.Equal(SubconReceiptPurposes.Goods, posted.Receipt!.ReceiptPurpose);
+        var material = await Draft(3m, SubconReceiptPurposes.ReturnMaterial);
+        var result = await svc.SearchOutstandingAsync(new() { Today = Today, SearchText = material.DocNo });
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        var row = Assert.Single(result.Outstanding!.Rows);
+        Assert.False(row.HasException);
+        Assert.Equal(20m, row.Sent);
+        Assert.Equal(8m, row.PostedBack);
+        Assert.Equal(12m, row.AtSupplier);
+        Assert.Equal(3m, row.InDrafts);
+        Assert.Equal(9m, row.CanReceiveNow);
+        await using (var db = await _factory!.CreateDbContextAsync())
+        {
+            Assert.Equal(12m, await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "SUBCON").SumAsync(x => x.StdQty));
+        }
+        var returnList = await svc.SearchAsync(new() { Kind = SubconListKinds.Receipt, ReceiptPurpose = SubconReceiptPurposes.ReturnMaterial });
+        Assert.Equal(material.DocNo, Assert.Single(returnList.ListPage!.Rows).DocNo);
+        var rollback = await svc.RollbackReceiptAsync(new() { DocNo = posted.Receipt.DocNo, RowVersion = posted.Receipt.RowVersion });
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        Assert.Equal(SubconReceiptPurposes.Goods, rollback.Receipt!.ReceiptPurpose);
+        var after = Assert.Single((await svc.SearchOutstandingAsync(new() { Today = Today })).Outstanding!.Rows);
+        Assert.Equal(20m, after.AtSupplier);
+        Assert.Equal(11m, after.InDrafts);
+        Assert.Equal(9m, after.CanReceiveNow);
+    }
+
     [Theory]
     [InlineData("MI")]
     [InlineData("ADJ_OUT")]

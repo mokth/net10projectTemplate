@@ -116,7 +116,9 @@ public sealed class SubconReceiptConfiguration : IEntityTypeConfiguration<Subcon
 {
     public void Configure(EntityTypeBuilder<SubconReceipt> builder)
     {
-        builder.ToTable("SubconReceipt");
+        builder.ToTable("SubconReceipt", t => t.HasCheckConstraint("CK_SubconReceipt_Purpose",
+            "[ReceiptPurpose] IS NULL OR [ReceiptPurpose] IN ('GOODS', 'RETURN_MATERIAL')"));
+        builder.Property(x => x.ReceiptPurpose).HasMaxLength(20);
         builder.HasKey(x => x.Uid);
         builder.Property(x => x.Uid).HasColumnName("UID").ValueGeneratedOnAdd();
         builder.Property(x => x.CompanyCode).HasMaxLength(5).IsRequired();

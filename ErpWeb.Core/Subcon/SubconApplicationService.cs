@@ -556,6 +556,17 @@ public sealed class SubconApplicationService : ISubconApplicationService
         }, list.CanUseProductionMode);
     }
 
+    public async Task<SubconResult> SearchOutstandingAsync(SubconOutstandingFilter filter, CancellationToken cancellationToken = default)
+    {
+        var scope = RequireBranch();
+        if (scope is null) return SubconResult.Fail(SubconMessages.CompanyBranchRequired);
+        if (!await CanAsync(MenuCodes.SubconWorkbench, PermissionCodes.Access, cancellationToken)
+            && !await CanAsync(MenuCodes.SubconInquiry, PermissionCodes.Access, cancellationToken))
+            return SubconResult.Fail(SubconMessages.NotAuthorized);
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        return new SubconResult { Succeeded = true, Outstanding = await SubconOutstandingQuery.ReadAsync(db, scope, filter, cancellationToken) };
+    }
+
     public async Task<SubconResult> SearchAsync(SubconListQuery query, CancellationToken cancellationToken = default)
     {
         var scope = RequireBranch();
@@ -590,6 +601,8 @@ public sealed class SubconApplicationService : ISubconApplicationService
                     TrxDate = x.TrxDate,
                     Status = x.Status,
                     Mode = string.Empty,
+                    ReceiptPurpose = x.ReceiptPurpose,
+                    DocumentRevision = x.DocumentRevision,
                     SupplierCode = x.SupplierCode,
                     SupplierName = x.SupplierName,
                     LineCount = x.Lines.Count,
@@ -614,6 +627,8 @@ public sealed class SubconApplicationService : ISubconApplicationService
                 TrxDate = x.TrxDate,
                 Status = x.Status,
                 Mode = x.Mode,
+                JobKind = x.Job == null ? null : x.Job.JobKind,
+                DocumentRevision = x.DocumentRevision,
                 SupplierCode = x.SupplierCode,
                 SupplierName = x.SupplierName,
                 ItemSummary = x.Lines.Select(l => l.ItemCode).FirstOrDefault(),
@@ -919,6 +934,8 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
     public async Task<SubconResult> SaveReceiptDraftAsync(SubconReceiptSaveCommand command, CancellationToken cancellationToken = default)
     {
+        if (command.ReceiptPurpose is not null && !SubconReceiptPurposes.IsKnown(command.ReceiptPurpose))
+            return SubconResult.Fail("Invalid receipt purpose.");
         var scope = RequireWrite();
         if (scope is null)
         {
@@ -961,6 +978,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         {
             entity = new SubconReceipt
             {
+                ReceiptPurpose = command.ReceiptPurpose,
                 CompanyCode = scope.CompanyCode,
                 BranchCode = scope.BranchCode!,
                 DocNo = await AllocateDocNoAsync(db, scope.CompanyCode, RunningNumberKeys.SubconReceipt, "SR",
@@ -994,6 +1012,9 @@ public sealed class SubconApplicationService : ISubconApplicationService
                 return SubconResult.Fail(SubconMessages.ChangedReload);
             }
         }
+
+        if (!isNew && command.ReceiptPurpose is not null && command.ReceiptPurpose != entity.ReceiptPurpose)
+            return SubconResult.Fail("Receipt purpose cannot be changed. Open the original transaction or create a new document.");
 
         var normalizedLines = command.Lines
             .OrderBy(x => x.LineNo <= 0 ? int.MaxValue : x.LineNo)
@@ -1493,6 +1514,23 @@ public sealed class SubconApplicationService : ISubconApplicationService
             PhysicalCustodyBaseQty = physicalById.GetValueOrDefault(g.CustodyBalLocId, 0m)
         }).ToArray();
 
+        if (string.IsNullOrWhiteSpace(supp))
+        {
+            // Physical-only custody has no allocation and must not disappear from branch reconciliation.
+            // Do not infer a supplier for orphan stock; identify the actual physical bin.
+            var orphans = await db.IvBalLocs.AsNoTracking()
+                .Where(b => b.CompanyCode == scope.CompanyCode && b.BranchCode == scope.BranchCode
+                    && b.Warehouse.WarehouseType == "SUBCON" && b.StdQty != 0m
+                    && !db.SubconCustodyAllocations.Any(a => a.CompanyCode == scope.CompanyCode
+                        && a.BranchCode == scope.BranchCode && a.IsActive && a.CustodyBalLocId == b.Id))
+                .Select(b => new SubconCustodyReconciliationRow
+                {
+                    SupplierCode = "(unallocated)", ItemCode = b.ICode, BaseUom = b.StdUom ?? "",
+                    CustodyWarehouseCode = b.WhCode, CustodyLocationCode = b.LocCode,
+                    CustodyBalLocId = b.Id, PhysicalCustodyBaseQty = b.StdQty
+                }).ToListAsync(cancellationToken);
+            return SubconResult.OkReconciliation(rows.Concat(orphans).ToArray());
+        }
         return SubconResult.OkReconciliation(rows);
     }
 
@@ -2008,6 +2046,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         AppDbContext db, InventoryTenantScope scope, string docNo, CancellationToken cancellationToken) =>
         await db.SubconDispatches
             .Include(x => x.Lines)
+            .Include(x => x.Job)
             .SingleOrDefaultAsync(
                 x => x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode && x.DocNo == docNo.Trim(),
                 cancellationToken);
@@ -2359,6 +2398,10 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
     private static IQueryable<SubconDispatch> ApplyDispatchFilters(IQueryable<SubconDispatch> query, SubconListQuery filter)
     {
+        if (filter.AssemblyOnly is true)
+            query = query.Where(x => x.Job != null && x.Job.JobKind == SubconJobKinds.Assembly);
+        else if (filter.AssemblyOnly is false)
+            query = query.Where(x => x.Job == null || x.Job.JobKind != SubconJobKinds.Assembly);
         if (!string.IsNullOrWhiteSpace(filter.Status))
         {
             query = query.Where(x => x.Status == filter.Status);
@@ -2399,6 +2442,13 @@ public sealed class SubconApplicationService : ISubconApplicationService
 
     private static IQueryable<SubconReceipt> ApplyReceiptFilters(IQueryable<SubconReceipt> query, SubconListQuery filter)
     {
+        // Keep legacy unclassified receipt history accessible on the original receipt listing.
+        if (filter.ReceiptPurpose == SubconReceiptPurposes.Goods)
+            query = query.Where(x => x.ReceiptPurpose == SubconReceiptPurposes.Goods || x.ReceiptPurpose == null);
+        else if (filter.ReceiptPurpose == SubconReceiptPurposes.ReturnMaterial)
+            query = query.Where(x => x.ReceiptPurpose == SubconReceiptPurposes.ReturnMaterial);
+        if (filter.DateFrom is { } from) query = query.Where(x => x.TrxDate >= from.Date);
+        if (filter.DateTo is { } to) query = query.Where(x => x.TrxDate <= to.Date);
         if (!string.IsNullOrWhiteSpace(filter.Status))
         {
             query = query.Where(x => x.Status == filter.Status);
@@ -2415,7 +2465,8 @@ public sealed class SubconApplicationService : ISubconApplicationService
             query = query.Where(x =>
                 x.DocNo.Contains(search)
                 || x.SupplierCode.Contains(search)
-                || (x.SupplierName != null && x.SupplierName.Contains(search)));
+                || (x.SupplierName != null && x.SupplierName.Contains(search))
+                || x.Lines.Any(l => l.DispatchLine.ItemCode.Contains(search) || l.Dispatch.DocNo.Contains(search)));
         }
 
         return query;
@@ -2461,6 +2512,8 @@ public sealed class SubconApplicationService : ISubconApplicationService
         bool liveCustody = false,
         SubconPostingLink? activeLink = null) => new()
     {
+        JobNo = entity.Job?.JobNo,
+        JobKind = entity.Job?.JobKind,
         DocNo = entity.DocNo,
         TrxDate = entity.TrxDate,
         Status = entity.Status,
@@ -2582,6 +2635,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         bool liveCustody = false,
         SubconPostingLink? activeLink = null) => new()
     {
+        ReceiptPurpose = entity.ReceiptPurpose,
         DocNo = entity.DocNo,
         TrxDate = entity.TrxDate,
         Status = entity.Status,

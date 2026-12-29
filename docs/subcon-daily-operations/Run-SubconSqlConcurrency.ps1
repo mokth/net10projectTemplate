@@ -3,12 +3,12 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $server = '.\SQLEXPRESS'
-$database = 'ERPWEB_Subcon_Test_Concurrency'
+$database = 'ERPWEB_Subcon_Test_Wave2'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $project = Join-Path $repo 'ErpWeb.Tests\ErpWeb.Tests.csproj'
 $results = Join-Path $PSScriptRoot 'test-results'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$trx = "subcon-rev2-sqlserver-acceptance-$stamp.trx"
+$trx = "subcon-wave2-sqlserver-acceptance-$stamp.trx"
 $exitCode = 1
 $credential = $null
 $securePassword = $null
@@ -55,7 +55,7 @@ try {
             Write-Host 'Creating the empty dedicated test catalog...'
             $cmd.Parameters.Clear()
             # Fixed, explicitly named disposable catalog. Never drop, replace, restore or migrate a database.
-            $cmd.CommandText = 'CREATE DATABASE [ERPWEB_Subcon_Test_Concurrency]'
+            $cmd.CommandText = 'CREATE DATABASE [ERPWEB_Subcon_Test_Wave2]'
             $cmd.CommandTimeout = 60
             [void]$cmd.ExecuteNonQuery()
         } else {

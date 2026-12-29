@@ -1,0 +1,10 @@
+@page "/subcon/assembly/{Mode:regex(^(new|edit|view)$)}"
+@page "/subcon/assembly/{Mode:regex(^(new|edit|view)$)}/{DocNo}"
+@inherits PageBase
+
+<SubconSendOut @key="(Mode, DocNo)" Assembly="true" Mode="@Mode" DocNo="@DocNo" />
+
+@code {
+    [Parameter] public string Mode { get; set; } = "new";
+    [Parameter] public string? DocNo { get; set; }
+}

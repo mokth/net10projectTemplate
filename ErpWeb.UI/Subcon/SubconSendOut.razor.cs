@@ -11,6 +11,8 @@ namespace ErpWeb.UI.Subcon;
 
 public partial class SubconSendOut : PageBase
 {
+    [Parameter] public bool Assembly { get; set; }
+    [SupplyParameterFromQuery(Name = "review")] public bool ReviewQuery { get; set; }
     [Parameter] public string Mode { get; set; } = "new";
     [Parameter] public string? DocNo { get; set; }
     [SupplyParameterFromQuery(Name = "kind")] public string? KindQuery { get; set; }
@@ -25,7 +27,17 @@ public partial class SubconSendOut : PageBase
     private Guid? _pendingPostRequestId;
     private Guid? _pendingRollbackRequestId;
 
+    private SubconJobDto? _job;
+    private bool _loaded;
+    private bool _mayWrite;
+    private int _lastLineNo;
     protected bool IsSubmitting;
+    private bool _saveReview;
+    protected bool CanDeletePermission;
+    protected bool CanCancelPermission;
+    protected bool DeleteConfirmVisible;
+    protected bool CancelConfirmVisible;
+    protected string CancelReason = "";
     protected bool LinePopupVisible;
     protected bool DraftPreviewVisible;
     protected bool DiscardConfirmVisible;
@@ -54,20 +66,29 @@ public partial class SubconSendOut : PageBase
     protected bool IsNew => string.Equals(Mode, "new", StringComparison.OrdinalIgnoreCase);
     protected bool IsView => string.Equals(Mode, "view", StringComparison.OrdinalIgnoreCase);
     protected bool IsAssemblyJob => SubconJobKinds.IsAssembly(Header.JobKind);
-    protected bool CanEditDocument => !IsView && SubconStatuses.CanEdit(Header.Status);
-    protected bool CanEditDocumentAfterView => CanEditAfterView && SubconStatuses.CanEdit(Header.Status);
-    protected bool CanPostDocument => IsView && Header.CanPost && CanPostPermission && !IsSubmitting;
-    protected bool CanRollbackDocument => IsView && Header.CanRollback && CanRollbackPermission && !IsSubmitting;
-    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0 && !string.IsNullOrWhiteSpace(Header.SupplierCode);
-    protected string PageHeading => IsNew ? "Send Out" : $"Send Out {Header.DocNo}";
+    protected bool CanEditDocument => _loaded && _mayWrite && !IsView && Header.DocumentRevision == 0 && SubconStatuses.CanEdit(Header.Status);
+    protected bool CanEditDocumentAfterView => _loaded && CanEditAfterView && Header.DocumentRevision == 0 && SubconStatuses.CanEdit(Header.Status);
+    protected bool CanPostDocument => _loaded && !IsAssemblyJob && IsView && Header.CanPost && CanPostPermission && !IsSubmitting;
+    protected bool CanRollbackDocument => _loaded && IsView && Header.CanRollback && CanRollbackPermission && !IsSubmitting;
+    protected bool CanSave => CanEditDocument && !IsSubmitting && Lines.Count > 0 && Lines.All(x => x.Qty > 0m) && !string.IsNullOrWhiteSpace(Header.SupplierCode);
+    protected string TransactionTitle => Assembly ? "Assembly" : "Send for Processing";
+    protected string ListRoute => Assembly ? "/subcon/assembly" : "/subcon/send-out";
+    protected string PageHeading => IsNew ? TransactionTitle : $"{TransactionTitle} {Header.DocNo}";
+    protected bool CanReviewToPost => CanSave && CanPostPermission && !IsAssemblyJob;
+    protected bool CanDeleteDraft => _loaded && IsView && Header.DocumentRevision == 0 && SubconStatuses.CanEdit(Header.Status) && CanDeletePermission && !IsAssemblyJob;
+    protected bool CanCancelDraft => _loaded && IsView && Header.DocumentRevision > 0 && SubconStatuses.CanEdit(Header.Status) && CanCancelPermission;
     protected string ModeChip => IsNew ? "New" : IsView ? "View" : "Edit";
     protected string DocNoDisplay => string.IsNullOrWhiteSpace(Header.DocNo) ? "(assigned on save)" : Header.DocNo;
     protected string LineCountLabel => Lines.Count == 1 ? "1 line" : $"{Lines.Count:N0} lines";
 
     protected override async Task OnPageInitializedAsync()
     {
+        _loaded = false;
+        CanDeletePermission = await AccessRights.CanAsync(MenuCodes.SubconSendOut, PermissionCodes.Delete);
+        CanCancelPermission = await AccessRights.CanAsync(MenuCodes.SubconSendOut, PermissionCodes.Cancel);
         _pendingPostRequestId = null;
         _pendingRollbackRequestId = null;
+        _mayWrite = await AccessRights.CanAsync(MenuCodes.SubconSendOut, IsNew ? PermissionCodes.Add : PermissionCodes.Edit);
         CanEditAfterView = await AccessRights.CanAsync(MenuCodes.SubconSendOut, PermissionCodes.Edit);
         CanPostPermission =
             (await AccessRights.CanAsync(MenuCodes.SubconSendOut, PermissionCodes.Post)
@@ -79,9 +100,12 @@ public partial class SubconSendOut : PageBase
             && await AccessRights.CanAsync(MenuCodes.InventoryStockTransfer, PermissionCodes.Rollback);
         if (IsNew)
         {
-            var initialJobKind = string.Equals(KindQuery, "assembly", StringComparison.OrdinalIgnoreCase)
-                ? SubconJobKinds.Assembly
-                : SubconJobKinds.Processing;
+            if (!Assembly && string.Equals(KindQuery, "assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                Navigation.NavigateTo("/subcon/assembly/new");
+                return;
+            }
+            var initialJobKind = Assembly ? SubconJobKinds.Assembly : SubconJobKinds.Processing;
             Header = new HeaderVm
             {
                 TrxDate = Clock.Today,
@@ -92,6 +116,8 @@ public partial class SubconSendOut : PageBase
             };
             var probe = await Subcon.SearchAsync(new SubconListQuery { Take = 1 });
             CanUseProductionMode = probe.CanUseProductionMode;
+            Header.PostBlockedReason = Assembly ? SubconBlockedReasons.BomConversionFrozen : string.Empty;
+            _loaded = true;
             return;
         }
 
@@ -108,10 +134,45 @@ public partial class SubconSendOut : PageBase
             return;
         }
 
+        var isAssembly = SubconJobKinds.IsAssembly(result.Dispatch.JobKind);
+        if (isAssembly != Assembly)
+        {
+            Navigation.NavigateTo($"{(isAssembly ? "/subcon/assembly" : "/subcon/send-out")}/{Mode}/{Uri.EscapeDataString(result.Dispatch.DocNo)}");
+            return;
+        }
         CanUseProductionMode = result.CanUseProductionMode;
         Header = HeaderVm.From(result.Dispatch);
         Lines = result.Dispatch.Lines.Select(LineVm.From).ToList();
+        if (Assembly)
+        {
+            var jobResult = await Subcon.GetJobAsync(result.Dispatch.JobNo ?? string.Empty);
+            if (!jobResult.Succeeded || jobResult.Job is null)
+            {
+                ErrorMessage = jobResult.ErrorMessage ?? "Assembly job not found.";
+                return;
+            }
+            _job = jobResult.Job;
+            Header.JobKind = _job.JobKind;
+            Header.TargetItemCode = _job.TargetItemCode;
+            Header.TargetItemName = _job.TargetItemName;
+            Header.TargetUom = _job.TargetUom;
+            Header.TargetQty = _job.TargetQty;
+            Header.DefinitionCode = _job.DefinitionCode;
+            Header.BomVersion = _job.BomVersion;
+            Header.IsManualKit = _job.IsManualKit;
+            Header.PostBlockedReason = SubconBlockedReasons.BomConversionFrozen;
+            Header.CanPost = false;
+            Lines = _job.Materials.Select(x => new LineVm
+            {
+                LineNo = x.LineNo, ItemCode = x.ItemCode, ItemName = x.ItemName,
+                Uom = x.Uom, RequiredQty = x.RequiredQty, Qty = x.SendNowQty,
+                WarehouseCode = x.WarehouseCode, LocationCode = x.LocationCode, BalLocId = x.IvBalLocId,
+                ScrapPercent = x.ScrapPercent, IsManualAddition = x.IsManualAddition, Remarks = x.Remarks
+            }).ToList();
+        }
+        _loaded = true;
         _isDirty = false;
+        PostConfirmVisible = ReviewQuery && CanPostDocument;
     }
 
     protected void OnTrxDateChanged(DateTime date)
@@ -231,10 +292,7 @@ public partial class SubconSendOut : PageBase
         DraftLine.WarehouseCode = row.WhCode;
         await LoadLocationsAsync(DraftLine.WarehouseCode);
         DraftLine.LocationCode = row.LocCode;
-        if (DraftLine.Qty <= 0m && row.StdQty > 0m)
-        {
-            DraftLine.Qty = row.StdQty;
-        }
+        // The operator must enter the intended quantity; do not default to all stock.
     }
 
     protected async Task OnItemSelectedAsync(IvStockMasterLookupRow row)
@@ -280,23 +338,33 @@ public partial class SubconSendOut : PageBase
             return;
         }
 
-        DraftLine.LineNo = Lines.Count == 0 ? 1 : Lines.Max(x => x.LineNo) + 1;
+        DraftLine.LineNo = _lastLineNo = Math.Max(_lastLineNo, Lines.Count == 0 ? 0 : Lines.Max(x => x.LineNo)) + 1;
         Lines.Add(DraftLine);
         DraftLine = new LineVm();
         _isDirty = true;
         LinePopupVisible = false;
     }
 
+    protected void ChangeLineQty(LineVm line, decimal value)
+    {
+        if (!CanEditDocument) return;
+        line.Qty = value;
+        _isDirty = true;
+    }
+
     protected void RemoveLine(LineVm line)
     {
         Lines.Remove(line);
-        var n = 1;
-        foreach (var remaining in Lines)
-        {
-            remaining.LineNo = n++;
-        }
+        _lastLineNo = Math.Max(_lastLineNo, line.LineNo);
+        // Preserve persisted line identity.
 
         _isDirty = true;
+    }
+
+    protected async Task OnSaveReviewAsync()
+    {
+        _saveReview = true;
+        try { await OnSaveAsync(); } finally { _saveReview = false; }
     }
 
     protected async Task OnSaveAsync()
@@ -307,10 +375,15 @@ public partial class SubconSendOut : PageBase
         }
 
         IsSubmitting = true;
-        if (IsNew && IsAssemblyJob)
+        try
+        {
+        if (IsAssemblyJob)
         {
             var jobResult = await Subcon.SaveJobDraftAsync(new SubconJobSaveCommand
             {
+                JobNo = IsNew ? null : _job?.JobNo,
+                RowVersion = _job?.RowVersion,
+                DispatchRowVersion = IsNew ? null : Header.RowVersion,
                 TrxDate = Header.TrxDate,
                 JobKind = SubconJobKinds.Assembly,
                 Mode = SubconModes.Inventory,
@@ -323,6 +396,8 @@ public partial class SubconSendOut : PageBase
                 IsManualKit = Header.IsManualKit,
                 PromisedReturnDate = Header.PromisedReturnDate,
                 PoNo = Header.PoNo,
+                PoRelNo = Header.PoRelNo,
+                PoLineNo = Header.PoLineNo,
                 Remarks = Header.Remarks,
                 Materials = Lines.Select(x => new SubconJobMaterialSaveCommand
                 {
@@ -334,10 +409,11 @@ public partial class SubconSendOut : PageBase
                     WarehouseCode = x.WarehouseCode,
                     LocationCode = x.LocationCode,
                     IvBalLocId = x.BalLocId,
+                    ScrapPercent = x.ScrapPercent,
+                    IsManualAddition = x.IsManualAddition,
                     Remarks = x.Remarks
                 }).ToArray()
             });
-            IsSubmitting = false;
             if (!jobResult.Succeeded || jobResult.Job is null || string.IsNullOrWhiteSpace(jobResult.Job.PrimaryDispatchDocNo))
             {
                 ErrorMessage = jobResult.ErrorMessage;
@@ -345,7 +421,7 @@ public partial class SubconSendOut : PageBase
             }
 
             _isDirty = false;
-            Navigation.NavigateTo($"/subcon/send-out/view/{jobResult.Job.PrimaryDispatchDocNo}");
+            Navigation.NavigateTo(ListRoute);
             return;
         }
 
@@ -357,6 +433,8 @@ public partial class SubconSendOut : PageBase
             SupplierCode = Header.SupplierCode,
             PromisedReturnDate = Header.PromisedReturnDate,
             PoNo = Header.PoNo,
+            PoRelNo = Header.PoRelNo,
+            PoLineNo = Header.PoLineNo,
             Remarks = Header.Remarks,
             RowVersion = Header.RowVersion,
             Lines = Lines.Select(x => new SubconDispatchLineSaveCommand
@@ -367,10 +445,13 @@ public partial class SubconSendOut : PageBase
                 Qty = x.Qty,
                 WarehouseCode = x.WarehouseCode,
                 LocationCode = x.LocationCode,
+                LotNo = x.LotNo,
+                WorkOrderNo = x.WorkOrderNo,
+                OperationCode = x.OperationCode,
+                PromisedReturnDate = x.PromisedReturnDate,
                 Remarks = x.Remarks
             }).ToArray()
         });
-        IsSubmitting = false;
         if (!result.Succeeded || result.Dispatch is null)
         {
             ErrorMessage = result.ErrorMessage;
@@ -378,7 +459,41 @@ public partial class SubconSendOut : PageBase
         }
 
         _isDirty = false;
-        Navigation.NavigateTo($"/subcon/send-out/view/{result.Dispatch.DocNo}");
+        Navigation.NavigateTo(_saveReview
+            ? $"{ListRoute}/view/{Uri.EscapeDataString(result.Dispatch.DocNo)}?review=true"
+            : ListRoute);
+        }
+        finally { IsSubmitting = false; }
+    }
+
+    protected async Task ConfirmDeleteAsync()
+    {
+        if (!CanDeleteDraft || IsSubmitting) return;
+        IsSubmitting = true;
+        try
+        {
+            var result = await Subcon.DeleteDispatchDraftAsync(new() { DocNo = Header.DocNo, RowVersion = Header.RowVersion });
+            if (result.Succeeded) Navigation.NavigateTo(ListRoute);
+            else ErrorMessage = result.ErrorMessage;
+        }
+        finally { IsSubmitting = false; DeleteConfirmVisible = false; }
+    }
+
+    protected async Task ConfirmCancelAsync()
+    {
+        if (!CanCancelDraft || IsSubmitting || string.IsNullOrWhiteSpace(CancelReason)) return;
+        IsSubmitting = true;
+        try
+        {
+            var result = await Subcon.CancelDraftAsync(new()
+            {
+                DocKind = SubconPostingDocKinds.Dispatch, DocNo = Header.DocNo,
+                ExpectedRevision = Header.DocumentRevision, RowVersion = Header.RowVersion, Reason = CancelReason
+            });
+            if (result.Succeeded) Navigation.NavigateTo(ListRoute);
+            else ErrorMessage = result.ErrorMessage;
+        }
+        finally { IsSubmitting = false; CancelConfirmVisible = false; }
     }
 
     protected void OnCancel()
@@ -389,14 +504,14 @@ public partial class SubconSendOut : PageBase
             return;
         }
 
-        Navigation.NavigateTo("/subcon/send-out");
+        Navigation.NavigateTo(ListRoute);
     }
 
     protected void ConfirmDiscard()
     {
         DiscardConfirmVisible = false;
         _isDirty = false;
-        Navigation.NavigateTo("/subcon/send-out");
+        Navigation.NavigateTo(ListRoute);
     }
 
     protected async Task ConfirmPostAsync()
@@ -536,6 +651,9 @@ public partial class SubconSendOut : PageBase
         public int? BomVersion { get; set; }
         public bool IsManualKit { get; set; }
         public string? PoNo { get; set; }
+        public short? PoRelNo { get; set; }
+        public short? PoLineNo { get; set; }
+        public int DocumentRevision { get; set; }
         public string? Remarks { get; set; }
         public int? PostedTrxBatchNo { get; set; }
         public Guid? PostedOperationId { get; set; }
@@ -554,6 +672,10 @@ public partial class SubconSendOut : PageBase
             SupplierCode = dto.SupplierCode,
             SupplierName = dto.SupplierName,
             PoNo = dto.PoNo,
+            PoRelNo = dto.PoRelNo,
+            PoLineNo = dto.PoLineNo,
+            DocumentRevision = dto.DocumentRevision,
+            JobKind = dto.JobKind ?? SubconJobKinds.Processing,
             Remarks = dto.Remarks,
             PostedTrxBatchNo = dto.PostedTrxBatchNo,
             PostedOperationId = dto.PostedOperationId,
@@ -572,7 +694,13 @@ public partial class SubconSendOut : PageBase
         public string? ItemName { get; set; }
         public string? WarehouseCode { get; set; }
         public string? LocationCode { get; set; }
+        public string? LotNo { get; set; }
+        public string? WorkOrderNo { get; set; }
+        public string? OperationCode { get; set; }
+        public DateTime? PromisedReturnDate { get; set; }
         public decimal RequiredQty { get; set; }
+        public decimal ScrapPercent { get; set; }
+        public bool IsManualAddition { get; set; }
         public decimal Qty { get; set; }
         public string Uom { get; set; } = string.Empty;
         public string? Remarks { get; set; }
@@ -584,6 +712,10 @@ public partial class SubconSendOut : PageBase
             ItemName = dto.ItemName,
             WarehouseCode = dto.WarehouseCode,
             LocationCode = dto.LocationCode,
+            LotNo = dto.LotNo,
+            WorkOrderNo = dto.WorkOrderNo,
+            OperationCode = dto.OperationCode,
+            PromisedReturnDate = dto.PromisedReturnDate,
             RequiredQty = dto.Qty,
             Qty = dto.Qty,
             Uom = dto.Uom,

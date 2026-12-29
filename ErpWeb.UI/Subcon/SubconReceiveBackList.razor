@@ -1,62 +1,99 @@
 @page "/subcon/receive-back"
 @inherits PageBase
 
-<PageTitle>Receive Back</PageTitle>
+<PageTitle>@Title</PageTitle>
 
 <MenuAuthorize MenuCode="@MenuCodes.SubconReceiveBack">
     <div class="iv-page">
+        @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+        {
+            <div class="iv-toast iv-toast--err" role="alert">
+                <span>@ErrorMessage</span>
+                <button type="button" class="iv-toast__close" @onclick="() => ErrorMessage = null" aria-label="Dismiss">×</button>
+            </div>
+        }
+
         <header class="iv-hero">
             <div class="iv-hero__mark" aria-hidden="true">
-                <i class="fa-solid fa-boxes-packing"></i>
+                <i class="fa-solid fa-magnifying-glass-chart"></i>
             </div>
             <div class="iv-hero__copy">
                 <p class="iv-eyebrow">Subcontracting</p>
-                <h1 class="iv-title">Receive Back</h1>
+                <h1 class="iv-title">@Title</h1>
                 <div class="iv-chips">
                     <span class="iv-chip">@TotalCountLabel</span>
-                    <span class="iv-chip">Drafts only</span>
+                    @if (HasActiveFilters)
+                    {
+                        <span class="iv-chip">Filtered</span>
+                    }
                 </div>
             </div>
         </header>
+
         <section class="iv-card">
-            <SubconPostingBanner Message="@SubconBlockedReasons.NoOutstanding" />
+            <div class="iv-toolbar-row">
+                @if (CanAdd)
+                {
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="NEW" IconCssClass="fas fa-plus" Click="@(() => Navigation.NavigateTo(ListRoute + "/new"))" />
+                }
+                <div class="iv-toolbar-row__search erp-inline-search">
+                    <label class="erp-inline-search__caption" for="subcon-document-search">Search</label>
+                    <div class="erp-inline-search__editor">
+                        <DxTextBox InputId="subcon-document-search"
+                                   Text="@SearchText"
+                                   TextChanged="OnSearchTextChanged"
+                                   TextExpression="@(() => SearchText)"
+                                   NullText="Search supplier, item, document…"
+                                   ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
+                                   CssClass="w-100"
+                                   BindValueMode="BindValueMode.OnInput" />
+                    </div>
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              IconCssClass="fa-solid fa-magnifying-glass"
+                              CssClass="erp-inline-search__button"
+                              Click="@ApplySearchAsync"
+                              aria-label="Search documents"
+                              title="Search documents" />
+                </div>
+                <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                          Text="FILTER"
+                          IconCssClass="fa-solid fa-filter"
+                          Click="@OpenFilterPopup" />
+            </div>
+
             @if (IsBootstrapping)
             {
                 <div class="iv-skeleton" aria-busy="true">
-                    <div class="iv-skeleton__line"></div>
+                    <div class="iv-skeleton__line iv-skeleton__line--lg"></div>
                 </div>
             }
             else if (TotalCount == 0)
             {
                 <div class="qa-empty">
-                    <h3>No receive-back drafts.</h3>
-                    <p>Outstanding stock stays empty until a send-out is posted. You can still save a draft against a send-out document. Stock will not move.</p>
-                    @if (CanAdd)
-                    {
-                        <DxButton RenderStyle="ButtonRenderStyle.Primary"
-                                  Text="New receive-back"
-                                  IconCssClass="fas fa-plus"
-                                  Click="@(() => Navigation.NavigateTo("/subcon/receive-back/new"))" />
-                    }
+                    <h3>@(string.IsNullOrEmpty(ErrorMessage) ? "No matching documents." : "Unable to load documents.")</h3>
+                    <p>@(string.IsNullOrEmpty(ErrorMessage) ? "Change the filters or create a new document." : "Review the error and retry Search.")</p>
                 </div>
             }
             else
             {
                 <div class="iv-list-desktop">
-                    <CommonDataGridEx T="SubconListRow"
+                    <CommonDataGridEx @ref="Grid"
+                                      T="SubconListRow"
                                       Columns="@Columns"
                                       Buttons="@Buttons"
                                       ActionButtons="@ActionButtons"
+                                      ActionButtonEnabled="@RowActionEnabled"
                                       KeyName="@nameof(SubconListRow.DocNo)"
-                                      GridKey="subcon-receive-back-list"
-                                      Title="Receive Back"
+                                      GridKey="@GridKey"
+                                      Title="@Title"
                                       CustomDataSource="@DataSource"
+                                      ShowToolbarText="true"
+                                      ShowResetLayoutButton="true"
+                                      UseBuiltInExport="false"
                                       ShowSearchBox="false"
                                       ShowFilterRow="false"
                                       ShowGroupPanel="false"
                                       allowSelect="false"
-                                      GridSelectionMode="GridSelectionMode.Single"
-                                      OnButtonEventHandle="@OnButtonClick"
                                       OnActionEventHandle="@OnActionClick"
                                       PrintMenuCode="@MenuCodes.SubconReceiveBack"
                                       PrintRequestSelector="@(row => new ReportPrintRequest(ReportModules.SubCon, ReportDocTypes.ReceiveBack, MenuCodes.SubconReceiveBack, row.DocNo, row.DocNo))" />
@@ -79,4 +116,51 @@
             }
         </section>
     </div>
+
+    <DxPopup HeaderText="Filter documents"
+             CloseOnOutsideClick="false"
+             ShowFooter="true"
+             Width="min(480px, 95vw)"
+             CssClass="common-popup"
+             @bind-Visible="@FilterPopupVisible">
+        <BodyContentTemplate Context="popupCtx">
+            <div class="iv-popup-body">
+                <DxFormLayout SizeMode="SizeMode.Small">
+                    <DxFormLayoutItem Caption="Status" ColSpanMd="12">
+                        <Template Context="field">
+                            <DxComboBox Data="@StatusFilterOptions"
+                                        @bind-Value="@DraftStatusFilter"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Date from" ColSpanMd="6">
+                        <Template Context="field">
+                            <DxDateEdit @bind-Date="@DraftDateFrom"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                    <DxFormLayoutItem Caption="Date to" ColSpanMd="6">
+                        <Template Context="field">
+                            <DxDateEdit @bind-Date="@DraftDateTo"
+                                        DisplayFormat="dd/MM/yyyy"
+                                        ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto" />
+                        </Template>
+                    </DxFormLayoutItem>
+                </DxFormLayout>
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate Context="footerCtx">
+            <div class="iv-popup-footer">
+                <div class="iv-popup-footer__actions">
+                    <DxButton RenderStyle="ButtonRenderStyle.Secondary"
+                              Text="Clear"
+                              Click="@ClearFiltersAsync" />
+                    <DxButton RenderStyle="ButtonRenderStyle.Primary"
+                              Text="Apply"
+                              Click="@ApplyFiltersAsync" />
+                </div>
+            </div>
+        </FooterContentTemplate>
+    </DxPopup>
 </MenuAuthorize>

@@ -10,6 +10,7 @@ public interface ISubconApplicationService
 
     Task<SubconResult> SaveSupplierCustodyMapAsync(SubconSupplierCustodyMapSaveCommand command, CancellationToken cancellationToken = default);
 
+    Task<SubconResult> SearchOutstandingAsync(SubconOutstandingFilter filter, CancellationToken cancellationToken = default);
     Task<SubconResult> GetWorkbenchAsync(SubconListQuery query, CancellationToken cancellationToken = default);
 
     Task<SubconResult> SearchAsync(SubconListQuery query, CancellationToken cancellationToken = default);

@@ -24,7 +24,7 @@ public partial class SubconInquiry : PageBase, IDisposable
     protected string? DraftStatusFilter;
     protected DateTime? DraftDateFrom;
     protected DateTime? DraftDateTo;
-    protected string[] StatusFilterOptions { get; } = [SubconStatuses.New, SubconStatuses.Cancelled];
+    protected string[] StatusFilterOptions { get; } = [SubconStatuses.New, SubconStatuses.Posted, SubconStatuses.Cancelled];
     protected bool HasActiveFilters =>
         !string.IsNullOrWhiteSpace(StatusFilter)
         || DateFromFilter.HasValue
@@ -39,8 +39,6 @@ public partial class SubconInquiry : PageBase, IDisposable
         new() { Caption = "Date", FieldName = nameof(SubconListRow.TrxDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 2, Size = GridColumnSize.Date },
         new() { Caption = "Supplier", FieldName = nameof(SubconListRow.SupplierName), VisibleIndex = 3, Size = GridColumnSize.Name },
         new() { Caption = "Item", FieldName = nameof(SubconListRow.ItemSummary), VisibleIndex = 4, Size = GridColumnSize.Code },
-        new() { Caption = "Qty", FieldName = nameof(SubconListRow.SentQty), DataType = "decimal", DisplayFormat = "n4", VisibleIndex = 5, Size = GridColumnSize.Quantity },
-        new() { Caption = "UOM", FieldName = nameof(SubconListRow.Uom), VisibleIndex = 6, Size = GridColumnSize.Tiny },
         new() { Caption = "Due", FieldName = nameof(SubconListRow.PromisedReturnDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 7, Size = GridColumnSize.Date },
         new() { Caption = "Status", FieldName = nameof(SubconListRow.Status), VisibleIndex = 8, Size = GridColumnSize.Status }
     ];

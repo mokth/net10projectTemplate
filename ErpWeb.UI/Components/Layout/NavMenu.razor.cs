@@ -291,8 +291,38 @@ public partial class NavMenu : IDisposable
     /// sub-application on every click. They are prefixed rather than made relative so DxTreeView's
     /// UrlMatchMode still matches them against the full NavigationManager.Uri.
     /// </summary>
-    private IReadOnlyList<NavTreeItem> MapItems(IReadOnlyList<MenuNavItem> items) =>
-        items.Select(MapItem).ToArray();
+    private IReadOnlyList<NavTreeItem> MapItems(IReadOnlyList<MenuNavItem> items)
+    {
+        var mapped = items.Select(MapItem).ToList();
+        // Presentation aliases, not permission codes. Each alias can exist only when its
+        // original, server-authorized transaction menu is present; entry and service checks remain unchanged.
+        var send = mapped.FindIndex(x => x.Code == MenuCodes.SubconSendOut);
+        if (send >= 0)
+        {
+            var original = mapped[send];
+            mapped[send] = original with { Name = "Send for Processing", Attributes = new() { ["title"] = "Send for Processing" } };
+            mapped.Insert(send, original with { Code = original.Code + ":assembly", Name = "Assembly",
+                Route = Navigation.Resolve("/subcon/assembly"), Attributes = new() { ["title"] = "Assembly" } });
+        }
+        var receive = mapped.FindIndex(x => x.Code == MenuCodes.SubconReceiveBack);
+        if (receive >= 0)
+        {
+            var original = mapped[receive];
+            mapped[receive] = original with { Name = "Receive Goods", Attributes = new() { ["title"] = "Receive Goods" } };
+            mapped.Insert(receive + 1, original with { Code = original.Code + ":return-materials", Name = "Return Materials",
+                Route = Navigation.Resolve("/subcon/return-materials"), Attributes = new() { ["title"] = "Return Materials" } });
+        }
+        var workbench = mapped.FindIndex(x => x.Code == MenuCodes.SubconWorkbench);
+        if (workbench >= 0)
+        {
+            var original = mapped[workbench];
+            mapped.RemoveAt(workbench);
+            var settings = mapped.FindIndex(x => x.Code == MenuCodes.SubconSettings);
+            mapped.Insert(settings >= 0 ? settings : mapped.Count, original with { Name = "Outstanding Inquiry",
+                Attributes = new() { ["title"] = "Outstanding Inquiry" } });
+        }
+        return mapped;
+    }
 
     private NavTreeItem MapItem(MenuNavItem item) => new()
     {

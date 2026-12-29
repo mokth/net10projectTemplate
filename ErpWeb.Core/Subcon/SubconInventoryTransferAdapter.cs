@@ -1794,6 +1794,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
 
     private static SubconReceiptDto MapPostedReceipt(SubconReceipt entity, SubconPostingLink? activeLink) => new()
     {
+        ReceiptPurpose = entity.ReceiptPurpose,
         DocNo = entity.DocNo,
         TrxDate = entity.TrxDate,
         Status = entity.Status,

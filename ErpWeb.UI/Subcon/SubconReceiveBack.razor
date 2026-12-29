@@ -1,5 +1,3 @@
-@page "/subcon/receive-back/{Mode:regex(^(new|edit|view)$)}"
-@page "/subcon/receive-back/{Mode:regex(^(new|edit|view)$)}/{DocNo}"
 @inherits PageBase
 
 <PageTitle>@PageHeading</PageTitle>
@@ -43,14 +41,11 @@
 
         <section class="iv-card">
             <SubconPostingBanner Message="@Header.PostBlockedReason" />
-            @if (!string.IsNullOrWhiteSpace(Header.PostBlockedReason))
+            @if (!IsNew && Header.ReceiptPurpose is null)
             {
-                <p class="iv-guidance">Outstanding send-out quantity stays empty until a send-out is posted. Save keeps a draft against a send-out document. Stock will not move.</p>
-                <div class="qa-empty">
-                    <h3>No outstanding items.</h3>
-                    <p>@SubconBlockedReasons.NoOutstanding</p>
-                </div>
+                <p class="iv-guidance">Legacy receipt — the original transaction purpose was not recorded.</p>
             }
+            <p class="iv-guidance">Save creates a draft. Stock moves only after successful posting.</p>
             <DxFormLayout SizeMode="SizeMode.Small">
                 <DxFormLayoutItem Caption="Date *" ColSpanMd="4">
                     <Template>
@@ -71,7 +66,7 @@
                     <Template>
                         <PoSupplierPicker @bind-SuppCode="@Header.SupplierCode"
                                           Selected="@OnSupplierSelected"
-                                          Enabled="@CanEditDocument"
+                                          Enabled="@(CanEditDocument && Lines.Count == 0)"
                                           NullText="Search supplier"
                                           InputCssClass="required-field" />
                     </Template>
@@ -120,7 +115,14 @@
                     </DxGridCommandColumn>
                     <DxGridDataColumn FieldName="@nameof(LineVm.DispatchDocNo)" Caption="Send-out" Width="150px" MinWidth="130" />
                     <DxGridDataColumn FieldName="@nameof(LineVm.DispatchLineNo)" Caption="Line" Width="80px" MinWidth="70" />
-                    <DxGridDataColumn FieldName="@nameof(LineVm.Qty)" Caption="Qty" Width="110px" MinWidth="100" DisplayFormat="n4" />
+                    <DxGridDataColumn FieldName="@nameof(LineVm.ItemCode)" Caption="Item" />
+                    <DxGridDataColumn FieldName="@nameof(LineVm.Qty)" Caption="Qty" Width="130px" MinWidth="100" DisplayFormat="n4">
+                        <CellDisplayTemplate Context="cell">
+                            @{ var row = (LineVm)cell.DataItem; }
+                            @if (CanEditDocument) { <DxSpinEdit Value="@row.Qty" ValueChanged="@((decimal qty) => ChangeLineQty(row, qty))" ValueExpression="@(() => row.Qty)" MinValue="0m" DisplayFormat="0.####" /> }
+                            else { @row.Qty.ToString("0.####") }
+                        </CellDisplayTemplate>
+                    </DxGridDataColumn>
                     <DxGridDataColumn FieldName="@nameof(LineVm.Uom)" Caption="UOM" Width="80px" MinWidth="75" />
                 </Columns>
             </DxGrid>
@@ -147,6 +149,11 @@
                                   IconCssClass="fa-solid fa-floppy-disk"
                                   Click="@OnSaveAsync"
                                   Enabled="@CanSave" />
+                        @if (CanReviewToPost)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Save &amp; Review to Post"
+                                      Click="@OnSaveReviewAsync" Enabled="@CanReviewToPost" />
+                        }
                     }
                     else
                     {
@@ -155,7 +162,15 @@
                             <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                       Text="Edit"
                                       IconCssClass="fa-solid fa-pen"
-                                      Click="@(() => Navigation.NavigateTo($"/subcon/receive-back/edit/{DocNo}"))" />
+                                      Click="@(() => Navigation.NavigateTo($"{ListRoute}/edit/{Uri.EscapeDataString(DocNo ?? Header.DocNo)}"))" />
+                        }
+                        @if (CanDeleteDraft)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Delete Draft" Click="@(() => DeleteConfirmVisible = true)" />
+                        }
+                        @if (CanCancelDraft)
+                        {
+                            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Cancel Draft" Click="@(() => CancelConfirmVisible = true)" />
                         }
                         @if (CanPostDocument)
                         {
@@ -324,6 +339,23 @@
         <FooterContentTemplate>
             <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => RollbackConfirmVisible = false)" />
             <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Confirm Rollback" Click="@ConfirmRollbackAsync" Enabled="@CanRollbackDocument" />
+        </FooterContentTemplate>
+    </DxPopup>
+    <DxPopup HeaderText="Delete this draft?" Width="440px" ShowFooter="true" @bind-Visible="DeleteConfirmVisible">
+        <BodyContentTemplate><p>Delete draft <strong>@Header.DocNo</strong>? This cannot be undone.</p></BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Back" Click="@(() => DeleteConfirmVisible = false)" />
+            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Confirm Delete" Enabled="@(!IsSubmitting)" Click="@ConfirmDeleteAsync" />
+        </FooterContentTemplate>
+    </DxPopup>
+    <DxPopup HeaderText="Cancel reversed draft" Width="440px" ShowFooter="true" @bind-Visible="CancelConfirmVisible">
+        <BodyContentTemplate>
+            <p>Cancel @Header.DocNo and retain its posting history. Enter a reason (maximum 250 characters).</p>
+            <DxMemo @bind-Text="CancelReason" Rows="3" />
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Back" Click="@(() => CancelConfirmVisible = false)" />
+            <DxButton RenderStyle="ButtonRenderStyle.Danger" Text="Confirm Cancel" Enabled="@(!IsSubmitting && !string.IsNullOrWhiteSpace(CancelReason) && CancelReason.Trim().Length <= 250)" Click="@ConfirmCancelAsync" />
         </FooterContentTemplate>
     </DxPopup>
 </MenuAuthorize>

@@ -53,6 +53,13 @@ public static class SubconJobKinds
         string.Equals(kind, Assembly, StringComparison.OrdinalIgnoreCase);
 }
 
+public static class SubconReceiptPurposes
+{
+    public const string Goods = "GOODS";
+    public const string ReturnMaterial = "RETURN_MATERIAL";
+    public static bool IsKnown(string? value) => value is Goods or ReturnMaterial;
+}
+
 public static class SubconSourceKinds
 {
     public const string Bom = "BOM";
