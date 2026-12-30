@@ -105,10 +105,11 @@ public partial class PoOrderList : CommercialPageBase, IDisposable
         new() { Caption = "Amount", FieldName = nameof(PoOrderListRow.Total), DisplayFormat = "n2", VisibleIndex = 6, Size = GridColumnSize.Amount },
         new() { Caption = "Buyer", FieldName = nameof(PoOrderListRow.Buyer), VisibleIndex = 7, Size = GridColumnSize.Name },
         new() { Caption = "Status", FieldName = nameof(PoOrderListRow.Status), VisibleIndex = 8, Size = GridColumnSize.Status },
-        new() { Caption = "Approval", FieldName = nameof(PoOrderListRow.ApprovalStatusDisplay), Width = "145px", MinWidth = 120, VisibleIndex = 9, Size = GridColumnSize.Status, AllowSort = false },
-        new() { Caption = "ETA", FieldName = nameof(PoOrderListRow.EtaDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 10, Size = GridColumnSize.Date },
-        new() { Caption = "Currency", FieldName = nameof(PoOrderListRow.CurCode), VisibleIndex = 11, Size = GridColumnSize.Code },
-        ..AuditColumns.For(startVisibleIndex: 12)
+        new() { Caption = "PO Type", FieldName = nameof(PoOrderListRow.PoTypeDisplay), VisibleIndex = 9, Width = "140px", AllowSort = false },
+        new() { Caption = "Approval", FieldName = nameof(PoOrderListRow.ApprovalStatusDisplay), Width = "145px", MinWidth = 120, VisibleIndex = 10, Size = GridColumnSize.Status, AllowSort = false },
+        new() { Caption = "ETA", FieldName = nameof(PoOrderListRow.EtaDate), DataType = "date", DisplayFormat = "dd/MM/yyyy", VisibleIndex = 11, Size = GridColumnSize.Date },
+        new() { Caption = "Currency", FieldName = nameof(PoOrderListRow.CurCode), VisibleIndex = 12, Size = GridColumnSize.Code },
+        ..AuditColumns.For(startVisibleIndex: 13)
     ];
 
     protected List<ButtonInfo> Buttons { get; set; } = [];

@@ -229,6 +229,7 @@ public static class QaSourceResolver
                     x => x.CompanyCode == company && x.BranchCode == branch && x.PoNo == po && x.PoRelNo == rel,
                     cancellationToken);
             if (header is null) return QaSourceMessages.PoNotFound;
+            if (PoOrderPurpose.IsSubcon(header.PoType)) return PoOrderPurpose.GoodsReceiptDenied;
             if (string.Equals(header.Status, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
                 return QaSourceMessages.PoCancelled;
             if (!string.IsNullOrWhiteSpace(supplierCode) && !SameText(supplierCode, header.VendCode))

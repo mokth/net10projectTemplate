@@ -22,8 +22,5 @@ JOIN dbo.Permission p ON p.PermissionCode IN (N'ACCESS',N'ADD',N'EDIT',N'DELETE'
 WHERE m.MenuCode=N'PLN_WO_TRANSFER'
   AND NOT EXISTS (SELECT 1 FROM dbo.MenuPermission mp WHERE mp.MenuId=m.MenuId AND mp.PermissionId=p.PermissionId);
 
-UPDATE dbo.Menu SET SortOrder=8, ModifiedDate=SYSUTCDATETIME(), ModifiedBy=N'SEED'
-WHERE MenuCode=N'PLN_MAC_MAINT';
-
 COMMIT;
 GO

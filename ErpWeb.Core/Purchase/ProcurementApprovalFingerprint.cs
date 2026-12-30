@@ -44,6 +44,7 @@ public static class ProcurementApprovalFingerprint
             .Append(header.TaxGrpCode).Append('|')
             .Append(header.ShipCode).Append('|')
             .Append(header.ShipName).Append('|');
+        if (PoOrderPurpose.IsSubcon(header.PoType)) sb.Append("SUBCON|");
         foreach (var d in header.Details.OrderBy(x => x.Line))
         {
             sb.Append(d.Line).Append(',')

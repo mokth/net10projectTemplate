@@ -64,12 +64,12 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         && ProcurementApprovalListingHelper.IsEditLockedStatus(ApprovalInstance.Status);
     protected string FooterHint =>
         ApprovalLocksEdits
-            ? $"{ApprovalBadge} — read-only · {LineCountLabel}"
+            ? $"{ApprovalBadge} â€” read-only Â· {LineCountLabel}"
             : IsReadOnlyPresentation
                 ? LineCountLabel
                 : IsCleanEditMode
-                    ? $"No unsaved changes · {LineCountLabel}"
-                    : $"{(_isDirty ? "Unsaved changes" : "Ready")} · {LineCountLabel}";
+                    ? $"No unsaved changes Â· {LineCountLabel}"
+                    : $"{(_isDirty ? "Unsaved changes" : "Ready")} Â· {LineCountLabel}";
     protected bool CanSubmitApproval =>
         !IsNewMode
         && !IsCopyMode
@@ -135,6 +135,21 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected string? Ref3;
     protected string? Ref4;
     protected string? RevisionReason;
+    protected string PoPurpose = PoOrderPurpose.Normal;
+    protected IReadOnlyList<PoPurposeOption> PoPurposeOptions { get; } =
+    [
+        new(PoOrderPurpose.Normal, "Normal Purchase"),
+        new(PoOrderPurpose.Subcontracting, "Subcontracting")
+    ];
+    protected sealed record PoPurposeOption(string Code, string Name);
+    protected bool IsSubconPo => PoOrderPurpose.IsSubcon(PoPurpose);
+    protected bool HasLinkedSubcon;
+    protected void OnPoPurposeChanged(string value)
+    {
+        if (!CanEditDocument || !(IsNewMode || IsCopyMode)) return;
+        PoPurpose = value;
+        MarkDirtyOnly();
+    }
     protected string? TempDocId;
     protected decimal Gross;
     protected decimal Taxes;
@@ -238,14 +253,15 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected bool IsClosedStatus => string.Equals(StatusDisplay, PoOrderStatuses.Closed, StringComparison.OrdinalIgnoreCase);
     protected bool IsCancelledStatus => string.Equals(StatusDisplay, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
     protected bool IsHistoricalRevision => !IsLatest || (PoRelNo is not null && PoRelNoDisplay != 0);
-    protected bool IsReadOnlyPresentation => IsViewMode || IsClosedStatus || IsCancelledStatus || IsHistoricalRevision || ApprovalLocksEdits;
+    protected bool IsReadOnlyPresentation => IsViewMode || IsClosedStatus || IsCancelledStatus || IsHistoricalRevision || ApprovalLocksEdits || HasLinkedSubcon;
     protected bool CanEditDocument =>
         (IsNewMode || IsEditMode || IsCopyMode || IsReviseMode)
         && !IsViewMode
         && !IsClosedStatus
         && !IsCancelledStatus
         && !IsHistoricalRevision
-        && !ApprovalLocksEdits;
+        && !ApprovalLocksEdits
+        && !HasLinkedSubcon;
     protected bool IsCleanEditMode => IsEditMode && !_isDirty && CanEditDocument;
     protected bool CanShowNewAction =>
         !IsSubmitting
@@ -259,6 +275,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         && !IsCancelledStatus
         && !IsHistoricalRevision
         && !ApprovalLocksEdits
+        && !HasLinkedSubcon
         && !string.IsNullOrWhiteSpace(PoNo);
     protected string PageHeading =>
         IsNewMode ? "New purchase order"
@@ -452,6 +469,8 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         PoRelNoDisplay = 1;
         IsLatest = true;
         StatusDisplay = PoOrderStatuses.New;
+        PoPurpose = PoOrderPurpose.Normal;
+        HasLinkedSubcon = false;
         PoDate = Dates.Today.Date;
         Buyer = CurrentUser.UserId;
         OneTime = false;
@@ -528,6 +547,8 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         PoRelNoDisplay = doc.PoRelNo;
         IsLatest = doc.IsLatest;
         StatusDisplay = doc.Status;
+        PoPurpose = PoOrderPurpose.IsSubcon(doc.PoType) ? PoOrderPurpose.Subcontracting : PoOrderPurpose.Normal;
+        HasLinkedSubcon = !IsCopyMode && doc.HasSubconReferences;
         PoDate = doc.PoDate?.Date ?? Dates.Today.Date;
         Buyer = doc.Buyer;
         OneTime = doc.OneTime;
@@ -850,6 +871,12 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
 
         ArgumentNullException.ThrowIfNull(item);
 
+        if (IsSubconPo && !item.IsIndirect && !PoOrderCalc.IsServiceIType(item.IType))
+        {
+            PopupError = "Select a processing/service purchase item rather than physical stock.";
+            return;
+        }
+        PopupError = null;
         Popup.ICode = item.ICode;
         Popup.IDesc = item.IDesc;
         Popup.IType = item.IType;
@@ -989,7 +1016,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
 
     protected async Task OpenPrPickerAsync()
     {
-        if (!CanMutateLines)
+        if (!CanMutateLines || IsSubconPo)
         {
             return;
         }
@@ -1239,7 +1266,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
 
         return opt.IsHistorical
             ? $"Historical certificate {opt.CjNo} (R{opt.RelNo})."
-            : $"This line: {lineStd:n4} {uom} · Available: {opt.AvailableStdQty:n4} / {opt.ApprovedStdQty:n4} {uom} · Valid until {opt.CjDtTo:dd/MM/yyyy}";
+            : $"This line: {lineStd:n4} {uom} Â· Available: {opt.AvailableStdQty:n4} / {opt.ApprovedStdQty:n4} {uom} Â· Valid until {opt.CjDtTo:dd/MM/yyyy}";
     }
 
     protected async Task OnSaveAsync()
@@ -1830,6 +1857,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         var isCreate = IsNewMode || IsCopyMode;
         return new PoOrderSaveRequest
         {
+            PoType = PoPurpose,
             PoDate = PoDate,
             Buyer = Buyer,
             OneTime = OneTime,
@@ -2021,7 +2049,7 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     }
 
     protected static string FormatUtc(DateTime? value) =>
-        value.HasValue ? value.Value.ToLocalTime().ToString("g") : "—";
+        value.HasValue ? value.Value.ToLocalTime().ToString("g") : "â€”";
 
     private sealed class AttachmentUploadResult
     {

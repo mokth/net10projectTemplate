@@ -193,6 +193,33 @@ public partial class PoOrderServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Subcon_po_stores_type_and_locks_classification()
+    {
+        var sut = CreateSut();
+        var request = Request(Line("IND1", qty: 10m, price: 2m));
+        request.PoType = PoOrderPurpose.Subcontracting;
+        var saved = await sut.SaveNewAsync(request);
+        Assert.True(saved.Succeeded, saved.ErrorMessage);
+        Assert.Equal(PoOrderPurpose.Subcontracting, saved.Document!.PoType);
+        var normal = Request(Line("IND1", qty: 10m, line: saved.Document.Lines[0].Line),
+            rowVersion: saved.Document.RowVersion);
+        normal.PoType = PoOrderPurpose.Normal;
+        Assert.False((await sut.UpdateAsync(saved.PoNo!, normal)).Succeeded);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(PoOrderPurpose.Subcontracting, (await db.PoOrders.SingleAsync()).PoType);
+    }
+
+    [Fact]
+    public async Task Subcon_po_rejects_physical_stock_purchase_lines()
+    {
+        var request = Request(Line("A100", qty: 10m, price: 2m));
+        request.PoType = PoOrderPurpose.Subcontracting;
+        Assert.False((await CreateSut().SaveNewAsync(request)).Succeeded);
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Empty(await db.PoOrders.ToListAsync());
+    }
+
+    [Fact]
     public async Task SaveNew_creates_PO_with_NEW_status_and_numbered_PoNo()
     {
         var sut = CreateSut();

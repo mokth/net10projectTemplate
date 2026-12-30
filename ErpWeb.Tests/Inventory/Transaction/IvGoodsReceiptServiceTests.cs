@@ -15016,6 +15016,50 @@ public class IvGoodsReceiptServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Subcon_po_is_excluded_from_both_GRN_pickers_and_direct_save()
+    {
+        var po = await CreatePoAsync(qty: 10m);
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrders.SingleAsync(x => x.PoNo == po.PoNo)).PoType = PoOrderPurpose.Subcontracting;
+            await db.SaveChangesAsync();
+        }
+        var sut = CreateGrSut();
+        foreach (var type in new[] { IvTrxTypes.GoodsReceive, IvTrxTypes.NonStockGoodsReceive })
+        {
+            var rows = await sut.SearchPoLinesAsync(type, po.PoNo);
+            Assert.True(rows.Succeeded, rows.ErrorMessage);
+            Assert.Empty(rows.PoLines);
+        }
+        var saved = await sut.SaveNewAsync(GrRequest(po, 4m));
+        Assert.False(saved.Succeeded);
+        Assert.Contains(PoOrderPurpose.GoodsReceiptDenied, saved.ErrorMessage);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(0m, (await check.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo)).RecvQty);
+        Assert.Empty(await check.IvTrxBatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Stale_grn_draft_for_subcon_po_cannot_post()
+    {
+        var po = await CreatePoAsync(qty: 10m);
+        var sut = CreateGrSut();
+        var draft = await sut.SaveNewAsync(GrRequest(po, 4m));
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        // Simulate invalid legacy/direct DB reclassification: posting must independently reject.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            (await db.PoOrders.SingleAsync(x => x.PoNo == po.PoNo)).PoType = PoOrderPurpose.Subcontracting;
+            await db.SaveChangesAsync();
+        }
+        var posted = await sut.PostAsync([draft.BatchNo]);
+        Assert.False(posted.Succeeded);
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Equal(0m, (await check.PoOrderDetails.SingleAsync(x => x.PoNo == po.PoNo)).RecvQty);
+        Assert.Empty(await check.IvBalLocs.ToListAsync());
+    }
+
+    [Fact]
     public async Task SearchPoLines_hides_unapproved_purchase_order()
     {
         var po = await CreatePoAsync(qty: 10m);

@@ -189,6 +189,86 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Subcon_po_reference_sql_post_partial_receive_and_rollback_preserve_commercial_balance()
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedOpeningStockWacAsync(100m, 5m);
+        await SeedSubconPoAsync();
+        var (svc, _) = CreateLiveService();
+        await EnableLivePolicyAsync(svc);
+        var pick = Assert.Single((await svc.SearchPoLinesAsync("PO-SERVICE")).PoLines!.Rows);
+        Assert.Equal((short)1, pick.PoRelNo);
+        var draft = await svc.SaveDispatchDraftAsync(LinkedPoDispatch());
+        Assert.True(draft.Succeeded, draft.ErrorMessage);
+        var sent = await svc.PostDispatchAsync(new() { DocNo = draft.Dispatch!.DocNo, RowVersion = draft.Dispatch.RowVersion });
+        Assert.True(sent.Succeeded, sent.ErrorMessage);
+        var rec = await svc.SaveReceiptDraftAsync(new()
+        {
+            TrxDate = Today, SupplierCode = "SUP01", ReceiptPurpose = SubconReceiptPurposes.Goods,
+            Lines = [new() { LineNo = 1, DispatchDocNo = sent.Dispatch!.DocNo, DispatchLineNo = 1, Qty = 3m }]
+        });
+        Assert.True(rec.Succeeded, rec.ErrorMessage);
+        Assert.Equal("PO-SERVICE", Assert.Single(rec.Receipt!.Lines).PoReference);
+        var posted = await svc.PostReceiptAsync(new() { DocNo = rec.Receipt.DocNo, RowVersion = rec.Receipt.RowVersion });
+        Assert.True(posted.Succeeded, posted.ErrorMessage);
+        var rollback = await svc.RollbackReceiptAsync(new() { DocNo = posted.Receipt!.DocNo, RowVersion = posted.Receipt.RowVersion });
+        Assert.True(rollback.Succeeded, rollback.ErrorMessage);
+        await using var db = await _factory!.CreateDbContextAsync();
+        Assert.Equal(10m, await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "SUBCON").SumAsync(x => x.StdQty));
+        Assert.Equal(90m, await db.IvBalLocs.Where(x => x.CompanyCode == _company && x.WhCode == "MAIN").SumAsync(x => x.StdQty));
+        var poLine = await db.PoOrderDetails.SingleAsync(x => x.CompanyCode == _company && x.PoNo == "PO-SERVICE");
+        Assert.Equal(0m, poLine.RecvQty);
+        Assert.Equal(0m, poLine.InvoicedQty);
+    }
+
+    [Fact]
+    public async Task Subcon_po_link_waiting_for_revision_lock_rechecks_PO_status()
+    {
+        if (SkipWithoutSqlServer()) return;
+        await SeedSubconPoAsync();
+        var svc = CreateDraftService();
+        await using var db = await _factory!.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        Assert.Null(await PurchaseOrderRevisionSetLock.AcquireAsync(db, _company, Branch, "PO-SERVICE"));
+        var closing = await db.PoOrders.SingleAsync(x => x.CompanyCode == _company && x.PoNo == "PO-SERVICE");
+        closing.Status = PoOrderStatuses.Cancelled;
+        await db.SaveChangesAsync();
+        var pending = svc.SaveDispatchDraftAsync(LinkedPoDispatch());
+        await Task.Delay(150);
+        Assert.False(pending.IsCompleted);
+        await tx.CommitAsync();
+        var rejected = await pending;
+        Assert.False(rejected.Succeeded);
+        await using var final = await _factory.CreateDbContextAsync();
+        Assert.False(await final.SubconDispatches.AnyAsync(x => x.CompanyCode == _company));
+    }
+
+    private async Task SeedSubconPoAsync()
+    {
+        await using var db = await _factory!.CreateDbContextAsync();
+        db.PoOrders.Add(new PoOrder
+        {
+            CompanyCode = _company, BranchCode = Branch, PoNo = "PO-SERVICE", PoRelNo = 1,
+            PoType = PoOrderPurpose.Subcontracting, PoDate = Today.AddDays(-1), Status = PoOrderStatuses.New,
+            VendCode = "SUP01", VendName = "Subcon Vendor", CurCode = "MYR",
+            Details = [new PoOrderDetail
+            {
+                CompanyCode = _company, BranchCode = Branch, PoNo = "PO-SERVICE", PoRelNo = 1, Line = 1,
+                ICode = "PROCESS", IDesc = "Processing", PoQty = 20m, PoPurQty = 20m, BalanceQty = 20m,
+                StdUom = "PCS", PurchaseUom = "PCS", PackSz = 1m, CurCode = "MYR"
+            }]
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static SubconDispatchSaveCommand LinkedPoDispatch() => new()
+    {
+        TrxDate = Today, Mode = SubconModes.Inventory, SupplierCode = "SUP01",
+        PoNo = "PO-SERVICE", PoRelNo = 1, PoLineNo = 1,
+        Lines = [new() { LineNo = 1, ItemCode = "RM1", Qty = 10m, WarehouseCode = "MAIN", LocationCode = "BIN1", Uom = "PCS" }]
+    };
+
+    [Fact]
     public async Task Wave2_sql_outstanding_purpose_partial_draft_and_rollback()
     {
         if (SkipWithoutSqlServer()) return;
@@ -2191,7 +2271,7 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
             access.Object,
             new RunningNumberService(),
             new SubconBlockedInventorySourceAdapter(),
-            new SubconBlockedProductionSourceAdapter());
+            new SubconBlockedProductionSourceAdapter(), DisabledProcurementApprovalGuard.Instance);
     }
 
     private (SubconApplicationService Service, SubconInventoryTransferAdapter Adapter) CreateLiveService(bool enableBackdatedReplay = false, Action<IvInventoryPostingService>? configurePosting = null)
@@ -2202,9 +2282,9 @@ public sealed class SubconSqlServerConcurrencyTests : IAsyncLifetime
         configurePosting?.Invoke(posting);
         var numbers = new RunningNumberService();
         var adapter = new SubconInventoryTransferAdapter(
-            _factory!, posting, numbers, new IvUomConversionService(_factory!), new InventorySoftReservationReader());
+            _factory!, posting, numbers, new IvUomConversionService(_factory!), new InventorySoftReservationReader(), DisabledProcurementApprovalGuard.Instance);
         var svc = new SubconApplicationService(
-            _factory!, tenant.Object, access.Object, numbers, adapter, new SubconBlockedProductionSourceAdapter());
+            _factory!, tenant.Object, access.Object, numbers, adapter, new SubconBlockedProductionSourceAdapter(), DisabledProcurementApprovalGuard.Instance);
         return (svc, adapter);
     }
 

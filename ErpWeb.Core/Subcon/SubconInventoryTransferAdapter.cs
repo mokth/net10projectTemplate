@@ -1,5 +1,6 @@
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Purchase;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -20,6 +21,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
     private readonly IRunningNumberService _numbers;
     private readonly IUomConversionService _uomConverter;
     private readonly IInventorySoftReservationReader? _softReservations;
+    private readonly IProcurementApprovalGuard? _approval;
 
     /// <summary>Test-only crash-injection hook invoked after Subcon links/allocations/status are staged, before seal/commit.</summary>
     internal Action? TestHookAfterSubconLinkWrite { get; set; }
@@ -29,13 +31,15 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
         IIvInventoryPostingService inventoryPosting,
         IRunningNumberService numbers,
         IUomConversionService uomConverter,
-        IInventorySoftReservationReader? softReservations = null)
+        IInventorySoftReservationReader? softReservations = null,
+        IProcurementApprovalGuard? approval = null)
     {
         _dbFactory = dbFactory;
         _inventoryPosting = inventoryPosting;
         _numbers = numbers;
         _uomConverter = uomConverter;
         _softReservations = softReservations;
+        _approval = approval;
     }
 
     public bool SupportsLiveCustodyPosting => true;
@@ -156,6 +160,14 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
             {
                 await tx.RollbackAsync(cancellationToken);
                 return SubconResult.Fail(SubconMessages.SupplierRequired);
+            }
+
+            var poError = await SubconPoLinkPolicy.ValidateAsync(db, scope, entity.SupplierCode,
+                entity.PoNo, entity.PoRelNo, entity.PoLineNo, _approval, cancellationToken);
+            if (poError is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return SubconResult.Fail(poError);
             }
 
             var owners = await db.SubconJobs.AsNoTracking().Where(j => j.CompanyCode == scope.CompanyCode &&
@@ -1813,6 +1825,7 @@ public sealed class SubconInventoryTransferAdapter : ISubconInventorySourceAdapt
         {
             LineNo = x.LineNo,
             DispatchDocNo = x.Dispatch?.DocNo ?? string.Empty,
+            PoReference = x.Dispatch?.PoNo,
             DispatchLineNo = x.DispatchLine?.LineNo ?? 0,
             ItemCode = x.DispatchLine?.ItemCode,
             ItemName = x.DispatchLine?.ItemName,

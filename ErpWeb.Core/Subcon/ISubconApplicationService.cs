@@ -41,6 +41,7 @@ public interface ISubconApplicationService
 
     Task<SubconResult> SearchDispatchLinesAsync(SubconDispatchLineLookupQuery query, CancellationToken cancellationToken = default);
 
+    Task<SubconResult> SearchPoLinesAsync(string? search, int skip = 0, CancellationToken cancellationToken = default);
     Task<SubconResult> GetJobAsync(string jobNo, CancellationToken cancellationToken = default);
 
     Task<SubconResult> SaveJobDraftAsync(SubconJobSaveCommand command, CancellationToken cancellationToken = default);

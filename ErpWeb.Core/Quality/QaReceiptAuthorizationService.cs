@@ -269,7 +269,7 @@ public sealed class QaReceiptAuthorizationService : IQaReceiptAuthorization
             .Where(x => x.CompanyCode == companyCode
                         && x.BranchCode == branchCode
                         && poNos.Contains(x.PoNo))
-            .Select(x => new { x.PoNo, x.PoRelNo, x.VendCode })
+            .Select(x => new { x.PoNo, x.PoRelNo, x.VendCode, x.PoType })
             .ToListAsync(cancellationToken);
 
         string? receiptSupplier = null;
@@ -283,6 +283,7 @@ public sealed class QaReceiptAuthorizationService : IQaReceiptAuthorization
                 return $"PO {key.PoNo}/{key.PoRelNo} was not found for quality validation.";
             }
 
+            if (PoOrderPurpose.IsSubcon(header.PoType)) return PoOrderPurpose.GoodsReceiptDenied;
             var vend = (header.VendCode ?? string.Empty).Trim();
             if (receiptSupplier is null)
             {

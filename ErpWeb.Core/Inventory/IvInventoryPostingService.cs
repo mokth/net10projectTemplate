@@ -5183,6 +5183,9 @@ public sealed partial class IvInventoryPostingService : IIvInventoryPostingServi
                     : $"Purchase Order {poNo}/{detail.PoRelNo} is no longer the latest revision.";
             }
 
+            if (sign > 0 && PoOrderPurpose.IsSubcon(po.PoType))
+                return PoOrderPurpose.GoodsReceiptDenied;
+
             if (sign > 0 && !PoStatusPolicy.IsGrPickable(po.Status))
             {
                 return $"Purchase Order {poNo} is not available for goods receipt.";

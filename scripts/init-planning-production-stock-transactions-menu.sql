@@ -34,8 +34,5 @@ SELECT m.MenuId, p.PermissionId, p.SortOrder, 1 FROM dbo.Menu m CROSS JOIN dbo.P
 WHERE m.MenuCode = N'PLN_STOCK_ADJUSTMENT' AND p.PermissionCode = N'PRICE_OVERRIDE'
   AND NOT EXISTS (SELECT 1 FROM dbo.MenuPermission mp WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId);
 
-UPDATE dbo.Menu SET SortOrder = 7, ModifiedDate = SYSUTCDATETIME(), ModifiedBy = N'SEED'
-WHERE MenuCode = N'PLN_MAC_MAINT';
-
 COMMIT;
 GO

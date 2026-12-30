@@ -25,7 +25,7 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLANNING', N'Planning', NULL, NULL, 5, 0, 1, SYSUTCDATETIME(), N'SEED');
+        (N'PLANNING', N'Production', NULL, NULL, 6, 0, 1, SYSUTCDATETIME(), N'SEED');
     SET @planningId = SCOPE_IDENTITY();
 END;
 
@@ -35,7 +35,7 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLN_TRANSACTIONS', N'Transactions', @planningId, NULL, 2, 0, 1, SYSUTCDATETIME(), N'SEED');
+        (N'PLN_TRANSACTIONS', N'Transactions', @planningId, NULL, 3, 0, 1, SYSUTCDATETIME(), N'SEED');
     SET @transactionsId = SCOPE_IDENTITY();
 END
 ELSE
@@ -44,7 +44,7 @@ BEGIN
     SET ParentMenuId = @planningId,
         MenuName = N'Transactions',
         Route = NULL,
-        SortOrder = 2,
+        SortOrder = 3,
         IsActive = 1,
         ModifiedDate = SYSUTCDATETIME(),
         ModifiedBy = N'SEED'
@@ -57,7 +57,7 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLN_INQUIRY', N'Inquiry', @planningId, NULL, 3, 0, 1, SYSUTCDATETIME(), N'SEED');
+        (N'PLN_INQUIRY', N'Inquiry', @planningId, NULL, 4, 0, 1, SYSUTCDATETIME(), N'SEED');
     SET @inquiryId = SCOPE_IDENTITY();
 END
 ELSE
@@ -66,7 +66,7 @@ BEGIN
     SET ParentMenuId = @planningId,
         MenuName = N'Inquiry',
         Route = NULL,
-        SortOrder = 3,
+        SortOrder = 4,
         IsActive = 1,
         ModifiedDate = SYSUTCDATETIME(),
         ModifiedBy = N'SEED'
@@ -79,7 +79,7 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLN_DAILY_PRODUCTION', N'Daily Production', @transactionsId, N'/planning/daily-production', 3, 0, 1,
+        (N'PLN_DAILY_PRODUCTION', N'Daily Production', @transactionsId, N'/planning/daily-production', 2, 0, 1,
          SYSUTCDATETIME(), N'SEED');
 END
 ELSE
@@ -88,7 +88,7 @@ BEGIN
     SET ParentMenuId = @transactionsId,
         MenuName = N'Daily Production',
         Route = N'/planning/daily-production',
-        SortOrder = 3,
+        SortOrder = 2,
         IsActive = 1,
         ModifiedDate = SYSUTCDATETIME(),
         ModifiedBy = N'SEED'

@@ -2,6 +2,7 @@ using System.Text.Json;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
+using ErpWeb.Core.Purchase;
 using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -20,6 +21,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
     private readonly IRunningNumberService _numbers;
     private readonly ISubconInventorySourceAdapter _inventory;
     private readonly ISubconProductionSourceAdapter _production;
+    private readonly IProcurementApprovalGuard? _approval;
 
     public SubconApplicationService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -27,7 +29,8 @@ public sealed class SubconApplicationService : ISubconApplicationService
         IAccessRightService access,
         IRunningNumberService numbers,
         ISubconInventorySourceAdapter inventory,
-        ISubconProductionSourceAdapter production)
+        ISubconProductionSourceAdapter production,
+        IProcurementApprovalGuard? approval = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
@@ -35,6 +38,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         _numbers = numbers;
         _inventory = inventory;
         _production = production;
+        _approval = approval;
     }
 
     public async Task<SubconResult> GetPolicyAsync(CancellationToken cancellationToken = default)
@@ -1572,6 +1576,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         {
             linesQuery = linesQuery.Where(l =>
                 l.Dispatch.DocNo.Contains(search)
+                || (l.Dispatch.PoNo != null && l.Dispatch.PoNo.Contains(search))
                 || l.ItemCode.Contains(search)
                 || (l.ItemName != null && l.ItemName.Contains(search))
                 || l.Dispatch.SupplierCode.Contains(search)
@@ -1582,6 +1587,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
             .Select(l => new
             {
                 DispatchDocNo = l.Dispatch.DocNo,
+                PoReference = l.Dispatch.PoNo,
                 DispatchLineNo = l.LineNo,
                 TrxDate = l.Dispatch.TrxDate,
                 SupplierCode = l.Dispatch.SupplierCode,
@@ -1609,6 +1615,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
             .Select(x => new SubconDispatchLineLookupRow
             {
                 DispatchDocNo = x.DispatchDocNo,
+                PoReference = x.PoReference,
                 DispatchLineNo = x.DispatchLineNo,
                 TrxDate = x.TrxDate,
                 SupplierCode = x.SupplierCode,
@@ -1629,6 +1636,71 @@ public sealed class SubconApplicationService : ISubconApplicationService
             Rows = rows,
             TotalCount = total
         });
+    }
+
+    public async Task<SubconResult> SearchPoLinesAsync(string? search, int skip = 0, CancellationToken cancellationToken = default)
+    {
+        var scope = RequireBranch();
+        if (scope is null) return SubconResult.Fail(SubconMessages.CompanyBranchRequired);
+        if (!await CanAsync(MenuCodes.SubconSendOut, PermissionCodes.Access, cancellationToken)
+            && !await CanAsync(MenuCodes.SubconWorkbench, PermissionCodes.Access, cancellationToken))
+            return SubconResult.Fail(SubconMessages.NotAuthorized);
+        if (_approval is null) return SubconResult.Fail("Purchase approval validation is unavailable.");
+
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var latest = db.PoOrders.AsNoTracking()
+            .Where(h => h.CompanyCode == scope.CompanyCode && h.BranchCode == scope.BranchCode)
+            .GroupBy(h => h.PoNo).Select(g => new { PoNo = g.Key, Revision = g.Max(h => h.PoRelNo) });
+        var q = from h in db.PoOrders.AsNoTracking()
+                join m in latest on new { h.PoNo, Revision = h.PoRelNo } equals new { m.PoNo, m.Revision }
+                from d in h.Details
+                where h.CompanyCode == scope.CompanyCode && h.BranchCode == scope.BranchCode
+                   && h.PoType != null && h.PoType.Trim().ToUpper() == PoOrderPurpose.Subcontracting
+                   && (h.Status == PoOrderStatuses.New || h.Status == PoOrderStatuses.Received)
+                   && d.BalanceQty > 0m && h.VendCode != null
+                   && db.PoSuppliers.Any(v => v.CompanyCode == scope.CompanyCode && v.BranchCode == scope.BranchCode
+                       && v.SuppCode == h.VendCode && v.IsActive)
+                select new SubconPoLineLookupRow
+                {
+                    PoNo = h.PoNo, PoRelNo = h.PoRelNo, PoLineNo = d.Line,
+                    SupplierCode = h.VendCode!, SupplierName = h.VendName, PoDate = h.PoDate,
+                    ItemCode = d.ICode, Description = d.IDesc, OrderedQty = d.PoPurQty,
+                    PurchaseUom = d.PurchaseUom, DueDate = d.EtaDate
+                };
+        var term = TrimTo(search, 100);
+        if (!string.IsNullOrWhiteSpace(term))
+            q = q.Where(x => x.PoNo.Contains(term) || x.SupplierCode.Contains(term)
+                || (x.SupplierName != null && x.SupplierName.Contains(term))
+                || (x.ItemCode != null && x.ItemCode.Contains(term))
+                || (x.Description != null && x.Description.Contains(term)));
+        // Page after approval filtering, as the normal GRN selector does.
+        const int size = 30;
+        var ordered = q.OrderByDescending(x => x.PoDate).ThenBy(x => x.PoNo).ThenBy(x => x.PoLineNo);
+        var eligible = new List<SubconPoLineLookupRow>();
+        var approvals = new Dictionary<(string, short), bool>();
+        var passed = 0;
+        var offset = 0;
+        skip = Math.Max(0, skip);
+        while (eligible.Count <= size)
+        {
+            var chunk = await ordered.Skip(offset).Take(50).ToListAsync(cancellationToken);
+            if (chunk.Count == 0) break;
+            foreach (var row in chunk)
+            {
+                var key = (row.PoNo, row.PoRelNo);
+                if (!approvals.TryGetValue(key, out var visible))
+                {
+                    visible = await _approval.IsPoVisibleForGrAsync(db, scope.CompanyCode, scope.BranchCode!,
+                        row.PoNo, row.PoRelNo, cancellationToken);
+                    approvals[key] = visible;
+                }
+                if (visible && passed++ >= skip) eligible.Add(row);
+                if (eligible.Count > size) break;
+            }
+            offset += chunk.Count;
+            if (chunk.Count < 50) break;
+        }
+        return SubconResult.OkPoLines(new SubconPoLineLookupPage(eligible.Take(size).ToArray(), eligible.Count > size));
     }
 
     public async Task<SubconResult> GetJobAsync(string jobNo, CancellationToken cancellationToken = default)
@@ -2082,59 +2154,11 @@ public sealed class SubconApplicationService : ISubconApplicationService
         return null;
     }
 
-    private static async Task<string?> ValidateDispatchPoAsync(
-        AppDbContext db,
-        InventoryTenantScope scope,
-        string supplierCode,
-        SubconDispatchSaveCommand command,
-        CancellationToken cancellationToken)
-    {
-        var poNo = TrimTo(command.PoNo, 30);
-        if (string.IsNullOrWhiteSpace(poNo))
-        {
-            return null;
-        }
-
-        var orders = await db.PoOrders.AsNoTracking()
-            .Where(x => x.CompanyCode == scope.CompanyCode
-                        && x.BranchCode == scope.BranchCode
-                        && x.PoNo == poNo)
-            .ToListAsync(cancellationToken);
-
-        if (command.PoRelNo is { } relNo)
-        {
-            orders = orders.Where(x => x.PoRelNo == relNo).ToList();
-        }
-
-        var matchingOrders = orders
-            .Where(x => string.IsNullOrWhiteSpace(x.VendCode)
-                        || string.Equals(x.VendCode.Trim(), supplierCode, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
-        if (matchingOrders.Count == 0)
-        {
-            return SubconMessages.PoInvalid;
-        }
-
-        if (command.PoLineNo is { } poLineNo)
-        {
-            var rels = matchingOrders.Select(x => x.PoRelNo).ToArray();
-            var hasLine = await db.PoOrderDetails.AsNoTracking()
-                .AnyAsync(
-                    x => x.CompanyCode == scope.CompanyCode
-                         && x.BranchCode == scope.BranchCode
-                         && x.PoNo == poNo
-                         && rels.Contains(x.PoRelNo)
-                         && x.Line == poLineNo,
-                    cancellationToken);
-            if (!hasLine)
-            {
-                return SubconMessages.PoInvalid;
-            }
-        }
-
-        return null;
-    }
+    private Task<string?> ValidateDispatchPoAsync(
+        AppDbContext db, InventoryTenantScope scope, string supplierCode,
+        SubconDispatchSaveCommand command, CancellationToken cancellationToken) =>
+        SubconPoLinkPolicy.ValidateAsync(db, scope, supplierCode, command.PoNo,
+            command.PoRelNo, command.PoLineNo, _approval, cancellationToken);
 
     private static async Task<string?> SyncDispatchLinesAsync(
         AppDbContext db,
@@ -2657,6 +2681,7 @@ public sealed class SubconApplicationService : ISubconApplicationService
         {
             LineNo = x.LineNo,
             DispatchDocNo = x.Dispatch?.DocNo ?? string.Empty,
+            PoReference = x.Dispatch?.PoNo,
             DispatchLineNo = x.DispatchLine?.LineNo ?? 0,
             ItemCode = x.DispatchLine?.ItemCode,
             ItemName = x.DispatchLine?.ItemName,

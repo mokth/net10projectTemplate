@@ -39,6 +39,15 @@ public partial class SubconSendOut : PageBase
     protected bool CancelConfirmVisible;
     protected string CancelReason = "";
     protected bool LinePopupVisible;
+    protected bool PoLookupVisible;
+    protected bool PoLookupBusy;
+    protected string PoLookupSearch = "";
+    protected string? PoLookupError;
+    protected int PoLookupSkip;
+    protected bool PoLookupHasMore;
+    protected IReadOnlyList<SubconPoLineLookupRow> PoLookupRows { get; private set; } = [];
+    protected string PoReferenceDisplay => string.IsNullOrWhiteSpace(Header.PoNo) ? "" :
+        $"{Header.PoNo} / {Header.PoRelNo?.ToString() ?? "-"} / {Header.PoLineNo?.ToString() ?? "-"}";
     protected bool DraftPreviewVisible;
     protected bool DiscardConfirmVisible;
     protected bool PostConfirmVisible;
@@ -187,9 +196,50 @@ public partial class SubconSendOut : PageBase
         _isDirty = true;
     }
 
-    protected void OnPoNoChanged(string? value)
+    protected async Task OpenPoLookupAsync()
     {
-        Header.PoNo = value;
+        if (!CanEditDocument) return;
+        PoLookupVisible = true;
+        PoLookupSearch = "";
+        await LoadPoLookupAsync(0);
+    }
+
+    protected async Task LoadPoLookupAsync(int skip)
+    {
+        if (PoLookupBusy) return;
+        PoLookupBusy = true;
+        PoLookupError = null;
+        try
+        {
+            var result = await Subcon.SearchPoLinesAsync(PoLookupSearch, Math.Max(0, skip));
+            PoLookupRows = result.PoLines?.Rows ?? [];
+            PoLookupHasMore = result.PoLines?.HasMore == true;
+            PoLookupSkip = Math.Max(0, skip);
+            if (!result.Succeeded) PoLookupError = result.ErrorMessage;
+        }
+        finally { PoLookupBusy = false; }
+    }
+
+    protected void SelectPoLine(SubconPoLineLookupRow row)
+    {
+        if (!CanEditDocument) return;
+        Header.PoNo = row.PoNo;
+        Header.PoRelNo = row.PoRelNo;
+        Header.PoLineNo = row.PoLineNo;
+        Header.SupplierCode = row.SupplierCode;
+        Header.SupplierName = row.SupplierName;
+        if (row.DueDate?.Date >= Header.TrxDate.Date)
+            Header.PromisedReturnDate = row.DueDate?.Date;
+        _isDirty = true;
+        PoLookupVisible = false;
+    }
+
+    protected void ClearPoLine()
+    {
+        if (!CanEditDocument) return;
+        Header.PoNo = null;
+        Header.PoRelNo = null;
+        Header.PoLineNo = null;
         _isDirty = true;
     }
 
@@ -201,6 +251,8 @@ public partial class SubconSendOut : PageBase
 
     protected void OnSupplierSelected(PoSupplierLookupRow row)
     {
+        if (!string.IsNullOrWhiteSpace(Header.PoNo) && !string.Equals(row.SuppCode, Header.SupplierCode, StringComparison.OrdinalIgnoreCase))
+            ClearPoLine();
         Header.SupplierCode = row.SuppCode;
         Header.SupplierName = row.SuppName;
         _isDirty = true;

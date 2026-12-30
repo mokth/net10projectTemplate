@@ -1993,6 +1993,7 @@ public sealed class QaCaseService : IQaCaseService
                      join hdr in db.PoOrders.AsNoTracking()
                          on new { line.CompanyCode, line.BranchCode, line.PoNo, line.PoRelNo }
                          equals new { hdr.CompanyCode, hdr.BranchCode, hdr.PoNo, hdr.PoRelNo }
+                     where hdr.PoType == null || hdr.PoType.Trim().ToUpper() != ErpWeb.Core.Purchase.PoOrderPurpose.Subcontracting
                      select new { line, hdr };
 
         var total = await joined.CountAsync(cancellationToken);

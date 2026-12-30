@@ -831,12 +831,13 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
                 && x.BranchCode == scope.BranchCode
                 && x.VendCode == vendor
                 && x.Status != PoOrderStatuses.Cancelled)
-            .Select(x => new { x.PoNo, x.PoRelNo, x.PoDate })
+            .Select(x => new { x.PoNo, x.PoRelNo, x.PoDate, x.PoType })
             .ToListAsync(cancellationToken);
 
         var latestKeys = headerKeys
             .GroupBy(x => x.PoNo, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.OrderByDescending(x => x.PoRelNo).First())
+            .Where(x => !PoOrderPurpose.IsSubcon(x.PoType))
             .OrderByDescending(x => x.PoDate)
             .ThenBy(x => x.PoNo, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -2462,6 +2463,8 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
         CancellationToken cancellationToken)
     {
         // Draft validation is only advisory: recheck the authoritative PO after its row lock is held.
+        if (PoOrderPurpose.IsSubcon(po.PoType))
+            return $"Line {detail.Line}: Subcontracting fee invoice matching is not enabled.";
         if (string.Equals(po.Status, PoOrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
             return $"Line {detail.Line}: the Purchase Order is cancelled.";
         if (string.IsNullOrWhiteSpace(po.VendCode) || string.IsNullOrWhiteSpace(invoice.VendorCode)
@@ -2778,6 +2781,12 @@ public sealed partial class PoInvoiceService : IPoInvoiceService
             if (po is null)
             {
                 errors[$"{prefix}.PoNo"] = $"Purchase Order {poNo}/{src.PoRelNo} was not found.";
+                continue;
+            }
+
+            if (PoOrderPurpose.IsSubcon(po.PoType))
+            {
+                errors[$"{prefix}.PoNo"] = "Subcontracting fee invoice matching is not enabled.";
                 continue;
             }
 

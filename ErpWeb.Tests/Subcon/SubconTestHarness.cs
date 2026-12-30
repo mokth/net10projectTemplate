@@ -2,6 +2,7 @@ using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Planning;
+using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Subcon;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -44,14 +45,15 @@ internal sealed class SubconTestHarness : IAsyncDisposable
     public Mock<IAccessRightService> Access { get; } = new();
     public InventoryTenantScope Scope { get; set; }
 
-    public ISubconApplicationService CreateService() =>
+    public ISubconApplicationService CreateService(IProcurementApprovalGuard? approval = null) =>
         new SubconApplicationService(
             Factory,
             Tenant.Object,
             Access.Object,
             new RunningNumberService(),
             new SubconBlockedInventorySourceAdapter(),
-            new SubconBlockedProductionSourceAdapter());
+            new SubconBlockedProductionSourceAdapter(),
+            approval ?? DisabledProcurementApprovalGuard.Instance);
 
     public ISubconBomReadService CreateBomReadService() =>
         new SubconBomReadService(

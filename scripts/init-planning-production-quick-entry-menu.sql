@@ -32,7 +32,7 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLN_TRANSACTIONS', N'Transactions', @planningId, NULL, 2, 0, 1, SYSUTCDATETIME(), N'SEED');
+        (N'PLN_TRANSACTIONS', N'Transactions', @planningId, NULL, 3, 0, 1, SYSUTCDATETIME(), N'SEED');
     SET @transactionsId = SCOPE_IDENTITY();
 END;
 
@@ -42,7 +42,7 @@ BEGIN
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
         (N'PLN_PRODUCTION_QUICK_ENTRY', N'Production Quick Entry', @transactionsId,
-         N'/planning/production-quick-entry', 9, 0, 1, SYSUTCDATETIME(), N'SEED');
+         N'/planning/production-quick-entry', 4, 0, 1, SYSUTCDATETIME(), N'SEED');
 END
 ELSE
 BEGIN
@@ -50,7 +50,7 @@ BEGIN
     SET ParentMenuId = @transactionsId,
         MenuName = N'Production Quick Entry',
         Route = N'/planning/production-quick-entry',
-        SortOrder = 9,
+        SortOrder = 4,
         IsActive = 1,
         ModifiedDate = SYSUTCDATETIME(),
         ModifiedBy = N'SEED'

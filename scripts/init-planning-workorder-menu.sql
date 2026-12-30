@@ -22,7 +22,7 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLANNING', N'Planning', NULL, NULL, 5, 0, 1, SYSUTCDATETIME(), N'SEED');
+        (N'PLANNING', N'Production', NULL, NULL, 6, 0, 1, SYSUTCDATETIME(), N'SEED');
     SET @planningId = SCOPE_IDENTITY();
 END;
 
@@ -32,7 +32,7 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLN_TRANSACTIONS', N'Transactions', @planningId, NULL, 2, 0, 1, SYSUTCDATETIME(), N'SEED');
+        (N'PLN_TRANSACTIONS', N'Transactions', @planningId, NULL, 3, 0, 1, SYSUTCDATETIME(), N'SEED');
     SET @transactionsId = SCOPE_IDENTITY();
 END
 ELSE
@@ -41,11 +41,21 @@ BEGIN
     SET ParentMenuId = @planningId,
         MenuName = N'Transactions',
         Route = NULL,
-        SortOrder = 2,
+        SortOrder = 3,
         IsActive = 1,
         ModifiedDate = SYSUTCDATETIME(),
         ModifiedBy = N'SEED'
     WHERE MenuId = @transactionsId;
+END;
+
+DECLARE @planningGroupId int = (SELECT MenuId FROM dbo.Menu WHERE MenuCode = N'PLN_PLANNING');
+IF @planningGroupId IS NULL
+BEGIN
+    INSERT INTO dbo.Menu
+        (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
+    VALUES
+        (N'PLN_PLANNING', N'Planning', @planningId, NULL, 2, 0, 1, SYSUTCDATETIME(), N'SEED');
+    SET @planningGroupId = SCOPE_IDENTITY();
 END;
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'PLN_WORK_ORDER')
@@ -53,13 +63,13 @@ BEGIN
     INSERT INTO dbo.Menu
         (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
     VALUES
-        (N'PLN_WORK_ORDER', N'Work Orders', @transactionsId, N'/planning/work-orders', 1, 0, 1,
+        (N'PLN_WORK_ORDER', N'Work Orders', @planningGroupId, N'/planning/work-orders', 1, 0, 1,
          SYSUTCDATETIME(), N'SEED');
 END
 ELSE
 BEGIN
     UPDATE dbo.Menu
-    SET ParentMenuId = @transactionsId,
+    SET ParentMenuId = @planningGroupId,
         MenuName = N'Work Orders',
         Route = N'/planning/work-orders',
         SortOrder = 1,

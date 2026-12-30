@@ -94,6 +94,8 @@ public sealed class PoOrderListQuery
 
 public sealed class PoOrderListRow
 {
+    public string? PoType { get; init; }
+    public string PoTypeDisplay => PoOrderPurpose.Display(PoType);
     public string PoNo { get; init; } = string.Empty;
     public short PoRelNo { get; init; }
     public DateTime? PoDate { get; init; }
@@ -293,6 +295,8 @@ public sealed class PoOrderLineDto
 
 public sealed class PoOrderDocument
 {
+    public string? PoType { get; init; }
+    public bool HasSubconReferences { get; init; }
     public IReadOnlyList<PoExtensionFieldView> PoFields { get; init; } = [];
     public short? PoFieldSourceRevision { get; init; }
     public string PoNo { get; init; } = string.Empty;
@@ -374,6 +378,7 @@ public sealed class PoOrderDocument
 
 public sealed class PoOrderSaveRequest
 {
+    public string? PoType { get; set; }
     public IReadOnlyList<PoExtensionFieldPatch>? PoFieldPatches { get; set; }
     public short? PoFieldSourceRevision { get; set; }
     public DateTime? PoDate { get; set; }

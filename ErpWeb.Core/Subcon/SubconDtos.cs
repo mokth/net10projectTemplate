@@ -13,6 +13,8 @@ public sealed class SubconResult
     public SubconWorkbenchPage? Workbench { get; init; }
     public SubconDispatchLineLookupPage? DispatchLineLookup { get; init; }
     public SubconJobDto? Job { get; init; }
+    public SubconPoLineLookupPage? PoLines { get; init; }
+    public static SubconResult OkPoLines(SubconPoLineLookupPage page) => new() { Succeeded = true, PoLines = page };
     public IReadOnlyList<SubconCustodyReconciliationRow>? Reconciliation { get; init; }
     public IReadOnlyList<SubconSupplierCustodyMapDto>? SupplierCustodyMaps { get; init; }
     public SubconSupplierCustodyMapDto? SupplierCustodyMap { get; init; }
@@ -271,6 +273,7 @@ public sealed class SubconReceiptDto
 
 public sealed class SubconReceiptLineDto
 {
+    public string? PoReference { get; init; }
     public int LineNo { get; init; }
     public string DispatchDocNo { get; init; } = string.Empty;
     public int DispatchLineNo { get; init; }
@@ -347,6 +350,7 @@ public sealed record SubconDispatchLineLookupQuery
 
 public sealed class SubconDispatchLineLookupRow
 {
+    public string? PoReference { get; init; }
     public string DispatchDocNo { get; init; } = string.Empty;
     public int DispatchLineNo { get; init; }
     public DateTime TrxDate { get; init; }
@@ -475,3 +479,22 @@ public sealed class SubconJobOutputSaveCommand
     public string? LocationCode { get; init; }
     public string? Remarks { get; init; }
 }
+
+
+public sealed class SubconPoLineLookupRow
+{
+    public string PoNo { get; init; } = "";
+    public short PoRelNo { get; init; }
+    public short PoLineNo { get; init; }
+    public string SupplierCode { get; init; } = "";
+    public string? SupplierName { get; init; }
+    public DateTime? PoDate { get; init; }
+    public string? ItemCode { get; init; }
+    public string? Description { get; init; }
+    public decimal OrderedQty { get; init; }
+    public string? PurchaseUom { get; init; }
+    public DateTime? DueDate { get; init; }
+    public string Display => $"{PoNo} / {PoRelNo} / {PoLineNo}";
+}
+
+public sealed record SubconPoLineLookupPage(IReadOnlyList<SubconPoLineLookupRow> Rows, bool HasMore);

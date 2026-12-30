@@ -232,6 +232,7 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
             from d in h.Details
             where h.CompanyCode == company
                 && h.BranchCode == branch
+                && (h.PoType == null || h.PoType.Trim().ToUpper() != PoOrderPurpose.Subcontracting)
                 && d.BalanceQty > 0m
                 && (h.Status == PoOrderStatuses.New || h.Status == PoOrderStatuses.Received)
                 && ((d.OneTime ?? h.OneTime ?? false) == indirect)
@@ -1159,6 +1160,9 @@ public sealed class IvGoodsReceiptService : IIvGoodsReceiptService
         {
             return ($"Line {lineNo}: PO {poNo}/{line.PoRelNo} is not the latest revision.", null);
         }
+
+        if (PoOrderPurpose.IsSubcon(po.PoType))
+            return ($"Line {lineNo}: {PoOrderPurpose.GoodsReceiptDenied}", null);
 
         if (!PoStatusPolicy.IsGrPickable(po.Status))
         {

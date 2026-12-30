@@ -71,7 +71,7 @@
                     <Template>
                         <PoSupplierPicker @bind-SuppCode="@Header.SupplierCode"
                                           Selected="@OnSupplierSelected"
-                                          Enabled="@CanEditDocument"
+                                          Enabled="@(CanEditDocument && string.IsNullOrWhiteSpace(Header.PoNo))"
                                           NullText="Search supplier"
                                           InputCssClass="required-field" />
                     </Template>
@@ -86,13 +86,23 @@
                         <DxTextBox Text="Inventory stock" ReadOnly="true" ValidationEnabled="false" />
                     </Template>
                 </DxFormLayoutItem>
-                <DxFormLayoutItem Caption="Linked PO" ColSpanMd="4">
+                <DxFormLayoutItem Caption="Subcon PO / Rev / Line" ColSpanMd="8">
                     <Template>
-                        <DxTextBox Text="@Header.PoNo"
-                                   TextChanged="OnPoNoChanged"
-                                   TextExpression="@(() => Header.PoNo)"
-                                   NullText="Optional PO number"
-                                   ReadOnly="@(!CanEditDocument)" />
+                        <div class="d-flex gap-2 align-items-center">
+                            <DxTextBox Text="@PoReferenceDisplay" ReadOnly="true" ValidationEnabled="false" NullText="Optional - select subcontracting PO" />
+                            @if (CanEditDocument)
+                            {
+                                <DxButton Text="Select PO" Click="@OpenPoLookupAsync" RenderStyle="ButtonRenderStyle.Secondary" />
+                                @if (!string.IsNullOrWhiteSpace(Header.PoNo))
+                                {
+                                    <DxButton Text="Clear" Click="@ClearPoLine" RenderStyle="ButtonRenderStyle.Secondary" />
+                                }
+                            }
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(Header.PoNo))
+                        {
+                            <div class="small text-muted">Reference only. PO fulfilment and fee invoicing are not yet enabled.</div>
+                        }
                     </Template>
                 </DxFormLayoutItem>
                 @if (IsAssemblyJob)
@@ -332,6 +342,44 @@
         <FooterContentTemplate>
             <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Cancel" Click="@(() => LinePopupVisible = false)" />
             <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Add" Click="@CommitLine" />
+        </FooterContentTemplate>
+    </DxPopup>
+
+    <DxPopup HeaderText="Select subcontracting PO line" Width="min(1050px, 95vw)" ShowFooter="true"
+             @bind-Visible="PoLookupVisible">
+        <BodyContentTemplate>
+            <div class="d-flex gap-2 mb-2">
+                <DxTextBox @bind-Text="PoLookupSearch" NullText="Search PO, supplier or service" />
+                <DxButton Text="Search" Click="@(() => LoadPoLookupAsync(0))" Enabled="@(!PoLookupBusy)" />
+            </div>
+            @if (!string.IsNullOrWhiteSpace(PoLookupError))
+            {
+                <div class="alert alert-warning">@PoLookupError</div>
+            }
+            <DxGrid Data="@PoLookupRows" SizeMode="SizeMode.Small" PageSize="10" ShowFilterRow="false">
+                <Columns>
+                    <DxGridDataColumn Caption="" Width="85px">
+                        <CellDisplayTemplate Context="cell">
+                            <DxButton Text="Select" Click="@(() => SelectPoLine((SubconPoLineLookupRow)cell.DataItem))"
+                                      Enabled="@(!PoLookupBusy)" RenderStyle="ButtonRenderStyle.Secondary" />
+                        </CellDisplayTemplate>
+                    </DxGridDataColumn>
+                    <DxGridDataColumn FieldName="@nameof(SubconPoLineLookupRow.Display)" Caption="PO / Rev / Line" Width="160px" />
+                    <DxGridDataColumn FieldName="@nameof(SubconPoLineLookupRow.SupplierName)" Caption="Supplier" MinWidth="140" />
+                    <DxGridDataColumn FieldName="@nameof(SubconPoLineLookupRow.ItemCode)" Caption="Service" Width="110px" />
+                    <DxGridDataColumn FieldName="@nameof(SubconPoLineLookupRow.Description)" Caption="Description" MinWidth="140" />
+                    <DxGridDataColumn FieldName="@nameof(SubconPoLineLookupRow.OrderedQty)" Caption="Ordered" DisplayFormat="n4" Width="105px" />
+                    <DxGridDataColumn FieldName="@nameof(SubconPoLineLookupRow.PurchaseUom)" Caption="UOM" Width="75px" />
+                    <DxGridDataColumn FieldName="@nameof(SubconPoLineLookupRow.DueDate)" Caption="Due" DisplayFormat="dd/MM/yyyy" Width="110px" />
+                </Columns>
+            </DxGrid>
+            <div class="d-flex gap-2 mt-2">
+                <DxButton Text="Previous" Click="@(() => LoadPoLookupAsync(PoLookupSkip - 30))" Enabled="@(PoLookupSkip > 0 && !PoLookupBusy)" RenderStyle="ButtonRenderStyle.Secondary" />
+                <DxButton Text="Next" Click="@(() => LoadPoLookupAsync(PoLookupSkip + 30))" Enabled="@(PoLookupHasMore && !PoLookupBusy)" RenderStyle="ButtonRenderStyle.Secondary" />
+            </div>
+        </BodyContentTemplate>
+        <FooterContentTemplate>
+            <DxButton Text="Close" Click="@(() => PoLookupVisible = false)" RenderStyle="ButtonRenderStyle.Secondary" />
         </FooterContentTemplate>
     </DxPopup>
 

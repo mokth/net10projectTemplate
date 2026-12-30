@@ -91,6 +91,23 @@ else
                                     @FieldError("PoDate")
                                 </Template>
                             </DxFormLayoutItem>
+                            <DxFormLayoutItem Caption="PO Type" ColSpanMd="12">
+                                <Template>
+                                    <DxComboBox Data="@PoPurposeOptions" TextFieldName="@nameof(PoPurposeOption.Name)"
+                                                ValueFieldName="@nameof(PoPurposeOption.Code)"
+                                                Value="@PoPurpose" ValueChanged="@((string v) => OnPoPurposeChanged(v))"
+                                                ValueExpression="@(() => PoPurpose)"
+                                                Enabled="@(CanEditDocument && (IsNewMode || IsCopyMode))" />
+                                    @if (IsSubconPo)
+                                    {
+                                        <div class="small text-muted">Processing/service PO. Use Subcon, not GRN. Invoice matching is not yet enabled.</div>
+                                        @if (HasLinkedSubcon)
+                                        {
+                                            <div class="small text-muted">Linked subcontract documents: PO terms and revision are locked.</div>
+                                        }
+                                    }
+                                </Template>
+                            </DxFormLayoutItem>
                             <DxFormLayoutItem Caption="Status" ColSpanMd="12">
                                 <Template>
                                     <DxTextBox Text="@StatusDisplay" ReadOnly="true" ValidationEnabled="false" CssClass="erp-form-control--sm" />
@@ -464,7 +481,7 @@ else
                                       Text="Add from PR"
                                       IconCssClass="fa-solid fa-list-check"
                                       Click="@OpenPrPickerAsync"
-                                      Enabled="@CanMutateLines" />
+                                      Enabled="@(CanMutateLines && !IsSubconPo)" />
                             <DxButton RenderStyle="ButtonRenderStyle.Primary"
                                       Text="Add item"
                                       IconCssClass="fa-solid fa-plus"

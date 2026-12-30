@@ -216,6 +216,7 @@ public partial class SubconReceiveBack : PageBase
         DraftLine.DispatchDocNo = row.DispatchDocNo;
         DraftLine.DispatchLineNo = row.DispatchLineNo;
         DraftLine.Uom = row.Uom;
+        DraftLine.PoReference = row.PoReference;
         DraftLine.ItemCode = row.ItemCode;
         DraftLine.ItemName = row.ItemName;
         DraftLine.ToWarehouseCode = row.WarehouseCode;
@@ -476,6 +477,7 @@ public partial class SubconReceiveBack : PageBase
         public int LineNo { get; set; }
         public string DispatchDocNo { get; set; } = string.Empty;
         public int DispatchLineNo { get; set; } = 1;
+        public string? PoReference { get; set; }
         public string? ItemCode { get; set; }
         public string? ItemName { get; set; }
         public decimal Qty { get; set; }
@@ -489,6 +491,7 @@ public partial class SubconReceiveBack : PageBase
             LineNo = dto.LineNo,
             DispatchDocNo = dto.DispatchDocNo,
             DispatchLineNo = dto.DispatchLineNo,
+            PoReference = dto.PoReference,
             ItemCode = dto.ItemCode,
             ItemName = dto.ItemName,
             Qty = dto.Qty,

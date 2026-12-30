@@ -24,13 +24,13 @@ IF OBJECT_ID(N'dbo.Menu', N'U') IS NOT NULL AND @planningId IS NOT NULL
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM dbo.Menu WHERE MenuCode = N'PLN_INQUIRY')
         INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
-        VALUES (N'PLN_INQUIRY', N'Inquiry', @planningId, NULL, 3, 0, 1, SYSUTCDATETIME(), N'SEED');
+        VALUES (N'PLN_INQUIRY', N'Inquiry', @planningId, NULL, 4, 0, 1, SYSUTCDATETIME(), N'SEED');
 
     UPDATE dbo.Menu
     SET MenuName = N'Inquiry',
         ParentMenuId = @planningId,
         Route = NULL,
-        SortOrder = 3,
+        SortOrder = 4,
         IsActive = 1
     WHERE MenuCode = N'PLN_INQUIRY';
 

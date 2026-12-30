@@ -20,7 +20,7 @@ BEGIN
     IF @planningId IS NULL
     BEGIN
         INSERT INTO dbo.Menu (MenuCode, MenuName, ParentMenuId, Route, SortOrder, AlwaysVisible, IsActive, CreatedDate, CreatedBy)
-        VALUES (N'PLANNING', N'Planning', NULL, NULL, 5, 0, 1, SYSUTCDATETIME(), N'SEED');
+        VALUES (N'PLANNING', N'Production', NULL, NULL, 6, 0, 1, SYSUTCDATETIME(), N'SEED');
         SET @planningId = SCOPE_IDENTITY();
         PRINT N'Inserted PLANNING menu.';
     END

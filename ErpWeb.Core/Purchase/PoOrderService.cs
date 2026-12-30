@@ -252,7 +252,7 @@ public sealed partial class PoOrderService : IPoOrderService
 		{
 			string company = context.CompanyCode;
 			string branch = context.BranchCode;
-			// Direct/indirect items and vendors are intentionally not preloaded —
+			// Direct/indirect items and vendors are intentionally not preloaded â€”
 			// PoPurchasingItemPicker / PoSupplierPicker resolve them on demand.
 			List<PoOrderTaxGroupLookupRow> taxGroups = await (from x in db.SaTaxGroups.AsNoTracking()
 				where x.CompanyCode == company
@@ -303,7 +303,7 @@ public sealed partial class PoOrderService : IPoOrderService
 					WarehouseCode = x.WarehouseCode,
 					WarehouseDesc = x.WarehouseDesc
 				}).ToListAsync(cancellationToken);
-			// Department / Project masters — company + branch scoped, active only.
+			// Department / Project masters â€” company + branch scoped, active only.
 			List<PoOrderCodeLookupRow> departments = await (from x in db.MsDepts.AsNoTracking()
 				where x.CompanyCode == company && x.BranchCode == branch && x.IsActive
 				orderby x.DeptCode
@@ -449,13 +449,19 @@ public sealed partial class PoOrderService : IPoOrderService
 			bool canRevise = canEdit;
 			bool canClose = await CanAsync("CLOSE", cancellationToken);
 			bool canReopen = await CanAsync("REOPEN", cancellationToken);
+            var linkedSubcon = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var order in rows.Where(x => PoOrderPurpose.IsSubcon(x.PoType)))
+                if (await HasSubconReferencesAsync(db, order, cancellationToken)) linkedSubcon.Add(order.PoNo);
 			result = PoOrderOperationResult.OkList(new PoOrderListPage
 			{
 				TotalCount = total,
 				Rows = rows.Select((PoOrder x) =>
 				{
 					approvalByPo.TryGetValue((x.PoNo.ToUpperInvariant(), x.PoRelNo), out var rawApprovalStatus);
-					return MapListRow(x, itemTypes, canEdit, canDelete, canCancel, canRevise, canClose, canReopen, rawApprovalStatus, approvalPolicyEnabled);
+					var unlocked = !linkedSubcon.Contains(x.PoNo);
+                    return MapListRow(x, itemTypes, canEdit && unlocked, canDelete && unlocked,
+                        canCancel && unlocked, canRevise && unlocked, canClose && unlocked,
+                        canReopen && unlocked, rawApprovalStatus, approvalPolicyEnabled);
 				}).ToList()
 			});
 		}
@@ -655,6 +661,10 @@ public sealed partial class PoOrderService : IPoOrderService
 		{
 			return PoOrderOperationResult.Fail("Not authorized.", PoOrderErrorKind.Authorization);
 		}
+        if (!PoOrderPurpose.IsValidSelection(request.PoType))
+            return PoOrderOperationResult.FailValidation("Invalid PO type.");
+        if (PoOrderPurpose.IsSubcon(request.PoType) && sourcingHook is not null)
+            return PoOrderOperationResult.FailValidation("Create subcontracting POs directly from Purchase Order entry.");
 		string tempDocId = NormalizeTempDocId(request.TempDocId);
 		var extensionPin = await ErpWeb.Core.Extensions.ExtensionSaveValidation.PinAsync(_extensions,
 		    new(context.CompanyCode!, context.BranchCode!, context.UserId!, sourcingHook is null ? ExtensionSaveOperation.PurchaseOrderCreate : ExtensionSaveOperation.PurchaseOrderSourcing), _logger, cancellationToken);
@@ -699,7 +709,7 @@ public sealed partial class PoOrderService : IPoOrderService
 						}
 					}
 
-					// Legacy-aware Department / Project validation (shared rule — see MsRefLookupRules).
+					// Legacy-aware Department / Project validation (shared rule â€” see MsRefLookupRules).
 					Dictionary<string, string> refErrors = await ValidateDeptProjectAsync(
 						db, context.CompanyCode, context.BranchCode, priorDeptCode: null, priorProjId: null,
 						request.DeptCode, request.ProjId, cancellationToken);
@@ -791,6 +801,7 @@ public sealed partial class PoOrderService : IPoOrderService
 									BranchCode = context.BranchCode,
 									PoNo = issued.DocumentNumber,
 									PoRelNo = 1,
+                                    PoType = PoOrderPurpose.IsSubcon(request.PoType) ? PoOrderPurpose.Subcontracting : null,
 									Status = "NEW",
 									CreatedDate = _dates.Now,
 									CreatedBy = uid,
@@ -1267,6 +1278,20 @@ public sealed partial class PoOrderService : IPoOrderService
 						}
 						else
 						{
+                        if (!PoOrderPurpose.IsValidSelection(request.PoType) ||
+                            (!string.IsNullOrWhiteSpace(request.PoType) &&
+                             PoOrderPurpose.IsSubcon(request.PoType) != PoOrderPurpose.IsSubcon(header.PoType)))
+                        {
+                            await tx.RollbackAsync(cancellationToken);
+                            return PoOrderOperationResult.FailValidation("PO type cannot be changed after creation. Create a new PO instead.");
+                        }
+                        if (await HasSubconReferencesAsync(db, header, cancellationToken))
+                        {
+                            await tx.RollbackAsync(cancellationToken);
+                            return PoOrderOperationResult.Fail("This subcontracting PO has a linked subcontract document. Its revision and commercial terms are locked.");
+                        }
+                        // Never allow an older API client to omit the classification and bypass line validation.
+                        request.PoType = PoOrderPurpose.IsSubcon(header.PoType) ? PoOrderPurpose.Subcontracting : PoOrderPurpose.Normal;
 							itemTypes = await LoadItemTypesAsync(db, context.CompanyCode, header.Details.Select((PoOrderDetail x) => x.ICode).Concat<string>(request.Lines.Select((PoOrderLineDto x) => x.ICode)), cancellationToken);
 							if (IsForceClosed(header, itemTypes))
 							{
@@ -1329,7 +1354,7 @@ public sealed partial class PoOrderService : IPoOrderService
 					{
 						db.Entry(header).Property((PoOrder x) => x.RowVersion).OriginalValue = request.RowVersion;
 						Dictionary<short, PoOrderDetail> existingByLine = header.Details.ToDictionary((PoOrderDetail x) => x.Line, (PoOrderDetail x) => x);
-						// Legacy-aware Department / Project validation (shared rule — see MsRefLookupRules).
+						// Legacy-aware Department / Project validation (shared rule â€” see MsRefLookupRules).
 						Dictionary<string, string> refErrors = await ValidateDeptProjectAsync(
 							db, context.CompanyCode, context.BranchCode, header.DeptCode, header.ProjId,
 							request.DeptCode, request.ProjId, cancellationToken);
@@ -1384,6 +1409,7 @@ public sealed partial class PoOrderService : IPoOrderService
 											BranchCode = header.BranchCode,
 											PoNo = header.PoNo,
 											PoRelNo = (short)(header.PoRelNo + 1),
+                                            PoType = header.PoType,
 											Status = "NEW",
 											CreatedDate = _dates.Now,
 											CreatedBy = Truncate(context.UserId, 20),
@@ -1831,6 +1857,8 @@ public sealed partial class PoOrderService : IPoOrderService
 		}
 
 		await db.Entry(header).Collection((PoOrder x) => x.Details).LoadAsync(cancellationToken);
+        if (await HasSubconReferencesAsync(db, header, cancellationToken))
+            return (null, PoOrderOperationResult.Fail("This subcontracting PO has linked subcontract documents and cannot be changed by this action."));
 		if (!RowVersionsEqual(header.RowVersion, request.RowVersion))
 		{
 			return (Header: null, Result: PoOrderOperationResult.Fail("This Purchase Order was changed by another user. Reload before " + verb + ".", PoOrderErrorKind.Concurrency));
@@ -1888,14 +1916,15 @@ public sealed partial class PoOrderService : IPoOrderService
 				IReadOnlyDictionary<string, string?> itemTypes = await LoadItemTypesAsync(db, context.CompanyCode, header.Details.Select((PoOrderDetail x) => x.ICode), cancellationToken);
 				short? maxRel = await _repository.GetMaxRelNoAsync(db, context.CompanyCode, context.BranchCode, header.PoNo, cancellationToken);
 				IReadOnlyList<PoOrder> revisions = await _repository.ListRevisionsAsync(db, context.CompanyCode, context.BranchCode, header.PoNo, cancellationToken);
-				var canWrite = !approvalReadOnly;
+				var linkedSubcon = await HasSubconReferencesAsync(db, header, cancellationToken);
+                var canWrite = !approvalReadOnly && !linkedSubcon;
 				var canEdit = canWrite && await CanAsync("EDIT", cancellationToken);
                 var fieldRead = await ReadPoFieldViewsAsync(db, context, header, maxRel == header.PoRelNo,
                     canEdit && !IsForceClosed(header, itemTypes) && header.Status is ("NEW" or "OPEN" or "RECEIVED"), cancellationToken);
                 result = fieldRead.Error ?? PoOrderOperationResult.OkDocument(MapDocument(header, itemTypes,
                     maxRel == header.PoRelNo, revisions, canEdit, canWrite && await CanAsync("DELETE", cancellationToken),
                     canWrite && await CanAsync("CANCEL", cancellationToken), canEdit, canWrite && await CanAsync("CLOSE", cancellationToken),
-                    canWrite && await CanAsync("REOPEN", cancellationToken), fieldRead.Views));
+                    canWrite && await CanAsync("REOPEN", cancellationToken), fieldRead.Views, linkedSubcon));
 			}
 			end_get:;
 		}
@@ -1903,7 +1932,7 @@ public sealed partial class PoOrderService : IPoOrderService
 	}
 
 	/// <summary>
-	/// Legacy-aware Department / Project validation for the PO header (shared rule —
+	/// Legacy-aware Department / Project validation for the PO header (shared rule â€”
 	/// see MsRefLookupRules). Returns null when valid, otherwise the field error map.
 	/// </summary>
 	private static async Task<Dictionary<string, string>?> ValidateDeptProjectAsync(
@@ -1986,6 +2015,13 @@ public sealed partial class PoOrderService : IPoOrderService
 				errors[prefix + ".ICode"] = "Item was not found in stock or purchase item master.";
 				continue;
 			}
+            if (PoOrderPurpose.IsSubcon(request.PoType) &&
+                ((!resolved.IsIndirect && !PoOrderCalc.IsServiceIType(resolved.IType)) ||
+                 !string.IsNullOrWhiteSpace(src.PrNo) || !string.IsNullOrWhiteSpace(src.CjNo)))
+            {
+                errors[prefix + ".ICode"] = "Subcontracting POs require processing/service items, without normal PR or CJ5 links.";
+                continue;
+            }
 			decimal purchaseQty = PoOrderCalc.RoundQty((src.PoPurQty != 0m) ? src.PoPurQty : src.PoQty);
 
 			// Lifecycle gate (stock items only): a new line, a changed item or a quantity increase is
@@ -2070,7 +2106,7 @@ public sealed partial class PoOrderService : IPoOrderService
 			}
 			bool sameICode = existing != null && string.Equals(existing.ICode?.Trim(), iCode, StringComparison.OrdinalIgnoreCase);
 			// Trust the keyed PO unit price from the client. Only fall back to vendor/master
-			// resolution for a new line (or item change) when the request still has price 0 —
+			// resolution for a new line (or item change) when the request still has price 0 â€”
 			// that keeps API callers that omit price working, without wiping a typed price on save.
 			decimal unitPrice = src.PoUnitPrice != 0m || sameICode
 				? src.PoUnitPrice
@@ -2081,7 +2117,7 @@ public sealed partial class PoOrderService : IPoOrderService
 				errors[prefix + ".PoUnitPrice"] = "Unit price cannot be negative.";
 			}
 			decimal packSz = ((src.PackSz != 0m) ? src.PackSz : resolved.PackSz);
-			// §8.3 — a stock item whose purchase UOM differs from its standard UOM needs a real
+			// Â§8.3 â€” a stock item whose purchase UOM differs from its standard UOM needs a real
 			// positive factor; never silently repair a missing/zero factor to 1.
 			string poStdUom = TruncateOptional(src.StdUom, 10) ?? TruncateOptional(resolved.StdUom, 10);
 			if (!resolved.IsIndirect && !IvItemPackPolicy.SameUom(purchaseUom, poStdUom) && packSz <= 0m)
@@ -2126,7 +2162,7 @@ public sealed partial class PoOrderService : IPoOrderService
 					db, companyCode, branchCode, request.VendCode, currency, iCode, purchaseUom, stdQty, poStdUom, netAmount, cancellationToken);
 				if (priceBreach is not null && string.IsNullOrWhiteSpace(priceOverrideReason))
 				{
-					errors[prefix + ".PriceOverrideReason"] = $"Unit price exceeds supplier agreed price by +{priceBreach.VariancePct:n2}% (tolerance ±{priceBreach.TolerancePct:n2}%). Enter a price override reason.";
+					errors[prefix + ".PriceOverrideReason"] = $"Unit price exceeds supplier agreed price by +{priceBreach.VariancePct:n2}% (tolerance Â±{priceBreach.TolerancePct:n2}%). Enter a price override reason.";
 				}
 			}
 			prepared.Add(new PreparedLine
@@ -2508,6 +2544,16 @@ public sealed partial class PoOrderService : IPoOrderService
 
 		return null;
 	}
+
+    private static async Task<bool> HasSubconReferencesAsync(AppDbContext db, PoOrder header, CancellationToken ct)
+    {
+        // Ordinary POs must not depend on the optional Subcon schema.
+        if (!PoOrderPurpose.IsSubcon(header.PoType)) return false;
+        return await db.SubconDispatches.AsNoTracking().AnyAsync(x =>
+            x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo, ct)
+            || await db.SubconJobs.AsNoTracking().AnyAsync(x =>
+            x.CompanyCode == header.CompanyCode && x.BranchCode == header.BranchCode && x.PoNo == header.PoNo, ct);
+    }
 
 	private static bool HasAnyLineActivity(PoOrder header) =>
 		header.Details.Any(x => x.RecvQty > 0m || x.InvoicedQty > 0m || x.ReturnQty > 0m || x.ReturnQtyCn > 0m);
@@ -2968,6 +3014,7 @@ public sealed partial class PoOrderService : IPoOrderService
 		return new PoOrderListRow
 		{
 			PoNo = header.PoNo,
+            PoType = header.PoType,
 			PoRelNo = header.PoRelNo,
 			PoDate = header.PoDate,
 			Status = header.Status,
@@ -3000,7 +3047,7 @@ public sealed partial class PoOrderService : IPoOrderService
 		};
 	}
 
-	private PoOrderDocument MapDocument(PoOrder header, IReadOnlyDictionary<string, string?> itemTypes, bool isLatest, IReadOnlyList<PoOrder> revisions, bool canEdit, bool canDelete, bool canCancel, bool canRevise, bool canClose, bool canReopen, IReadOnlyList<PoExtensionFieldView> fields)
+	private PoOrderDocument MapDocument(PoOrder header, IReadOnlyDictionary<string, string?> itemTypes, bool isLatest, IReadOnlyList<PoOrder> revisions, bool canEdit, bool canDelete, bool canCancel, bool canRevise, bool canClose, bool canReopen, IReadOnlyList<PoExtensionFieldView> fields, bool linkedSubcon)
 	{
 		(decimal, decimal, decimal) tuple = PoOrderCalc.SumTotals(header.Details.Select((PoOrderDetail x) => (NetAmount: x.NetAmount, TaxAmount: x.TaxAmount)));
 		bool flag = IsForceClosed(header, itemTypes);
@@ -3009,6 +3056,8 @@ public sealed partial class PoOrderService : IPoOrderService
 		return new PoOrderDocument
 		{
 			PoNo = header.PoNo,
+            PoType = header.PoType,
+            HasSubconReferences = linkedSubcon,
             PoFields = fields,
             PoFieldSourceRevision = header.PoRelNo,
 			PoRelNo = header.PoRelNo,
@@ -3206,6 +3255,7 @@ public sealed partial class PoOrderService : IPoOrderService
 		return new PoOrderDocument
 		{
 			PoNo = poNo,
+            PoType = source.PoType,
 			PoRelNo = poRelNo,
 			IsLatest = true,
 			PoDate = _dates.Today.Date,
@@ -3284,7 +3334,7 @@ public sealed partial class PoOrderService : IPoOrderService
 	}
 
 	/// <summary>
-	/// Item Master primary purchase factor (plan §8.3). Identity purchase/standard UOM is exactly 1;
+	/// Item Master primary purchase factor (plan Â§8.3). Identity purchase/standard UOM is exactly 1;
 	/// a different UOM with no positive factor returns 0 so the line fails validation instead of being
 	/// silently repaired to 1.
 	/// </summary>
