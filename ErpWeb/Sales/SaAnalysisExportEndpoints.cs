@@ -30,11 +30,11 @@ public static class SaAnalysisExportEndpoints
     }
 
     private static async Task<IResult> ExportSummaryAsync(
-        [AsParameters] SaSalesAnalysisQuery query,
+        [AsParameters] SaSalesAnalysisExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken)
     {
-        var result = await analysis.GetSalesSummaryAsync(query, cancellationToken);
+        var result = await analysis.GetSalesSummaryAsync(request.ToQuery(), cancellationToken);
         if (!result.Succeeded)
         {
             return ToProblem(result.ErrorCode, result.Message);
@@ -80,11 +80,11 @@ public static class SaAnalysisExportEndpoints
     }
 
     private static async Task<IResult> ExportAttainmentAsync(
-        [AsParameters] SaSalesAnalysisQuery query,
+        [AsParameters] SaSalesAnalysisExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken)
     {
-        var result = await analysis.GetSalesRepAttainmentAsync(query, cancellationToken);
+        var result = await analysis.GetSalesRepAttainmentAsync(request.ToQuery(), cancellationToken);
         if (!result.Succeeded)
         {
             return ToProblem(result.ErrorCode, result.Message);
@@ -110,11 +110,11 @@ public static class SaAnalysisExportEndpoints
     }
 
     private static async Task<IResult> ExportQtConversionAsync(
-        [AsParameters] SaSalesAnalysisQuery query,
+        [AsParameters] SaSalesAnalysisExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken)
     {
-        var result = await analysis.GetQtConversionAsync(query, cancellationToken);
+        var result = await analysis.GetQtConversionAsync(request.ToQuery(), cancellationToken);
         if (!result.Succeeded)
         {
             return ToProblem(result.ErrorCode, result.Message);
@@ -164,22 +164,22 @@ public static class SaAnalysisExportEndpoints
     }
 
     private static async Task<IResult> ExportByItemAsync(
-        [AsParameters] SaSalesAnalysisQuery query,
+        [AsParameters] SaSalesAnalysisExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken) =>
-        await ExportDetailAsync(query, analysis, MenuCodes.SalesByItem, SaSalesDetailDimension.Item, "Item", cancellationToken);
+        await ExportDetailAsync(request.ToQuery(), analysis, MenuCodes.SalesByItem, SaSalesDetailDimension.Item, "Item", cancellationToken);
 
     private static async Task<IResult> ExportByCategoryAsync(
-        [AsParameters] SaSalesAnalysisQuery query,
+        [AsParameters] SaSalesAnalysisExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken) =>
-        await ExportDetailAsync(query, analysis, MenuCodes.SalesByCategory, SaSalesDetailDimension.Category, "Category", cancellationToken);
+        await ExportDetailAsync(request.ToQuery(), analysis, MenuCodes.SalesByCategory, SaSalesDetailDimension.Category, "Category", cancellationToken);
 
     private static async Task<IResult> ExportByWarehouseAsync(
-        [AsParameters] SaSalesAnalysisQuery query,
+        [AsParameters] SaSalesAnalysisExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken) =>
-        await ExportDetailAsync(query, analysis, MenuCodes.SalesByWarehouse, SaSalesDetailDimension.Warehouse, "Warehouse", cancellationToken);
+        await ExportDetailAsync(request.ToQuery(), analysis, MenuCodes.SalesByWarehouse, SaSalesDetailDimension.Warehouse, "Warehouse", cancellationToken);
 
     private static async Task<IResult> ExportDetailAsync(
         SaSalesAnalysisQuery query,
@@ -231,10 +231,11 @@ public static class SaAnalysisExportEndpoints
     }
 
     private static async Task<IResult> ExportPriceAnalysisAsync(
-        [AsParameters] SaPriceAnalysisQuery query,
+        [AsParameters] SaPriceAnalysisExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken)
     {
+        var query = request.ToQuery();
         var result = await analysis.GetPriceAnalysisAsync(query, cancellationToken);
         if (!result.Succeeded)
         {
@@ -322,10 +323,11 @@ public static class SaAnalysisExportEndpoints
         value is decimal v ? v.ToString("0.####", CultureInfo.InvariantCulture) : string.Empty;
 
     private static async Task<IResult> ExportGrossProfitAsync(
-        [AsParameters] SaGrossProfitAnalysisQuery query,
+        [AsParameters] SaGrossProfitExportRequest request,
         [FromServices] ISaSalesAnalysisService analysis,
         CancellationToken cancellationToken)
     {
+        var query = request.ToQuery();
         var result = await analysis.GetGrossProfitAnalysisAsync(query, cancellationToken);
         if (!result.Succeeded)
         {
@@ -460,5 +462,114 @@ public static class SaAnalysisExportEndpoints
         }
 
         return $"\"{text.Replace("\"", "\"\"")}\"";
+    }
+
+    /// <summary>
+    /// Minimal API <see cref="AsParametersAttribute"/> treats non-nullable value-type properties as
+    /// required query parameters even when they have property initializers, so every optional export
+    /// filter must be nullable here and materialized with defaults via <see cref="ToQuery"/>.
+    /// </summary>
+    private sealed class SaSalesAnalysisExportRequest
+    {
+        public DateTime? DateFrom { get; set; }
+        public DateTime? DateTo { get; set; }
+        public SaSalesSummaryDimension? Dimension { get; set; }
+        public string? SalesmanCode { get; set; }
+        public string? CustCode { get; set; }
+        public string? AreaCode { get; set; }
+        public string? IndustryCode { get; set; }
+        public string? ChannelCode { get; set; }
+        public string? CustType { get; set; }
+        public string? CustGroupCode { get; set; }
+        public string? CustSource { get; set; }
+        public string? BranchCode { get; set; }
+        public bool? GroupQtBySalesRep { get; set; }
+        public string? ItemCode { get; set; }
+        public string? Warehouse { get; set; }
+        public string? ClassCode { get; set; }
+
+        public SaSalesAnalysisQuery ToQuery() => new()
+        {
+            DateFrom = DateFrom,
+            DateTo = DateTo,
+            Dimension = Dimension ?? SaSalesSummaryDimension.Salesman,
+            SalesmanCode = SalesmanCode,
+            CustCode = CustCode,
+            AreaCode = AreaCode,
+            IndustryCode = IndustryCode,
+            ChannelCode = ChannelCode,
+            CustType = CustType,
+            CustGroupCode = CustGroupCode,
+            CustSource = CustSource,
+            BranchCode = BranchCode,
+            GroupQtBySalesRep = GroupQtBySalesRep ?? false,
+            ItemCode = ItemCode,
+            Warehouse = Warehouse,
+            ClassCode = ClassCode
+        };
+    }
+
+    private sealed class SaPriceAnalysisExportRequest
+    {
+        public DateTime? DateFrom { get; set; }
+        public DateTime? DateTo { get; set; }
+        public string? ItemCode { get; set; }
+        public string? ClassCode { get; set; }
+        public string? Brand { get; set; }
+        public string? CustCode { get; set; }
+        public string? CustGroupCode { get; set; }
+        public string? SalesmanCode { get; set; }
+        public string? PricingSource { get; set; }
+        public bool? OverridesOnly { get; set; }
+        public string? BranchCode { get; set; }
+        public SaPriceAnalysisExportSection? ExportSection { get; set; }
+
+        public SaPriceAnalysisQuery ToQuery() => new()
+        {
+            DateFrom = DateFrom,
+            DateTo = DateTo,
+            ItemCode = ItemCode,
+            ClassCode = ClassCode,
+            Brand = Brand,
+            CustCode = CustCode,
+            CustGroupCode = CustGroupCode,
+            SalesmanCode = SalesmanCode,
+            PricingSource = PricingSource,
+            OverridesOnly = OverridesOnly ?? false,
+            BranchCode = BranchCode,
+            ExportSection = ExportSection ?? SaPriceAnalysisExportSection.Items
+        };
+    }
+
+    private sealed class SaGrossProfitExportRequest
+    {
+        public DateTime? DateFrom { get; set; }
+        public DateTime? DateTo { get; set; }
+        public string? InvoiceNo { get; set; }
+        public string? CustCode { get; set; }
+        public string? ItemCode { get; set; }
+        public string? ClassCode { get; set; }
+        public string? SalesmanCode { get; set; }
+        public string? ProjId { get; set; }
+        public bool? OverridesOnly { get; set; }
+        public SaGrossProfitExceptionMode? ExceptionMode { get; set; }
+        public decimal? LowMarginThresholdPercent { get; set; }
+        public SaGrossProfitExportSection? ExportSection { get; set; }
+
+        public SaGrossProfitAnalysisQuery ToQuery() => new()
+        {
+            DateFrom = DateFrom,
+            DateTo = DateTo,
+            InvoiceNo = InvoiceNo,
+            CustCode = CustCode,
+            ItemCode = ItemCode,
+            ClassCode = ClassCode,
+            SalesmanCode = SalesmanCode,
+            ProjId = ProjId,
+            OverridesOnly = OverridesOnly ?? false,
+            ExceptionMode = ExceptionMode ?? SaGrossProfitExceptionMode.All,
+            LowMarginThresholdPercent = LowMarginThresholdPercent ?? SaGrossProfitAnalysisQuery.DefaultLowMarginThresholdPercent,
+            ExportSection = ExportSection ?? SaGrossProfitExportSection.Lines
+        };
     }
 }

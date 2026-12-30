@@ -356,7 +356,7 @@
                                     <DxTextBox @bind-Text="@Model.Brand" maxlength="50" />
                                     @FieldError(nameof(IvStockMasterEditVm.Brand))
                                 </div>
-                                <div class="iv-field iv-stock-field--wide">
+                                <div class="iv-field">
                                     <label class="iv-field__label">Status</label>
                                     <DxComboBox Data="@LifecycleOptions"
                                                 TData="IvLifecycleOption"

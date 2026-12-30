@@ -45,7 +45,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportCustomerTransactionsAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -82,12 +82,12 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportCustomerHistoryAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
         var result = await inquiry.GetCustomerSalesHistoryAsync(
-            MenuCodes.SalesCustomerTransaction, query, cancellationToken);
+            MenuCodes.SalesCustomerTransaction, query.ToQuery(), cancellationToken);
         if (!result.Succeeded)
         {
             return ToProblem(result.ErrorCode, result.Message);
@@ -113,7 +113,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportQtStatusAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -152,7 +152,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportSoOutstandingAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -201,7 +201,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportDoStatusAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -244,7 +244,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportDocumentRelationshipAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -281,7 +281,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportCdnAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -320,7 +320,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportEInvoiceAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -358,7 +358,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportEInvoiceReconciliationAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -393,7 +393,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportInvoiceInquiryAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -442,7 +442,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportSoTransactionsAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -497,7 +497,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportPriceHistoryAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -550,17 +550,64 @@ public static class SaInquiryExportEndpoints
         return Csv(rows, "SaSalesPriceHistory");
     }
 
-    private static SaInquiryQuery ForExport(SaInquiryQuery query)
+    private static SaInquiryQuery ForExport(SaInquiryExportRequest request)
     {
+        var query = request.ToQuery();
         query.Skip = 0;
         query.Take = MaxExportRows;
         return query;
     }
 
+    private sealed class SaInquiryExportRequest
+    {
+        public DateTime? DateFrom { get; set; }
+        public DateTime? DateTo { get; set; }
+        public string? CustCode { get; set; }
+        public string? SalesmanCode { get; set; }
+        public string? BranchCode { get; set; }
+        public string? Status { get; set; }
+        public string? Type { get; set; }
+        public string? SearchText { get; set; }
+        public string? ItemCode { get; set; }
+        public int? Skip { get; set; }
+        public int? Take { get; set; }
+        public DateTime? AsOfDate { get; set; }
+        public bool? OverdueOnly { get; set; }
+        public string? Bucket { get; set; }
+        public string? InvoiceState { get; set; }
+        public bool? PendingOnly { get; set; }
+        public bool? ExpiringSoonOnly { get; set; }
+        public bool? ExpiredOnly { get; set; }
+        public bool? CurrentOnly { get; set; }
+
+        public SaInquiryQuery ToQuery() => new()
+        {
+            DateFrom = DateFrom,
+            DateTo = DateTo,
+            CustCode = CustCode,
+            SalesmanCode = SalesmanCode,
+            BranchCode = BranchCode,
+            Status = Status,
+            Type = Type,
+            SearchText = SearchText,
+            ItemCode = ItemCode,
+            Skip = Skip ?? 0,
+            Take = Take ?? 0,
+            AsOfDate = AsOfDate,
+            OverdueOnly = OverdueOnly ?? false,
+            Bucket = Bucket,
+            InvoiceState = InvoiceState,
+            PendingOnly = PendingOnly ?? false,
+            ExpiringSoonOnly = ExpiringSoonOnly ?? false,
+            ExpiredOnly = ExpiredOnly ?? false,
+            CurrentOnly = CurrentOnly ?? false
+        };
+    }
+
     // ================== Sales Monitor — Phase A exports ==================
 
     private static async Task<IResult> ExportSoAgeingAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -617,7 +664,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportNotFullyInvoicedAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -669,7 +716,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportQtExpiryAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -715,7 +762,7 @@ public static class SaInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportEInvoiceActionAsync(
-        [AsParameters] SaInquiryQuery query,
+        [AsParameters] SaInquiryExportRequest query,
         [FromServices] ISaSalesInquiryService inquiry,
         CancellationToken cancellationToken)
     {

@@ -15,3 +15,4 @@
   <Project Path="ErpWeb.Extensions.TestFixtures.Fields/ErpWeb.Extensions.TestFixtures.Fields.csproj" />
   <Project Path="ErpWeb.Extensions.TestFixtures.PoFields/ErpWeb.Extensions.TestFixtures.PoFields.csproj" />
 </Solution>
+

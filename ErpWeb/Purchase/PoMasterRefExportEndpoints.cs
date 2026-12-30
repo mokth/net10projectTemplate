@@ -59,12 +59,34 @@ public static class PoMasterRefExportEndpoints
     }
 
     private static async Task<IResult> ExportVendorByItemsAsync(
-        [AsParameters] PoVendorByItemQuery query,
+        [AsParameters] PoVendorByItemExportRequest query,
         [FromServices] IPoMasterRefService masters,
         CancellationToken cancellationToken)
     {
-        var result = await masters.ExportVendorByItemsAsync(query, cancellationToken);
+        var result = await masters.ExportVendorByItemsAsync(query.ToQuery(), cancellationToken);
         return ToFile(result, "PoSupplierPriceList", PoMasterRefExportWorkbooks.BuildVendorByItems);
+    }
+
+    private sealed class PoVendorByItemExportRequest
+    {
+        public string? SearchText { get; set; }
+        public string? VendorCode { get; set; }
+        public string? ItemCode { get; set; }
+        public string? Currency { get; set; }
+        public string? Status { get; set; }
+        public int? Skip { get; set; }
+        public int? Take { get; set; }
+
+        public PoVendorByItemQuery ToQuery() => new()
+        {
+            SearchText = SearchText,
+            VendorCode = VendorCode,
+            ItemCode = ItemCode,
+            Currency = Currency,
+            Status = Status,
+            Skip = Skip ?? 0,
+            Take = Take ?? 50
+        };
     }
 
     private static IResult ToFile<TRow>(

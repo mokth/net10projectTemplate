@@ -20,11 +20,11 @@ public static class PoProcurementKpiEndpoints
     }
 
     private static async Task<IResult> ExportSummaryAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportEndpoints.PoInquiryExportRequest request,
         [FromServices] IPoProcurementKpiService kpis,
         CancellationToken cancellationToken)
     {
-        var result = await kpis.GetSummaryAsync(query, cancellationToken);
+        var result = await kpis.GetSummaryAsync(request.ToQuery(), cancellationToken);
         if (!result.Succeeded || result.Data is null)
         {
             return ToProblem(result.ErrorCode, result.Message);
@@ -61,7 +61,7 @@ public static class PoProcurementKpiEndpoints
     }
 
     private static async Task<IResult> ExportSupplierDeliveryAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportEndpoints.PoInquiryExportRequest request,
         [FromServices] IPoPurchaseInquiryService inquiry,
         [FromServices] IConfiguration configuration,
         CancellationToken cancellationToken)
@@ -71,6 +71,7 @@ public static class PoProcurementKpiEndpoints
             return Results.Forbid();
         }
 
+        var query = request.ToQuery();
         query.WorkbenchPreset = PoInquiryWorkbenchPresets.All;
         query.Skip = 0;
         query.Take = MaxExportRows;

@@ -55,6 +55,8 @@
 .iv-stock-fields {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
+    align-content: start;
+    align-items: start;
     gap: 14px 16px;
     min-width: 0;
 }

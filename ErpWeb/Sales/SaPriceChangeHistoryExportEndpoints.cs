@@ -17,11 +17,11 @@ public static class SaPriceChangeHistoryExportEndpoints
     }
 
     private static async Task<IResult> ExportAsync(
-        [AsParameters] SaPriceChangeHistoryQuery query,
+        [AsParameters] SaPriceChangeHistoryExportRequest query,
         [FromServices] ISaPriceChangeHistoryService history,
         CancellationToken cancellationToken)
     {
-        var result = await history.ExportAsync(query, cancellationToken);
+        var result = await history.ExportAsync(query.ToQuery(), cancellationToken);
         if (!result.Succeeded)
         {
             return result.ErrorCode switch
@@ -90,5 +90,53 @@ public static class SaPriceChangeHistoryExportEndpoints
         return text.IndexOfAny([',', '"', '\r', '\n']) < 0
             ? text
             : $"\"{text.Replace("\"", "\"\"")}\"";
+    }
+
+    private sealed class SaPriceChangeHistoryExportRequest
+    {
+        public DateTime? ChangedDateFromUtc { get; set; }
+        public DateTime? ChangedDateToUtc { get; set; }
+        public DateTime? EffectiveDateFrom { get; set; }
+        public DateTime? EffectiveDateTo { get; set; }
+        public string? Origin { get; set; }
+        public string? TargetType { get; set; }
+        public string? ChangeKind { get; set; }
+        public string? ItemCode { get; set; }
+        public string? ItemType { get; set; }
+        public string? ItemClass { get; set; }
+        public string? ItemSubClass { get; set; }
+        public string? Brand { get; set; }
+        public string? CustCode { get; set; }
+        public string? CustType { get; set; }
+        public string? CustGroup { get; set; }
+        public string? CustPriceCode { get; set; }
+        public string? ChangedBy { get; set; }
+        public string? ReasonSearch { get; set; }
+        public int? Skip { get; set; }
+        public int? Take { get; set; }
+
+        public SaPriceChangeHistoryQuery ToQuery() => new()
+        {
+            ChangedDateFromUtc = ChangedDateFromUtc,
+            ChangedDateToUtc = ChangedDateToUtc,
+            EffectiveDateFrom = EffectiveDateFrom,
+            EffectiveDateTo = EffectiveDateTo,
+            Origin = Origin,
+            TargetType = TargetType,
+            ChangeKind = ChangeKind,
+            ItemCode = ItemCode,
+            ItemType = ItemType,
+            ItemClass = ItemClass,
+            ItemSubClass = ItemSubClass,
+            Brand = Brand,
+            CustCode = CustCode,
+            CustType = CustType,
+            CustGroup = CustGroup,
+            CustPriceCode = CustPriceCode,
+            ChangedBy = ChangedBy,
+            ReasonSearch = ReasonSearch,
+            Skip = Skip ?? 0,
+            Take = Take ?? SaPriceChangeHistoryLimits.DefaultPageSize
+        };
     }
 }

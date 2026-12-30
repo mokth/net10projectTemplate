@@ -25,10 +25,10 @@
             Icon="fa-solid fa-list-check" />
     </Menu>
     <Menu Code="INV_TRANSACTIONS" Name="Transactions" SortOrder="2" Icon="fa-solid fa-arrows-rotate">
-      <Menu Code="INV_MISC_RECEIPT" Name="Miscellaneous Receipt" Route="/inventory/misc-receipt" SortOrder="1"
-            Icon="fa-solid fa-arrow-down" />
-      <Menu Code="INV_GOODS_RECEIPT" Name="Goods Receipt" Route="/inventory/goods-receipts" SortOrder="2"
-            Icon="fa-solid fa-truck-ramp-box" />
+	  <Menu Code="INV_GOODS_RECEIPT" Name="Goods Receipt" Route="/inventory/goods-receipts" SortOrder="1"
+					Icon="fa-solid fa-truck-ramp-box" />      
+      <Menu Code="INV_MISC_RECEIPT" Name="Miscellaneous Receipt" Route="/inventory/misc-receipt" SortOrder="2"
+            Icon="fa-solid fa-arrow-down" />      
       <Menu Code="INV_MISC_ISSUE" Name="Miscellaneous Issue" Route="/inventory/misc-issue" SortOrder="3"
             Icon="fa-solid fa-arrow-up" />
       <Menu Code="INV_STOCK_TRANSFER" Name="Stock Transfer" Route="/inventory/stock-transfer" SortOrder="4"
@@ -135,9 +135,11 @@
             Icon="fa-solid fa-file-lines" />
       <Menu Code="SA_DR" Name="Delivery Request" Route="/sales/delivery-requests" SortOrder="3"
             Icon="fa-solid fa-boxes-packing" />
-      <Menu Code="SA_INVOICE" Name="Invoice" Route="/sales/invoices" SortOrder="4"
+		
+      <Menu Code="SA_INVOICE" Name="Invoice" Route="/sales/invoices" SortOrder="5"
             Icon="fa-solid fa-file-invoice-dollar" />
-      <Menu Code="SA_DO" Name="Delivery Order" Route="/sales/delivery-orders" SortOrder="5"
+		
+      <Menu Code="SA_DO" Name="Delivery Order" Route="/sales/delivery-orders" SortOrder="4"
             Icon="fa-solid fa-truck" />
       <Menu Code="SA_CN" Name="Credit Note" Route="/sales/credit-notes" SortOrder="6"
             Icon="fa-solid fa-file-circle-minus" />

@@ -48,7 +48,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportPoOutstandingAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -102,7 +102,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportWorkbenchPrAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         [FromServices] IConfiguration configuration,
         CancellationToken cancellationToken)
@@ -142,7 +142,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportWorkbenchOverdueAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         [FromServices] IConfiguration configuration,
         CancellationToken cancellationToken)
@@ -182,7 +182,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportWorkbenchDueSoonAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         [FromServices] IConfiguration configuration,
         CancellationToken cancellationToken)
@@ -220,7 +220,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportWorkbenchRniAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         [FromServices] IConfiguration configuration,
         CancellationToken cancellationToken)
@@ -259,7 +259,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportPrStatusAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -304,7 +304,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportSupplierTransactionsAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -343,12 +343,12 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportSupplierHistoryAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
         var result = await inquiry.GetSupplierPurchaseHistoryAsync(
-            MenuCodes.PurchaseSupplierTransaction, query, cancellationToken);
+            MenuCodes.PurchaseSupplierTransaction, query.ToQuery(), cancellationToken);
         if (!result.Succeeded)
         {
             return ToProblem(result.ErrorCode, result.Message);
@@ -374,7 +374,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportInvoicesAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -415,7 +415,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportCdnAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -454,7 +454,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportDocumentRelationshipAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -492,7 +492,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportEInvoiceAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -531,7 +531,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportEInvoiceReconciliationAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -566,7 +566,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportPriceHistoryAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -620,10 +620,11 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportCostVarianceAsync(
-        [AsParameters] PurchaseCostInquiryQuery query,
+        [AsParameters] PurchaseCostInquiryExportRequest request,
         [FromServices] IPurchaseCostInquiryService costInquiry,
         CancellationToken cancellationToken)
     {
+        var query = request.ToQuery();
         query.Skip = 0;
         query.Take = MaxExportRows;
         var result = await costInquiry.SearchAuthorizedAsync(
@@ -679,7 +680,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportPriceCreepAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -727,7 +728,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportSupplierBenchmarkAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -781,7 +782,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportTradingMarginErosionAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -830,7 +831,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportBomMarginImpactAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -880,7 +881,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportMatchingAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -932,7 +933,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportDeliveryPerformanceLinesAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -995,7 +996,7 @@ public static class PoInquiryExportEndpoints
     }
 
     private static async Task<IResult> ExportDeliveryPerformanceSummaryAsync(
-        [AsParameters] PoInquiryQuery query,
+        [AsParameters] PoInquiryExportRequest query,
         [FromServices] IPoPurchaseInquiryService inquiry,
         CancellationToken cancellationToken)
     {
@@ -1046,11 +1047,86 @@ public static class PoInquiryExportEndpoints
         return Csv(rows, "PoDeliveryPerformanceSummary");
     }
 
-    private static PoInquiryQuery ForExport(PoInquiryQuery query)
+    private static PoInquiryQuery ForExport(PoInquiryExportRequest request)
     {
+        var query = request.ToQuery();
         query.Skip = 0;
         query.Take = MaxExportRows;
         return query;
+    }
+
+    internal sealed class PoInquiryExportRequest
+    {
+        public DateTime? DateFrom { get; set; }
+        public DateTime? DateTo { get; set; }
+        public string? SuppCode { get; set; }
+        public string? BuyerCode { get; set; }
+        public string? Status { get; set; }
+        public string? Type { get; set; }
+        public string? SearchText { get; set; }
+        public string? BranchCode { get; set; }
+        public string? ItemCode { get; set; }
+        public string? Currency { get; set; }
+        public string? Warehouse { get; set; }
+        public string? DeliveryDateBasis { get; set; }
+        public string? WorkbenchPreset { get; set; }
+        public DateTime? AsOfDate { get; set; }
+        public bool? NetCreditNotes { get; set; }
+        public int? BaselineMonths { get; set; }
+        public decimal? TargetMarginPct { get; set; }
+        public int? Skip { get; set; }
+        public int? Take { get; set; }
+
+        public PoInquiryQuery ToQuery() => new()
+        {
+            DateFrom = DateFrom,
+            DateTo = DateTo,
+            SuppCode = SuppCode,
+            BuyerCode = BuyerCode,
+            Status = Status,
+            Type = Type,
+            SearchText = SearchText,
+            BranchCode = BranchCode,
+            ItemCode = ItemCode,
+            Currency = Currency,
+            Warehouse = Warehouse,
+            DeliveryDateBasis = DeliveryDateBasis,
+            WorkbenchPreset = WorkbenchPreset,
+            AsOfDate = AsOfDate,
+            NetCreditNotes = NetCreditNotes ?? false,
+            BaselineMonths = BaselineMonths ?? 3,
+            TargetMarginPct = TargetMarginPct ?? 15m,
+            Skip = Skip ?? 0,
+            Take = Take ?? 0
+        };
+    }
+
+    private sealed class PurchaseCostInquiryExportRequest
+    {
+        public DateTime? DateFrom { get; set; }
+        public DateTime? DateTo { get; set; }
+        public string? VendorCode { get; set; }
+        public string? PoNo { get; set; }
+        public string? ItemCode { get; set; }
+        public string? PiDocNo { get; set; }
+        public string? Preset { get; set; }
+        public bool? IncludeUnresolvedRows { get; set; }
+        public int? Skip { get; set; }
+        public int? Take { get; set; }
+
+        public PurchaseCostInquiryQuery ToQuery() => new()
+        {
+            DateFrom = DateFrom,
+            DateTo = DateTo,
+            VendorCode = VendorCode,
+            PoNo = PoNo,
+            ItemCode = ItemCode,
+            PiDocNo = PiDocNo,
+            Preset = Preset,
+            IncludeUnresolvedRows = IncludeUnresolvedRows ?? true,
+            Skip = Skip ?? 0,
+            Take = Take ?? 50
+        };
     }
 
     private static IResult TooManyRows(int total) =>
