@@ -57,6 +57,8 @@ public sealed partial class MachineScheduleAdvancedPlanningService
         var changedMachineIds = new HashSet<long>();
         var setByMachine = new Dictionary<long, ProductionMachineScheduleSegmentSet>();
         var orderedPlannedByMachine = new Dictionary<long, List<PlannedSegment>>();
+        if (plan.DestinationMachine is { } destination)
+            plan.TargetOperation.RemainingScheduleMachineId = destination.IsSelected ? null : destination.Uid;
 
         // Stage 1 (set-first ordering): update machine revisions/summaries, remove old allocations,
         // and create new current SegmentSets FIRST so every inserted segment (especially USER_WINDOW
@@ -66,6 +68,15 @@ public sealed partial class MachineScheduleAdvancedPlanningService
         {
             if (!machineById.TryGetValue(machineId, out var machine))
                 continue;
+            var existingAllocations = await db.ProductionMachineScheduleAllocations
+                .Where(x => x.WorkOrderMachineId == machineId)
+                .ToListAsync(cancellationToken);
+            await MachineScheduleSegmentPersistence.RemoveAllocationLinksAsync(
+                db, existingAllocations, cancellationToken);
+            db.ProductionMachineScheduleAllocations.RemoveRange(existingAllocations);
+            if (plan.DestinationMachine is not null && machineId == plan.TargetMachine.Uid)
+                continue;
+
             var machinePlanned = plan.SegmentsByMachine.TryGetValue(machineId, out var plannedSegments)
                 ? plannedSegments
                     .OrderBy(x => x.Start)
@@ -90,7 +101,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                         || machine.Operation.ScrapQty != 0m || machine.Operation.RejectQty != 0m
                         || machine.Operation.HoldQty != 0m || machine.Operation.InputQty != 0m
                         || machine.Operation.TransferredQty != 0m);
-                if (executed && oldMachineStart is DateTime oldStart && oldStart < start)
+                if (plan.DestinationMachine is null && executed && oldMachineStart is DateTime oldStart && oldStart < start)
                     start = oldStart;
 
                 var horizonStart = machinePlanned.Min(x => x.HorizonStart)
@@ -129,7 +140,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                 ?? throw new InvalidOperationException("Affected machine has no Work Order operation.");
             var order = operation.WorkOrder
                 ?? throw new InvalidOperationException("Affected machine has no Work Order.");
-            var mode = plan.Action == MachineScheduleAdvancedAction.ReplanRemaining
+            var mode = plan.Action is MachineScheduleAdvancedAction.ReplanRemaining or MachineScheduleAdvancedAction.MoveRemaining
                 ? ProductionMachineScheduleSegmentSetModes.RemainingOnly
                 : priorSetsByMachine.TryGetValue(machineId, out var previousSet)
                     ? previousSet.Mode
@@ -150,12 +161,6 @@ public sealed partial class MachineScheduleAdvancedPlanningService
             db.ProductionMachineScheduleSegmentSets.Add(set);
             setByMachine[machineId] = set;
 
-            var existingAllocations = await db.ProductionMachineScheduleAllocations
-                .Where(x => x.WorkOrderMachineId == machineId)
-                .ToListAsync(cancellationToken);
-            await MachineScheduleSegmentPersistence.RemoveAllocationLinksAsync(
-                db, existingAllocations, cancellationToken);
-            db.ProductionMachineScheduleAllocations.RemoveRange(existingAllocations);
         }
 
         // Persist new SegmentSets and allocation deletions so SegmentSet.Uid exists before segment INSERT.
@@ -371,6 +376,9 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                 plan.RequestedQty,
                 plan.ScheduledQty,
                 plan.RestartOverheadSeconds,
+                SourceMachineId = plan.DestinationMachine is not null ? (long?)plan.TargetMachine.Uid : null,
+                DestinationMachineId = plan.DestinationMachine?.Uid,
+                plan.CurrentIntervals,
                 plan.HasUnscheduledRemaining,
                 AffectedWorkOrderIds = plan.AffectedWorkOrderIds,
                 Segments = plan.AllSegments.Select(x => new

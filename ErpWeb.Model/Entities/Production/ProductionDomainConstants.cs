@@ -59,6 +59,7 @@ public static class ProductionAuditEventTypes
     public const string ScheduleHoldApplied = "SCHEDULE_HOLD_APPLIED";
     public const string ScheduleHoldReleased = "SCHEDULE_HOLD_RELEASED";
     public const string ScheduleRemainingReplanned = "SCHEDULE_REMAINING_REPLANNED";
+    public const string ScheduleRemainingMoved = "SCHEDULE_REMAINING_MOVED";
     public const string ScheduleMaintenanceReplanned = "SCHEDULE_MAINTENANCE_REPLANNED";
     public const string ScheduleMultiSlotPlanned = "SCHEDULE_MULTI_SLOT_PLANNED";
     public const string MachineSelected = "MACHINE_SELECTED";

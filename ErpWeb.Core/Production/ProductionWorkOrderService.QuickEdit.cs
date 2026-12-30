@@ -2,6 +2,7 @@ using System.Text.Json;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Inventory.Lifecycle;
 using ErpWeb.Core.Menus;
+using ErpWeb.Core.StockLedger;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Planning;
@@ -25,6 +26,7 @@ public sealed partial class ProductionWorkOrderService
         }
 
         var scope = auth.Scope!;
+        var canViewCost = await _accessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.ViewCost, cancellationToken);
         var number = Normalize(workOrderNo);
         if (number.Length == 0 || workOrderOperationId <= 0)
         {
@@ -65,7 +67,15 @@ public sealed partial class ProductionWorkOrderService
             operation.Machines.Select(m => Normalize(m.MachineCode)),
             StringComparer.OrdinalIgnoreCase);
 
+        var processCode = Normalize(operation.OperationCode);
+        var masterMachines = await db.PrMachines.AsNoTracking()
+            .Where(m => m.CompCode == scope.CompanyCode && m.Active && m.ProcessCd == processCode)
+            .OrderBy(m => m.MachineCd)
+            .ToListAsync(cancellationToken);
+        var eligibleCodes = masterMachines.Select(m => Normalize(m.MachineCd)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var candidates = operation.Machines
+            .Where(m => m.IsSelected || eligibleCodes.Contains(Normalize(m.MachineCode)))
             .OrderByDescending(m => m.IsSelected)
             .ThenBy(m => m.Priority)
             .ThenBy(m => m.MachineCode, StringComparer.Ordinal)
@@ -83,16 +93,9 @@ public sealed partial class ProductionWorkOrderService
                 SetupSeconds = m.SetupSeconds,
                 ConversionSeconds = m.ConversionSeconds,
                 QueueSeconds = m.QueueSeconds,
-                MachineRatePerHour = m.MachineRatePerHour
+                MachineRatePerHour = canViewCost ? m.MachineRatePerHour : 0m
             })
             .ToList();
-
-        var processCode = Normalize(operation.OperationCode);
-        var masterMachines = await db.PrMachines
-            .AsNoTracking()
-            .Where(m => m.CompCode == scope.CompanyCode && m.Active && m.ProcessCd == processCode)
-            .OrderBy(m => m.MachineCd)
-            .ToListAsync(cancellationToken);
 
         foreach (var master in masterMachines)
         {
@@ -116,7 +119,7 @@ public sealed partial class ProductionWorkOrderService
                 SetupSeconds = master.StartupTime is > 0 ? IvQty.Round((decimal)master.StartupTime.Value) : baseline?.SetupSeconds ?? 0m,
                 ConversionSeconds = master.ConversionTime is > 0 ? IvQty.Round((decimal)master.ConversionTime.Value) : baseline?.ConversionSeconds ?? 0m,
                 QueueSeconds = master.QueueTime is > 0 ? IvQty.Round((decimal)master.QueueTime.Value) : baseline?.QueueSeconds ?? 0m,
-                MachineRatePerHour = master.HourlyCost >= 0m ? master.HourlyCost : 0m
+                MachineRatePerHour = canViewCost && master.HourlyCost >= 0m ? master.HourlyCost : 0m
             });
         }
 
@@ -134,6 +137,7 @@ public sealed partial class ProductionWorkOrderService
                 auth.Error.Value.Code, auth.Error.Value.Message);
         }
 
+        var canViewCost = await _accessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.ViewCost, cancellationToken);
         var code = Normalize(operationCode);
         if (code.Length == 0)
         {
@@ -161,7 +165,7 @@ public sealed partial class ProductionWorkOrderService
                 SetupSeconds = m.StartupTime is > 0 ? IvQty.Round((decimal)m.StartupTime.Value) : 0m,
                 ConversionSeconds = m.ConversionTime is > 0 ? IvQty.Round((decimal)m.ConversionTime.Value) : 0m,
                 QueueSeconds = m.QueueTime is > 0 ? IvQty.Round((decimal)m.QueueTime.Value) : 0m,
-                MachineRatePerHour = m.HourlyCost >= 0m ? m.HourlyCost : 0m
+                MachineRatePerHour = canViewCost && m.HourlyCost >= 0m ? m.HourlyCost : 0m
             })
             .ToList();
 
@@ -206,6 +210,12 @@ public sealed partial class ProductionWorkOrderService
                 IvMasterErrorCode.NotFound, "Work Order not found.");
         }
 
+        if (!string.IsNullOrWhiteSpace(request.ReviewedSchedule) && header.Status != ProductionWorkOrderStatuses.Released)
+        {
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
+                IvMasterErrorCode.Concurrency, "Work Order status changed. Reload before switching machine.");
+        }
+
         if (string.Equals(header.Status, ProductionWorkOrderStatuses.Draft, StringComparison.OrdinalIgnoreCase))
         {
             return await SwitchDraftMachineCoreAsync(db, scope, request, cancellationToken);
@@ -247,6 +257,7 @@ public sealed partial class ProductionWorkOrderService
                 db, scope, entity, operation,
                 request.WorkOrderMachineId, request.TargetMachineCode,
                 request.CycleSeconds, request.OutputPerCycle,
+                request.Reason,
                 cancellationToken);
             if (!applied.Changed)
             {
@@ -316,6 +327,7 @@ public sealed partial class ProductionWorkOrderService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            await AcquireReleasedQuickEditStockLockAsync(db, scope, cancellationToken);
             var selectedCodes = await db.ProductionWorkOrderMachines.AsNoTracking()
                 .Where(x => x.Operation != null && x.Operation.WorkOrderId == workOrderId && x.IsSelected)
                 .Select(x => x.MachineCode)
@@ -332,7 +344,8 @@ public sealed partial class ProductionWorkOrderService
             if (targetCodeSeed.Length == 0 && request.WorkOrderMachineId is > 0)
             {
                 targetCodeSeed = Normalize(await db.ProductionWorkOrderMachines.AsNoTracking()
-                    .Where(x => x.Uid == request.WorkOrderMachineId.Value)
+                    .Where(x => x.Uid == request.WorkOrderMachineId.Value && x.OperationId == request.WorkOrderOperationId
+                        && x.Operation != null && x.Operation.WorkOrderId == workOrderId)
                     .Select(x => x.MachineCode)
                     .FirstOrDefaultAsync(cancellationToken));
             }
@@ -367,25 +380,9 @@ public sealed partial class ProductionWorkOrderService
                 throw new WorkOrderCommandException(IvMasterErrorCode.Concurrency, ex.Message);
             }
 
-            var entity = await LoadAggregateAsync(db, scope, Normalize(request.WorkOrderNo), tracking: true, cancellationToken)
-                ?? throw new WorkOrderCommandException(IvMasterErrorCode.NotFound, "Work Order not found.");
-
-            if (!string.Equals(entity.Status, ProductionWorkOrderStatuses.Released, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation, "Work Order status changed. Reload before switching machine.");
-            }
-
-            if (!entity.RowVersion.SequenceEqual(request.RowVersion))
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Concurrency,
-                    ProductionReadinessErrorCodes.ConcurrencyConflict + ": This Work Order was changed by another user. Reload it.");
-            }
-
+            var entity = await LockReleasedQuickEditAggregateAsync(db, scope, Normalize(request.WorkOrderNo), cancellationToken);
+            await RequireReleasedMachineSwitchAsync(db, scope, entity, request, cancellationToken);
             db.Entry(entity).Property(x => x.RowVersion).OriginalValue = request.RowVersion;
-            RequireCurrentSnapshot(entity);
-            RequireSnapshotFingerprint(entity, request.SnapshotRevision, request.SnapshotHash);
 
             var lockedSet = lockCodes.ToHashSet(StringComparer.Ordinal);
             var currentAllocationCodes = await db.ProductionMachineScheduleAllocations.AsNoTracking()
@@ -403,26 +400,12 @@ public sealed partial class ProductionWorkOrderService
                     $"Work Order {entity.WorkOrderNo} gained an allocation on machine {unlockedCode}. Retry the machine switch.");
             }
 
-            var machineBlocker = await GetReleasedMachineSwitchBlockerAsync(db, scope, entity, cancellationToken);
-            if (machineBlocker is not null)
-            {
-                throw new WorkOrderCommandException(IvMasterErrorCode.InUse, machineBlocker);
-            }
-
-            WorkOrderSnapshotHasher.CanonicalizeStoredTimestampKindHash(entity);
-            if (!WorkOrderSnapshotHasher.MatchesStoredSnapshotHash(entity))
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation,
-                    ProductionReadinessErrorCodes.SnapshotHashInvalid
-                    + ": The saved Work Order snapshot failed its integrity check.");
-            }
-
             var operation = FindOperation(entity, request.WorkOrderOperationId);
             var applied = await ApplyMachineSwitchAsync(
                 db, scope, entity, operation,
                 request.WorkOrderMachineId, request.TargetMachineCode,
                 request.CycleSeconds, request.OutputPerCycle,
+                request.Reason,
                 cancellationToken);
             if (!applied.Changed)
             {
@@ -439,40 +422,23 @@ public sealed partial class ProductionWorkOrderService
                     $"Machine {applied.SelectedCode} was not locked for scheduling. Retry the machine switch.");
             }
 
-            var quantities = await _quantities.CalculateAsync(entity, cancellationToken);
-            if (!quantities.Succeeded)
-            {
-                throw new WorkOrderCommandException(IvMasterErrorCode.Validation, quantities.Summary);
-            }
+            if (string.IsNullOrWhiteSpace(request.ReviewedSchedule))
+                throw new WorkOrderCommandException(IvMasterErrorCode.Validation,
+                    "Review the whole Work Order schedule before switching a released machine.");
 
             var provider = new TransactionalMachineCapacityWindowProvider(
                 _capacity, db, scope.CompanyCode, excludedWorkOrderId: entity.Uid);
-            var scheduled = await _scheduler.ScheduleAsync(entity, provider, cancellationToken);
-            if (!scheduled.Succeeded)
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation, scheduled.FailureCode + ": " + scheduled.FailureMessage);
-            }
-
-            entity.SnapshotHash = WorkOrderSnapshotHasher.ComputeSnapshotHash(entity);
+            var scheduled = await ScheduleReleasedMachineSwitchAsync(entity, provider, cancellationToken);
+            var placementHash = HashReleasedSwitchPlacement(entity, scheduled);
+            if (!string.Equals(request.ReviewedSchedule, ReleasedSwitchReviewToken(entity, request, placementHash), StringComparison.Ordinal))
+                throw ReleasedSwitchScheduleChanged();
             entity.SnapshotRevision += 1;
-
-            var readiness = _readiness.Validate(entity, new WorkOrderReadinessContext
-            {
-                ReleaseEnabled = true,
-                RequireCurrentSnapshotFormat = true,
-                CurrentSnapshotHash = entity.SnapshotHash
-            });
-            if (!readiness.IsReady)
-            {
-                throw new WorkOrderCommandException(IvMasterErrorCode.Validation, readiness.Summary);
-            }
 
             // Save any newly created ad-hoc machine row so its database UID exists before segment/allocation persistence.
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
 
-            var fragmentCount = await ReserveMachineCapacityForReleaseAsync(db, entity, scope, cancellationToken);
+            var fragmentCount = await ReserveMachineCapacityForReleaseAsync(db, entity, scope, cancellationToken, placementHash);
 
             var now = DateTime.UtcNow;
             entity.ModifiedDate = now;
@@ -547,7 +513,8 @@ public sealed partial class ProductionWorkOrderService
                 IvMasterErrorCode.NotFound, "Work Order not found.");
         }
 
-        if (entity.Status is not (ProductionWorkOrderStatuses.Draft or ProductionWorkOrderStatuses.Released))
+        if (entity.Status is not (ProductionWorkOrderStatuses.Draft or ProductionWorkOrderStatuses.Released
+            or ProductionWorkOrderStatuses.InProgress))
         {
             return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Ok([]);
         }
@@ -565,7 +532,6 @@ public sealed partial class ProductionWorkOrderService
             material.SourceOperationId,
             material.SourceBomLineId,
             material.AlternateGroupCode,
-            material.WarehouseCode,
             cancellationToken);
     }
 
@@ -590,31 +556,60 @@ public sealed partial class ProductionWorkOrderService
         }
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var scope = auth.Scope!;
+        if (!await db.PrBomHdrs.AsNoTracking().AnyAsync(
+                x => x.Uid == sourceBomHdrId && x.CompanyCode == scope.CompanyCode, cancellationToken))
+        {
+            return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Fail(
+                IvMasterErrorCode.NotFound, "The source Product Definition revision was not found.");
+        }
+
         long? sourceOperationId = null;
         if (sourceBomLineId is > 0)
         {
-            sourceOperationId = await db.PrDefBOMs.AsNoTracking()
-                .Where(x => x.Uid == sourceBomLineId.Value && x.BomHdrId == sourceBomHdrId)
-                .Select(x => x.OperationId)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
+            var line = await db.PrDefBOMs.AsNoTracking()
+                .Where(x => x.Uid == sourceBomLineId.Value && x.BomHdrId == sourceBomHdrId
+                    && x.CompanyCode == scope.CompanyCode)
+                .Select(x => new { x.OperationId, x.AlternateGroupCode })
+                .SingleOrDefaultAsync(cancellationToken);
+            if (line is null || line.OperationId is null || !string.Equals(
+                    PrBomAlternateGroups.Normalize(line.AlternateGroupCode),
+                    PrBomAlternateGroups.Normalize(alternateGroupCode), StringComparison.Ordinal))
+            {
+                return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Fail(
+                    IvMasterErrorCode.Validation, "The material line does not belong to the requested source alternate group.");
+            }
 
-        if (sourceOperationId is null && !string.IsNullOrWhiteSpace(operationCode))
+            var operation = await db.PrBomOperations.AsNoTracking().SingleOrDefaultAsync(
+                x => x.Uid == line.OperationId && x.BomHdrId == sourceBomHdrId && x.CompanyCode == scope.CompanyCode,
+                cancellationToken);
+            if (operation is null || (!string.IsNullOrWhiteSpace(operationCode) && !CodesMatch(operation.OperationCode, Normalize(operationCode))))
+            {
+                return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Fail(
+                    IvMasterErrorCode.Validation, "The material line does not belong to the requested source operation.");
+            }
+            sourceOperationId = operation.Uid;
+        }
+        else if (!string.IsNullOrWhiteSpace(operationCode))
         {
             var opCode = Normalize(operationCode);
-            sourceOperationId = await db.PrBomOperations.AsNoTracking()
-                .Where(x => x.BomHdrId == sourceBomHdrId && x.OperationCode == opCode)
-                .Select(x => (long?)x.Uid)
-                .FirstOrDefaultAsync(cancellationToken);
+            var matches = await db.PrBomOperations.AsNoTracking()
+                .Where(x => x.BomHdrId == sourceBomHdrId && x.CompanyCode == scope.CompanyCode && x.OperationCode == opCode)
+                .Select(x => x.Uid).Take(2).ToListAsync(cancellationToken);
+            if (matches.Count != 1)
+            {
+                return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Fail(
+                    IvMasterErrorCode.Validation, "The source operation is missing or ambiguous. Preview the Work Order again.");
+            }
+            sourceOperationId = matches[0];
         }
 
         return await LoadBomMaterialAlternatesAsync(
-            db, auth.Scope!,
+            db, scope,
             sourceBomHdrId,
             sourceOperationId,
             sourceBomLineId,
             alternateGroupCode,
-            warehouseCode,
             cancellationToken);
     }
 
@@ -637,10 +632,12 @@ public sealed partial class ProductionWorkOrderService
             return ValidationFailure<ProductionWorkOrderDetail>("Work Order number is required.", "WorkOrderNo");
         }
 
-        if (request.ReplacementSourceBomLineId is not > 0 && string.IsNullOrWhiteSpace(request.ReplacementComponentCode))
+        var isApprovedAlternate = request.ReplacementSourceBomLineId is > 0;
+        if (request.ReplacementSourceBomLineId is <= 0
+            || isApprovedAlternate == !string.IsNullOrWhiteSpace(request.ReplacementComponentCode))
         {
             return ValidationFailure<ProductionWorkOrderDetail>(
-                "Choose a substitute material or replacement stock item.", "ReplacementComponentCode");
+                "Choose exactly one approved substitute or replacement stock item.", "ReplacementComponentCode");
         }
 
         if (request.RowVersion is not { Length: > 0 })
@@ -685,6 +682,10 @@ public sealed partial class ProductionWorkOrderService
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (isReleased)
+            {
+                await AcquireReleasedQuickEditStockLockAsync(db, scope, cancellationToken);
+            }
             await WorkOrderSchedulingLock.AcquireAsync(db, scope.CompanyCode, exclusive: false, cancellationToken);
             if (isReleased)
             {
@@ -699,7 +700,9 @@ public sealed partial class ProductionWorkOrderService
                 }
             }
 
-            var entity = await LoadAggregateAsync(db, scope, number, tracking: true, cancellationToken)
+            var entity = (isReleased
+                ? await LockReleasedQuickEditAggregateAsync(db, scope, number, cancellationToken)
+                : await LoadAggregateAsync(db, scope, number, tracking: true, cancellationToken))
                 ?? throw new WorkOrderCommandException(IvMasterErrorCode.NotFound, "Work Order not found.");
 
             if (!string.Equals(entity.Status, header.Status, StringComparison.OrdinalIgnoreCase))
@@ -745,8 +748,8 @@ public sealed partial class ProductionWorkOrderService
             }
 
             var oldCode = material.ComponentCode;
-            var changed = request.ReplacementSourceBomLineId is > 0
-                ? await ApplyBomAlternateReplacementAsync(db, entity, material, request.ReplacementSourceBomLineId.Value, cancellationToken)
+            var changed = isApprovedAlternate
+                ? await ApplyBomAlternateReplacementAsync(db, entity, material, request.ReplacementSourceBomLineId!.Value, cancellationToken)
                 : await ApplyStockItemReplacementAsync(
                     db, entity, material,
                     request.ReplacementComponentCode!,
@@ -762,6 +765,7 @@ public sealed partial class ProductionWorkOrderService
                     await MapDetailWithLiveStockAsync(db, scope, entity, cancellationToken));
             }
 
+            await RequireQuickChangeReasonAsync(request.Reason, isReleased, offList: !isApprovedAlternate, cancellationToken);
             var quantities = await _quantities.CalculateAsync(entity, cancellationToken);
             if (!quantities.Succeeded)
             {
@@ -871,7 +875,7 @@ public sealed partial class ProductionWorkOrderService
         return operation;
     }
 
-    private static async Task<MachineSwitchApplyResult> ApplyMachineSwitchAsync(
+    private async Task<MachineSwitchApplyResult> ApplyMachineSwitchAsync(
         AppDbContext db,
         InventoryTenantScope scope,
         ProductionWorkOrder entity,
@@ -880,13 +884,20 @@ public sealed partial class ProductionWorkOrderService
         string? targetMachineCode,
         decimal? cycleSecondsOverride,
         decimal? outputPerCycleOverride,
-        CancellationToken cancellationToken)
+        string? reason,
+        CancellationToken cancellationToken,
+        bool flushDeselection = true)
     {
         var normalizedTargetCode = Normalize(targetMachineCode);
         ProductionWorkOrderMachine? target = null;
         if (workOrderMachineId is > 0)
         {
             target = operation.Machines.FirstOrDefault(m => m.Uid == workOrderMachineId.Value);
+            if (target is null || (normalizedTargetCode.Length > 0 && !CodesMatch(target.MachineCode, normalizedTargetCode)))
+            {
+                throw new WorkOrderCommandException(IvMasterErrorCode.Validation,
+                    "The requested machine ID and code must identify the same machine on this operation.");
+            }
         }
 
         if (target is null && normalizedTargetCode.Length > 0)
@@ -897,37 +908,17 @@ public sealed partial class ProductionWorkOrderService
 
         var previous = operation.Machines.FirstOrDefault(m => m.IsSelected);
         var addedAdHoc = false;
+        if (target?.IsSelected == true)
+        {
+            return new MachineSwitchApplyResult(false, previous?.MachineCode, target.MachineCode, false);
+        }
+
+        var selectedCode = target is null ? normalizedTargetCode : Normalize(target.MachineCode);
+        var master = await RequireCurrentMachineMasterAsync(db, scope.CompanyCode, operation.OperationCode,
+            selectedCode, cancellationToken);
 
         if (target is null)
         {
-            if (normalizedTargetCode.Length == 0)
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation, "The requested machine does not belong to that operation.");
-            }
-
-            var processCode = Normalize(operation.OperationCode);
-            var master = await db.PrMachines.AsNoTracking()
-                .FirstOrDefaultAsync(m => m.CompCode == scope.CompanyCode && m.MachineCd == normalizedTargetCode, cancellationToken);
-            if (master is null)
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation, $"Machine {normalizedTargetCode} was not found in the company master.");
-            }
-
-            if (!master.Active)
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation, $"Machine {normalizedTargetCode} is inactive.");
-            }
-
-            if (!string.Equals(Normalize(master.ProcessCd), processCode, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation,
-                    $"Machine {normalizedTargetCode} belongs to process {master.ProcessCd}, not {operation.OperationCode}.");
-            }
-
             var template = previous ?? operation.Machines.FirstOrDefault();
             var cycleSeconds = cycleSecondsOverride is > 0m
                 ? IvQty.Round(cycleSecondsOverride.Value)
@@ -990,11 +981,9 @@ public sealed partial class ProductionWorkOrderService
             operation.Machines.Add(target);
             addedAdHoc = true;
         }
-        else if (target.IsSelected)
-        {
-            return new MachineSwitchApplyResult(false, previous?.MachineCode, target.MachineCode, false);
-        }
-
+        RequireValidMachineTiming(target);
+        await RequireQuickChangeReasonAsync(reason, entity.Status == ProductionWorkOrderStatuses.Released,
+            offList: target.SourceMachineOptionId is null, cancellationToken);
         foreach (var machine in operation.Machines.Where(m => m.IsSelected))
         {
             machine.IsSelected = false;
@@ -1002,7 +991,7 @@ public sealed partial class ProductionWorkOrderService
         }
 
         // Flush deselection first so the filtered unique index UX_PrWorkOrderMachine_OneSelected stays valid.
-        if (entity.Uid > 0)
+        if (entity.Uid > 0 && flushDeselection)
         {
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
@@ -1015,25 +1004,160 @@ public sealed partial class ProductionWorkOrderService
         return new MachineSwitchApplyResult(true, previous?.MachineCode, target.MachineCode, addedAdHoc);
     }
 
-    private static async Task<string?> GetReleasedMachineSwitchBlockerAsync(
+    private async Task RequireQuickChangeReasonAsync(
+        string? reason, bool isReleased, bool offList, CancellationToken cancellationToken)
+    {
+        if (offList && !isReleased
+            && !await _accessRights.CanAsync(MenuCodes.PlanningWorkOrder, ProductionPermissionCodes.Release, cancellationToken))
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.AccessDenied,
+                "Work Order approval permission is required for choices outside the approved setup.");
+        }
+
+        var length = reason?.Trim().Length ?? 0;
+        if ((length == 0 && (isReleased || offList)) || length > ProductionWorkOrderRules.QuickChangeReasonMaxLength)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Validation,
+                $"Enter a change reason of 1 to {ProductionWorkOrderRules.QuickChangeReasonMaxLength} characters.");
+        }
+    }
+
+    private static async Task<PrMachine> RequireCurrentMachineMasterAsync(
+        AppDbContext db, string company, string operationCode, string machineCode, CancellationToken cancellationToken)
+    {
+        if (machineCode.Length == 0)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Validation, "Select a machine to switch to.");
+        }
+
+        // For a saved order, keep the validated master row stable through the transaction.
+        var candidates = db.Database.IsSqlServer() && db.Database.CurrentTransaction is not null
+            ? db.PrMachines.FromSqlInterpolated($"SELECT * FROM dbo.PrMachine WITH (HOLDLOCK) WHERE CompCode = {company} AND Machine_Cd = {machineCode}")
+            : db.PrMachines.Where(x => x.CompCode == company && x.MachineCd == machineCode);
+        var masters = await candidates.AsNoTracking().ToListAsync(cancellationToken);
+        if (masters.Count == 0)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Validation, $"Machine {machineCode} was not found in the company master.");
+        }
+
+        var processCode = Normalize(operationCode);
+        var match = masters.FirstOrDefault(x => CodesMatch(x.ProcessCd, processCode));
+        if (match is null)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Validation,
+                $"Machine {machineCode} is not assigned to process {operationCode}.");
+        }
+        if (!match.Active)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Validation, $"Machine {machineCode} is inactive.");
+        }
+        return match;
+    }
+
+    private static void RequireValidMachineTiming(ProductionWorkOrderMachine target)
+    {
+        if (target.OutputPerCycle <= 0m || target.CycleSeconds < 0m || target.SetupSeconds < 0m
+            || target.ConversionSeconds < 0m || target.QueueSeconds < 0m
+            || target.CycleSeconds + target.SetupSeconds + target.ConversionSeconds + target.QueueSeconds <= 0m)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Validation,
+                $"Machine {target.MachineCode} needs valid positive timing and output per cycle before it can be scheduled.");
+        }
+    }
+
+    private void RequireQuickEditReleaseEnabled()
+    {
+        if (!_options.ReleaseEnabled)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Validation,
+                ProductionReadinessErrorCodes.ReleaseDisabled + ": Release is disabled by configuration.");
+        }
+    }
+
+    private async Task AcquireReleasedQuickEditStockLockAsync(
+        AppDbContext db, InventoryTenantScope scope, CancellationToken cancellationToken)
+    {
+        RequireQuickEditReleaseEnabled();
+        // Issue/transfer acquire the branch stock lock before their Work Order row locks.
+        // Quick edits must acquire it before the machine, scheduling and execution locks.
+        try
+        {
+            await new BranchStockTransactionLock().AcquireAsync(db, scope.CompanyCode, scope.BranchCode!, cancellationToken);
+        }
+        catch (StockLedgerException ex)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.Concurrency, ex.Error.Message);
+        }
+    }
+
+    private static async Task<ProductionWorkOrder> LockReleasedQuickEditAggregateAsync(
+        AppDbContext db, InventoryTenantScope scope, string number, CancellationToken cancellationToken)
+    {
+        var locked = await LockWorkOrderForLifecycleAsync(db, scope.CompanyCode, scope.BranchCode!, number, cancellationToken);
+        if (locked is null)
+        {
+            throw new WorkOrderCommandException(IvMasterErrorCode.NotFound, "Work Order not found.");
+        }
+        return await LoadAggregateAsync(db, scope, number, tracking: true, cancellationToken)
+            ?? throw new WorkOrderCommandException(IvMasterErrorCode.NotFound, "Work Order not found.");
+    }
+
+    private async Task<string?> GetReleasedQuickEditDependencyBlockerAsync(
+        AppDbContext db, ProductionWorkOrder order, CancellationToken cancellationToken)
+    {
+        var link = await FindBlockingWorkOrderPostingLinkAsync(db, order.Uid, cancellationToken);
+        if (link is not null)
+        {
+            if (CodesMatch(link.Status, ProductionPostingLinkStatuses.Pending))
+            {
+                return "A production posting is in progress for this Work Order. Retry after it resolves.";
+            }
+            if (!CodesMatch(link.Status, ProductionPostingLinkStatuses.Draft))
+            {
+                return "This Work Order has production posting history. Its released plan cannot be changed with a quick edit.";
+            }
+
+            var (label, menu) = link.ProductionDocumentType switch
+            {
+                ProductionDocumentTypes.MaterialIssue => ("Material Issue", MenuCodes.PlanningMaterialIssue),
+                ProductionDocumentTypes.ProductionOutput => ("Daily Production", MenuCodes.PlanningDailyProduction),
+                ProductionDocumentTypes.FinishedGoodReceipt => ("Finished Goods Receipt", MenuCodes.PlanningFinishedGoodReceipt),
+                ProductionDocumentTypes.ProductionStockReturn => ("Production Stock Return", MenuCodes.PlanningStockReturn),
+                ProductionDocumentTypes.ProductionStockAdjustment => ("Production Stock Adjustment", MenuCodes.PlanningStockAdjustment),
+                ProductionDocumentTypes.WorkOrderTransfer => ("Work Order Transfer", MenuCodes.PlanningWorkOrderTransfer),
+                _ when link.CommandType == ProductionPostingCommandTypes.MaterialIssuePost => ("Material Issue", MenuCodes.PlanningMaterialIssue),
+                _ => ("production", (string?)null)
+            };
+            var documentNo = link.ProductionDocumentNo ?? link.InventoryBatchNo?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var visibleNumber = menu is not null && !string.IsNullOrWhiteSpace(documentNo)
+                && CodesMatch(link.CompanyCode, order.CompanyCode) && CodesMatch(link.BranchCode, order.BranchCode)
+                && await _accessRights.CanAsync(menu, PermissionCodes.Access, cancellationToken)
+                ? $" {documentNo}"
+                : string.Empty;
+            return $"A {label} draft{visibleNumber} exists for this Work Order. Resolve the draft before changing the released plan.";
+        }
+
+        // Older Daily Production documents may predate posting links.
+        if (await db.ProductionOutputs.AsNoTracking().AnyAsync(
+                x => x.WorkOrderId == order.Uid && x.DeletedAtUtc == null, cancellationToken))
+        {
+            return "A Daily Production document exists for this Work Order. Resolve the document before changing the released plan.";
+        }
+
+        return await HasWorkOrderExecutionProjectionAsync(db, order, cancellationToken)
+            ? "Production execution has started on this Work Order. Its released plan cannot be changed with a quick edit."
+            : null;
+    }
+
+    private async Task<string?> GetReleasedMachineSwitchBlockerAsync(
         AppDbContext db,
         InventoryTenantScope scope,
         ProductionWorkOrder order,
         CancellationToken cancellationToken)
     {
-        var hasOutputs = await db.ProductionOutputs.AsNoTracking()
-            .AnyAsync(x => x.WorkOrderId == order.Uid && x.DeletedAtUtc == null, cancellationToken);
-        if (hasOutputs || HasHeaderExecutionProjection(order))
+        if (await GetReleasedQuickEditDependencyBlockerAsync(db, order, cancellationToken) is { } dependency)
         {
-            return "Daily Production has already been recorded for this Work Order. Select Machine B directly on the Daily Production screen instead.";
-        }
-
-        var hasOpExecution = order.Operations.Any(x => HasExecutionProjection(
-            x.InputQty, x.ProcessedQty, x.GoodQty, x.ScrapQty,
-            x.RejectQty, x.HoldQty, x.ReworkQty, x.TransferredQty));
-        if (hasOpExecution)
-        {
-            return "Production execution has started on this Work Order. Select Machine B directly on the Daily Production screen instead.";
+            return dependency;
         }
 
         var hasOpenChangeOrder = await db.ProductionChangeOrders.AsNoTracking()
@@ -1082,7 +1206,7 @@ public sealed partial class ProductionWorkOrderService
         return null;
     }
 
-    private static async Task<string?> GetMaterialLineReplacementBlockerAsync(
+    private async Task<string?> GetMaterialLineReplacementBlockerAsync(
         AppDbContext db,
         ProductionWorkOrder order,
         ProductionWorkOrderMaterial material,
@@ -1099,7 +1223,10 @@ public sealed partial class ProductionWorkOrderService
             .FirstOrDefaultAsync(cancellationToken);
         if (linkedPr is not null)
         {
-            return $"Material {material.ComponentCode} is linked to Purchase Requisition {linkedPr.PrNo} line {linkedPr.Line}. Resolve that PR line before replacing this material.";
+            var reference = await _accessRights.CanAsync(MenuCodes.PurchaseRequisition, PermissionCodes.Access, cancellationToken)
+                ? $" {linkedPr.PrNo} line {linkedPr.Line}"
+                : string.Empty;
+            return $"Material {material.ComponentCode} is linked to a Purchase Requisition{reference}. Resolve the linked PR line before replacing this material.";
         }
 
         if (!isReleased)
@@ -1111,7 +1238,7 @@ public sealed partial class ProductionWorkOrderService
                 material.ReservedQty, material.PickedQty, material.IssuedQty,
                 material.ReturnedQty, material.ConsumedQty, material.VarianceQty))
         {
-            return $"Material {material.ComponentCode} already has issued or consumed stock. Return or reverse it before replacing.";
+            return $"Material {material.ComponentCode} already has production execution quantities. Its released requirement cannot be replaced with a quick edit.";
         }
 
         var hasMovement = await db.ProductionMaterialMovements.AsNoTracking()
@@ -1121,30 +1248,9 @@ public sealed partial class ProductionWorkOrderService
             return $"Material {material.ComponentCode} already has material movement history and cannot be replaced.";
         }
 
-        var hasIssueLink = await (
-            from map in db.ProductionMaterialIssueLines.AsNoTracking()
-            join link in db.ProductionPostingLinks.AsNoTracking() on map.PostingLinkId equals link.Uid
-            where map.WorkOrderMaterialId == material.Uid
-                && (link.Status == ProductionPostingLinkStatuses.Draft
-                    || link.Status == ProductionPostingLinkStatuses.Pending
-                    || link.Status == ProductionPostingLinkStatuses.Succeeded
-                    || link.Status == ProductionPostingLinkStatuses.Reversed)
-            select link.Status).FirstOrDefaultAsync(cancellationToken);
-        if (hasIssueLink is not null)
+        if (await GetReleasedQuickEditDependencyBlockerAsync(db, order, cancellationToken) is { } dependency)
         {
-            return string.Equals(hasIssueLink, ProductionPostingLinkStatuses.Draft, StringComparison.OrdinalIgnoreCase)
-                ? $"A Material Issue draft exists for {material.ComponentCode}. Delete or cancel that Material Issue draft before replacing this material."
-                : $"Material {material.ComponentCode} already has Material Issue history and cannot be replaced.";
-        }
-
-        if (material.WorkOrderOperationId is long opId)
-        {
-            var hasOutput = await db.ProductionOutputs.AsNoTracking()
-                .AnyAsync(x => x.WorkOrderOperationId == opId && x.DeletedAtUtc == null, cancellationToken);
-            if (hasOutput)
-            {
-                return $"Daily Production has already started for this work step. Material {material.ComponentCode} cannot be replaced.";
-            }
+            return dependency;
         }
 
         var hasOpenChangeOrder = await db.ProductionChangeOrders.AsNoTracking()
@@ -1176,7 +1282,7 @@ public sealed partial class ProductionWorkOrderService
         }
 
         var replacement = await db.PrDefBOMs.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Uid == replacementSourceBomLineId, cancellationToken);
+            .FirstOrDefaultAsync(x => x.Uid == replacementSourceBomLineId && x.CompanyCode == entity.CompanyCode, cancellationToken);
         if (replacement is null
             || replacement.BomHdrId != material.SourceBomHdrId
             || replacement.OperationId != material.SourceOperationId
@@ -1196,7 +1302,7 @@ public sealed partial class ProductionWorkOrderService
         EnsureNoDuplicateComponent(entity, material, componentCode);
 
         var revision = await db.PrBomHdrs.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Uid == material.SourceBomHdrId.Value, cancellationToken)
+            .FirstOrDefaultAsync(x => x.Uid == material.SourceBomHdrId.Value && x.CompanyCode == entity.CompanyCode, cancellationToken)
             ?? throw new WorkOrderCommandException(
                 IvMasterErrorCode.Validation, "The frozen Product Definition revision is missing.");
 
@@ -1365,16 +1471,34 @@ public sealed partial class ProductionWorkOrderService
         }
     }
 
-    private async Task<string?> ApplyInitialOverridesAsync(
+    private sealed record InitialOverrideSources(
+        Dictionary<ProductionWorkOrderOperation, ProductionWorkOrderOperationSource> Operations,
+        Dictionary<ProductionWorkOrderMaterial, ProductionWorkOrderMaterialSource> Materials);
+
+    private static InitialOverrideSources GetInitialOverrideSources(ProductionWorkOrder order)
+    {
+        var operations = order.RouteSteps.SelectMany(step => step.Operations.Select(operation => (step, operation)))
+            .ToDictionary(x => x.operation, x => new ProductionWorkOrderOperationSource(
+                order.SourceBomHdrId, order.SourceProductDefinitionRevisionId, order.DefinitionSourceHash, x.step.SourceRouteStepId,
+                x.operation.SourceOperationId, x.operation.SequenceNo));
+        var unassigned = new ProductionWorkOrderOperationSource(
+            order.SourceBomHdrId, order.SourceProductDefinitionRevisionId, order.DefinitionSourceHash, null, null, 0);
+        var materials = order.Materials.ToDictionary(material => material, material => new ProductionWorkOrderMaterialSource(
+            material.WorkOrderOperation is { } operation ? operations[operation] : unassigned,
+            material.SourceBomHdrId, material.SourceBomLineId, material.LineNo, material.MaterialSequence,
+            material.ComponentCode, PrBomAlternateGroups.Normalize(material.AlternateGroupCode)));
+        return new InitialOverrideSources(operations, materials);
+    }
+
+    private async Task<(IvMasterErrorCode Code, string Message)?> ApplyInitialOverridesAsync(
         InventoryTenantScope scope,
         ProductionWorkOrder built,
+        InitialOverrideSources sources,
         IReadOnlyList<ProductionWorkOrderInitialMachineOverride>? machineOverrides,
         IReadOnlyList<ProductionWorkOrderInitialMaterialOverride>? materialOverrides,
         CancellationToken cancellationToken)
     {
-        var hasMachines = machineOverrides is { Count: > 0 };
-        var hasMaterials = materialOverrides is { Count: > 0 };
-        if (!hasMachines && !hasMaterials)
+        if (machineOverrides is not { Count: > 0 } && materialOverrides is not { Count: > 0 })
         {
             return null;
         }
@@ -1384,74 +1508,87 @@ public sealed partial class ProductionWorkOrderService
 
         try
         {
-            if (hasMachines)
+            var usedOperations = new HashSet<ProductionWorkOrderOperation>();
+            foreach (var ov in machineOverrides ?? [])
             {
-                foreach (var ov in machineOverrides!)
+                var opCode = Normalize(ov.OperationCode);
+                var targetCode = Normalize(ov.TargetMachineCode);
+                if (targetCode.Length == 0 || (ov.Source is null && opCode.Length == 0))
                 {
-                    var opCode = Normalize(ov.OperationCode);
-                    var targetCode = Normalize(ov.TargetMachineCode);
-                    if (opCode.Length == 0 || targetCode.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    var operation = built.Operations.FirstOrDefault(o =>
-                        string.Equals(Normalize(o.OperationCode), opCode, StringComparison.OrdinalIgnoreCase));
-                    if (operation is null || !PrProcessTypes.SupportsMachine(operation.ProcessType))
-                    {
-                        continue;
-                    }
-
-                    var res = await ApplyMachineSwitchAsync(
-                        db, scope, built, operation,
-                        workOrderMachineId: null,
-                        targetMachineCode: targetCode,
-                        cycleSecondsOverride: ov.CycleSeconds,
-                        outputPerCycleOverride: ov.OutputPerCycle,
-                        cancellationToken);
-                    changed |= res.Changed;
+                    return (IvMasterErrorCode.Validation, "A machine choice requires a source operation and a target machine.");
                 }
+
+                var matches = sources.Operations.Where(x => (ov.Source is null || x.Value == ov.Source)
+                        && (opCode.Length == 0 || CodesMatch(x.Key.OperationCode, opCode)))
+                    .Select(x => x.Key).Take(2).ToList();
+                if (matches.Count != 1 || !PrProcessTypes.SupportsMachine(matches[0].ProcessType))
+                {
+                    return (IvMasterErrorCode.Validation, "The source operation for the machine choice is missing, ambiguous, or unable to use a machine. Preview the Work Order again.");
+                }
+
+                var operation = matches[0];
+                if (!usedOperations.Add(operation))
+                {
+                    return (IvMasterErrorCode.Validation, "The same Work Order operation has more than one machine choice.");
+                }
+
+                var result = await ApplyMachineSwitchAsync(
+                    db, scope, built, operation, workOrderMachineId: null, targetMachineCode: targetCode,
+                    cycleSecondsOverride: ov.CycleSeconds, outputPerCycleOverride: ov.OutputPerCycle,
+                    ov.Reason, cancellationToken);
+                changed |= result.Changed;
             }
 
-            if (hasMaterials)
+            var usedMaterials = new HashSet<ProductionWorkOrderMaterial>();
+            foreach (var ov in materialOverrides ?? [])
             {
-                foreach (var ov in materialOverrides!)
+                var opCode = Normalize(ov.ConsumingOperationCode);
+                var origCode = Normalize(ov.OriginalComponentCode);
+                var replacementCode = Normalize(ov.ReplacementComponentCode);
+                var hasAlternate = ov.ReplacementSourceBomLineId is > 0;
+                if (ov.MaterialSequence < 0 || (ov.Source is null && ov.MaterialSequence == 0 && origCode.Length == 0))
                 {
-                    var opCode = Normalize(ov.ConsumingOperationCode);
-                    var origCode = Normalize(ov.OriginalComponentCode);
-                    var material = built.Materials.FirstOrDefault(m =>
-                        (ov.MaterialSequence > 0 && m.MaterialSequence == ov.MaterialSequence
-                            && (opCode.Length == 0 || string.Equals(Normalize(m.WorkOrderOperation?.OperationCode), opCode, StringComparison.OrdinalIgnoreCase)))
-                        || (origCode.Length > 0
-                            && string.Equals(Normalize(m.ComponentCode), origCode, StringComparison.OrdinalIgnoreCase)
-                            && (opCode.Length == 0 || string.Equals(Normalize(m.WorkOrderOperation?.OperationCode), opCode, StringComparison.OrdinalIgnoreCase))));
-                    if (material is null)
-                    {
-                        continue;
-                    }
-
-                    if (string.Equals(material.SupplySource, PrMaterialSupplySources.InternalRouteWip, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return $"Material {material.ComponentCode} is internal WIP and cannot be replaced with a stock item.";
-                    }
-
-                    var lineChanged = ov.ReplacementSourceBomLineId is > 0
-                        ? await ApplyBomAlternateReplacementAsync(db, built, material, ov.ReplacementSourceBomLineId.Value, cancellationToken)
-                        : !string.IsNullOrWhiteSpace(ov.ReplacementComponentCode)
-                            && await ApplyStockItemReplacementAsync(
-                                db, built, material,
-                                ov.ReplacementComponentCode,
-                                ov.ComponentQtyPerParent,
-                                ov.StandardUom,
-                                ov.WarehouseCode,
-                                cancellationToken);
-                    changed |= lineChanged;
+                    return (IvMasterErrorCode.Validation, "A material replacement requires a source material line.");
                 }
+                if (ov.ReplacementSourceBomLineId is <= 0 || hasAlternate == (replacementCode.Length > 0))
+                {
+                    return (IvMasterErrorCode.Validation, "Choose exactly one BOM alternate or replacement stock item.");
+                }
+
+                var matches = sources.Materials.Where(x => (ov.Source is null || x.Value == ov.Source)
+                        && (ov.MaterialSequence == 0 || x.Value.MaterialSequence == ov.MaterialSequence)
+                        && (origCode.Length == 0 || CodesMatch(x.Value.ComponentCode, origCode))
+                        && (opCode.Length == 0 || CodesMatch(x.Key.WorkOrderOperation?.OperationCode, opCode)))
+                    .Select(x => x.Key).Take(2).ToList();
+                if (matches.Count != 1)
+                {
+                    return (IvMasterErrorCode.Validation, "The source material line for the replacement is missing or ambiguous. Preview the Work Order again.");
+                }
+
+                var material = matches[0];
+                if (!usedMaterials.Add(material))
+                {
+                    return (IvMasterErrorCode.Validation, "The same Work Order material line has more than one replacement choice.");
+                }
+                if (string.Equals(material.SupplySource, PrMaterialSupplySources.InternalRouteWip, StringComparison.OrdinalIgnoreCase))
+                {
+                    return (IvMasterErrorCode.Validation, $"Material {material.ComponentCode} is internal WIP and cannot be replaced with a stock item.");
+                }
+
+                var lineChanged = ov.ReplacementSourceBomLineId is > 0
+                    ? await ApplyBomAlternateReplacementAsync(db, built, material, ov.ReplacementSourceBomLineId.Value, cancellationToken)
+                    : await ApplyStockItemReplacementAsync(db, built, material, replacementCode, ov.ComponentQtyPerParent,
+                        ov.StandardUom, ov.WarehouseCode, cancellationToken);
+                if (lineChanged)
+                {
+                    await RequireQuickChangeReasonAsync(ov.Reason, isReleased: false, offList: !hasAlternate, cancellationToken);
+                }
+                changed |= lineChanged;
             }
         }
         catch (WorkOrderCommandException ex)
         {
-            return ex.Message;
+            return (ex.Code, ex.Message);
         }
 
         if (changed)
@@ -1459,194 +1596,13 @@ public sealed partial class ProductionWorkOrderService
             var quantities = await _quantities.CalculateAsync(built, cancellationToken);
             if (!quantities.Succeeded)
             {
-                return quantities.Summary;
+                return (IvMasterErrorCode.Validation, quantities.Summary);
             }
         }
 
         return null;
     }
 
-    private async Task<IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>> LoadBomMaterialAlternatesAsync(
-        AppDbContext db,
-        InventoryTenantScope scope,
-        long? sourceBomHdrId,
-        long? sourceOperationId,
-        long? sourceBomLineId,
-        string? alternateGroupCode,
-        string? fallbackWarehouseCode,
-        CancellationToken cancellationToken)
-    {
-        var group = PrBomAlternateGroups.Normalize(alternateGroupCode);
-        if (sourceBomHdrId is null || sourceOperationId is null || group is null)
-        {
-            return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Ok([]);
-        }
-
-        var candidates = await db.PrDefBOMs.AsNoTracking()
-            .Where(x => x.BomHdrId == sourceBomHdrId
-                && x.OperationId == sourceOperationId
-                && (sourceBomLineId == null || x.Uid != sourceBomLineId))
-            .OrderByDescending(x => x.BomDefault)
-            .ThenBy(x => x.SeqNo)
-            .ThenBy(x => x.ICode)
-            .ToListAsync(cancellationToken);
-
-        var matching = candidates
-            .Where(x => string.Equals(PrBomAlternateGroups.Normalize(x.AlternateGroupCode), group, StringComparison.Ordinal))
-            .ToList();
-
-        if (matching.Count == 0)
-        {
-            return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Ok([]);
-        }
-
-        var itemCodes = matching.Select(x => Normalize(x.ICode)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var itemMasters = await db.IvStockMasters.AsNoTracking()
-            .Where(x => x.CompanyCode == scope.CompanyCode && itemCodes.Contains(x.ICode))
-            .Select(x => new { x.ICode, x.DefWarehouse })
-            .ToDictionaryAsync(x => Normalize(x.ICode), x => Normalize(x.DefWarehouse), StringComparer.OrdinalIgnoreCase, cancellationToken);
-
-        var stockKeys = matching.Select(x => (
-            Code: Normalize(x.ICode),
-            Wh: Normalize(x.Warehouse) is { Length: > 0 } w ? w
-                : itemMasters.GetValueOrDefault(Normalize(x.ICode)) is { Length: > 0 } dw ? dw
-                : Normalize(fallbackWarehouseCode)))
-            .Where(k => k.Code.Length > 0 && k.Wh.Length > 0)
-            .Distinct()
-            .ToList();
-
-        var liveBaseStock = await ReadLiveAvailableBaseStockByItemWarehouseAsync(db, scope, stockKeys, cancellationToken);
-
-        var alternates = matching
-            .Select(x =>
-            {
-                var code = Normalize(x.ICode);
-                var wh = Normalize(x.Warehouse) is { Length: > 0 } w ? w
-                    : itemMasters.GetValueOrDefault(code) is { Length: > 0 } dw ? dw
-                    : Normalize(fallbackWarehouseCode);
-                decimal? available = wh.Length > 0
-                    ? liveBaseStock.GetValueOrDefault((code, wh), 0m)
-                    : null;
-                return new ProductionWorkOrderMaterialAlternateVm
-                {
-                    SourceBomLineId = x.Uid,
-                    ComponentCode = x.ICode,
-                    ComponentDescription = x.IName,
-                    BomDefault = x.BomDefault,
-                    AlternateGroupCode = PrBomAlternateGroups.Normalize(x.AlternateGroupCode),
-                    ComponentQtyPerParent = x.StdQty,
-                    StandardUom = x.StdUom,
-                    SupplySource = x.SupplySource,
-                    ComponentDefinitionCode = string.IsNullOrWhiteSpace(x.ComponentDefinitionCode)
-                        ? null
-                        : PrProductDefinitionCodes.Normalize(x.ComponentDefinitionCode),
-                    WarehouseCode = wh.Length == 0 ? null : wh,
-                    CurrentAvailableQty = available
-                };
-            })
-            .ToList();
-
-        return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Ok(alternates);
-    }
-
-    private async Task<ProductionWorkOrderDetail> MapDetailWithLiveStockAsync(
-        AppDbContext db,
-        InventoryTenantScope scope,
-        ProductionWorkOrder entity,
-        CancellationToken cancellationToken,
-        IReadOnlyDictionary<long, ProductionMaterialExecutionTotals>? execution = null)
-    {
-        var liveAvailable = await ReadLiveAvailableForMaterialsAsync(db, scope, entity.Materials, cancellationToken);
-        return MapDetail(entity, execution, liveAvailable);
-    }
-
-    private static async Task<IReadOnlyDictionary<ProductionWorkOrderMaterial, decimal?>> ReadLiveAvailableForMaterialsAsync(
-        AppDbContext db,
-        InventoryTenantScope scope,
-        IEnumerable<ProductionWorkOrderMaterial> materials,
-        CancellationToken cancellationToken)
-    {
-        var list = materials.ToList();
-        var result = new Dictionary<ProductionWorkOrderMaterial, decimal?>(ReferenceEqualityComparer.Instance);
-        if (list.Count == 0 || string.IsNullOrWhiteSpace(scope.BranchCode))
-        {
-            return result;
-        }
-
-        var stockKeys = list
-            .Where(m => m.SupplySource is PrMaterialSupplySources.Purchased or PrMaterialSupplySources.ExternalSupply
-                && !string.IsNullOrWhiteSpace(m.ComponentCode)
-                && !string.IsNullOrWhiteSpace(m.WarehouseCode))
-            .Select(m => (Code: Normalize(m.ComponentCode), Wh: Normalize(m.WarehouseCode)))
-            .Distinct()
-            .ToList();
-
-        if (stockKeys.Count == 0)
-        {
-            return result;
-        }
-
-        var liveBase = await ReadLiveAvailableBaseStockByItemWarehouseAsync(db, scope, stockKeys, cancellationToken);
-        foreach (var material in list)
-        {
-            if (material.SupplySource is not (PrMaterialSupplySources.Purchased or PrMaterialSupplySources.ExternalSupply)
-                || string.IsNullOrWhiteSpace(material.ComponentCode)
-                || string.IsNullOrWhiteSpace(material.WarehouseCode))
-            {
-                result[material] = null;
-                continue;
-            }
-
-            var key = (Normalize(material.ComponentCode), Normalize(material.WarehouseCode));
-            var baseQty = liveBase.GetValueOrDefault(key, 0m);
-            var availableInRequiredUom = material.ConversionFactorToBase > 0m
-                ? ProductionMaterialExecutionCalc.IssueQtyForBaseQty(baseQty, material.ConversionFactorToBase)
-                : IvQty.Round(baseQty);
-            result[material] = availableInRequiredUom;
-        }
-
-        return result;
-    }
-
-    private static async Task<Dictionary<(string Code, string Wh), decimal>> ReadLiveAvailableBaseStockByItemWarehouseAsync(
-        AppDbContext db,
-        InventoryTenantScope scope,
-        IReadOnlyCollection<(string Code, string Wh)> keys,
-        CancellationToken cancellationToken)
-    {
-        var totals = new Dictionary<(string Code, string Wh), decimal>();
-        if (keys.Count == 0 || string.IsNullOrWhiteSpace(scope.BranchCode))
-        {
-            return totals;
-        }
-
-        var itemCodes = keys.Select(k => k.Code).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var whCodes = keys.Select(k => k.Wh).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var today = DateTime.UtcNow.Date;
-
-        var rows = await db.IvBalLocs
-            .AsNoTracking()
-            .Where(x => x.CompanyCode == scope.CompanyCode
-                && x.BranchCode == scope.BranchCode
-                && itemCodes.Contains(x.ICode)
-                && whCodes.Contains(x.WhCode)
-                && x.IStatus == IvItemStatuses.Active
-                && x.StdQty > 0m
-                && x.StockMaster.IsActive
-                && x.StockMaster.StockControl
-                && (x.Warehouse == null || x.Warehouse.WarehouseType == null || x.Warehouse.WarehouseType.ToUpper() != "SUBCON")
-                && (!x.StockMaster.LotControl
-                    || (x.LotId != null && x.Lot != null && x.Lot.IsActive && x.LotNo != ""
-                        && (x.Lot.ExpiryDate == null || x.Lot.ExpiryDate.Value.Date >= today))))
-            .Select(x => new { x.ICode, x.WhCode, x.StdQty })
-            .ToListAsync(cancellationToken);
-
-        foreach (var row in rows)
-        {
-            var key = (Normalize(row.ICode), Normalize(row.WhCode));
-            totals[key] = IvQty.Round(totals.GetValueOrDefault(key, 0m) + row.StdQty);
-        }
-
-        return totals;
-    }
+    private static bool CodesMatch(string? value, string normalized) =>
+        string.Equals(Normalize(value), normalized, StringComparison.OrdinalIgnoreCase);
 }

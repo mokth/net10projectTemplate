@@ -11,6 +11,15 @@ namespace ErpWeb.Core.Production;
 
 public sealed partial class ProductionMaterialIssueService
 {
+    private static Task<bool> HasLaterActiveIssueAsync(AppDbContext db, long operationId, DateTime issueDate,
+        CancellationToken cancellationToken, long? earlierLinkId = null) =>
+        db.ProductionMaterialMovements.AnyAsync(movement => movement.WorkOrderOperationId == operationId
+            && movement.MovementType == ProductionMaterialMovementTypes.Issue
+            && (movement.MovementDate > issueDate || movement.MovementDate == issueDate
+                && earlierLinkId.HasValue && movement.PostingLinkId > earlierLinkId.Value)
+            && !db.ProductionMaterialMovements.Any(reversal => reversal.OriginalMovementId == movement.Uid
+                && reversal.MovementType == ProductionMaterialMovementTypes.IssueReversal), cancellationToken);
+
     public async Task<IvMasterOperationResult<ProductionMaterialIssueRollbackResult>> RollbackAsync(
         ProductionMaterialIssueRollbackRequest request,
         CancellationToken cancellationToken = default)
@@ -103,6 +112,22 @@ public sealed partial class ProductionMaterialIssueService
                 .ToList();
             if (originalMovements.Count == 0)
                 return RollbackFail(IvMasterErrorCode.Validation, "This Issue to Production has already been rolled back.");
+
+            var operationIds = originalMovements.Select(movement => movement.WorkOrderOperationId).Distinct().ToArray();
+            var affectedOperations = await db.ProductionWorkOrderOperations.AsNoTracking()
+                .Where(operation => operationIds.Contains(operation.Uid) && operation.WorkOrderId == order.Uid).ToListAsync(cancellationToken);
+            foreach (var operation in affectedOperations)
+            {
+                var materialRequirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, cancellationToken);
+                if (!materialRequirements.HasChanges)
+                    continue;
+                var originalDate = originalMovements.Where(movement => movement.WorkOrderOperationId == operation.Uid).Min(movement => movement.MovementDate);
+                if (materialRequirements.IsBeforeCutover(originalDate))
+                    return RollbackFail(IvMasterErrorCode.InUse,
+                        "This reversal crosses an applied material cutover. Resolve that material change before reversing the original issue.");
+                if (await HasLaterActiveIssueAsync(db, operation.Uid, originalDate, cancellationToken, originalLink.Uid))
+                    return RollbackFail(IvMasterErrorCode.InUse, "Reverse the later posted material issues first to preserve the cutover interval.");
+            }
 
             originalIds = originalMovements.Select(x => x.Uid).ToList();
             var dependentMovements = await LoadDependencyGraphAsync(

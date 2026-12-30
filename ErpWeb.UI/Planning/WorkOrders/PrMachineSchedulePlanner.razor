@@ -600,6 +600,11 @@
                                     <DxButton Text="Replan Remaining" RenderStyle="ButtonRenderStyle.Secondary"
                                               Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.ReplanRemaining))"
                                               Enabled="@CanReplanRemaining" />
+                                @if (Board?.Readiness.MoveRemainingEnabled == true)
+                                {
+                                    <DxButton Text="Move remaining work" RenderStyle="ButtonRenderStyle.Secondary"
+                                              Click="OpenMoveRemainingDialogAsync" Enabled="@CanMoveRemaining" />
+                                }
                                     <DxButton Text="Replan after maintenance" RenderStyle="ButtonRenderStyle.Secondary"
                                               Click="@(() => OpenAdvancedDialog(MachineScheduleAdvancedAction.MaintenanceReplan))"
                                               Enabled="@CanReplanMaintenance" />
@@ -839,6 +844,21 @@
                     </div>
 
                     <div class="pr-machine-schedule-dialog__inputs">
+                        @if (AdvancedAction == MachineScheduleAdvancedAction.MoveRemaining)
+                        {
+                            <label>
+                                <span>Destination machine *</span>
+                                <select class="required-field" value="@MoveDestinationId" @onchange="OnMoveDestinationChanged"
+                                        disabled="@(IsAdvancedBusy || MoveDestinations.Count == 0)">
+                                    <option value="">@(IsAdvancedBusy ? "Loading machines…" : MoveDestinations.Count == 0
+                                        ? "No eligible destination machine" : "Select a machine")</option>
+                                    @foreach (var destination in MoveDestinations)
+                                    {
+                                        <option value="@destination.MachineId">@destination.MachineCode</option>
+                                    }
+                                </select>
+                            </label>
+                        }
                         @if (AdvancedNeedsStart)
                         {
                             <label>
@@ -906,6 +926,7 @@
                         @if (AdvancedAction is MachineScheduleAdvancedAction.InsertSplit
                             or MachineScheduleAdvancedAction.Hold
                             or MachineScheduleAdvancedAction.ReplanRemaining
+                            or MachineScheduleAdvancedAction.MoveRemaining
                             or MachineScheduleAdvancedAction.MaintenanceReplan)
                         {
                             <label>
@@ -929,7 +950,7 @@
                     {
                         <div class="pr-machine-schedule-preview" aria-live="polite">
                             <div class="pr-machine-schedule-preview__summary">
-                                <strong>@advancedPreview.TargetOperationCode · @advancedPreview.MachineCode</strong>
+                                <strong>@advancedPreview.TargetOperationCode · @advancedPreview.MachineCode@if (advancedPreview.DestinationMachineCode is { } destinationCode) { <text> → @destinationCode</text> }</strong>
                                 <span>@advancedPreview.CurrentStart.ToString("dd MMM HH:mm") – @advancedPreview.CurrentCompletion.ToString("dd MMM HH:mm")
                                     → @(advancedPreview.ProposedStart?.ToString("dd MMM HH:mm") ?? "—") – @(advancedPreview.ProposedCompletion?.ToString("dd MMM HH:mm") ?? "completion unknown")</span>
                             </div>
@@ -940,12 +961,24 @@
                                     <span>@advancedPreview.SplitExplanation</span>
                                 </div>
                             }
-                            @if (AdvancedAction is MachineScheduleAdvancedAction.InsertSplit)
+                            @if (AdvancedAction is MachineScheduleAdvancedAction.InsertSplit or MachineScheduleAdvancedAction.MoveRemaining)
                             {
                                 <div class="pr-machine-schedule-preview__summary">
                                     <strong>Quantity</strong>
                                     <span>Requested @advancedPreview.RequestedQty.ToString("n4") · scheduled @advancedPreview.ScheduledQty.ToString("n4")
                                         · @advancedPreview.CycleCount.ToString("n0") cycles · restart @advancedPreview.RestartOverheadSeconds.ToString("n0") s</span>
+                                </div>
+                            }
+                            @if (advancedPreview.CurrentIntervals.Count > 0)
+                            {
+                                <div class="pr-machine-schedule-preview__changes">
+                                    <strong>Current bookings on @advancedPreview.MachineCode</strong>
+                                    <ul>
+                                        @foreach (var interval in advancedPreview.CurrentIntervals)
+                                        {
+                                            <li>@interval.Start.ToString("dd MMM HH:mm") – @interval.End.ToString("dd MMM HH:mm")</li>
+                                        }
+                                    </ul>
                                 </div>
                             }
                             @if (advancedPreview.HasUnscheduledRemaining)
@@ -973,6 +1006,13 @@
                                                 <span>@(segment.IsExisting ? "Existing" : "Proposed") · @segment.Kind · @segment.MachineCode · @segment.WorkOrderNo</span>
                                                 <small>@segment.Start.ToString("dd MMM HH:mm") – @segment.Completion.ToString("dd MMM HH:mm")
                                                     · qty @segment.PlannedOutputQty.ToString("n4") · @segment.CycleCount.ToString("n0") cycles</small>
+                                                @if (AdvancedAction == MachineScheduleAdvancedAction.MoveRemaining)
+                                                {
+                                                    @foreach (var interval in segment.ProductiveIntervals)
+                                                    {
+                                                        <small>@interval.Start.ToString("dd MMM HH:mm") – @interval.End.ToString("dd MMM HH:mm")</small>
+                                                    }
+                                                }
                                             </li>
                                         }
                                     </ul>

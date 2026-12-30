@@ -6,6 +6,10 @@ namespace ErpWeb.UI.Planning.WorkOrders;
 /// <summary>Operator-facing text only; command permissions and production rules stay in their existing owners.</summary>
 internal static class WorkOrderEntryText
 {
+    internal static string? RecordedMachineNotice(string? planned, string? actual) =>
+        string.IsNullOrWhiteSpace(actual) || string.Equals(planned?.Trim(), actual.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? null : $"Recorded on {actual.Trim()}. The schedule and planned conversion rates remain unchanged.";
+
     internal static string Status(string value) => value switch
     {
         ProductionWorkOrderStatuses.Draft => "Draft",

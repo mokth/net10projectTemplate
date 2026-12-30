@@ -6,6 +6,21 @@ namespace ErpWeb.Model.Configurations.Production;
 
 public sealed class ProductionWorkOrderOperationConfiguration : IEntityTypeConfiguration<ProductionWorkOrderOperation>
 {
+    internal static void ConfigureSqlServerSchedulingReference(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ProductionWorkOrderMachine>().HasAlternateKey(x => new { x.OperationId, x.Uid })
+            .HasName("UX_PrWorkOrderMachine_Operation_UID");
+
+        var operation = modelBuilder.Entity<ProductionWorkOrderOperation>();
+        // SQL Server requires explicit identity generation when UID participates in the foreign key.
+        operation.Property(x => x.Uid).UseIdentityColumn();
+        operation.HasOne<ProductionWorkOrderMachine>().WithMany()
+            .HasForeignKey(x => new { x.Uid, x.RemainingScheduleMachineId })
+            .HasPrincipalKey(x => new { x.OperationId, x.Uid })
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_PrWorkOrderOperation_RemainingScheduleMachine");
+    }
+
     public void Configure(EntityTypeBuilder<ProductionWorkOrderOperation> builder)
     {
         builder.ToTable("PrWorkOrderOperation", table => table.HasCheckConstraint(
@@ -16,6 +31,10 @@ public sealed class ProductionWorkOrderOperationConfiguration : IEntityTypeConfi
         builder.Property(x => x.WorkOrderId).HasColumnName("WorkOrderID");
         builder.Property(x => x.RouteStepId).HasColumnName("RouteStepID");
         builder.Property(x => x.SourceOperationId).HasColumnName("SourceOperationID");
+        builder.Property(x => x.RemainingScheduleMachineId).HasColumnName("RemainingScheduleMachineID");
+        builder.HasIndex(x => x.RemainingScheduleMachineId)
+            .HasFilter("[RemainingScheduleMachineID] IS NOT NULL")
+            .HasDatabaseName("IX_PrWorkOrderOperation_RemainingScheduleMachine");
 
         // Legacy flattened sequence. Kept for version-1 rows only; ProcessSequence is authoritative
         // inside a route step.

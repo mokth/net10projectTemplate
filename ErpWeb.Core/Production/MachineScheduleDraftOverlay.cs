@@ -127,11 +127,8 @@ internal sealed class MachineScheduleDraftOverlay : IMachineScheduleDraftOverlay
         {
             foreach (var op in o.Operations)
             {
-                foreach (var m in op.Machines.Where(m => m.IsSelected))
-                {
-                    if (!machineIds.Contains(m.Uid))
-                        machineIds.Add(m.Uid);
-                }
+                if (op.GetSchedulingMachine() is { } machine && !machineIds.Contains(machine.Uid))
+                    machineIds.Add(machine.Uid);
             }
         }
 
@@ -532,7 +529,7 @@ internal sealed class MachineScheduleDraftOverlay : IMachineScheduleDraftOverlay
         }
         plan.TargetOrder = order;
         var operation = order.RouteSteps.SelectMany(x => x.Operations).SingleOrDefault(x => x.Uid == cmd.OperationId);
-        var machine = operation?.Machines.SingleOrDefault(x => x.Uid == cmd.WorkOrderMachineId && x.IsSelected);
+        var machine = operation?.GetSchedulingMachine(cmd.WorkOrderMachineId);
         var step = order.RouteSteps.SingleOrDefault(x => x.Uid == operation?.RouteStepId);
         if (operation is null || machine is null || step is null)
         {
@@ -558,6 +555,11 @@ internal sealed class MachineScheduleDraftOverlay : IMachineScheduleDraftOverlay
             plan.Blockers.Add("Work Order execution quantities show that production has started.");
 
         var affectedOps = GetMoveAffectedOperations(order, step, operation);
+        if (affectedOps.Any(x => x.RemainingScheduleMachineId.HasValue))
+        {
+            plan.Blockers.Add("This draft action cannot change an operation with a reassigned remaining schedule.");
+            return plan;
+        }
         if (affectedOps.Any(HasExecution))
             plan.Blockers.Add("One or more affected operations already contain execution quantities.");
 
@@ -786,10 +788,9 @@ internal sealed class MachineScheduleDraftOverlay : IMachineScheduleDraftOverlay
             .Where(a => a.CompanyCode == _scope.CompanyCode
                 && a.BranchCode != branchCode
                 && codes.Contains(a.MachineCode.ToUpper()))
-            .Join(_db.ProductionWorkOrderMachines.AsNoTracking(),
+            .Join(_db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines(),
                 a => a.WorkOrderMachineId, m => m.Uid, (a, m) => new { a, m })
-            .Where(x => x.m.IsSelected
-                && x.m.Operation != null
+            .Where(x => x.m.Operation != null
                 && x.m.Operation.WorkOrder != null
                 && (x.m.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.Released
                     || x.m.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.InProgress)

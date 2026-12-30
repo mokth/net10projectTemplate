@@ -82,7 +82,7 @@ public sealed class ReportLayoutPrintService(ReportLayoutCentreService layouts, 
             // every document DTO. For non-pilot reports the provider remains
             // the exact read authority; verify available line identities and
             // require an unchanged projected SQL result across rendering.
-            try { VerifyLineKeys(serviceData,viewData); VerifyCommonMoney(serviceData,viewData,layout); }
+            try { VerifyLineKeys(serviceData,viewData); ProductionReportDataConsistency.Verify(request.Descriptor,serviceData,viewData); VerifyCommonMoney(serviceData,viewData,layout); }
             catch { actual.Dispose();throw; }
         }
         return (actual, mark, authorized.DownloadFileName);

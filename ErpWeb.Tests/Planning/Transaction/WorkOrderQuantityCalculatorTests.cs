@@ -13,6 +13,38 @@ public sealed class WorkOrderQuantityCalculatorTests
     private static WorkOrderQuantityCalculator CreateSut(FakeUomConversionService uom) => new(uom);
 
     [Fact]
+    public async Task Remaining_material_cutover_retains_issued_supply_and_converts_the_replacement_once()
+    {
+        var original = new ProductionMaterialExecutionTotals(40m, 0m, 30m, 0m, 40m, 0m, 30m, 0m);
+        Assert.Null(WorkOrderMaterialRequirementResolver.ValidateCutover(100m, 30m, 40m, 100m, 100m, 1m,
+            original, out var cutover));
+        Assert.Equal(40m, cutover);
+        var replacement = new ProductionWorkOrderMaterial
+        {
+            ComponentCode = "B", BomOutputQty = 1m, BomOutputUom = "PCS",
+            ComponentQtyPerParent = 1.2m, RequiredUom = "KG", BaseUom = "G"
+        };
+        var calculator = CreateSut(new FakeUomConversionService().With("B", "KG", "G", 1000m));
+        var result = await calculator.CalculateMaterialRequirementAsync("DEMO", 100m - cutover, "PCS", replacement);
+        Assert.True(result.Succeeded, result.Summary);
+        Assert.Equal(72m, replacement.RequiredQty);
+        Assert.Equal(72_000m, replacement.RequiredBaseQty);
+        Assert.Equal(10m, WorkOrderMaterialRequirementResolver.ResolveInterval(30m, 50m, 0m, cutover, 40m));
+        Assert.Equal(12m, WorkOrderMaterialRequirementResolver.ResolveInterval(30m, 50m, cutover, 100m, 72m));
+        Assert.Equal(60m, WorkOrderMaterialRequirementResolver.ResolveInterval(50m, 100m, cutover, 100m, 72m));
+
+        var returned = original with { EffectiveReturnedQty = 10m, EffectiveReturnedBaseQty = 10m };
+        Assert.Null(WorkOrderMaterialRequirementResolver.ValidateCutover(100m, 30m, 30m, 100m, 100m, 1m,
+            returned, out var adjustedCutover));
+        Assert.Equal(30m, adjustedCutover);
+        var fullyIssued = original with { EffectiveIssuedQty = 100m, EffectiveIssuedBaseQty = 100m };
+        Assert.NotNull(WorkOrderMaterialRequirementResolver.ValidateCutover(100m, 30m, 100m, 100m, 100m, 1m,
+            fullyIssued, out _));
+        Assert.NotNull(WorkOrderMaterialRequirementResolver.ValidateCutover(100m, 30m, 39m, 100m, 100m, 1m,
+            original, out _));
+    }
+
+    [Fact]
     public async Task Route_planned_qty_scales_the_work_order_quantity_by_the_route_base()
     {
         var uom = new FakeUomConversionService();

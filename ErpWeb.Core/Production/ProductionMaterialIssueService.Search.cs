@@ -163,13 +163,14 @@ public sealed partial class ProductionMaterialIssueService
             return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.InvalidScope, "A company and branch scope is required.");
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var operation = await db.ProductionWorkOrderOperations.AsNoTracking()
+            .Include(x => x.WorkOrder)
             .Where(x => x.Uid == workOrderOperationId && x.WorkOrder != null && x.WorkOrder.CompanyCode == scope.CompanyCode && x.WorkOrder.BranchCode == scope.BranchCode)
-            .Select(x => new { x.PlannedOutputQty, x.WorkOrder!.WorkOrderNo }).SingleOrDefaultAsync(cancellationToken);
+            .SingleOrDefaultAsync(cancellationToken);
         if (operation is null || operation.PlannedOutputQty <= 0m)
             return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.NotFound, "Eligible Work Order operation was not found.");
         if (productionQtyThisIssue > operation.PlannedOutputQty)
             return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.Validation, "Desired output quantity cannot exceed operation planned output.");
-        var workspace = await GetWorkspaceAsync(operation.WorkOrderNo, workOrderOperationId, cancellationToken, excludeBatchNo);
+        var workspace = await GetWorkspaceAsync(operation.WorkOrder!.WorkOrderNo, workOrderOperationId, cancellationToken, excludeBatchNo);
         if (!workspace.Succeeded || workspace.Data is null)
             return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(workspace.ErrorCode, workspace.Message ?? "Unable to load Process BOM.");
         var selectedOperation = workspace.Data.Operations.Single(x => x.WorkOrderOperationId == workOrderOperationId);
@@ -179,11 +180,22 @@ public sealed partial class ProductionMaterialIssueService
         if (productionQtyThisIssue > selectedOperation.RemainingBasisQty)
             return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.Validation,
                 $"Material Requirement Basis Qty exceeds the remaining operation planning basis of {selectedOperation.RemainingBasisQty:n4}.");
+        var requirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, cancellationToken);
+        if (requirements.HasChanges && selectedOperation.OpenDraftBasisQty > 0m)
+            return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.Validation,
+                "Resolve the existing material issue draft before starting another issue on this operation.");
+        if (requirements.IsBeforeCutover(trxDateTime))
+            return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.Validation,
+                "The issue date is before the approved material cutover.");
+        if (requirements.HasActiveCutover && await HasLaterActiveIssueAsync(db, operation.Uid, trxDateTime, cancellationToken))
+            return IvMasterOperationResult<ProductionMaterialIssueBomPreview>.Fail(IvMasterErrorCode.Validation,
+                "The issue date precedes an active issue on this operation. Use a date at or after the latest posted issue.");
+        var postedBasis = IvQty.Round(operation.PlannedOutputQty - selectedOperation.RemainingBasisQty - selectedOperation.OpenDraftBasisQty);
         var lines = new List<ProductionMaterialIssueBomPreviewLine>();
         foreach (var material in workspace.Data.Materials)
         {
-            var requested = ProductionMaterialExecutionCalc.RequestedForProductionQty(
-                material.RequiredQty, operation.PlannedOutputQty, productionQtyThisIssue);
+            var requested = requirements.IssueStandardQty(material.WorkOrderMaterialId, material.RequiredQty,
+                operation.PlannedOutputQty, postedBasis, productionQtyThisIssue);
             var desiredMax = ProductionMaterialExecutionCalc.MaxForProductionQty(requested, material.TolerancePercent);
             var maxIssue = IvQty.Round(Math.Min(desiredMax, material.AvailableToDraft));
             var availableForDate = 0m;

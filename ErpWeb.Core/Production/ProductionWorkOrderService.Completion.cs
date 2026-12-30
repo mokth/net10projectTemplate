@@ -66,9 +66,12 @@ public sealed partial class ProductionWorkOrderService
             await tx.CommitAsync(cancellationToken);
 
             var loaded = await LoadAggregateAsync(db, scope, order.WorkOrderNo, tracking: false, cancellationToken);
-            return loaded is null
-                ? IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(IvMasterErrorCode.NotFound, "Work Order was not found after completion.")
-                : IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(loaded));
+            if (loaded is null)
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(IvMasterErrorCode.NotFound, "Work Order was not found after completion.");
+            var execution = await ProductionMaterialExecutionFacts.ReadAsync(db, scope.CompanyCode, scope.BranchCode!,
+                loaded.Materials.Select(material => material.Uid).ToArray(), cancellationToken);
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(
+                await MapDetailWithLiveStockAsync(db, scope, loaded, cancellationToken, execution));
         }
         catch (DbUpdateConcurrencyException)
         {

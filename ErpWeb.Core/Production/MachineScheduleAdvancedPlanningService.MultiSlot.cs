@@ -125,15 +125,14 @@ public sealed partial class MachineScheduleAdvancedPlanningService
             .ToList();
 
         var machineCodes = seed.RouteSteps.SelectMany(x => x.Operations)
-            .SelectMany(x => x.Machines.Where(m => m.IsSelected).Select(m => m.MachineCode))
+            .Select(x => x.GetSchedulingMachine()).OfType<ProductionWorkOrderMachine>().Select(m => m.MachineCode)
             .Append(seedMachine.MachineCode)
             .Append(request.MachineCode)
             .ToList();
         if (sameMachineOrderIds.Count > 0)
         {
-            var peerMachineCodes = await db.ProductionWorkOrderMachines.AsNoTracking()
-                .Where(x => x.IsSelected
-                    && x.Operation != null && x.Operation.WorkOrderId != null
+            var peerMachineCodes = await db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+                .Where(x => x.Operation != null && x.Operation.WorkOrderId != null
                     && sameMachineOrderIds.Contains(x.Operation.WorkOrderId.Value))
                 .Select(x => x.MachineCode)
                 .ToListAsync(cancellationToken);
@@ -380,7 +379,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService
         var machineIds = plan.AffectedMachineIds
             .Concat(plan.Orders.SelectMany(order => order.Order.RouteSteps)
                 .SelectMany(step => step.Operations)
-                .SelectMany(operation => operation.Machines.Where(m => m.IsSelected).Select(m => m.Uid)))
+                .Select(operation => operation.GetSchedulingMachine()).OfType<ProductionWorkOrderMachine>().Select(m => m.Uid))
             .Distinct()
             .OrderBy(x => x)
             .ToList();

@@ -11,6 +11,8 @@ public static class ProductionPermissionCodes
 
 public static class ProductionWorkOrderRules
 {
+    public const int QuickChangeReasonMaxLength = 500;
+
     public static bool CanEdit(string? status) => status == ProductionWorkOrderStatuses.Draft;
     public static bool CanRelease(string? status) => status == ProductionWorkOrderStatuses.Draft;
     public static bool CanCancelDraft(string? status) => status == ProductionWorkOrderStatuses.Draft;

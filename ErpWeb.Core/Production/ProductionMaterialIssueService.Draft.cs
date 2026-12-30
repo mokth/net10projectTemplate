@@ -98,6 +98,13 @@ public sealed partial class ProductionMaterialIssueService
         var basis = await LoadActiveBasisByOperationAsync(db, scope.CompanyCode, scope.BranchCode!, order.Uid,
             existingBatchNo, ct);
         var basisForOperation = basis.GetValueOrDefault(request.WorkOrderOperationId, OperationBasisTotals.Empty);
+        var requirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, ct);
+        if (requirements.HasChanges && basisForOperation.OpenDraft > 0m)
+            return DraftFail(IvMasterErrorCode.Validation, "Resolve the existing material issue draft before starting another issue on this operation.");
+        if (requirements.IsBeforeCutover(request.TrxDateTime))
+            return DraftFail(IvMasterErrorCode.Validation, "The issue date is before the approved material cutover.");
+        if (requirements.HasActiveCutover && await HasLaterActiveIssueAsync(db, operation.Uid, request.TrxDateTime, ct))
+            return DraftFail(IvMasterErrorCode.Validation, "The issue date precedes an active issue on this operation. Use a date at or after the latest posted issue.");
         if (IvQty.Round(basisForOperation.SupplyAdjustedPosted + basisForOperation.OpenDraft + request.ProductionQtyThisIssue)
             > IvQty.Round(operation.PlannedOutputQty))
             return DraftFail(IvMasterErrorCode.Validation,
@@ -136,9 +143,9 @@ public sealed partial class ProductionMaterialIssueService
             var material = materials[line.WorkOrderMaterialId];
             var execution = facts.GetValueOrDefault(material.Uid, ProductionMaterialExecutionTotals.Empty);
             var other = otherDrafts.Where(x => x.WorkOrderMaterialId == material.Uid).Sum(x => x.IssueQty);
-            var remainingWo = IvQty.Round(Math.Max(ProductionMaterialExecutionCalc.MaxAllowedNetIssue(material.RequiredQty, material.Tolerance) - execution.EffectiveSupplyQty - other, 0m));
-            var standardForDesired = ProductionMaterialExecutionCalc.RequestedForProductionQty(
-                material.RequiredQty, operation.PlannedOutputQty, request.ProductionQtyThisIssue);
+            var remainingWo = IvQty.Round(Math.Max(requirements.IssueCap(material) - execution.EffectiveSupplyQty - other, 0m));
+            var standardForDesired = requirements.IssueStandardQty(material, operation,
+                basisForOperation.SupplyAdjustedPosted, request.ProductionQtyThisIssue);
             var desiredMax = ProductionMaterialExecutionCalc.MaxForProductionQty(standardForDesired, material.Tolerance);
             var maxIssue = IvQty.Round(Math.Min(desiredMax, remainingWo));
             if (line.IssueQty > maxIssue)

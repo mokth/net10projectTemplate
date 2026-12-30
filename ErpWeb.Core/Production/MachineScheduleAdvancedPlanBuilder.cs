@@ -134,6 +134,9 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
                     case MachineScheduleAdvancedAction.ReplanRemaining:
                         await BuildReplanRemainingAsync(context, cancellationToken);
                         break;
+                    case MachineScheduleAdvancedAction.MoveRemaining:
+                        await BuildMoveRemainingAsync(context, currentSet, cancellationToken);
+                        break;
                     case MachineScheduleAdvancedAction.MaintenanceReplan:
                         await BuildMaintenanceAsync(context, cancellationToken);
                         break;
@@ -181,6 +184,9 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             plan.Blockers.Add("Backward-scheduled Work Orders remain locked until backward placement is proven.");
         if (order.SnapshotFormatVersion != ProductionSnapshotFormatVersions.Current)
             plan.Blockers.Add("Legacy Work Order snapshots are not eligible for schedule-only changes.");
+        if (plan.TargetOperation.RemainingScheduleMachineId.HasValue
+            && plan.Action is not (MachineScheduleAdvancedAction.MoveRemaining or MachineScheduleAdvancedAction.ReplanRemaining))
+            plan.Blockers.Add("Use Move remaining work or Replan Remaining for this reassigned operation.");
         if (!string.Equals(
                 MachineScheduleAdvancedPlacementEngine.Normalize(plan.TargetMachine.MachineCode),
                 MachineScheduleAdvancedPlacementEngine.Normalize(plan.Request.MachineCode),
@@ -195,7 +201,7 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
     {
         var operation = order.RouteSteps.SelectMany(x => x.Operations)
             .SingleOrDefault(x => x.Uid == request.OperationId);
-        var machine = operation?.Machines.SingleOrDefault(x => x.Uid == request.WorkOrderMachineId && x.IsSelected);
+        var machine = operation?.GetSchedulingMachine(request.WorkOrderMachineId);
         var step = order.RouteSteps.SingleOrDefault(x => x.Uid == operation?.RouteStepId);
         if (operation is null || machine is null || step is null)
             return (null, null, null, "The selected operation or machine no longer belongs to this Work Order.");
@@ -408,7 +414,7 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             .ThenBy(x => x.OperationCode, StringComparer.Ordinal)
             .ToList();
         var targetSegments = segments
-            .Where(x => x.WorkOrderMachineId == plan.TargetMachine.Uid)
+            .Where(x => x.WorkOrderMachineId == (plan.DestinationMachine?.Uid ?? plan.TargetMachine.Uid))
             .ToList();
         return new MachineScheduleAdvancedPreview
         {
@@ -418,6 +424,8 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             TargetOperationId = plan.TargetOperation.Uid,
             TargetOperationCode = plan.TargetOperation.OperationCode,
             MachineCode = plan.TargetMachine.MachineCode,
+            DestinationMachineCode = plan.DestinationMachine?.MachineCode,
+            CurrentIntervals = plan.CurrentIntervals,
             CurrentStart = plan.TargetOperation.PlannedStartDateTime ?? default,
             CurrentCompletion = plan.TargetOperation.PlannedCompletionDateTime ?? default,
             ProposedStart = targetSegments.Count > 0 ? targetSegments.Min(x => x.Start) : null,
@@ -479,12 +487,17 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
                     CompletionBefore = x.Before.Completion,
                     StartAfter = x.AfterStart,
                     CompletionAfter = plan.HasUnscheduledRemaining ? null : x.AfterCompletion,
-                    LateBefore = x.Before.Completion < DateTime.Today,
+                    RequiredDate = plan.MoveRequiredDate,
+                    LateBefore = plan.MoveRequiredDate is DateTime requiredBefore
+                        ? x.Before.Completion.Date > requiredBefore.Date : x.Before.Completion < DateTime.Today,
                     LateAfter = !plan.HasUnscheduledRemaining
-                        && x.AfterCompletion is DateTime after && after < DateTime.Today,
+                        && x.AfterCompletion is DateTime after
+                        && (plan.MoveRequiredDate is DateTime requiredAfter ? after.Date > requiredAfter.Date : after < DateTime.Today),
                     HasUnscheduledRemaining = x.HasUnscheduledRemaining || plan.HasUnscheduledRemaining,
                     DrAdvisory = plan.HasUnscheduledRemaining
                         ? "WO completion is unknown until the interruption is resolved."
+                        : x.AfterCompletion is DateTime end && plan.MoveRequiredDate is DateTime required
+                            ? $"Required {required:dd MMM yyyy}. Proposed completion {end:dd MMM yyyy}. {(end.Date > required.Date ? "Past the required date." : "Meets the required date.")}"
                         : x.AfterCompletion is DateTime completion
                             ? $"WO completion {x.Before.Completion:yyyy-MM-dd} → {completion:yyyy-MM-dd}"
                             : null

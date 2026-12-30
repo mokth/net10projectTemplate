@@ -46,6 +46,9 @@ public interface IWorkOrderQuantityCalculator
     /// Recalculates every derived quantity on <paramref name="workOrder"/> in place.
     /// </summary>
     Task<WorkOrderQuantityResult> CalculateAsync(ProductionWorkOrder workOrder, CancellationToken cancellationToken = default);
+
+    Task<WorkOrderQuantityResult> CalculateMaterialRequirementAsync(string company, decimal outputQty,
+        string outputUom, ProductionWorkOrderMaterial material, CancellationToken cancellationToken = default);
 }
 
 public sealed class WorkOrderQuantityCalculator : IWorkOrderQuantityCalculator
@@ -184,7 +187,7 @@ public sealed class WorkOrderQuantityCalculator : IWorkOrderQuantityCalculator
 
         foreach (var material in operation.Materials)
         {
-            await CalculateMaterialAsync(company, operation, material, outputUom, result, cancellationToken);
+            await CalculateMaterialAsync(company, operation.PlannedOutputQty, material, outputUom, result, cancellationToken);
         }
 
         foreach (var machine in operation.Machines)
@@ -207,9 +210,23 @@ public sealed class WorkOrderQuantityCalculator : IWorkOrderQuantityCalculator
         }
     }
 
+    public async Task<WorkOrderQuantityResult> CalculateMaterialRequirementAsync(string company, decimal outputQty,
+        string outputUom, ProductionWorkOrderMaterial material, CancellationToken cancellationToken = default)
+    {
+        var result = new WorkOrderQuantityResult();
+        if (outputQty <= 0m || string.IsNullOrWhiteSpace(outputUom))
+        {
+            result.Add(ProductionReadinessErrorCodes.OperationUomInvalid,
+                "A positive output quantity and its unit are required.", Describe(material));
+            return result;
+        }
+        await CalculateMaterialAsync(company, outputQty, material, outputUom, result, cancellationToken);
+        return result;
+    }
+
     private async Task CalculateMaterialAsync(
         string company,
-        ProductionWorkOrderOperation operation,
+        decimal outputQty,
         ProductionWorkOrderMaterial material,
         string operationOutputUom,
         WorkOrderQuantityResult result,
@@ -243,7 +260,7 @@ public sealed class WorkOrderQuantityCalculator : IWorkOrderQuantityCalculator
         // OperationMaterialBasisQty: the consuming operation's output expressed in the material's
         // BOM denominator UOM.
         var basis = await ConvertAsync(
-            company, material.ComponentCode, operation.PlannedOutputQty, operationOutputUom, bomOutputUom,
+            company, material.ComponentCode, outputQty, operationOutputUom, bomOutputUom,
             result, Describe(material), cancellationToken);
         if (basis is null)
         {

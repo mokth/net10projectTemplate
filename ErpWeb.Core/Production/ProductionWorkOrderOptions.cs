@@ -10,4 +10,6 @@ public sealed class ProductionWorkOrderOptions
     /// is not used as a fallback.
     /// </summary>
     public bool ReleaseEnabled { get; set; } = true;
+
+    public bool RemainingMaterialChangesEnabled { get; set; }
 }

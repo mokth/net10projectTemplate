@@ -132,6 +132,13 @@ public sealed partial class ProductionMaterialIssueService : IProductionMaterial
             .ToDictionaryAsync(x => x.ICode, StringComparer.OrdinalIgnoreCase, cancellationToken);
 
         var operationsById = order.Operations.ToDictionary(x => x.Uid);
+        var requirementsByOperation = new Dictionary<long, OperationMaterialRequirements>();
+        foreach (var group in materialEntities.Where(line => line.WorkOrderOperationId.HasValue).GroupBy(line => line.WorkOrderOperationId!.Value))
+        {
+            if (operationsById.TryGetValue(group.Key, out var selectedOperation))
+                requirementsByOperation[group.Key] = await WorkOrderMaterialRequirementResolver.LoadAsync(
+                    db, selectedOperation, group.ToArray(), cancellationToken);
+        }
         var materials = new List<ProductionMaterialIssueMaterial>(materialEntities.Count);
         foreach (var material in materialEntities)
         {
@@ -159,9 +166,11 @@ public sealed partial class ProductionMaterialIssueService : IProductionMaterial
             var returned = movement.EffectiveReturnedQty;
             var netIssued = ProductionWorkOrderCalc.NetIssuedQty(issued, returned);
             var otherOpenDraft = IvQty.Round(draftRows.Where(x => x.WorkOrderMaterialId == material.Uid).Sum(x => x.IssueQty));
-            var maxAllowed = ProductionMaterialExecutionCalc.MaxAllowedNetIssue(material.RequiredQty, material.Tolerance);
+            var requirements = requirementsByOperation.GetValueOrDefault(material.WorkOrderOperationId ?? 0, OperationMaterialRequirements.Unchanged);
+            var requiredQty = requirements.EffectiveQty(material);
+            var maxAllowed = requirements.IssueCap(material);
             var availableToDraft = IvQty.Round(Math.Max(maxAllowed - movement.EffectiveSupplyQty - otherOpenDraft, 0m));
-            var outstanding = movement.OutstandingQty(material.RequiredQty);
+            var outstanding = movement.OutstandingQty(requiredQty);
             var availableQty = material.ConversionFactorToBase > 0m
                 ? ProductionMaterialExecutionCalc.IssueQtyForBaseQty(availableBaseQty, material.ConversionFactorToBase)
                 : 0m;
@@ -181,9 +190,10 @@ public sealed partial class ProductionMaterialIssueService : IProductionMaterial
                 Description = material.ComponentDescription,
                 IssueMethod = material.IssueMethod,
                 SupplySource = material.SupplySource,
-                RequiredQty = IvQty.Round(material.RequiredQty),
+                RequiredQty = IvQty.Round(requiredQty),
                 RequiredUom = material.RequiredUom ?? string.Empty,
-                RequiredBaseQty = IvQty.Round(material.RequiredBaseQty),
+                RequiredBaseQty = requirements.IsAffected(material.Uid)
+                    ? IvQty.Round(requiredQty * material.ConversionFactorToBase) : IvQty.Round(material.RequiredBaseQty),
                 BaseUom = material.BaseUom ?? string.Empty,
                 ConversionFactorToBase = material.ConversionFactorToBase,
                 IssuedQty = issued,
@@ -306,7 +316,7 @@ public sealed partial class ProductionMaterialIssueService : IProductionMaterial
         return excludeBatchNo;
     }
 
-    private static async Task<IReadOnlyDictionary<long, OperationBasisTotals>> LoadActiveBasisByOperationAsync(
+    internal static async Task<IReadOnlyDictionary<long, OperationBasisTotals>> LoadActiveBasisByOperationAsync(
         AppDbContext db,
         string companyCode,
         string branchCode,
@@ -395,7 +405,7 @@ public sealed partial class ProductionMaterialIssueService : IProductionMaterial
         IvMasterErrorCode code, string message) =>
         IvMasterOperationResult<ProductionMaterialIssueWorkspace>.Fail(code, message);
 
-    private sealed record OperationBasisTotals(decimal Posted, decimal OpenDraft)
+    internal sealed record OperationBasisTotals(decimal Posted, decimal OpenDraft)
     {
         public static readonly OperationBasisTotals Empty = new(0m, 0m);
         public decimal SupplyAdjustedPosted { get; init; } = Posted;

@@ -131,7 +131,7 @@ public sealed class MachineSchedulePlannerJob
     public decimal ConversionSeconds { get; init; }
     public decimal QueueSeconds { get; init; }
     public decimal PlannedRunMinutes { get; init; }
-    public decimal ProductiveDurationMinutes { get; init; }
+    public decimal ProductiveDurationMinutes { get; set; }
 
     /// <summary>Work Order header planned start projected by the main board query.</summary>
     public DateTime WorkOrderPlannedStart { get; init; }
@@ -354,6 +354,7 @@ public sealed class MachineSchedulePlannerReadiness
     public bool WriteSettingEnabled { get; init; }
     /// <summary>Independent switch for segment-aware advanced actions; simple moves stay available.</summary>
     public bool SegmentWriteSettingEnabled { get; init; }
+    public bool MoveRemainingEnabled { get; init; }
     public bool AllocationSchemaReady { get; init; }
     /// <summary>Independent schema gate for durable USER_WINDOW multi-slot pinned planning.</summary>
     public bool PinSchemaReady { get; init; }
@@ -438,6 +439,8 @@ public sealed class MachineSchedulePlannerReadinessService : IMachineSchedulePla
             AppSettingModules.Planning,
             AppSettingCatalogue.PlanningKeys.MachineScheduleSegmentWriteEnabled,
             cancellationToken);
+        var moveRemainingEnabled = await _settings.GetFlagAsync(AppSettingModules.Planning,
+            AppSettingCatalogue.PlanningKeys.MachineScheduleMoveRemainingEnabled, cancellationToken);
 
         await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
         var schemaReady = await IsAllocationSchemaReadyAsync(db, cancellationToken);
@@ -449,14 +452,14 @@ public sealed class MachineSchedulePlannerReadinessService : IMachineSchedulePla
 
         // Work orders are branch-scoped, but the machine calendar and physical allocation key are
         // company + machine code. Readiness therefore covers active loads from every branch.
-        var activeMachines = db.ProductionWorkOrderMachines.AsNoTracking()
-            .Where(m => m.IsSelected
-                && m.Operation != null
+        var activeMachines = db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+            .Where(m => m.Operation != null
                 && m.Operation.WorkOrder != null
                 && m.Operation.WorkOrder.CompanyCode == scope.CompanyCode
                 && (m.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.Released
                     || m.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.InProgress)
-                && (m.SetupSeconds + m.ConversionSeconds + m.QueueSeconds + (m.PlannedRunMinutes * 60m)) > 0m);
+                && (m.Operation.RemainingScheduleMachineId != null
+                    || (m.SetupSeconds + m.ConversionSeconds + m.QueueSeconds + (m.PlannedRunMinutes * 60m)) > 0m));
 
         if (!schemaReady)
         {
@@ -505,7 +508,8 @@ public sealed class MachineSchedulePlannerReadinessService : IMachineSchedulePla
             .CountAsync(x => x.Allocation.ScheduleRevision != x.Machine.ScheduleRevision
                 || x.Machine.Operation == null
                     || x.Machine.Operation.WorkOrder == null
-                    || !x.Machine.IsSelected
+                    || (x.Machine.Operation.RemainingScheduleMachineId == null
+                        ? !x.Machine.IsSelected : x.Machine.Operation.RemainingScheduleMachineId != x.Machine.Uid)
                     || x.Allocation.WorkOrderOperationId != x.Machine.OperationId
                     || x.Allocation.WorkOrderId != x.Machine.Operation.WorkOrder.Uid
                     || x.Allocation.BranchCode != x.Machine.Operation.WorkOrder.BranchCode
@@ -544,6 +548,7 @@ public sealed class MachineSchedulePlannerReadinessService : IMachineSchedulePla
             IsWriteReady = enabled && schemaReady && missing == 0 && stale == 0 && overlaps == 0 && evidenceCurrent,
             WriteSettingEnabled = enabled,
             SegmentWriteSettingEnabled = segmentEnabled,
+            MoveRemainingEnabled = moveRemainingEnabled,
             AllocationSchemaReady = true,
             PinSchemaReady = pinSchemaReady,
             ActiveAllocationBackfillComplete = missing == 0,
@@ -581,9 +586,8 @@ public sealed class MachineSchedulePlannerReadinessService : IMachineSchedulePla
             });
         }
 
-        var machineCodes = await db.ProductionWorkOrderMachines.AsNoTracking()
-            .Where(m => m.IsSelected
-                && m.Operation != null
+        var machineCodes = await db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+            .Where(m => m.Operation != null
                 && m.Operation.WorkOrder != null
                 && m.Operation.WorkOrder.CompanyCode == scope.CompanyCode
                 && (m.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.Released
@@ -886,7 +890,7 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 && o.WorkOrder.BranchCode == scope.BranchCode
                 && (o.WorkOrder.Status == ProductionWorkOrderStatuses.Released
                     || o.WorkOrder.Status == ProductionWorkOrderStatuses.InProgress)
-                && o.Machines.Any(m => m.IsSelected
+                && o.Machines.Any(m => (o.RemainingScheduleMachineId == null ? m.IsSelected : m.Uid == o.RemainingScheduleMachineId)
                     && m.PlannedStartDateTime != null
                     && m.PlannedCompletionDateTime != null
                     && m.PlannedStartDateTime < windowEnd
@@ -899,7 +903,8 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
         if (statusFilter is not null)
             queryRows = queryRows.Where(o => o.WorkOrder!.Status == statusFilter);
         if (machineFilter is not null)
-            queryRows = queryRows.Where(o => o.Machines.Any(m => m.IsSelected && m.MachineCode == machineFilter));
+            queryRows = queryRows.Where(o => o.Machines.Any(m => m.MachineCode == machineFilter
+                && (o.RemainingScheduleMachineId == null ? m.IsSelected : m.Uid == o.RemainingScheduleMachineId)));
         if (workOrderFilter is not null)
             queryRows = queryRows.Where(o => o.WorkOrder!.WorkOrderNo == workOrderFilter);
         if (productFilter is not null)
@@ -934,10 +939,9 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
 
         // Explicit join instead of SelectMany over the navigation collection. The latter compiles to
         // CROSS APPLY, which SQLite cannot execute, and this shape is a plain INNER JOIN on both.
-        var selected = from m in db.ProductionWorkOrderMachines.AsNoTracking()
+        var selected = from m in db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
             join o in queryRows on m.OperationId equals o.Uid
-            where m.IsSelected
-                && m.PlannedStartDateTime != null
+            where m.PlannedStartDateTime != null
                 && m.PlannedCompletionDateTime != null
                 && m.PlannedStartDateTime < windowEnd
                 && m.PlannedCompletionDateTime > windowStart
@@ -1235,6 +1239,9 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
             if (currentSet is not null)
             {
                 job.FuturePlannedQty = MachineScheduleSegmentPersistence.FuturePlannedQty(currentSegments);
+                if (currentSet.Mode == ProductionMachineScheduleSegmentSetModes.RemainingOnly)
+                    job.ProductiveDurationMinutes = currentSegments.Sum(segment => segment.ScheduledRunMinutes
+                        + (segment.ScheduledSetupSeconds + segment.ScheduledConversionSeconds + segment.ScheduledQueueSeconds) / 60m);
                 job.NeedsRemainingReplan = currentSet.PlanningState == ProductionMachineSchedulePlanningStates.ReplanRequired
                     || currentSet.PlanningState == ProductionMachineSchedulePlanningStates.Scheduled
                     && job.RemainingQuantity > job.FuturePlannedQty;
@@ -1522,11 +1529,15 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 order.PlannedCompletionDateTime,
                 EarliestMachineStart = order.Operations
                     .SelectMany(operation => operation.Machines)
-                    .Where(machine => machine.IsSelected && machine.PlannedStartDateTime != null)
+                    .Where(machine => machine.PlannedStartDateTime != null &&
+                        (machine.Operation!.RemainingScheduleMachineId == null
+                            ? machine.IsSelected : machine.Uid == machine.Operation.RemainingScheduleMachineId))
                     .Min(machine => (DateTime?)machine.PlannedStartDateTime),
                 LatestMachineCompletion = order.Operations
                     .SelectMany(operation => operation.Machines)
-                    .Where(machine => machine.IsSelected && machine.PlannedCompletionDateTime != null)
+                    .Where(machine => machine.PlannedCompletionDateTime != null &&
+                        (machine.Operation!.RemainingScheduleMachineId == null
+                            ? machine.IsSelected : machine.Uid == machine.Operation.RemainingScheduleMachineId))
                     .Max(machine => (DateTime?)machine.PlannedCompletionDateTime)
             })
             .FirstOrDefaultAsync(cancellationToken);
@@ -1672,12 +1683,11 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                     && allocation.BranchCode != branchCode
                     && allocation.StartDateTime < windowEnd
                     && allocation.EndDateTime > windowStart)
-                .Join(db.ProductionWorkOrderMachines.AsNoTracking(),
+                .Join(db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines(),
                     allocation => allocation.WorkOrderMachineId,
                     machine => machine.Uid,
                     (allocation, machine) => new { Allocation = allocation, Machine = machine })
-                .Where(x => x.Machine.IsSelected
-                    && x.Machine.Operation != null
+                .Where(x => x.Machine.Operation != null
                     && x.Machine.Operation.WorkOrder != null
                     && x.Machine.Operation.WorkOrder.CompanyCode == scope.CompanyCode
                     && (x.Machine.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.Released
@@ -1745,12 +1755,11 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                     && machineBatch.Contains(allocation.MachineCode)
                     && allocation.StartDateTime < windowEnd
                     && allocation.EndDateTime > windowStart)
-                .Join(db.ProductionWorkOrderMachines.AsNoTracking(),
+                .Join(db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines(),
                     allocation => allocation.WorkOrderMachineId,
                     machine => machine.Uid,
                     (allocation, machine) => new { Allocation = allocation, Machine = machine })
-                .Where(x => x.Machine.IsSelected
-                    && x.Machine.Operation != null
+                .Where(x => x.Machine.Operation != null
                     && x.Machine.Operation.WorkOrder != null
                     && x.Machine.Operation.WorkOrder.CompanyCode == scope.CompanyCode
                     && x.Machine.Operation.WorkOrder.BranchCode == branchCode
@@ -1813,7 +1822,7 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 && (step.WorkOrder.Status == ProductionWorkOrderStatuses.Released
                     || step.WorkOrder.Status == ProductionWorkOrderStatuses.InProgress)
                 && step.Operations.Any(operation => operation.Machines.Any(machine =>
-                    machine.IsSelected
+                    (operation.RemainingScheduleMachineId == null ? machine.IsSelected : machine.Uid == operation.RemainingScheduleMachineId)
                     && machine.PlannedStartDateTime != null
                     && machine.PlannedCompletionDateTime != null)))
             .GroupBy(step => step.WorkCentreCode)
@@ -1861,7 +1870,7 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 && (operation.RouteStep.WorkOrder.Status == ProductionWorkOrderStatuses.Released
                     || operation.RouteStep.WorkOrder.Status == ProductionWorkOrderStatuses.InProgress)
                 && operation.Machines.Any(machine =>
-                    machine.IsSelected
+                    (operation.RemainingScheduleMachineId == null ? machine.IsSelected : machine.Uid == operation.RemainingScheduleMachineId)
                     && machine.PlannedStartDateTime != null
                     && machine.PlannedCompletionDateTime != null))
             .GroupBy(operation => operation.OperationCode)
@@ -1884,7 +1893,7 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 && (order.Status == ProductionWorkOrderStatuses.Released
                     || order.Status == ProductionWorkOrderStatuses.InProgress)
                 && order.Operations.Any(operation => operation.Machines.Any(machine =>
-                    machine.IsSelected
+                    (operation.RemainingScheduleMachineId == null ? machine.IsSelected : machine.Uid == operation.RemainingScheduleMachineId)
                     && machine.PlannedStartDateTime != null
                     && machine.PlannedCompletionDateTime != null)));
         if (search is not null)
@@ -1902,7 +1911,9 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 order.Status,
                 EarliestMachineStart = order.Operations
                     .SelectMany(operation => operation.Machines)
-                    .Where(machine => machine.IsSelected && machine.PlannedStartDateTime != null)
+                    .Where(machine => machine.PlannedStartDateTime != null &&
+                        (machine.Operation!.RemainingScheduleMachineId == null
+                            ? machine.IsSelected : machine.Uid == machine.Operation.RemainingScheduleMachineId))
                     .Min(machine => (DateTime?)machine.PlannedStartDateTime)
             })
             .ToListAsync(ct);
@@ -1928,7 +1939,7 @@ public sealed class MachineSchedulePlannerService : IMachineSchedulePlannerServi
                 && (order.Status == ProductionWorkOrderStatuses.Released
                     || order.Status == ProductionWorkOrderStatuses.InProgress)
                 && order.Operations.Any(operation => operation.Machines.Any(machine =>
-                    machine.IsSelected
+                    (operation.RemainingScheduleMachineId == null ? machine.IsSelected : machine.Uid == operation.RemainingScheduleMachineId)
                     && machine.PlannedStartDateTime != null
                     && machine.PlannedCompletionDateTime != null)))
             .GroupBy(order => order.ProductCode)

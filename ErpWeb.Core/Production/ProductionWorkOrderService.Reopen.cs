@@ -313,7 +313,7 @@ public sealed partial class ProductionWorkOrderService
                 ? IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
                     IvMasterErrorCode.NotFound,
                     "Work Order was not found after reopening.")
-                : IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(refreshed));
+                : IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(await MapDetailForUserAsync(refreshed, cancellationToken));
         }
         catch (WorkOrderCommandException ex)
         {
@@ -334,37 +334,28 @@ public sealed partial class ProductionWorkOrderService
         long workOrderId,
         CancellationToken cancellationToken)
     {
-        var statuses = await db.ProductionPostingLinks
-            .AsNoTracking()
-            .Where(x => x.WorkOrderId == workOrderId)
-            .Select(x => x.Status)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-
-        return DescribePostingLinkBlocker(statuses);
+        var link = await FindBlockingWorkOrderPostingLinkAsync(db, workOrderId, cancellationToken);
+        return link?.Status.ToUpperInvariant() switch
+        {
+            ProductionPostingLinkStatuses.Draft => "A Material Issue draft exists for this Work Order. Cancel the Material Issue draft before reopening the Work Order.",
+            ProductionPostingLinkStatuses.Pending => "A production posting is in progress for this Work Order. Retry reopening after it resolves.",
+            null => null,
+            _ => "This Work Order has production execution history and cannot be reopened as Draft. Use the controlled Change Order/correction process."
+        };
     }
 
-    private static string? DescribePostingLinkBlocker(IReadOnlyCollection<string> statuses)
-    {
-        if (statuses.Any(s => string.Equals(s, ProductionPostingLinkStatuses.Draft, StringComparison.OrdinalIgnoreCase)))
-        {
-            return "A Material Issue draft exists for this Work Order. Cancel the Material Issue draft before reopening the Work Order.";
-        }
-
-        if (statuses.Any(s => string.Equals(s, ProductionPostingLinkStatuses.Pending, StringComparison.OrdinalIgnoreCase)))
-        {
-            return "A production posting is in progress for this Work Order. Retry reopening after it resolves.";
-        }
-
-        if (statuses.Any(s =>
-                string.Equals(s, ProductionPostingLinkStatuses.Succeeded, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(s, ProductionPostingLinkStatuses.Reversed, StringComparison.OrdinalIgnoreCase)))
-        {
-            return "This Work Order has production execution history and cannot be reopened as Draft. Use the controlled Change Order/correction process.";
-        }
-
-        return null;
-    }
+    private static Task<ProductionPostingLink?> FindBlockingWorkOrderPostingLinkAsync(
+        AppDbContext db, long workOrderId, CancellationToken cancellationToken) => db.ProductionPostingLinks
+        .AsNoTracking()
+        .Where(x => x.WorkOrderId == workOrderId
+            && (x.Status.ToUpper() == ProductionPostingLinkStatuses.Draft
+                || x.Status.ToUpper() == ProductionPostingLinkStatuses.Pending
+                || x.Status.ToUpper() == ProductionPostingLinkStatuses.Succeeded
+                || x.Status.ToUpper() == ProductionPostingLinkStatuses.Reversed))
+        .OrderBy(x => x.Status.ToUpper() == ProductionPostingLinkStatuses.Draft ? 0
+            : x.Status.ToUpper() == ProductionPostingLinkStatuses.Pending ? 1 : 2)
+        .ThenBy(x => x.Uid)
+        .FirstOrDefaultAsync(cancellationToken);
 
     private static async Task<ProductionWorkOrder?> LockWorkOrderForLifecycleAsync(
         AppDbContext db,

@@ -5,11 +5,14 @@ using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Planning;
 using ErpWeb.Core.Production;
 using ErpWeb.Core.Sales;
+using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.Sales;
+using ErpWeb.Model.Repositories.Inventory;
+using ErpWeb.Tests.Production.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Moq;
@@ -768,6 +771,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             {
                 WrkCtrCd = "WC01", WrkCtrDes = "Mixing", CompCode = "DEMO"
             });
+            db.PrMachines.Add(new PrMachine { CompCode = "DEMO", ProcessCd = "MIX", MachineCd = "MX02", Active = true });
             var header = await db.PrBomHdrs.SingleAsync(x => x.ProdCode == "FG001");
             var seededOperation = new PrBomOperation
             {
@@ -824,7 +828,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
-        var sut = CreateSut();
+        var sut = CreateSut(deniedPermission: ProductionPermissionCodes.Release);
         var created = await sut.CreateDraftAsync(Request(10m));
         Assert.True(created.Succeeded, created.Message);
         var operation = Assert.Single(created.Data!.Operations);
@@ -870,7 +874,23 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     {
         await using (var db = await _factory.CreateDbContextAsync())
         {
-            db.IvStockMasters.Add(Stock("DEMO", "RM001A", "Alternate resin", "KG", PrMfgTypes.Buy));
+            var alternateItem = Stock("DEMO", "RM001A", "Alternate resin", "KG", PrMfgTypes.Buy);
+            alternateItem.StockControl = true;
+            alternateItem.DefWarehouse = "ALT-WH";
+            db.IvStockMasters.Add(alternateItem);
+            db.IvItemUomConversions.Add(new IvItemUomConversion
+            {
+                CompanyCode = "DEMO", ItemCode = "RM001A", FromUom = "BAG", ToUom = "KG", ToQty = 10m, RowVersion = [1]
+            });
+            db.IvWarehouses.Add(new IvWarehouse
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "ALT-WH", RowVersion = [1]
+            });
+            db.IvBalLocs.Add(new IvBalLoc
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", ICode = "RM001A", WhCode = "ALT-WH", LocCode = "SITE",
+                IStatus = IvItemStatuses.Active, StdQty = 120m, StdUom = "KG"
+            });
             var header = await db.PrBomHdrs.SingleAsync(x => x.ProdCode == "FG001");
             var primary = await db.PrDefBOMs.SingleAsync(x => x.BomHdrId == header.Uid);
             primary.BomDefault = true;
@@ -886,10 +906,9 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 ICode = "RM001A",
                 IName = "Alternate resin",
                 StdQty = 2.5m,
-                StdUom = "KG",
+                StdUom = "BAG",
                 SeqNo = 2,
                 ScrapPercent = 5m,
-                Warehouse = "WH01",
                 BomDefault = false,
                 AlternateGroupCode = "RESIN",
                 Operation = operation,
@@ -900,7 +919,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
-        var sut = CreateSut();
+        var sut = CreateSut(deniedPermission: ProductionPermissionCodes.Release);
         var created = await sut.CreateDraftAsync(Request(10m));
         Assert.True(created.Succeeded, created.Message);
         var material = Assert.Single(created.Data!.Materials);
@@ -912,6 +931,12 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.True(alternates.Succeeded, alternates.Message);
         var candidate = Assert.Single(alternates.Data!);
         Assert.Equal("RM001A", candidate.ComponentCode);
+        Assert.Equal(("ALT-WH", "BAG", (decimal?)12m),
+            (candidate.WarehouseCode, candidate.StandardUom, candidate.CurrentAvailableQty));
+        var newOrderAlternates = await sut.GetPreviewMaterialAlternatesAsync(material.SourceBomHdrId!.Value,
+            material.ConsumingOperationCode!, material.SourceBomLineId, material.AlternateGroupCode, material.WarehouseCode);
+        Assert.True(newOrderAlternates.Succeeded, newOrderAlternates.Message);
+        Assert.Equal(12m, Assert.Single(newOrderAlternates.Data!).CurrentAvailableQty);
 
         var substituted = await sut.SubstituteDraftMaterialAsync(new ProductionWorkOrderMaterialSubstituteRequest
         {
@@ -926,6 +951,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.True(substituted.Succeeded, substituted.Message);
         var replaced = Assert.Single(substituted.Data!.Materials);
         Assert.Equal("RM001A", replaced.ComponentCode);
+        Assert.Equal("ALT-WH", replaced.WarehouseCode);
         Assert.Equal("RESIN", replaced.AlternateGroupCode);
         Assert.Equal(anchor, substituted.Data.ScheduleAnchorDateTime);
         Assert.Equal(created.Data.SnapshotRevision + 1, substituted.Data.SnapshotRevision);
@@ -3351,7 +3377,9 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         string? deniedPermission = null,
         bool releaseEnabled = true,
         IWorkOrderReadinessValidator? readiness = null,
-        ISaDeliveryRequestFulfilmentService? deliveryRequestFulfilment = null)
+        ISaDeliveryRequestFulfilmentService? deliveryRequestFulfilment = null,
+        bool canViewMaterialIssue = false,
+        ICurrentDateService? clock = null)
     {
         var access = new Mock<IAccessRightService>();
         access.Setup(x => x.CanAsync(
@@ -3360,6 +3388,8 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync((string _, string permission, CancellationToken _) =>
                 !string.Equals(permission, deniedPermission, StringComparison.OrdinalIgnoreCase));
+        access.Setup(x => x.CanAsync(MenuCodes.PlanningMaterialIssue, PermissionCodes.Access, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(canViewMaterialIssue);
 
         var productAccess = new Mock<IAccessRightService>();
         productAccess.Setup(x => x.CanAsync(
@@ -3382,6 +3412,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             new WorkOrderScheduleCalculator(new AlwaysOpenWorkOrderCalendarProvider()),
             readiness ?? new WorkOrderReadinessValidator(),
             Microsoft.Extensions.Options.Options.Create(new ProductionWorkOrderOptions { ReleaseEnabled = releaseEnabled }),
+            clock ?? new FixedCurrentDateService(new DateTime(2026, 10, 1, 12, 0, 0)),
             deliveryRequestFulfilment: deliveryRequestFulfilment);
     }
 
@@ -3556,16 +3587,24 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.Contains(eligible.Data!, c => c.MachineCode == "MC-CAPACITY" && c.IsInSetup && c.IsSelected);
         Assert.Contains(eligible.Data!, c => c.MachineCode == "MC-BACKUP-B" && !c.IsInSetup && !c.IsSelected);
 
-        var switched = await sut.SwitchMachineAsync(new ProductionWorkOrderMachineSwitchRequest
+        var switchRequest = new ProductionWorkOrderMachineSwitchRequest
         {
             WorkOrderNo = created.Data.WorkOrderNo,
             RowVersion = created.Data.RowVersion,
             SnapshotRevision = created.Data.SnapshotRevision,
             SnapshotHash = created.Data.SnapshotHash,
             WorkOrderOperationId = op.Uid,
-            TargetMachineCode = "MC-BACKUP-B",
-            Reason = "Machine A breakdown"
-        });
+            TargetMachineCode = "MC-BACKUP-B"
+        };
+        var denied = await CreateSut(deniedPermission: ProductionPermissionCodes.Release).SwitchMachineAsync(switchRequest);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, denied.ErrorCode);
+        var missingReason = await sut.SwitchMachineAsync(switchRequest);
+        Assert.Equal(IvMasterErrorCode.Validation, missingReason.ErrorCode);
+        Assert.Contains("reason", missingReason.Message, StringComparison.OrdinalIgnoreCase);
+        switchRequest.Reason = new string('x', 501);
+        Assert.Equal(IvMasterErrorCode.Validation, (await sut.SwitchMachineAsync(switchRequest)).ErrorCode);
+        switchRequest.Reason = "  Machine A breakdown  ";
+        var switched = await sut.SwitchMachineAsync(switchRequest);
         Assert.True(switched.Succeeded, switched.Message);
         var opAfter = Assert.Single(switched.Data!.Operations);
         var selectedAfter = Assert.Single(opAfter.Machines, m => m.IsSelected);
@@ -3645,11 +3684,179 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Frozen_machine_option_rechecks_master_on_both_draft_switch_paths()
+    {
+        await SeedMachineCurrentRouteAsync();
+        await using var db = await _factory.CreateDbContextAsync();
+        var master = new PrMachine
+        {
+            CompCode = "DEMO", BranchCode = "HQ", LocCode = "SITE", MachineCd = "MC-BACKUP",
+            ProcessCd = "MACHINE-OP", Active = true
+        };
+        db.PrMachines.Add(master);
+        var source = await db.PrBomOperations.Include(x => x.Machines).SingleAsync();
+        source.Machines.Add(new PrBomMachineOption
+        {
+            MachineCode = master.MachineCd, Priority = 2, CycleSeconds = 45m,
+            OutputPerCycle = 1m, ParallelMachineCount = 1, RowVersion = [1]
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateSut();
+        var draft = await service.CreateDraftAsync(Request(10m));
+        Assert.True(draft.Succeeded, draft.Message);
+        var order = draft.Data!;
+        var operation = Assert.Single(order.Operations);
+        var backup = Assert.Single(operation.Machines, x => x.MachineCode == master.MachineCd);
+        var request = new ProductionWorkOrderMachineSwitchRequest
+        {
+            WorkOrderNo = order.WorkOrderNo,
+            RowVersion = order.RowVersion,
+            SnapshotRevision = order.SnapshotRevision,
+            SnapshotHash = order.SnapshotHash,
+            WorkOrderOperationId = operation.Uid,
+            WorkOrderMachineId = backup.Uid,
+            TargetMachineCode = "MC-CAPACITY"
+        };
+        var mismatch = await service.SwitchMachineAsync(request);
+        Assert.False(mismatch.Succeeded);
+        Assert.Contains("ID and code", mismatch.Message, StringComparison.OrdinalIgnoreCase);
+
+        master.Active = false;
+        await db.SaveChangesAsync();
+
+        request.TargetMachineCode = master.MachineCd;
+        var switched = await service.SwitchMachineAsync(request);
+        Assert.False(switched.Succeeded);
+        Assert.Contains("inactive", switched.Message, StringComparison.OrdinalIgnoreCase);
+        var selected = await service.SelectDraftMachineAsync(new ProductionWorkOrderMachineSelectRequest
+        {
+            WorkOrderNo = order.WorkOrderNo,
+            RowVersion = order.RowVersion,
+            SnapshotRevision = order.SnapshotRevision,
+            SnapshotHash = order.SnapshotHash,
+            WorkOrderOperationId = operation.Uid,
+            WorkOrderMachineId = backup.Uid
+        });
+        Assert.False(selected.Succeeded);
+        Assert.Contains("inactive", selected.Message, StringComparison.OrdinalIgnoreCase);
+        var options = await service.GetEligibleMachinesAsync(order.WorkOrderNo, operation.Uid);
+        Assert.True(options.Succeeded, options.Message);
+        Assert.DoesNotContain(options.Data!, x => x.MachineCode == backup.MachineCode);
+        var reloaded = await service.GetAsync(order.WorkOrderNo);
+        Assert.Equal(order.SnapshotRevision, reloaded.Data!.SnapshotRevision);
+        Assert.Equal("MC-CAPACITY", Assert.Single(Assert.Single(reloaded.Data.Operations).Machines, x => x.IsSelected).MachineCode);
+    }
+
+    [Fact]
+    public async Task Released_material_replacement_rejects_snapshot_mismatch_after_a_planner_move()
+    {
+        await SeedMachineCurrentRouteAsync();
+        var workOrders = CreateSut();
+        var released = await CreateReleasedAsync(workOrders);
+        var operation = Assert.Single(released.Operations);
+        var material = Assert.Single(released.Materials);
+        var machine = Assert.Single(operation.Machines, x => x.IsSelected);
+
+        var plannerAccess = new Mock<IAccessRightService>();
+        plannerAccess.Setup(x => x.CanAsync(
+                MenuCodes.PlanningMachineSchedulePlanner, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var readiness = new Mock<IMachineSchedulePlannerReadinessService>();
+        readiness.Setup(x => x.GetReadinessAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MachineSchedulePlannerReadiness { IsWriteReady = true });
+        var planner = new MachineScheduleRescheduleService(
+            _factory, InventoryTenantTestHelper.CreateTenantContext(location: "SITE"),
+            plannerAccess.Object, readiness.Object, new FakeProductionCalendarScheduleDataLoader(),
+            new AlwaysOpenWorkOrderCalendarProvider());
+
+        await using var db = await _factory.CreateDbContextAsync();
+        // SQLite does not generate the machine row version required by the planner request.
+        var storedMachine = await db.ProductionWorkOrderMachines.SingleAsync(x => x.Uid == machine.Uid);
+        storedMachine.RowVersion = [1];
+        await db.SaveChangesAsync();
+
+        var before = await LoadAggregateForTestAsync(db, released.WorkOrderNo);
+        Assert.NotNull(before);
+        Assert.True(WorkOrderSnapshotHasher.MatchesStoredSnapshotHash(before));
+        var beforeMachine = Assert.Single(Assert.Single(before.Operations).Machines);
+
+        MachineScheduleRescheduleRequest MoveRequest(string? token = null) => new()
+        {
+            WorkOrderId = released.Uid,
+            OperationId = operation.Uid,
+            WorkOrderMachineId = machine.Uid,
+            MachineCode = machine.MachineCode,
+            RequestedStart = before.PlannedStartDateTime.AddHours(2),
+            ExpectedWorkOrderScheduleRevision = before.ScheduleRevision,
+            ExpectedWorkOrderRowVersion = before.RowVersion,
+            ExpectedMachineScheduleRevision = beforeMachine.ScheduleRevision,
+            ExpectedMachineRowVersion = beforeMachine.RowVersion,
+            Reason = "Move the existing machine booking",
+            PreviewToken = token
+        };
+
+        var preview = await planner.PreviewRescheduleAsync(MoveRequest());
+        Assert.True(preview.Succeeded, preview.Message);
+        Assert.True(preview.Data!.CanCommit, string.Join(" ", preview.Data.Blockers));
+        var moved = await planner.CommitRescheduleAsync(MoveRequest(preview.Data.PreviewToken));
+        Assert.True(moved.Succeeded, moved.Message);
+
+        var afterMove = await LoadAggregateForTestAsync(db, released.WorkOrderNo);
+        Assert.NotNull(afterMove);
+        Assert.Equal(before.ScheduleRevision + 1, afterMove.ScheduleRevision);
+        Assert.Equal(before.SnapshotRevision, afterMove.SnapshotRevision);
+        Assert.Equal(before.SnapshotHash, afterMove.SnapshotHash);
+        Assert.NotEqual(before.PlannedStartDateTime, afterMove.PlannedStartDateTime);
+
+        var replacement = await workOrders.ReplaceMaterialAsync(new ProductionWorkOrderMaterialReplaceRequest
+        {
+            WorkOrderNo = afterMove.WorkOrderNo,
+            RowVersion = afterMove.RowVersion,
+            SnapshotRevision = afterMove.SnapshotRevision,
+            SnapshotHash = afterMove.SnapshotHash,
+            WorkOrderMaterialId = material.Uid,
+            ReplacementComponentCode = "RM001",
+            Reason = "Verify snapshot integrity after a schedule move"
+        });
+        Assert.False(replacement.Succeeded);
+        Assert.Contains(ProductionReadinessErrorCodes.SnapshotHashInvalid, replacement.Message, StringComparison.Ordinal);
+
+        var afterRejection = await LoadAggregateForTestAsync(db, released.WorkOrderNo);
+        Assert.NotNull(afterRejection);
+        Assert.Equal(afterMove.Status, afterRejection.Status);
+        Assert.Equal(afterMove.ScheduleRevision, afterRejection.ScheduleRevision);
+        Assert.Equal(afterMove.SnapshotRevision, afterRejection.SnapshotRevision);
+        Assert.Equal(afterMove.SnapshotHash, afterRejection.SnapshotHash);
+        Assert.Equal(afterMove.PlannedStartDateTime, afterRejection.PlannedStartDateTime);
+        Assert.Equal(material.ComponentCode, Assert.Single(afterRejection.Materials).ComponentCode);
+        Assert.Empty(await db.ProductionMaterialMovements.ToListAsync());
+        Assert.Empty(await db.StockPostings.ToListAsync());
+    }
+
+    [Fact]
     public async Task Switch_machine_on_released_work_order_moves_capacity_allocations_and_blocks_after_output()
     {
         await SeedMachineCurrentRouteAsync();
         await using (var db = await _factory.CreateDbContextAsync())
         {
+            var header = await db.PrBomHdrs.Include(x => x.RouteSteps).ThenInclude(x => x.Operations)
+                .SingleAsync(x => x.ProdCode == "FG001");
+            var step = Assert.Single(header.RouteSteps);
+            Assert.Single(step.Operations).IsFinalOperation = false;
+            var followUp = new PrBomOperation
+            {
+                CompanyCode = "DEMO", WorkCentreCode = "WC01", OutputItemCode = "FG001", OutputBaseQty = 1m,
+                OutputUom = "PCS", CentralSequence = 20, ProcessSequence = 20, OperationCode = "PACK-OP",
+                ProcessType = PrProcessTypes.Machine, IsFinalOperation = true, RowVersion = [1],
+                Machines = [new PrBomMachineOption
+                {
+                    MachineCode = "MC-PACK", IsPrimary = true, Priority = 1, CycleSeconds = 30m,
+                    OutputPerCycle = 1m, ParallelMachineCount = 1, RowVersion = [1]
+                }]
+            };
+            step.Operations.Add(followUp);
+            header.Operations.Add(followUp);
             db.PrMachines.Add(new PrMachine
             {
                 CompCode = "DEMO",
@@ -3667,9 +3874,13 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         var sut = CreateSut();
         var released = await sut.CreateAndReleaseAsync(Request(10m));
         Assert.True(released.Succeeded, released.Message);
-        var op = Assert.Single(released.Data!.Operations);
+        var op = Assert.Single(released.Data!.Operations, x => x.OperationCode == "MACHINE-OP");
+        var loaded = await sut.GetAsync(released.Data.WorkOrderNo);
+        Assert.True(loaded.Succeeded, loaded.Message);
+        Assert.True(loaded.Data!.Operations.Single(x => x.Uid == op.Uid).CanRecordRun);
+        Assert.False(loaded.Data.Operations.Single(x => x.OperationCode == "PACK-OP").CanRecordRun);
 
-        var switched = await sut.SwitchMachineAsync(new ProductionWorkOrderMachineSwitchRequest
+        var switchRequest = new ProductionWorkOrderMachineSwitchRequest
         {
             WorkOrderNo = released.Data.WorkOrderNo,
             RowVersion = released.Data.RowVersion,
@@ -3677,11 +3888,54 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             SnapshotHash = released.Data.SnapshotHash,
             WorkOrderOperationId = op.Uid,
             TargetMachineCode = "MC-RELEASE-B",
+            CycleSeconds = 60m,
             Reason = "Machine A issue after release"
-        });
+        };
+        var preview = await sut.PreviewReleasedMachineSwitchAsync(switchRequest);
+        Assert.True(preview.Succeeded, preview.Message);
+        var proposal = Assert.Single(preview.Data!.Steps, x => x.OperationId == op.Uid);
+        var laterStep = Assert.Single(preview.Data.Steps, x => x.OperationCode == "PACK-OP");
+        Assert.True(laterStep.Proposed.Start > laterStep.Current.Start);
+        Assert.Equal("MC-PACK", laterStep.Proposed.MachineCode);
+        Assert.Equal("MC-CAPACITY", proposal.Current.MachineCode);
+        Assert.Equal("MC-RELEASE-B", proposal.Proposed.MachineCode);
+        Assert.NotEmpty(proposal.Proposed.Capacity);
+        var missingReview = await sut.SwitchMachineAsync(switchRequest);
+        Assert.Equal(IvMasterErrorCode.Validation, missingReview.ErrorCode);
+
+        var competing = Request(10m);
+        competing.MachineOverrides = [new()
+        {
+            OperationCode = "MACHINE-OP", TargetMachineCode = "MC-RELEASE-B", CycleSeconds = 60m,
+            Reason = "Schedule the other work order on this machine"
+        }];
+        var occupied = await sut.CreateAndReleaseAsync(competing);
+        Assert.True(occupied.Succeeded, occupied.Message);
+        switchRequest.ReviewedSchedule = preview.Data.ReviewToken;
+        var stale = await sut.SwitchMachineAsync(switchRequest);
+        Assert.Equal(IvMasterErrorCode.Concurrency, stale.ErrorCode);
+        Assert.Contains("schedule changed", stale.Message, StringComparison.OrdinalIgnoreCase);
+        await using (var verify = await _factory.CreateDbContextAsync())
+        {
+            var unchanged = await verify.ProductionWorkOrders.SingleAsync(x => x.Uid == released.Data.Uid);
+            Assert.Equal(released.Data.RowVersion, unchanged.RowVersion);
+            Assert.Equal(released.Data.SnapshotHash, unchanged.SnapshotHash);
+            var allocations = await verify.ProductionMachineScheduleAllocations
+                .Where(x => x.WorkOrderId == unchanged.Uid && x.WorkOrderOperationId == op.Uid)
+                .OrderBy(x => x.StartDateTime).ToListAsync();
+            Assert.All(allocations, x => Assert.Equal("MC-CAPACITY", x.MachineCode));
+            Assert.Equal(proposal.Current.Capacity, allocations.Select(x => new TimeInterval(x.StartDateTime, x.EndDateTime)));
+        }
+
+        var refreshed = await sut.PreviewReleasedMachineSwitchAsync(switchRequest);
+        Assert.True(refreshed.Succeeded, refreshed.Message);
+        Assert.NotEqual(preview.Data.ReviewToken, refreshed.Data!.ReviewToken);
+        Assert.True(refreshed.Data.ProposedOrderWindow.End > preview.Data.ProposedOrderWindow.End);
+        switchRequest.ReviewedSchedule = refreshed.Data.ReviewToken;
+        var switched = await sut.SwitchMachineAsync(switchRequest);
         Assert.True(switched.Succeeded, switched.Message);
         Assert.Equal(ProductionWorkOrderStatuses.Released, switched.Data!.Status);
-        Assert.Equal("MC-RELEASE-B", Assert.Single(Assert.Single(switched.Data.Operations).Machines, m => m.IsSelected).MachineCode);
+        Assert.Equal("MC-RELEASE-B", Assert.Single(switched.Data.Operations.Single(x => x.Uid == op.Uid).Machines, m => m.IsSelected).MachineCode);
 
         await using (var db = await _factory.CreateDbContextAsync())
         {
@@ -3689,7 +3943,13 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 .Where(x => x.WorkOrderId == switched.Data.Uid)
                 .ToListAsync();
             Assert.NotEmpty(allocations);
-            Assert.All(allocations, a => Assert.Equal("MC-RELEASE-B", a.MachineCode));
+            foreach (var row in refreshed.Data.Steps)
+            {
+                var stepAllocations = allocations.Where(x => x.WorkOrderOperationId == row.OperationId)
+                    .OrderBy(x => x.StartDateTime).ToList();
+                Assert.All(stepAllocations, a => Assert.Equal(row.Proposed.MachineCode, a.MachineCode));
+                Assert.Equal(row.Proposed.Capacity, stepAllocations.Select(x => new TimeInterval(x.StartDateTime, x.EndDateTime)));
+            }
 
             // Record a Daily Production output to verify subsequent switch is blocked fail-closed.
             var routeStepId = await db.ProductionWorkOrderRouteSteps
@@ -3767,7 +4027,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         });
         Assert.False(blockedInactive.Succeeded);
 
-        var replaced = await sut.ReplaceMaterialAsync(new ProductionWorkOrderMaterialReplaceRequest
+        var replaceRequest = new ProductionWorkOrderMaterialReplaceRequest
         {
             WorkOrderNo = created.Data.WorkOrderNo,
             RowVersion = created.Data.RowVersion,
@@ -3777,7 +4037,10 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             ReplacementComponentCode = "RM-SUB-99",
             ComponentQtyPerParent = 3m,
             Reason = "RM001 short of stock"
-        });
+        };
+        var denied = await CreateSut(deniedPermission: ProductionPermissionCodes.Release).ReplaceMaterialAsync(replaceRequest);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, denied.ErrorCode);
+        var replaced = await sut.ReplaceMaterialAsync(replaceRequest);
         Assert.True(replaced.Succeeded, replaced.Message);
         var matAfter = Assert.Single(replaced.Data!.Materials);
         Assert.Equal("RM-SUB-99", matAfter.ComponentCode);
@@ -3817,7 +4080,7 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         Assert.True(released.Succeeded, released.Message);
         var material = Assert.Single(released.Data!.Materials);
 
-        var replaced = await sut.ReplaceMaterialAsync(new ProductionWorkOrderMaterialReplaceRequest
+        var replaceRequest = new ProductionWorkOrderMaterialReplaceRequest
         {
             WorkOrderNo = released.Data.WorkOrderNo,
             RowVersion = released.Data.RowVersion,
@@ -3826,10 +4089,14 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             WorkOrderMaterialId = material.Uid,
             ReplacementComponentCode = "RM-REL-SUB",
             ComponentQtyPerParent = 2m
-        });
+        };
+        Assert.Contains("reason", (await sut.ReplaceMaterialAsync(replaceRequest)).Message, StringComparison.OrdinalIgnoreCase);
+        replaceRequest.Reason = "  Released material unavailable  ";
+        var replaced = await sut.ReplaceMaterialAsync(replaceRequest);
         Assert.True(replaced.Succeeded, replaced.Message);
         Assert.Equal(ProductionWorkOrderStatuses.Released, replaced.Data!.Status);
         Assert.Equal("RM-REL-SUB", Assert.Single(replaced.Data.Materials).ComponentCode);
+        Assert.Contains(replaced.Data.AuditEvents, x => x.Reason == "Released material unavailable");
 
         // Once a movement exists for this material, replacement must fail closed.
         await using (var db = await _factory.CreateDbContextAsync())
@@ -3889,6 +4156,353 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Released_quick_edits_leave_an_issue_draft_usable_across_the_whole_order()
+    {
+        await SeedMachineCurrentRouteAsync();
+        await using var db = await _factory.CreateDbContextAsync();
+        var bom = await db.PrBomHdrs.Include(x => x.Operations).SingleAsync(x => x.ProdCode == "FG001");
+        bom.Lines.Add(new PrDefBOM
+        {
+            CompanyCode = "DEMO", ProdCode = "FG001", ICode = "RM002", StdQty = 2m, StdUom = "KG",
+            SeqNo = 2, Operation = Assert.Single(bom.Operations), Warehouse = "WH01", BranchCode = "HQ", RowVersion = [1]
+        });
+        var master = await db.IvStockMasters.SingleAsync(x => x.ICode == "RM001");
+        master.StockControl = true;
+        var replacement = Stock("DEMO", "RM-REPLACE", "Replacement", "KG", PrMfgTypes.Buy);
+        replacement.StockControl = true;
+        db.IvStockMasters.AddRange(Stock("DEMO", "RM002", "Other material", "KG", PrMfgTypes.Buy), replacement);
+        db.IvWarehouses.Add(new IvWarehouse
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH01", IsActive = true, RowVersion = [1]
+        });
+        db.PrMachines.Add(new PrMachine
+        {
+            CompCode = "DEMO", BranchCode = "HQ", LocCode = "SITE", MachineCd = "MC-ISSUE-B",
+            ProcessCd = "MACHINE-OP", Active = true
+        });
+        var balance = new IvBalLoc
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", ICode = "RM001", WhCode = "WH01", LocCode = "SITE",
+            LotNo = string.Empty, IStatus = IvItemStatuses.Active, StdQty = 120m, StdUom = "KG",
+            TransDate = new DateTime(2026, 9, 1)
+        };
+        db.IvBalLocs.Add(balance);
+        await db.SaveChangesAsync();
+
+        var workOrders = CreateSut(canViewMaterialIssue: true);
+        var order = await CreateReleasedAsync(workOrders);
+        var issuedMaterial = Assert.Single(order.Materials, x => x.ComponentCode == "RM001");
+        var otherMaterial = Assert.Single(order.Materials, x => x.ComponentCode == "RM002");
+        var operation = Assert.Single(order.Operations);
+        var date = new DateTime(2026, 10, 1);
+        var clock = new FixedCurrentDateService(date);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "SITE");
+        var access = ProductionLedgerTestFixture.Allow(MenuCodes.PlanningMaterialIssue);
+        var issues = new ProductionMaterialIssueService(_factory, tenant, access, clock,
+            new ProductionMaterialAllocationService(_factory, tenant, access, clock), new RunningNumberService(),
+            new IvStockPostingRepository(), ProductionLedgerTestFixture.CreateInventoryPosting(_factory));
+        var issueRequest = new ProductionMaterialIssueSaveRequest
+        {
+            WorkOrderNo = order.WorkOrderNo,
+            WorkOrderOperationId = operation.Uid,
+            SnapshotRevision = order.SnapshotRevision,
+            SnapshotHash = order.SnapshotHash,
+            ProductionQtyThisIssue = operation.PlannedOutputQty,
+            TrxDateTime = date,
+            RefNo = "AUTO",
+            Lines =
+            [
+                new ProductionMaterialIssueLineRequest
+                {
+                    WorkOrderMaterialId = issuedMaterial.Uid,
+                    IssueQty = issuedMaterial.RequiredQty,
+                    Allocations = [new ProductionMaterialIssueAllocationRequest { FromBalLocId = balance.Id, BaseQty = issuedMaterial.RequiredBaseQty }]
+                }
+            ]
+        };
+        var created = await issues.CreateAsync(issueRequest);
+        Assert.True(created.Succeeded, created.Message);
+        var batchNo = created.Data!.BatchNo;
+        var switched = await workOrders.SwitchMachineAsync(new ProductionWorkOrderMachineSwitchRequest
+        {
+            WorkOrderNo = order.WorkOrderNo, RowVersion = order.RowVersion,
+            SnapshotRevision = order.SnapshotRevision, SnapshotHash = order.SnapshotHash,
+            WorkOrderOperationId = operation.Uid, TargetMachineCode = "MC-ISSUE-B", Reason = "Backup machine"
+        });
+        var request = new ProductionWorkOrderMaterialReplaceRequest
+        {
+            WorkOrderNo = order.WorkOrderNo, RowVersion = order.RowVersion,
+            SnapshotRevision = order.SnapshotRevision, SnapshotHash = order.SnapshotHash,
+            WorkOrderMaterialId = otherMaterial.Uid, ReplacementComponentCode = "RM-REPLACE", Reason = "Shortage on another line"
+        };
+        var replaced = await workOrders.ReplaceMaterialAsync(request);
+        var restricted = await CreateSut().ReplaceMaterialAsync(request);
+        foreach (var blocked in new[] { switched, replaced, restricted })
+        {
+            Assert.False(blocked.Succeeded);
+            Assert.Equal(IvMasterErrorCode.InUse, blocked.ErrorCode);
+            Assert.Contains("Material Issue draft", blocked.Message, StringComparison.Ordinal);
+        }
+        Assert.Contains($"draft {batchNo}", switched.Message, StringComparison.Ordinal);
+        Assert.Contains($"draft {batchNo}", replaced.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain($"draft {batchNo}", restricted.Message, StringComparison.Ordinal);
+
+        var updated = await issues.UpdateAsync(batchNo, issueRequest);
+        Assert.True(updated.Succeeded, updated.Message);
+        var unchanged = await workOrders.GetAsync(order.WorkOrderNo);
+        Assert.True(unchanged.Succeeded, unchanged.Message);
+        Assert.Equal(order.SnapshotRevision, unchanged.Data!.SnapshotRevision);
+        Assert.Equal(order.SnapshotHash, unchanged.Data.SnapshotHash);
+        Assert.Contains(unchanged.Data.Materials, x => x.Uid == otherMaterial.Uid && x.ComponentCode == "RM002");
+        Assert.Equal("MC-CAPACITY", Assert.Single(Assert.Single(unchanged.Data.Operations).Machines, x => x.IsSelected).MachineCode);
+        Assert.Empty(await db.ProductionMaterialMovements.ToListAsync());
+        Assert.Empty(await db.StockPostings.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Work_order_preview_rejects_unknown_or_conflicting_legacy_override_targets()
+    {
+        await SeedMachineCurrentRouteAsync();
+        var service = CreateSut();
+        var request = Request(10m);
+        request.MachineOverrides =
+        [
+            new() { OperationCode = "MISSING-OPERATION", TargetMachineCode = "MC-CAPACITY" }
+        ];
+        var missingOperation = await service.ProcessPreviewAsync(request);
+        Assert.False(missingOperation.Succeeded);
+        Assert.Contains("source operation", missingOperation.Message, StringComparison.OrdinalIgnoreCase);
+
+        request.MachineOverrides = [];
+        request.MaterialOverrides =
+        [
+            new()
+            {
+                ConsumingOperationCode = "MACHINE-OP",
+                MaterialSequence = 999,
+                OriginalComponentCode = "RM001",
+                ReplacementComponentCode = "RM001"
+            }
+        ];
+        var conflictingLine = await service.ProcessPreviewAsync(request);
+        Assert.False(conflictingLine.Succeeded);
+        Assert.Contains("source material line", conflictingLine.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Initial_overrides_use_exact_sources_across_repeated_processes_and_replacements(bool deliveryRequest)
+    {
+        await SeedMachineCurrentRouteAsync();
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var header = await db.PrBomHdrs.Include(x => x.RouteSteps).ThenInclude(x => x.Operations)
+                .Include(x => x.Lines).SingleAsync(x => x.ProdCode == "FG001");
+            var step = Assert.Single(header.RouteSteps);
+            var first = Assert.Single(step.Operations);
+            first.IsFinalOperation = false;
+            var second = new PrBomOperation
+            {
+                CompanyCode = "DEMO", WorkCentreCode = "WC01", OutputItemCode = "FG001",
+                CentralSequence = 20, OutputBaseQty = 1m, OutputUom = "PCS", OperationCode = first.OperationCode,
+                ProcessSequence = 20, ProcessType = PrProcessTypes.Machine, IsFinalOperation = true, RowVersion = [1],
+                Machines =
+                [
+                    new PrBomMachineOption
+                    {
+                        MachineCode = "MC-SECOND", IsPrimary = true, Priority = 1, CycleSeconds = 30m,
+                        OutputPerCycle = 1m, ParallelMachineCount = 1, RowVersion = [1]
+                    }
+                ]
+            };
+            step.Operations.Add(second);
+            header.Operations.Add(second);
+            header.Lines.Add(new PrDefBOM
+            {
+                CompanyCode = "DEMO", ProdCode = "FG001", ICode = "RM-SECOND", StdQty = 2m, StdUom = "KG",
+                SeqNo = 2, Operation = second, Warehouse = "WH01", BranchCode = "HQ", LocationCode = "SITE", RowVersion = [1]
+            });
+            foreach (var code in new[] { "RM-SECOND", "RM-CHOICE-A", "RM-CHOICE-B" })
+            {
+                var stock = Stock("DEMO", code, code, "KG", PrMfgTypes.Buy);
+                stock.StockControl = true;
+                db.IvStockMasters.Add(stock);
+            }
+            var originalStock = await db.IvStockMasters.SingleAsync(x => x.ICode == "RM001");
+            originalStock.StockControl = true;
+            db.IvWarehouses.Add(new IvWarehouse
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH01", RowVersion = [1]
+            });
+            db.IvBalLocs.Add(new IvBalLoc
+            {
+                CompanyCode = "DEMO", BranchCode = "HQ", ICode = "RM001", WhCode = "WH01", LocCode = "SITE",
+                IStatus = IvItemStatuses.Active, StdQty = 3m, StdUom = "KG"
+            });
+            db.PrMachines.Add(new PrMachine
+            {
+                CompCode = "DEMO", MachineCd = "MC-SECOND-B", ProcessCd = first.OperationCode, Active = true
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var service = CreateSut();
+        var manual = Request(10m);
+        var fromDeliveryRequest = deliveryRequest
+            ? DeliveryRequestRequest(await SeedDeliveryRequestAsync("DR-OVERRIDE-SOURCE", 20m), 10m)
+            : null;
+        Task<IvMasterOperationResult<ProductionWorkOrderPreview>> PreviewAsync() => fromDeliveryRequest is not null
+            ? service.PreviewFromDeliveryRequestAsync(fromDeliveryRequest)
+            : service.ProcessPreviewAsync(manual);
+        void SetChoices(ProductionWorkOrderInitialMachineOverride machine, params ProductionWorkOrderInitialMaterialOverride[] materials)
+        {
+            manual.MachineOverrides = [machine];
+            manual.MaterialOverrides = materials;
+            if (fromDeliveryRequest is not null)
+            {
+                fromDeliveryRequest.MachineOverrides = manual.MachineOverrides;
+                fromDeliveryRequest.MaterialOverrides = materials;
+            }
+        }
+
+        var initial = await PreviewAsync();
+        Assert.True(initial.Succeeded, initial.Message);
+        var sourceOperation = initial.Data!.Operations.Single(x => x.ProcessSequence == 20);
+        var sourceMaterial = initial.Data.Materials.Single(x => x.ComponentCode == "RM-SECOND");
+        Assert.NotNull(sourceOperation.OverrideSource);
+        Assert.NotNull(sourceMaterial.OverrideSource);
+        Assert.Equal(sourceOperation.OverrideSource, sourceMaterial.OverrideSource.Operation);
+        Assert.NotNull(sourceMaterial.OverrideSource.SourceBomLineId);
+
+        SetChoices(new() { OperationCode = sourceOperation.OperationCode, TargetMachineCode = "MC-SECOND-B" });
+        Assert.False((await PreviewAsync()).Succeeded);
+
+        var machine = new ProductionWorkOrderInitialMachineOverride
+        {
+            Source = sourceOperation.OverrideSource, TargetMachineCode = "MC-SECOND-B", Reason = "  Backup machine  "
+        };
+        var replacement = new ProductionWorkOrderInitialMaterialOverride
+        {
+            Source = sourceMaterial.OverrideSource, ReplacementComponentCode = "RM001", ComponentQtyPerParent = 2m,
+            Reason = "  Material shortage  "
+        };
+        SetChoices(machine, replacement, replacement);
+        Assert.False((await PreviewAsync()).Succeeded);
+
+        SetChoices(machine, new ProductionWorkOrderInitialMaterialOverride
+        {
+            Source = sourceMaterial.OverrideSource with { SourceBomHdrId = long.MaxValue },
+            ReplacementComponentCode = "RM-CHOICE-A"
+        });
+        Assert.False((await PreviewAsync()).Succeeded);
+
+        SetChoices(machine, replacement);
+        var shared = await PreviewAsync();
+        Assert.True(shared.Succeeded, shared.Message);
+        Assert.Equal(2, shared.Data!.Materials.Count);
+        Assert.All(shared.Data.Materials, row =>
+        {
+            Assert.Equal("RM001", row.ComponentCode);
+            Assert.Equal(3m, row.CurrentAvailableQty);
+            Assert.True(row.SharesAvailableStock);
+        });
+
+        replacement.ReplacementComponentCode = "RM-CHOICE-A";
+        SetChoices(machine, replacement);
+        var changed = await PreviewAsync();
+        Assert.True(changed.Succeeded, changed.Message);
+        var changedLine = changed.Data!.Materials.Single(x => x.ComponentCode == "RM-CHOICE-A");
+        Assert.Null(changedLine.SourceBomLineId);
+        Assert.Equal(sourceMaterial.OverrideSource, changedLine.OverrideSource);
+        Assert.Equal(sourceOperation.OverrideSource,
+            changed.Data.Operations.Single(x => x.ProcessSequence == 20).Machines.Single(x => x.IsSelected).OverrideSource);
+
+        replacement.Source = changedLine.OverrideSource;
+        replacement.ReplacementComponentCode = "RM-CHOICE-B";
+        var changedAgain = await PreviewAsync();
+        Assert.True(changedAgain.Succeeded, changedAgain.Message);
+        Assert.Equal(sourceMaterial.OverrideSource,
+            changedAgain.Data!.Materials.Single(x => x.ComponentCode == "RM-CHOICE-B").OverrideSource);
+
+        var saved = fromDeliveryRequest is not null
+            ? await service.CreateAndReleaseFromDeliveryRequestAsync(fromDeliveryRequest)
+            : await service.CreateDraftAsync(manual);
+        Assert.True(saved.Succeeded, saved.Message);
+        var reloaded = await service.GetAsync(saved.Data!.WorkOrderNo);
+        Assert.True(reloaded.Succeeded, reloaded.Message);
+        Assert.Equal(new[] { "RM001", "RM-CHOICE-B" }, reloaded.Data!.Materials.Select(x => x.ComponentCode));
+        Assert.Equal("MC-CAPACITY", reloaded.Data.Operations.Single(x => x.ProcessSequence == 10).Machines.Single(x => x.IsSelected).MachineCode);
+        Assert.Equal("MC-SECOND-B", reloaded.Data.Operations.Single(x => x.ProcessSequence == 20).Machines.Single(x => x.IsSelected).MachineCode);
+        await using var verify = await _factory.CreateDbContextAsync();
+        var audit = await verify.ProductionAuditEvents.SingleAsync(x =>
+            x.WorkOrderId == saved.Data.Uid && x.EventType == ProductionAuditEventTypes.Created);
+        using var details = System.Text.Json.JsonDocument.Parse(audit.DetailsJson!);
+        var recordedMachine = Assert.Single(details.RootElement.GetProperty("MachineOverrides").EnumerateArray());
+        var recordedMaterial = Assert.Single(details.RootElement.GetProperty("MaterialOverrides").EnumerateArray());
+        Assert.Equal("MC-SECOND-B", recordedMachine.GetProperty("TargetMachineCode").GetString());
+        Assert.Equal("RM-CHOICE-B", recordedMaterial.GetProperty("ReplacementComponentCode").GetString());
+        Assert.Equal("Backup machine", recordedMachine.GetProperty("Reason").GetString());
+        Assert.Equal("Material shortage", recordedMaterial.GetProperty("Reason").GetString());
+        Assert.Empty(await verify.ProductionMaterialMovements.ToListAsync());
+        Assert.Empty(await verify.StockPostings.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Initial_off_list_material_requires_approval_and_reason_in_preview_and_create(bool deliveryRequest)
+    {
+        await SeedMachineCurrentRouteAsync();
+        await using var db = await _factory.CreateDbContextAsync();
+        var item = Stock("DEMO", "RM-APPROVAL", "Stock substitute", "KG", PrMfgTypes.Buy);
+        item.StockControl = true;
+        db.IvStockMasters.Add(item);
+        await db.SaveChangesAsync();
+
+        var manual = Request(10m);
+        var delivery = deliveryRequest
+            ? DeliveryRequestRequest(await SeedDeliveryRequestAsync("DR-APPROVAL-TEST", 20m), 10m)
+            : null;
+        Task<IvMasterOperationResult<ProductionWorkOrderPreview>> PreviewAsync(ProductionWorkOrderService service) => delivery is null
+            ? service.ProcessPreviewAsync(manual) : service.PreviewFromDeliveryRequestAsync(delivery);
+        Task<IvMasterOperationResult<ProductionWorkOrderDetail>> CreateAsync(ProductionWorkOrderService service) => delivery is null
+            ? service.CreateDraftAsync(manual) : service.CreateDraftFromDeliveryRequestAsync(delivery);
+        Task<IvMasterOperationResult<ProductionWorkOrderDetail>> ReleaseAsync(ProductionWorkOrderService service) => delivery is null
+            ? service.CreateAndReleaseAsync(manual) : service.CreateAndReleaseFromDeliveryRequestAsync(delivery);
+
+        var approver = CreateSut();
+        var initial = await PreviewAsync(approver);
+        Assert.True(initial.Succeeded, initial.Message);
+        var choice = new ProductionWorkOrderInitialMaterialOverride
+        {
+            Source = Assert.Single(initial.Data!.Materials).OverrideSource,
+            ReplacementComponentCode = item.ICode,
+            Reason = "  "
+        };
+        manual.MaterialOverrides = [choice];
+        if (delivery is not null) delivery.MaterialOverrides = [choice];
+
+        var preview = await PreviewAsync(approver);
+        Assert.Equal(IvMasterErrorCode.Validation, preview.ErrorCode);
+        Assert.Contains("reason", preview.Message, StringComparison.OrdinalIgnoreCase);
+        var directRelease = await ReleaseAsync(approver);
+        Assert.Equal(IvMasterErrorCode.Validation, directRelease.ErrorCode);
+        Assert.Contains("reason", directRelease.Message, StringComparison.OrdinalIgnoreCase);
+
+        choice.Reason = "  Approved alternate is unavailable  ";
+        var editor = CreateSut(deniedPermission: ProductionPermissionCodes.Release);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, (await PreviewAsync(editor)).ErrorCode);
+        Assert.Equal(IvMasterErrorCode.AccessDenied, (await CreateAsync(editor)).ErrorCode);
+        Assert.Empty(await db.ProductionWorkOrders.ToListAsync());
+
+        var released = await ReleaseAsync(approver);
+        Assert.True(released.Succeeded, released.Message);
+        Assert.Equal(item.ICode, Assert.Single(released.Data!.Materials).ComponentCode);
+        Assert.Empty(await db.StockPostings.ToListAsync());
+    }
+
+    [Fact]
     public async Task Create_draft_applies_initial_machine_and_material_overrides_in_one_step()
     {
         await SeedMachineCurrentRouteAsync();
@@ -3916,7 +4530,8 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
             new ProductionWorkOrderInitialMachineOverride
             {
                 OperationCode = "MACHINE-OP",
-                TargetMachineCode = "MC-NEW-B"
+                TargetMachineCode = "MC-NEW-B",
+                Reason = "Backup machine"
             }
         ];
         req.MaterialOverrides =
@@ -3926,7 +4541,8 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
                 ConsumingOperationCode = "MACHINE-OP",
                 OriginalComponentCode = "RM001",
                 ReplacementComponentCode = "RM-NEW-SUB",
-                ComponentQtyPerParent = 4m
+                ComponentQtyPerParent = 4m,
+                Reason = "Material shortage"
             }
         ];
 
@@ -3990,6 +4606,104 @@ public sealed class ProductionWorkOrderServiceTests : IAsyncLifetime
         var fetched = await sut.GetAsync(created.Data.WorkOrderNo);
         Assert.True(fetched.Succeeded, fetched.Message);
         Assert.Equal(12.5m, Assert.Single(fetched.Data!.Materials).CurrentAvailableQty);
+    }
+
+    [Fact]
+    public async Task Stock_estimates_in_work_order_units_share_the_issue_cutoff_and_draft_reservations()
+    {
+        await SeedMachineCurrentRouteAsync();
+        var asOf = new DateTime(2026, 10, 1, 0, 15, 0);
+        var clock = new FixedCurrentDateService(asOf, asOf);
+        var service = CreateSut(clock: clock);
+        await using var db = await _factory.CreateDbContextAsync();
+        var materialDefinition = await db.PrDefBOMs.SingleAsync();
+        materialDefinition.StdQty = 5m;
+        materialDefinition.StdUom = "BAG";
+        materialDefinition.ScrapPercent = 0m;
+        var item = await db.IvStockMasters.SingleAsync(x => x.ICode == "RM001");
+        item.StockControl = true;
+        item.LotControl = true;
+        db.IvItemUomConversions.Add(new IvItemUomConversion
+        {
+            CompanyCode = "DEMO", ItemCode = "RM001", FromUom = "BAG", ToUom = "KG", ToQty = 10m, RowVersion = [1]
+        });
+        db.IvWarehouses.AddRange(
+            new IvWarehouse { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "WH01", RowVersion = [1] },
+            new IvWarehouse { CompanyCode = "DEMO", BranchCode = "HQ", WarehouseCode = "SUB", WarehouseType = "SUBCON", RowVersion = [1] },
+            new IvWarehouse { CompanyCode = "DEMO", BranchCode = "OTHER", WarehouseCode = "WH01", RowVersion = [1] });
+        var expiresToday = new IvLot { CompanyCode = "DEMO", ICode = "RM001", LotNo = "TODAY", ExpiryDate = asOf.Date };
+        var expired = new IvLot { CompanyCode = "DEMO", ICode = "RM001", LotNo = "EXPIRED", ExpiryDate = asOf.Date.AddDays(-1) };
+        db.IvLots.AddRange(expiresToday, expired);
+        IvBalLoc Pile(IvLot lot, string bin, decimal qty, string branch = "HQ", string warehouse = "WH01", string unit = "KG") => new()
+        {
+            CompanyCode = "DEMO", BranchCode = branch, ICode = "RM001", WhCode = warehouse, LocCode = bin,
+            Lot = lot, LotNo = lot.LotNo, IStatus = IvItemStatuses.Active, StdQty = qty, StdUom = unit,
+            TransDate = asOf.Date.AddDays(-7)
+        };
+        var usable = Pile(expiresToday, "SITE", 120m);
+        db.IvBalLocs.AddRange(usable, Pile(expired, "EXPIRED", 50m), Pile(expiresToday, "OTHER", 200m, branch: "OTHER"),
+            Pile(expiresToday, "SUB", 500m, warehouse: "SUB"), Pile(expiresToday, "WRONG-UOM", 700m, unit: "PCS"));
+        await db.SaveChangesAsync();
+        db.IvTrxHistories.Add(new IvTrxHistory
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", ICode = "RM001", TrxDtTime = asOf.AddHours(1),
+            ToBalLocId = usable.Id, ToStdQty = 20m, ToStdUom = "KG", BatchNo = 99
+        });
+        await db.SaveChangesAsync();
+
+        var order = await CreateReleasedAsync(service);
+        var line = Assert.Single(order.Materials);
+        Assert.Equal(("BAG", 2m, 20m), (line.RequiredUom, line.RequiredQty, line.RequiredBaseQty));
+        var preview = await service.ProcessPreviewAsync(Request(10m));
+        Assert.True(preview.Succeeded, preview.Message);
+        Assert.Equal(10m, Assert.Single(preview.Data!.Materials).CurrentAvailableQty);
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "SITE");
+        var access = ProductionLedgerTestFixture.Allow(MenuCodes.PlanningMaterialIssue);
+        var issues = new ProductionMaterialIssueService(_factory, tenant, access, clock,
+            new ProductionMaterialAllocationService(_factory, tenant, access, clock), new RunningNumberService(),
+            new IvStockPostingRepository(), ProductionLedgerTestFixture.CreateInventoryPosting(_factory));
+        var operation = Assert.Single(order.Operations);
+        var issue = await issues.CreateAsync(new ProductionMaterialIssueSaveRequest
+        {
+            WorkOrderNo = order.WorkOrderNo, WorkOrderOperationId = operation.Uid,
+            SnapshotRevision = order.SnapshotRevision, SnapshotHash = order.SnapshotHash,
+            ProductionQtyThisIssue = operation.PlannedOutputQty, TrxDateTime = asOf, RefNo = "AUTO",
+            Lines = [new()
+            {
+                WorkOrderMaterialId = line.Uid, IssueQty = 2m,
+                Allocations = [new() { FromBalLocId = usable.Id, BaseQty = 20m }]
+            }]
+        });
+        Assert.True(issue.Succeeded, issue.Message);
+
+        var persisted = await service.GetAsync(order.WorkOrderNo);
+        Assert.True(persisted.Succeeded, persisted.Message);
+        var estimate = Assert.Single(persisted.Data!.Materials);
+        Assert.Equal(8m, estimate.CurrentAvailableQty);
+        Assert.Equal(asOf, estimate.StockAvailabilityAsOf);
+        Assert.Equal(2m, estimate.OpenRequirementQty);
+
+        var deliveryRequestId = await SeedDeliveryRequestAsync("DR-STOCK-ESTIMATE", 20m);
+        var deliveryPreview = await service.PreviewFromDeliveryRequestAsync(DeliveryRequestRequest(deliveryRequestId, 10m));
+        Assert.True(deliveryPreview.Succeeded, deliveryPreview.Message);
+        Assert.Equal(8m, Assert.Single(deliveryPreview.Data!.Materials).CurrentAvailableQty);
+
+        var stockChoice = await service.GetReplacementStockEstimateAsync("RM001", "BAG", "WH01");
+        Assert.True(stockChoice.Succeeded, stockChoice.Message);
+        Assert.Equal(new ProductionWorkOrderStockEstimate("WH01", "BAG", 8m, asOf), stockChoice.Data);
+        Assert.Equal(80m, (await service.GetReplacementStockEstimateAsync("RM001", "KG", "WH01")).Data!.AvailableQty);
+        Assert.Null((await service.GetReplacementStockEstimateAsync("RM001", "PCS", "WH01")).Data!.AvailableQty);
+        Assert.Null((await service.GetReplacementStockEstimateAsync("RM001", "BAG", "UNKNOWN")).Data!.AvailableQty);
+        Assert.Equal(0m, (await service.GetReplacementStockEstimateAsync("RM001", "BAG", "SUB")).Data!.AvailableQty);
+        Assert.Equal(20m, (await CreateSut(branch: "OTHER", clock: clock)
+            .GetReplacementStockEstimateAsync("RM001", "BAG", "WH01")).Data!.AvailableQty);
+        var nextDay = asOf.AddDays(1);
+        Assert.Equal(0m, (await CreateSut(clock: new FixedCurrentDateService(nextDay, nextDay))
+            .GetReplacementStockEstimateAsync("RM001", "BAG", "WH01")).Data!.AvailableQty);
+
+        Assert.Empty(await db.ProductionMaterialMovements.ToListAsync());
+        Assert.Empty(await db.StockPostings.ToListAsync());
     }
 
     [Fact]

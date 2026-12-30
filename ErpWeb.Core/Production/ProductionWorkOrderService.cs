@@ -4,6 +4,7 @@ using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Planning;
 using ErpWeb.Core.Sales;
+using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
@@ -34,6 +35,9 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
     private readonly ProductionWorkOrderOptions _options;
     private readonly IProductionMaterialReconciliationService _materialReconciliation;
     private readonly ISaDeliveryRequestFulfilmentService? _deliveryRequestFulfilment;
+    private readonly ICurrentDateService _clock;
+    private readonly IUomConversionService _uom;
+    private readonly ProductionMaterialStockCandidateReader _materialStock;
 
     public ProductionWorkOrderService(
         IDbContextFactory<AppDbContext> dbFactory,
@@ -47,9 +51,13 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         IWorkOrderScheduleCalculator scheduler,
         IWorkOrderReadinessValidator readiness,
         Microsoft.Extensions.Options.IOptions<ProductionWorkOrderOptions> options,
+        ICurrentDateService clock,
         IProductionMaterialReconciliationService? materialReconciliation = null,
         ISaDeliveryRequestFulfilmentService? deliveryRequestFulfilment = null,
-        IProductionMachineCapacityService? capacity = null)
+        IProductionMachineCapacityService? capacity = null,
+        IInventoryAsOfStockService? asOfStock = null,
+        IProductionMaterialIssueDraftReservationReader? draftReservations = null,
+        IUomConversionService? uom = null)
     {
         _dbFactory = dbFactory;
         _tenant = tenant;
@@ -65,6 +73,11 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         _options = options.Value;
         _materialReconciliation = materialReconciliation ?? new ProductionMaterialReconciliationService();
         _deliveryRequestFulfilment = deliveryRequestFulfilment;
+        _clock = clock;
+        _uom = uom ?? new IvUomConversionService(dbFactory);
+        _materialStock = new ProductionMaterialStockCandidateReader(
+            asOfStock ?? new InventoryAsOfStockService(),
+            draftReservations ?? new ProductionMaterialIssueDraftReservationReader());
     }
 
     public async Task<IvMasterOperationResult<ProductionWorkOrderListPage>> SearchAsync(
@@ -146,14 +159,31 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
 
         var materialExecution = await ProductionMaterialExecutionFacts.ReadAsync(db, scope.CompanyCode, scope.BranchCode!,
             materialRows.Select(x => x.Uid).ToArray(), cancellationToken);
+        var appliedMaterials = ids.Count == 0 ? []
+            : await db.ProductionChangeOrderLines.AsNoTracking().Where(line =>
+                (line.ChangeType == WorkOrderMaterialRequirementResolver.ChangeType || line.ChangeType == WorkOrderMaterialRequirementResolver.RestoreType)
+                && line.ChangeOrder!.Status == ProductionChangeOrderStatuses.Applied && ids.Contains(line.ChangeOrder.WorkOrderId)
+                && line.TargetUid.HasValue).Select(line => new { line.ChangeType, line.TargetUid, line.ReplacementMaterialId, line.RetainedRequiredQty })
+                .ToListAsync(cancellationToken);
+        var restoredSources = appliedMaterials.Where(line => line.ChangeType == WorkOrderMaterialRequirementResolver.RestoreType)
+            .Select(line => line.TargetUid).ToHashSet();
+        var retainedRequirements = new Dictionary<long, decimal>();
+        foreach (var mapping in appliedMaterials.Where(line => line.ChangeType == WorkOrderMaterialRequirementResolver.ChangeType))
+        {
+            if (restoredSources.Contains(mapping.TargetUid) && mapping.ReplacementMaterialId is long replacementId)
+                retainedRequirements[replacementId] = 0m;
+            else if (mapping.TargetUid is long materialId && mapping.RetainedRequiredQty is decimal retained)
+                retainedRequirements[materialId] = retained;
+        }
 
         var materialProgress = materialRows
             .GroupBy(x => x.WorkOrderId)
             .ToDictionary(
                 g => g.Key,
                 g => ProductionWorkOrderCalc.ProgressPercent(
-                    g.Sum(x => Math.Min(Math.Max(materialExecution.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).EffectiveSupplyQty, 0m), x.RequiredQty)),
-                    g.Sum(x => x.RequiredQty)));
+                    g.Sum(x => Math.Min(Math.Max(materialExecution.GetValueOrDefault(x.Uid, ProductionMaterialExecutionTotals.Empty).EffectiveSupplyQty, 0m),
+                        retainedRequirements.GetValueOrDefault(x.Uid, x.RequiredQty))),
+                    g.Sum(x => retainedRequirements.GetValueOrDefault(x.Uid, x.RequiredQty))));
 
         var rows = page.Select(x => new ProductionWorkOrderListRow
         {
@@ -270,10 +300,11 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         if (built.WorkOrder is null)
         {
             return IvMasterOperationResult<ProductionWorkOrderPreview>.Fail(
-                IvMasterErrorCode.Validation, built.Error ?? "The snapshot could not be built.");
+                built.ErrorCode, built.Error ?? "The snapshot could not be built.");
         }
 
-        var detail = await MapDetailWithLiveStockAsync(db, auth.Scope!, built.WorkOrder, cancellationToken);
+        var detail = await MapDetailWithLiveStockAsync(
+            db, auth.Scope!, built.WorkOrder, cancellationToken, overrideSources: built.OverrideSources);
         return IvMasterOperationResult<ProductionWorkOrderPreview>.Ok(new ProductionWorkOrderPreview
         {
             ProductCode = detail.ProductCode,
@@ -407,7 +438,7 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
                 "Work Order released from Delivery Request.", cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(await MapDetailForUserAsync(entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -508,7 +539,7 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(await MapDetailForUserAsync(entity, cancellationToken));
         }
         catch (WorkOrderCommandException ex)
         {
@@ -934,17 +965,27 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         }
     }
 
+    private async Task<ProductionWorkOrderDetail> MapDetailForUserAsync(ProductionWorkOrder entity, CancellationToken cancellationToken) =>
+        MapDetail(entity, canViewCost: await _accessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.ViewCost, cancellationToken));
+
     private static ProductionWorkOrderDetail MapDetail(ProductionWorkOrder entity,
         IReadOnlyDictionary<long, ProductionMaterialExecutionTotals>? execution = null,
-        IReadOnlyDictionary<ProductionWorkOrderMaterial, decimal?>? liveAvailable = null)
+        IReadOnlyDictionary<ProductionWorkOrderMaterial, MaterialStockEstimate>? liveAvailable = null,
+        InitialOverrideSources? overrideSources = null,
+        IReadOnlyDictionary<long, decimal>? effectiveRequirements = null,
+        IReadOnlyList<long>? appliedRemainingMaterialSourceIds = null,
+        bool canViewCost = false)
     {
         var demandAllocation = entity.DemandAllocations
             .OrderByDescending(x => x.IsActive)
             .FirstOrDefault();
         var deliveryRequest = demandAllocation?.DeliveryRequest;
+        var routeSteps = entity.RouteSteps.ToArray();
+        var operations = entity.Operations.ToArray();
 
         return new ProductionWorkOrderDetail
         {
+        CanViewCost = canViewCost,
         DeliveryRequestId = demandAllocation?.DeliveryRequestId,
         DeliveryRequestNo = deliveryRequest?.DeliveryRequestNo,
         DemandAllocatedQty = demandAllocation?.AllocatedQty,
@@ -1018,20 +1059,25 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         RouteSteps = entity.RouteSteps
             .OrderBy(x => x.StageSequence)
             .ThenBy(x => x.WorkCentreCode)
-            .Select(MapRouteStep)
+            .Select(row => MapRouteStep(row, overrideSources, canViewCost))
             .ToList(),
+        AppliedRemainingMaterialSourceIds = appliedRemainingMaterialSourceIds ?? [],
         Materials = entity.Materials
             .OrderBy(x => x.LineNo)
             .Select(row => MapMaterial(
                 row,
                 execution?.GetValueOrDefault(row.Uid, ProductionMaterialExecutionTotals.Empty),
-                liveAvailable is not null && liveAvailable.TryGetValue(row, out var avail) ? avail : null))
+                liveAvailable?.GetValueOrDefault(row),
+                overrideSources?.Materials.GetValueOrDefault(row),
+                effectiveRequirements?.GetValueOrDefault(row.Uid, row.RequiredQty)))
             .ToList(),
         Operations = entity.Operations
             .OrderBy(x => x.SequenceNo == 0 ? int.MaxValue : x.SequenceNo)
             .ThenBy(x => x.ProcessSequence)
             .ThenBy(x => x.OperationCode)
-            .Select(MapOperation)
+            .Select(row => MapOperation(row, overrideSources?.Operations.GetValueOrDefault(row),
+                ProductionOutputService.IsEligibleDailyProductionOperation(row, entity)
+                && ProductionOperationSequenceGate.Evaluate(row, routeSteps, operations).Allowed, canViewCost))
             .ToList(),
         AuditEvents = entity.AuditEvents
             .OrderByDescending(x => x.OccurredDate)
@@ -1053,9 +1099,11 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
     private static ProductionWorkOrderMaterialVm MapMaterial(
         ProductionWorkOrderMaterial row,
         ProductionMaterialExecutionTotals? execution = null,
-        decimal? currentAvailableQty = null) => new()
+        MaterialStockEstimate? stockEstimate = null,
+        ProductionWorkOrderMaterialSource? overrideSource = null, decimal? effectiveRequirement = null) => new()
     {
         Uid = row.Uid,
+        OverrideSource = overrideSource,
         LineNo = row.LineNo,
         SourceBomHdrId = row.SourceBomHdrId,
         SourceBomVersion = row.SourceBomVersion,
@@ -1070,7 +1118,7 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         BomOutputUom = row.BomOutputUom,
         ScrapPercent = row.ScrapPercent,
         Tolerance = row.Tolerance,
-        RequiredQty = row.RequiredQty,
+        RequiredQty = effectiveRequirement ?? row.RequiredQty,
         RequiredUom = row.RequiredUom,
         MaterialSequence = row.MaterialSequence,
         WorkOrderOperationId = row.WorkOrderOperationId,
@@ -1079,7 +1127,8 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         IssueMethod = row.IssueMethod,
         SupplySource = row.SupplySource,
         ComponentDefinitionCode = row.ComponentDefinitionCode,
-        RequiredBaseQty = row.RequiredBaseQty,
+        RequiredBaseQty = effectiveRequirement.HasValue && effectiveRequirement != row.RequiredQty
+            ? IvQty.Round(effectiveRequirement.Value * row.ConversionFactorToBase) : row.RequiredBaseQty,
         BaseUom = row.BaseUom,
         StandardUom = row.StandardUom,
         WarehouseCode = row.WarehouseCode,
@@ -1092,14 +1141,21 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         NetActiveAdjustmentQty = execution?.NetActiveAdjustmentQty ?? 0m,
         EffectiveSupplyQty = execution?.EffectiveSupplyQty ?? ProductionWorkOrderCalc.NetIssuedQty(row.IssuedQty, row.ReturnedQty),
         VarianceQty = row.VarianceQty,
-        OpenRequirementQty = execution?.OutstandingQty(row.RequiredQty) ?? ProductionWorkOrderCalc.OpenRequirementQty(
-            row.RequiredQty, row.IssuedQty, row.ReturnedQty),
-        CurrentAvailableQty = currentAvailableQty
+        OpenRequirementQty = execution?.OutstandingQty(effectiveRequirement ?? row.RequiredQty) ?? ProductionWorkOrderCalc.OpenRequirementQty(
+            effectiveRequirement ?? row.RequiredQty, row.IssuedQty, row.ReturnedQty),
+        CurrentAvailableQty = stockEstimate?.AvailableQty,
+        StockAvailabilityAsOf = stockEstimate?.AsOf,
+        SharesAvailableStock = stockEstimate?.SharesStock ?? false
     };
 
-    private static ProductionWorkOrderOperationVm MapOperation(ProductionWorkOrderOperation row) => new()
+    private static ProductionWorkOrderOperationVm MapOperation(
+        ProductionWorkOrderOperation row, ProductionWorkOrderOperationSource? overrideSource = null,
+        bool canRecordRun = false, bool canViewCost = false) => new()
     {
         Uid = row.Uid,
+        CanRecordRun = canRecordRun,
+        RemainingScheduleMachineId = row.RemainingScheduleMachineId,
+        OverrideSource = overrideSource,
         SequenceNo = row.SequenceNo,
         WorkCentreCode = row.WorkCentreCode,
         WorkCentreDescription = row.WorkCentreDescription,
@@ -1111,8 +1167,8 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         PlannedQty = row.PlannedQty,
         SetupLossQty = row.SetupLossQty,
         OperationLossQty = row.OperationLossQty,
-        UtilitiesOverheadCostPerOutputUnit = row.UtilitiesOverheadCostPerOutputUnit,
-        OtherCostPerOutputUnit = row.OtherCostPerOutputUnit,
+        UtilitiesOverheadCostPerOutputUnit = canViewCost ? row.UtilitiesOverheadCostPerOutputUnit : 0m,
+        OtherCostPerOutputUnit = canViewCost ? row.OtherCostPerOutputUnit : 0m,
         ProcessSequence = row.ProcessSequence,
         ProcessType = row.ProcessType,
         StandardDurationMinutes = row.StandardDurationMinutes,
@@ -1124,11 +1180,11 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         Machines = row.Machines
             .OrderBy(x => x.Priority)
             .ThenBy(x => x.MachineCode)
-            .Select(x => MapMachine(x, row.OperationCode))
+            .Select(x => MapMachine(x, row.OperationCode, overrideSource, canViewCost))
             .ToList(),
         Labours = row.Labours
             .OrderBy(x => x.LabourCode)
-            .Select(x => MapLabour(x, row.OperationCode, null))
+            .Select(x => MapLabour(x, row.OperationCode, null, canViewCost))
             .ToList(),
         InputQty = row.InputQty,
         ProcessedQty = row.ProcessedQty,
@@ -1150,12 +1206,13 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
             SetupMinutes = x.SetupMinutes,
             RunMinutes = x.RunMinutes,
             QueueMinutes = x.QueueMinutes,
-            Rate = x.Rate,
-            PlannedAmount = x.PlannedAmount
+            Rate = canViewCost ? x.Rate : 0m,
+            PlannedAmount = canViewCost ? x.PlannedAmount : 0m
         }).ToList()
     };
 
-    private static ProductionWorkOrderRouteStepVm MapRouteStep(ProductionWorkOrderRouteStep row) => new()
+    private static ProductionWorkOrderRouteStepVm MapRouteStep(
+        ProductionWorkOrderRouteStep row, InitialOverrideSources? overrideSources = null, bool canViewCost = false) => new()
     {
         Uid = row.Uid,
         StageSequence = row.StageSequence,
@@ -1168,20 +1225,23 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         Operations = row.Operations
             .OrderBy(x => x.ProcessSequence)
             .ThenBy(x => x.OperationCode)
-            .Select(MapOperation)
+            .Select(operation => MapOperation(operation, overrideSources?.Operations.GetValueOrDefault(operation), canViewCost: canViewCost))
             .ToList()
     };
 
     private static ProductionWorkOrderMachineVm MapMachine(
         ProductionWorkOrderMachine row,
-        string? operationCode = null) => new()
+        string? operationCode = null,
+        ProductionWorkOrderOperationSource? overrideSource = null, bool canViewCost = false) => new()
     {
         Uid = row.Uid,
+        OverrideSource = overrideSource,
         WorkOrderOperationId = row.OperationId,
         OperationCode = operationCode ?? row.Operation?.OperationCode,
         Priority = row.Priority,
         MachineCode = row.MachineCode,
         MachineDescription = row.MachineDescription,
+        IsInSetup = row.SourceMachineOptionId is not null,
         IsDefault = row.IsDefault,
         IsSelected = row.IsSelected,
         ParallelMachineCount = row.ParallelMachineCount,
@@ -1197,9 +1257,9 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         SetupSeconds = row.SetupSeconds,
         ConversionSeconds = row.ConversionSeconds,
         QueueSeconds = row.QueueSeconds,
-        MachineRatePerHour = row.MachineRatePerHour,
-        PlannedCostAmount = row.PlannedCostAmount,
-        CostPerOutputUnit = row.CostPerOutputUnit,
+        MachineRatePerHour = canViewCost ? row.MachineRatePerHour : 0m,
+        PlannedCostAmount = canViewCost ? row.PlannedCostAmount : 0m,
+        CostPerOutputUnit = canViewCost ? row.CostPerOutputUnit : 0m,
         PlannedStartDateTime = row.PlannedStartDateTime,
         PlannedCompletionDateTime = row.PlannedCompletionDateTime,
         ScheduleSourceHash = row.ScheduleSourceHash,
@@ -1208,14 +1268,14 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
             .Select(x => MapLabour(
                 x,
                 operationCode ?? row.Operation?.OperationCode,
-                row.MachineCode))
+                row.MachineCode, canViewCost))
             .ToList()
     };
 
     private static ProductionWorkOrderLabourVm MapLabour(
         ProductionWorkOrderLabour row,
         string? operationCode,
-        string? machineCode) => new()
+        string? machineCode, bool canViewCost) => new()
     {
         Uid = row.Uid,
         OperationCode = operationCode,
@@ -1225,9 +1285,9 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         PlannedUnits = row.PlannedUnits,
         PlannedMinutes = row.PlannedMinutes,
         RateBasis = row.RateBasis,
-        Rate = row.Rate,
+        Rate = canViewCost ? row.Rate : 0m,
         ContributesToPlan = row.ContributesToPlan,
-        PlannedAmount = row.PlannedAmount
+        PlannedAmount = canViewCost ? row.PlannedAmount : 0m
     };
 
     private static ProductionSnapshotHashLine ToHashLine(ProductionWorkOrderMaterialVm x) => new(
@@ -1541,12 +1601,14 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
         InventoryTenantScope scope,
         string workOrderNo,
         bool tracking,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool resolveIdentity = false)
     {
         IQueryable<ProductionWorkOrder> query = db.ProductionWorkOrders
             .Include(x => x.Materials).ThenInclude(x => x.ProducingRouteStep)
             .Include(x => x.Materials).ThenInclude(x => x.WorkOrderOperation)
             .Include(x => x.Operations).ThenInclude(x => x.Resources)
+            .Include(x => x.Operations).ThenInclude(x => x.RouteStep)
             .Include(x => x.Operations).ThenInclude(x => x.Machines).ThenInclude(x => x.Labours)
             .Include(x => x.Operations).ThenInclude(x => x.Labours)
             .Include(x => x.Operations).ThenInclude(x => x.Materials)
@@ -1564,7 +1626,7 @@ public sealed partial class ProductionWorkOrderService : IProductionWorkOrderSer
                 && x.WorkOrderNo == workOrderNo);
         if (!tracking)
         {
-            query = query.AsNoTracking();
+            query = resolveIdentity ? query.AsNoTrackingWithIdentityResolution() : query.AsNoTracking();
         }
 
         return await query.SingleOrDefaultAsync(cancellationToken);

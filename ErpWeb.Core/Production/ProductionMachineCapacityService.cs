@@ -159,7 +159,6 @@ public sealed class ProductionMachineCapacityService : IProductionMachineCapacit
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
-
         var codes = machineCodes
             .Select(ProductionMachineCapacityEvidence.Normalize)
             .Where(x => x.Length > 0)
@@ -174,9 +173,8 @@ public sealed class ProductionMachineCapacityService : IProductionMachineCapacit
 
         // Include zero and negative duration rows: classification, not a blind duration filter,
         // decides whether a row is legacy-empty, positive, or corrupt (plan §6).
-        var rows = await db.ProductionWorkOrderMachines.AsNoTracking()
-            .Where(machine => machine.IsSelected
-                && codes.Contains(machine.MachineCode)
+        var rows = await db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+            .Where(machine => codes.Contains(machine.MachineCode)
                 && machine.Operation != null
                 && machine.Operation.WorkOrder != null
                 && machine.Operation.WorkOrder.CompanyCode == companyCode
@@ -336,7 +334,10 @@ public sealed class ProductionMachineCapacityService : IProductionMachineCapacit
                 continue;
             }
 
-            if (seconds > 0m)
+            // Remaining segments can book a frozen alternate with no original run time.
+            var hasRemainingDuration = currentSet?.Mode == ProductionMachineScheduleSegmentSetModes.RemainingOnly
+                && currentSegments.Any(segment => segment.ScheduledRunMinutes > 0m);
+            if (seconds > 0m || hasRemainingDuration)
             {
                 evidence.PositiveRowCount++;
                 if (!ValidatePositiveRow(evidence, row, currentAllocations, machineAllocations,
@@ -444,7 +445,7 @@ public sealed class ProductionMachineCapacityService : IProductionMachineCapacit
                 || allocation.ScheduleRevision != row.ScheduleRevision
                 || !string.Equals(allocation.ScheduleSourceHash, row.ScheduleSourceHash, StringComparison.Ordinal))
             {
-                AddInvalid(evidence, row, "allocation provenance does not match the selected active machine operation");
+                AddInvalid(evidence, row, "allocation provenance does not match the active scheduling machine operation");
                 return false;
             }
         }

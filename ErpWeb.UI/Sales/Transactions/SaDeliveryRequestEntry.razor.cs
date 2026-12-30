@@ -732,7 +732,9 @@ public partial class SaDeliveryRequestEntry : PageBase
                 new PoPrCreateFromWorkOrderMaterialRequest
                 {
                     WorkOrderMaterialId = shortage.WorkOrderMaterialId,
-                    RequestedBaseQty = shortage.NetProcurementRequiredBaseQty
+                    RequestedBaseQty = shortage.NetProcurementRequiredBaseQty,
+                    ExpectedComponentCode = shortage.ComponentCode,
+                    ExpectedBaseUom = shortage.BaseUom
                 });
             if (!result.Succeeded)
             {

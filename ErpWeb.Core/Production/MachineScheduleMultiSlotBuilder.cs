@@ -1417,6 +1417,8 @@ internal sealed class MachineScheduleMultiSlotBuilder
     {
         var operation = order.RouteSteps.SelectMany(x => x.Operations)
             .SingleOrDefault(x => x.Uid == request.OperationId);
+        if (operation?.RemainingScheduleMachineId is not null)
+            return (null, null, null, "Multi-Slot Planning cannot replace a reassigned remaining schedule.");
         var machine = operation?.Machines.SingleOrDefault(x => x.Uid == request.WorkOrderMachineId && x.IsSelected);
         var step = order.RouteSteps.SingleOrDefault(x => x.Uid == operation?.RouteStepId);
         if (operation is null || machine is null || step is null)

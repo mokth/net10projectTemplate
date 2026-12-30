@@ -50,6 +50,68 @@ WHERE name IN (N'PrQuickEntryCreateIntent', N'PrQuickEntryBatch', N'PrQuickEntry
     }
 
     [Fact]
+    public async Task SqlServer_actual_machine_revalidation_blocks_fresh_post_and_preserves_replay_and_rollback()
+    {
+        var cs = TryResolveScratch();
+        if (cs is null) return;
+
+        await EnsureSchemaAsync(cs);
+        var company = UniqueCompany("QM");
+        var factory = CreateFactory(cs);
+        var now = new DateTime(2026, 10, 15, 9, 0, 0);
+        var graph = await SeedSqlServerGraphAsync(factory, company, "HQ", $"WO-{company}", now);
+        var machineCode = "MB" + company;
+        await using var master = await factory.CreateDbContextAsync();
+        var machine = new PrMachine { CompCode = company, MachineCd = machineCode, ProcessCd = "OP10", Active = true };
+        master.PrMachines.Add(machine);
+        await master.SaveChangesAsync();
+
+        var output = CreateOutputService(factory, company, "HQ", now, new TestRunningNumberService());
+        var create = MakeOutputRequest(graph.OperationId, Guid.NewGuid().ToString("N"), now, 5m, "LOT-MACHINE");
+        create.Create.ActualMachineCode = machineCode;
+        var saved = await output.CreateWithDurableIntentAsync(create);
+        Assert.True(saved.Succeeded, saved.Message);
+        var draft = saved.Data!.CurrentDocument!;
+        var post = new ProductionOutputPostRequest(draft.Uid, draft.RowVersion, draft.DocumentRevision,
+            ProductionOutputService.ComputeConfirmedContentFingerprint(draft));
+
+        Task<IvMasterOperationResult<ProductionOutputDetail>> competingPost;
+        await using (var masterEdit = await master.Database.BeginTransactionAsync())
+        {
+            machine.Active = false;
+            await master.SaveChangesAsync();
+            competingPost = output.PostAsync(post);
+            await masterEdit.CommitAsync();
+        }
+
+        var blocked = await competingPost.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(blocked.Succeeded);
+        Assert.Contains("inactive", blocked.Message, StringComparison.OrdinalIgnoreCase);
+        var unchanged = (await output.GetAsync(draft.Uid)).Data!;
+        Assert.Equal(ProductionOutputStatuses.New, unchanged.Status);
+        Assert.Equal(draft.RowVersion, unchanged.RowVersion);
+        Assert.False(await master.StockPostings.AnyAsync(x => x.CompanyCode == company));
+
+        machine.Active = true;
+        await master.SaveChangesAsync();
+        var repeatedPosts = await Task.WhenAll(output.PostAsync(post), output.PostAsync(post)).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.All(repeatedPosts, x => Assert.True(x.Succeeded, x.Message));
+        Assert.Equal(repeatedPosts[0].Data!.PostingId, repeatedPosts[1].Data!.PostingId);
+        Assert.Equal(1, await master.StockPostings.CountAsync(x => x.CompanyCode == company));
+
+        machine.Active = false;
+        await master.SaveChangesAsync();
+        var replay = await output.PostAsync(post);
+        Assert.True(replay.Succeeded, replay.Message);
+        var rollback = await output.RollbackAsync(new()
+        {
+            OutputId = draft.Uid, Reason = "Correct the recorded run", PostingRequestId = Guid.NewGuid().ToString("N")
+        });
+        Assert.True(rollback.Succeeded, rollback.Message);
+        Assert.Equal(machineCode, rollback.Data!.ActualMachineCode);
+    }
+
+    [Fact]
     public async Task SqlServer_output_tokenized_create_is_atomic_on_fault_race_safe_and_survives_hard_delete()
     {
         var cs = TryResolveScratch();

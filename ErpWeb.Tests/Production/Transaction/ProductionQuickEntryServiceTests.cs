@@ -13,6 +13,7 @@ using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.Quality;
 using ErpWeb.Model.Repositories.Inventory;
+using ErpWeb.Tests.Inventory.Transaction;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -506,6 +507,150 @@ public sealed class ProductionQuickEntryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Actual_machine_can_change_after_issue_without_moving_capacity_or_recosting_output()
+    {
+        var graph = await SeedOutputGraphAsync("WO-ACTUAL-MACHINE", finalFg: true, seedMaterialPool: false);
+        await using var db = await _factory.CreateDbContextAsync();
+        var order = await db.ProductionWorkOrders.Include(x => x.Materials)
+            .Include(x => x.RouteSteps).ThenInclude(x => x.Operations).ThenInclude(x => x.Machines)
+            .SingleAsync(x => x.Uid == graph.OrderId);
+        order.SnapshotHashVersion = ProductionSnapshotHashVersions.Current;
+        order.SnapshotFormatVersion = ProductionSnapshotFormatVersions.Current;
+        order.IsLegacySnapshot = false;
+        var material = await db.ProductionWorkOrderMaterials.SingleAsync(x => x.Uid == graph.MaterialId);
+        material.WarehouseCode = "FGWH";
+        var plannedMachine = await db.ProductionWorkOrderMachines.SingleAsync(x => x.OperationId == graph.OperationId);
+        plannedMachine.MachineRatePerHour = 120m;
+        plannedMachine.CostPerOutputUnit = 2m;
+        plannedMachine.PlannedCostAmount = 200m;
+        order.SnapshotHash = WorkOrderSnapshotHasher.ComputeSnapshotHash(order);
+        var actualB = new PrMachine { CompCode = "DEMO", MachineCd = "MC-B", ProcessCd = "OP10", Active = true, HourlyCost = 900m };
+        db.PrMachines.AddRange(actualB, new PrMachine
+        {
+            CompCode = "DEMO", MachineCd = "MC-B", ProcessCd = "OTHER", Active = false
+        });
+        db.ProductionMachineScheduleAllocations.Add(new()
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", MachineCode = "MC1", WorkOrderId = graph.OrderId,
+            WorkOrderOperationId = graph.OperationId, WorkOrderMachineId = plannedMachine.Uid,
+            StartDateTime = _now, EndDateTime = _now.AddHours(1), FragmentNo = 1, CreatedBy = "TEST"
+        });
+        db.IvStockMasters.Add(new() { CompanyCode = "DEMO", ICode = "RM-01", StdUom = "EA", IsActive = true, StockControl = true });
+        var stock = new IvBalLoc
+        {
+            CompanyCode = "DEMO", BranchCode = "HQ", ICode = "RM-01", WhCode = "FGWH", LocCode = "MAIN",
+            IStatus = IvItemStatuses.Active, StdQty = 100m, StdUom = "EA", UnitPrice = 2m,
+            PriceEvidence = ProductionLedgerTestFixture.TestPriceEvidence, TransDate = _now.AddDays(-1)
+        };
+        db.IvBalLocs.Add(stock);
+        await db.SaveChangesAsync();
+        await InventoryLedgerTestFixture.SeedCostStateAsync(db, "RM-01", 100m, 2m);
+        var initialAllocation = await db.ProductionMachineScheduleAllocations.AsNoTracking().SingleAsync();
+
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(location: "MAIN");
+        var clock = new FixedCurrentDateService(_now.Date, _now);
+        var issueAccess = ProductionLedgerTestFixture.Allow(MenuCodes.PlanningMaterialIssue);
+        var issueService = new ProductionMaterialIssueService(_factory, tenant, issueAccess, clock,
+            new ProductionMaterialAllocationService(_factory, tenant, issueAccess, clock), _numbers,
+            new IvStockPostingRepository(), ProductionLedgerTestFixture.CreateInventoryPosting(_factory));
+        var issue = await issueService.CreateAsync(new ProductionMaterialIssueSaveRequest
+        {
+            WorkOrderNo = order.WorkOrderNo, WorkOrderOperationId = graph.OperationId,
+            SnapshotRevision = order.SnapshotRevision, SnapshotHash = order.SnapshotHash,
+            ProductionQtyThisIssue = 100m, TrxDateTime = _now.AddMinutes(-30), RefNo = "AUTO",
+            Lines = [new() { WorkOrderMaterialId = graph.MaterialId, IssueQty = 100m,
+                Allocations = [new() { FromBalLocId = stock.Id, BaseQty = 100m }] }]
+        });
+        Assert.True(issue.Succeeded, issue.Message);
+        var issued = await issueService.PostAsync([issue.Data!.BatchNo]);
+        Assert.True(Assert.Single(issued.Data!.Batches).Succeeded, Assert.Single(issued.Data.Batches).Message);
+        var started = await db.ProductionWorkOrders.AsNoTracking().SingleAsync();
+        Assert.Equal((ProductionWorkOrderStatuses.InProgress, 0m), (started.Status, started.GoodQty));
+        Assert.Equal(0m, (await db.IvBalLocs.AsNoTracking().Where(x => x.Id == stock.Id).ToListAsync()).Sum(x => x.StdQty));
+
+        var outputs = CreateOutputService();
+        var first = await outputs.CreateAsync(new()
+        {
+            WorkOrderOperationId = graph.OperationId, ProductionDate = _now.AddMinutes(-15),
+            CreateRequestId = Guid.NewGuid().ToString("N"), ActualMachineCode = "MC1", GoodQty = 30m
+        });
+        Assert.True(first.Succeeded, first.Message);
+        var firstPosted = await outputs.PostAsync(first.Data!.Uid);
+        Assert.True(firstPosted.Succeeded, firstPosted.Message);
+
+        var quickEntry = CreateQuickEntryService();
+        Task<IvMasterOperationResult<QuickEntryBatchResult>> RunQuickEntryAsync(string mode, ProductionOutputDetail? draft = null) =>
+            quickEntry.ExecuteDailyOutputBatchAsync(new QuickEntryDailyBatchRequest
+            {
+                RequestedMode = mode, SessionEffectiveDate = _now,
+                Rows = [new() { WorkOrderOperationId = graph.OperationId, ProductionDate = _now, GoodQty = 70m,
+                    ActualMachineCode = "MC-B", ExistingOutputId = draft?.Uid, ExpectedRowVersion = draft?.RowVersion,
+                    ExpectedDocumentRevision = draft?.DocumentRevision }]
+            });
+
+        var saved = await RunQuickEntryAsync(ProductionQuickEntryModes.SaveOnly);
+        Assert.True(saved.Succeeded, saved.Message);
+        var action = Assert.Single(saved.Data!.Actions);
+        Assert.Equal(ProductionQuickEntryActionStatuses.DraftSaved, action.Status);
+        Assert.Equal(("MC1", "MC-B", "MC-B"), (action.PlannedMachineCode, action.ActualMachineCode, action.SavedActualMachineCode));
+        var draft = (await outputs.GetAsync(action.AuthoritativeDocumentId!.Value)).Data!;
+        var guarded = new ProductionOutputPostRequest(draft.Uid, draft.RowVersion, draft.DocumentRevision,
+            ProductionOutputService.ComputeConfirmedContentFingerprint(draft));
+
+        actualB.Active = false;
+        await db.SaveChangesAsync();
+        var blocked = await RunQuickEntryAsync(ProductionQuickEntryModes.PostOnly, draft);
+        Assert.True(blocked.Succeeded, blocked.Message);
+        Assert.Contains("inactive", Assert.Single(blocked.Data!.Actions).LastError, StringComparison.OrdinalIgnoreCase);
+        var unchangedDraft = (await outputs.GetAsync(draft.Uid)).Data!;
+        Assert.Equal(ProductionOutputStatuses.New, unchangedDraft.Status);
+        Assert.Equal(draft.RowVersion, unchangedDraft.RowVersion);
+        Assert.Null(unchangedDraft.PostingId);
+        Assert.Equal(30m, (await db.ProductionWorkOrders.AsNoTracking().SingleAsync()).GoodQty);
+
+        actualB.Active = true;
+        await db.SaveChangesAsync();
+        var posted = await RunQuickEntryAsync(ProductionQuickEntryModes.PostOnly, draft);
+        Assert.True(posted.Succeeded, posted.Message);
+        var postedAction = Assert.Single(posted.Data!.Actions);
+        Assert.Equal(ProductionQuickEntryActionStatuses.Posted, postedAction.Status);
+        Assert.Equal("MC-B", postedAction.ActualMachineCode);
+        var history = await quickEntry.GetBatchAsync(posted.Data.BatchId);
+        Assert.True(history.Succeeded, history.Message);
+        Assert.Equal("MC-B", Assert.Single(history.Data!.Actions).ActualMachineCode);
+
+        var costs = await db.ProductionConversionCostFacts.AsNoTracking().Where(x => x.WorkOrderMachineId != null)
+            .OrderBy(x => x.BasisQty).ToListAsync();
+        Assert.Equal(new[] { 60m, 140m }, costs.Select(x => x.CostAmount));
+        Assert.All(costs, x => Assert.Equal(plannedMachine.Uid, x.WorkOrderMachineId));
+        var completed = await db.ProductionWorkOrders.AsNoTracking().SingleAsync();
+        Assert.Equal((100m, started.SnapshotRevision, started.SnapshotHash),
+            (completed.GoodQty, completed.SnapshotRevision, completed.SnapshotHash));
+        var produced = await db.ProductionBalLots.AsNoTracking()
+            .Where(x => x.WorkOrderId == graph.OrderId && x.BalanceStage == "FG_STAGING").ToListAsync();
+        Assert.Equal((100m, 400m), (produced.Sum(x => x.BaseQty), produced.Sum(x => x.TotalCost)));
+        var capacity = await db.ProductionMachineScheduleAllocations.AsNoTracking().SingleAsync();
+        Assert.Equal((initialAllocation.Uid, "MC1", initialAllocation.StartDateTime, initialAllocation.EndDateTime),
+            (capacity.Uid, capacity.MachineCode, capacity.StartDateTime, capacity.EndDateTime));
+        Assert.Equal(new[] { "MC1", "MC-B" }, await db.ProductionOutputs.AsNoTracking().OrderBy(x => x.Uid)
+            .Select(x => x.ActualMachineCode).ToArrayAsync());
+
+        actualB.Active = false;
+        await db.SaveChangesAsync();
+        var replay = await outputs.PostAsync(guarded);
+        Assert.True(replay.Succeeded, replay.Message);
+        Assert.True((await outputs.PostAsync(draft.Uid)).Succeeded);
+        var rollback = await outputs.RollbackAsync(new()
+        {
+            OutputId = draft.Uid, PostingRequestId = Guid.NewGuid().ToString("N"), Reason = "Correct recorded run"
+        });
+        Assert.True(rollback.Succeeded, rollback.Message);
+        Assert.Equal("MC-B", rollback.Data!.ActualMachineCode);
+        Assert.Equal(30m, (await db.ProductionWorkOrders.AsNoTracking().SingleAsync()).GoodQty);
+        Assert.Equal(initialAllocation.Uid, await db.ProductionMachineScheduleAllocations.Select(x => x.Uid).SingleAsync());
+    }
+
+    [Fact]
     public async Task DailyOutput_SaveOnly_Then_PostOnly_InSeparateBatch_SucceedsWithoutCreateTokenCollision()
     {
         var (woId, opId, _) = await SeedOutputGraphAsync("WO-POST-SEP", finalFg: true);
@@ -719,7 +864,7 @@ public sealed class ProductionQuickEntryServiceTests : IAsyncDisposable
     }
 
     private async Task<(long OrderId, long OperationId, long MaterialId)> SeedOutputGraphAsync(
-        string workOrderNo, bool finalFg, decimal plannedQty = 100m)
+        string workOrderNo, bool finalFg, decimal plannedQty = 100m, bool seedMaterialPool = true)
     {
         await using var db = await _factory.CreateDbContextAsync();
         var order = new ProductionWorkOrder
@@ -803,6 +948,12 @@ public sealed class ProductionQuickEntryServiceTests : IAsyncDisposable
         };
         db.ProductionWorkOrderMaterials.Add(material);
         await db.SaveChangesAsync();
+
+        if (!seedMaterialPool)
+        {
+            await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON;");
+            return (order.Uid, op.Uid, material.Uid);
+        }
 
         var matLot = new ProductionBalLot
         {

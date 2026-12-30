@@ -166,6 +166,10 @@ WHERE UID={id} AND CompanyCode={scope.CompanyCode} AND BranchCode={scope.BranchC
             || route.OutputConversionFactorToBase != lot.ConversionFactorToBase)
             throw new TransferException("Source WIP producer route and operation do not match the live balance.");
 
+        var requirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, ct);
+        if (requirements.HasActiveCutover)
+            throw new TransferException("Work Order Transfer is unavailable for an operation with an active material cutover.");
+
         if (await ProductionCostReadiness.PoolValuationError(db, lot, ct) is { } costError)
             throw new TransferException(costError);
         if (StockLedgerPrecision.Money(lot.TotalCost / lot.BaseQty) != lot.AverageUnitCost)

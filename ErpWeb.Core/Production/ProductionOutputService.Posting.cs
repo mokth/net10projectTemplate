@@ -249,6 +249,10 @@ public sealed partial class ProductionOutputService
             if (!sequence.IsEligible)
                 return Fail(sequence.BlockingReason!);
 
+            if (await ValidateActualMachineAsync(db, scope, operation, output.ActualMachineCode,
+                    cancellationToken, holdForPosting: true) is { } machineError)
+                return Fail(machineError);
+
             var currentMaterialRows = await db.ProductionOutputMaterials.AsNoTracking()
                 .Where(x => x.ProductionOutputId == output.Uid && x.DocumentRevision == output.DocumentRevision)
                 .OrderBy(x => x.IsHandoff).ThenBy(x => x.WorkOrderMaterialId).ToListAsync(cancellationToken);
@@ -356,16 +360,27 @@ public sealed partial class ProductionOutputService
             var outputFacts = await db.ProductionOutputMaterials
                 .Where(x => x.ProductionOutputId == output.Uid && x.DocumentRevision == output.DocumentRevision)
                 .ToListAsync(cancellationToken);
+            var requirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, materials, cancellationToken);
+            if (requirements.IsBeforeCutover(output.ProductionDate))
+                return Fail("The production date is before the approved material cutover.");
+            if (requirements.HasActiveCutover && IvQty.Round(operation.ProcessedQty + processed) > operation.PlannedOutputQty)
+                return Fail("Processed output would exceed the approved material cutover basis. Resolve scrap, rejects or holds before continuing.");
+            if (requirements.HasChanges && await db.ProductionOutputs.AnyAsync(other => other.WorkOrderOperationId == operation.Uid
+                && other.Uid != output.Uid && other.Status == ProductionOutputStatuses.New && other.DeletedAtUtc == null, cancellationToken))
+                return Fail("Resolve the overlapping Daily Production draft before posting this run.");
+            if (requirements.HasActiveCutover && await HasLaterCutoverOutputAsync(db, output, cancellationToken))
+                return Fail("The production date precedes an active run on this operation. Use a date at or after the latest posted run.");
             foreach (var material in materials)
             {
-                var standard = ProductionMaterialExecutionCalc.DailyProductionStandardQty(
-                    material.RequiredQty, operation.PlannedOutputQty, processed);
+                var standard = requirements.StandardQty(material, operation, operation.ProcessedQty, processed);
                 var max = ProductionMaterialExecutionCalc.DailyProductionMaxQty(standard, material.Tolerance);
                 var fact = outputFacts.SingleOrDefault(x => x.WorkOrderMaterialId == material.Uid);
                 if (fact is null)
                     return Fail($"Daily Production material fact is missing for {material.ComponentCode}.");
                 if (fact.StandardQty != standard)
                     return Fail($"Saved standard for {material.ComponentCode} no longer matches the Work Order snapshot.");
+                if (requirements.IsAffected(material.Uid) && standard <= 0m && fact.ConsumeQty > 0m)
+                    return Fail($"{material.ComponentCode} is outside the material cutover for this production run.");
                 var support = ProductionOutputMaterialSupport.BlockingReason(material);
                 if (standard > 0m && support is not null)
                     return Fail(support);

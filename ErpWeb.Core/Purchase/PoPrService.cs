@@ -655,14 +655,26 @@ public sealed class PoPrService : IPoPrService
 
         try
         {
-            // The material row is the serialization point for this explicit action. Every DR
-            // shortage action for the same material therefore re-reads linked PR coverage before
-            // it can create another line.
+            // Take the Work Order before its material, in the same order as quick edits and issue
+            // drafts. Run the coverage checks with both rows locked.
+            var source = await db.ProductionWorkOrderMaterials.AsNoTracking()
+                .Where(x => x.Uid == request.WorkOrderMaterialId && x.WorkOrder != null
+                    && x.WorkOrder.CompanyCode == context.CompanyCode && x.WorkOrder.BranchCode == context.BranchCode)
+                .Select(x => new { x.WorkOrderId, x.RowVersion })
+                .SingleOrDefaultAsync(cancellationToken);
+            var workOrder = source is null ? null : await LockWorkOrderAsync(
+                db, source.WorkOrderId, context.CompanyCode!, context.BranchCode!, cancellationToken);
+            if (workOrder is null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return PoPrOperationResult.Fail("Work Order material was not found.", PoPrErrorKind.NotFound);
+            }
+
             var material = await LockWorkOrderMaterialAsync(
                 db,
                 request.WorkOrderMaterialId,
                 cancellationToken);
-            if (material is null)
+            if (material is null || material.WorkOrderId != workOrder.Uid)
             {
                 await tx.RollbackAsync(cancellationToken);
                 return PoPrOperationResult.Fail(
@@ -670,13 +682,15 @@ public sealed class PoPrService : IPoPrService
                     PoPrErrorKind.NotFound);
             }
 
-            var workOrder = await LockWorkOrderAsync(db, material.WorkOrderId, cancellationToken);
-            if (workOrder is null
-                || !string.Equals(workOrder.CompanyCode, context.CompanyCode, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(workOrder.BranchCode, context.BranchCode, StringComparison.OrdinalIgnoreCase))
+            if (!material.RowVersion.SequenceEqual(source!.RowVersion)
+                || (!string.IsNullOrWhiteSpace(request.ExpectedComponentCode)
+                    && !string.Equals(material.ComponentCode?.Trim(), request.ExpectedComponentCode.Trim(), StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(request.ExpectedBaseUom)
+                    && !string.Equals(material.BaseUom?.Trim(), request.ExpectedBaseUom.Trim(), StringComparison.OrdinalIgnoreCase)))
             {
                 await tx.RollbackAsync(cancellationToken);
-                return PoPrOperationResult.Fail("Work Order material was not found.", PoPrErrorKind.NotFound);
+                return PoPrOperationResult.Fail("The Work Order material changed. Refresh the shortage before creating a Purchase Requisition.",
+                    PoPrErrorKind.Concurrency);
             }
 
             if (workOrder.Status is not (ProductionWorkOrderStatuses.Released or ProductionWorkOrderStatuses.InProgress))
@@ -1759,6 +1773,8 @@ WHERE UID={workOrderMaterialId}")
     private static async Task<ProductionWorkOrder?> LockWorkOrderAsync(
         AppDbContext db,
         long workOrderId,
+        string companyCode,
+        string branchCode,
         CancellationToken cancellationToken)
     {
         if (db.Database.IsSqlServer())
@@ -1766,12 +1782,13 @@ WHERE UID={workOrderMaterialId}")
             return await db.ProductionWorkOrders
                 .FromSqlInterpolated($@"
 SELECT * FROM dbo.PrWorkOrder WITH (UPDLOCK,HOLDLOCK)
-WHERE UID={workOrderId}")
+WHERE UID={workOrderId} AND CompanyCode={companyCode} AND BranchCode={branchCode}")
                 .SingleOrDefaultAsync(cancellationToken);
         }
 
         return await db.ProductionWorkOrders
-            .SingleOrDefaultAsync(x => x.Uid == workOrderId, cancellationToken);
+            .SingleOrDefaultAsync(x => x.Uid == workOrderId && x.CompanyCode == companyCode && x.BranchCode == branchCode,
+                cancellationToken);
     }
 
     private static async Task<List<PoPrDetail>> LoadLockedLinkedPrDetailsAsync(

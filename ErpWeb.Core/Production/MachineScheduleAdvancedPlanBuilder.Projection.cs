@@ -72,7 +72,7 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
             }
             var operation = order.RouteSteps.SelectMany(x => x.Operations)
                 .FirstOrDefault(x => x.Uid == first.WorkOrderOperationId);
-            var machine = operation?.Machines.FirstOrDefault(x => x.Uid == first.WorkOrderMachineId && x.IsSelected);
+            var machine = operation?.GetSchedulingMachine(first.WorkOrderMachineId);
             var step = order.RouteSteps.FirstOrDefault(x => x.Uid == operation?.RouteStepId);
             if (operation is null || machine is null || step is null)
                 continue;
@@ -272,6 +272,16 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
                 continue;
             }
 
+            if (plan.Action == MachineScheduleAdvancedAction.MoveRemaining)
+            {
+                var beforeDates = order.RouteSteps.SelectMany(step => step.Operations)
+                    .Where(op => op.PlannedStartDateTime.HasValue && op.PlannedCompletionDateTime.HasValue)
+                    .ToDictionary(op => op.Uid, op => new MachineScheduleOperationDates(op.Uid,
+                        op.PlannedStartDateTime!.Value, op.PlannedCompletionDateTime!.Value));
+                plan.Blockers.AddRange(MachineScheduleDateRangeProjector.ValidateFixedDateDependencies(
+                    order, projection, orderPlan.MovingOperationIds, beforeDates));
+            }
+
             orderPlan.AfterStart = projection.WorkOrderStart;
             orderPlan.AfterCompletion = projection.WorkOrderCompletion;
             context.Projections[order.Uid] = projection;
@@ -312,7 +322,8 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
 
         var allowsTargetExecution = plan.Action is MachineScheduleAdvancedAction.Hold
             or MachineScheduleAdvancedAction.ReleaseHold
-            or MachineScheduleAdvancedAction.ReplanRemaining;
+            or MachineScheduleAdvancedAction.ReplanRemaining
+            or MachineScheduleAdvancedAction.MoveRemaining;
         var blocked = posted.Where(id => !allowsTargetExecution || id != plan.TargetOperation.Uid).ToList();
         if (blocked.Count > 0)
         {
@@ -337,12 +348,20 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
         CancellationToken cancellationToken)
     {
         if (segmentByOperation.TryGetValue(operation.Uid, out var segments) && segments.Count > 0)
+        {
+            if (plan.Action == MachineScheduleAdvancedAction.MoveRemaining && segments.Min(x => x.Start) < earliest)
+                return MachineScheduleProjectionPlacement.Failed(
+                    $"The new booking starts before a prerequisite completes at {earliest:dd MMM yyyy HH:mm}.");
             return new MachineScheduleProjectionPlacement(
                 segments.Min(x => x.Start), segments.Max(x => x.Completion));
+        }
 
         var machine = PrProcessTypes.SupportsMachine(operation.ProcessType)
-            ? operation.Machines.SingleOrDefault(x => x.IsSelected)
+            ? operation.GetSchedulingMachine()
             : null;
+        if (operation.RemainingScheduleMachineId.HasValue)
+            return MachineScheduleProjectionPlacement.Failed(
+                $"Operation {operation.OperationCode} has a reassigned schedule and must be replanned separately.");
         if (PrProcessTypes.SupportsMachine(operation.ProcessType) && machine is null)
             return MachineScheduleProjectionPlacement.Failed($"Operation {operation.OperationCode} has no selected machine.");
 

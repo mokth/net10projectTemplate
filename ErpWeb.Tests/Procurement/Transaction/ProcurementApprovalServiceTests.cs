@@ -1139,6 +1139,23 @@ public class ProcurementApprovalServiceTests : IAsyncLifetime
         });
         Assert.True(onlyNotSubmitted.Succeeded, onlyNotSubmitted.ErrorMessage);
         Assert.Equal(draft.Document.PoNo, Assert.Single(onlyNotSubmitted.ListPage!.Rows).PoNo);
+
+        // Central report designer pilot: approval and operational status are
+        // independent. The exact approved revision remains a DRAFT until the
+        // PO's real operational status changes. A different revision/branch
+        // cannot supply the approval of this document.
+        var exact = await orders.GetAsync(approved.Document.PoNo, approved.Document.PoRelNo);
+        Assert.True(exact.Succeeded, exact.ErrorMessage);
+        Assert.NotNull(exact.Document);
+        Assert.Equal("NEW", exact.Document!.Status);
+        var active = await userApproval.GetActiveAsync(ProcurementApprovalDocTypes.Po, approved.Document.PoNo, approved.Document.PoRelNo);
+        Assert.NotNull(active);
+        Assert.Equal(ProcurementApprovalStatuses.Approved, active!.Status);
+        Assert.Null(await userApproval.GetActiveAsync(ProcurementApprovalDocTypes.Po, approved.Document.PoNo, (short)(approved.Document.PoRelNo + 1)));
+        Assert.Null(await CreateApproval("user", branch: "OTHER").GetActiveAsync(ProcurementApprovalDocTypes.Po, approved.Document.PoNo, approved.Document.PoRelNo));
+        Assert.Equal(ErpWeb.Core.Reporting.ReportLayoutPolicy.CopyMark.Draft,
+            ErpWeb.Core.Reporting.ReportLayoutPolicy.GetCopyMark(ErpWeb.Core.Reporting.ReportModules.Procurement,
+                ErpWeb.Core.Reporting.ReportDocTypes.PurchaseOrder, exact.Document.Status));
     }
 
     private async Task EnablePolicyAsync(bool notRequired, decimal? maxExclusive, string docType = ProcurementApprovalDocTypes.Pr)

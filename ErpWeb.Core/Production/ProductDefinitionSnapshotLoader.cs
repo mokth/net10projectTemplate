@@ -146,7 +146,7 @@ public sealed class ProductDefinitionSnapshotLoader : IProductDefinitionSnapshot
     /// One coherent read of the whole revision graph. Split queries avoid the cartesian explosion
     /// from several sibling collections.
     /// </summary>
-    private static IQueryable<PrBomHdr> Graph(IQueryable<PrBomHdr> source) =>
+    internal static IQueryable<PrBomHdr> Graph(IQueryable<PrBomHdr> source) =>
         source
             .AsSplitQuery()
             .Include(h => h.Lines)

@@ -170,6 +170,33 @@ public sealed class ProductionMaterialAllocationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Issue_post_rechecks_stock_taken_after_the_draft_was_saved()
+    {
+        var materialId = await SeedAsync(lotControl: false, location: "SITE");
+        await using var db = await _factory.CreateDbContextAsync();
+        var balance = Balance(43, "", 10m, new DateTime(2026, 9, 1), null, "BIN-A", unitPrice: 2m);
+        db.IvBalLocs.Add(balance);
+        await db.SaveChangesAsync();
+        await InventoryLedgerTestFixture.SeedCostStateAsync(db, "RM001", 10m, 2m);
+
+        var issues = CreatePostingSut(CreateInventoryPosting());
+        var saved = await issues.CreateAsync(await CreateSaveRequestAsync(materialId, balance.Id, basisQty: 5m, issueQty: 5m));
+        Assert.True(saved.Succeeded, saved.Message);
+
+        balance.StdQty = 4m;
+        await db.SaveChangesAsync();
+
+        var posted = await issues.PostAsync([saved.Data!.BatchNo]);
+        Assert.True(posted.Succeeded, posted.Message);
+        var rejected = Assert.Single(posted.Data!.Batches);
+        Assert.False(rejected.Succeeded);
+        Assert.Contains("Insufficient current/as-of stock", rejected.Message, StringComparison.Ordinal);
+        Assert.Equal(IvBatchStatuses.New, (await db.IvTrxBatches.SingleAsync()).BatchStatus);
+        Assert.Empty(await db.ProductionMaterialMovements.ToListAsync());
+        Assert.Empty(await db.StockPostings.ToListAsync());
+    }
+
+    [Fact]
     public async Task Draft_basis_is_cumulative_and_released_when_the_draft_is_deleted()
     {
         var materialId = await SeedAsync(lotControl: false, location: null);

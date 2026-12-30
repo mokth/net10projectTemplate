@@ -5,6 +5,7 @@ using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Planning;
 using ErpWeb.Core.Production;
 using ErpWeb.Core.Sales;
+using ErpWeb.Core.Services;
 using ErpWeb.Core.Settings;
 using ErpWeb.Model.Data;
 using ErpWeb.Model.Entities.Inventory;
@@ -2252,6 +2253,7 @@ public sealed class MachineScheduleMultiSlotTests
                 scheduler.Object,
                 readiness.Object,
                 Options.Create(new ProductionWorkOrderOptions()),
+                new FixedCurrentDateService(new DateTime(2026, 10, 1, 12, 0, 0)),
                 capacity: new ProductionMachineCapacityService(Factory));
         }
 

@@ -233,15 +233,15 @@
                             <div class="pr-qe-commandbar__right">
                                 @if (Capabilities.CanDailyAdd)
                                 {
-                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Save All" IconCssClass="fa-solid fa-floppy-disk" Click="@(() => OpenDailyConfirmPopup(ProductionQuickEntryModes.SaveOnly))" Enabled="@(!IsSubmitting && DailyEnteredCount > 0)" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Primary" Text="Save All" IconCssClass="fa-solid fa-floppy-disk" Click="@(() => OpenDailyConfirmPopupAsync(ProductionQuickEntryModes.SaveOnly))" Enabled="@(!IsSubmitting && DailyEnteredCount > 0)" />
                                 }
                                 @if (Capabilities.CanDailyPost && !Capabilities.DailyQaGateBlocked)
                                 {
-                                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Post Selected" IconCssClass="fa-solid fa-check" Click="@(() => OpenDailyConfirmPopup(ProductionQuickEntryModes.PostOnly))" Enabled="@(!IsSubmitting && DailySelectedSavedCount > 0)" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Post Selected" IconCssClass="fa-solid fa-check" Click="@(() => OpenDailyConfirmPopupAsync(ProductionQuickEntryModes.PostOnly))" Enabled="@(!IsSubmitting && DailySelectedSavedCount > 0)" />
                                 }
                                 @if (Capabilities.CanDailyAdd && Capabilities.CanDailyPost && !Capabilities.DailyQaGateBlocked)
                                 {
-                                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Save &amp; Post All" IconCssClass="fa-solid fa-check-double" Click="@(() => OpenDailyConfirmPopup(ProductionQuickEntryModes.SaveAndPost))" Enabled="@(!IsSubmitting && DailyEnteredCount > 0)" />
+                                    <DxButton RenderStyle="ButtonRenderStyle.Success" Text="Save &amp; Post All" IconCssClass="fa-solid fa-check-double" Click="@(() => OpenDailyConfirmPopupAsync(ProductionQuickEntryModes.SaveAndPost))" Enabled="@(!IsSubmitting && DailyEnteredCount > 0)" />
                                 }
                                 @if (LastPostedFinalFgWorkOrderIds.Count > 0 && Capabilities.CanFgAccess)
                                 {
@@ -303,7 +303,8 @@
                                                       Enabled="@(!IsSubmitting)" />
                                         </CellDisplayTemplate>
                                     </DxGridDataColumn>
-                                    <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.PlannedMachineCode)" Caption="Planned Mach." Width="125px" MinWidth="105" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.PlannedMachineCode)" Caption="Planned machine" Width="135px" MinWidth="110" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.ActualMachineCode)" Caption="Actual machine" Width="135px" MinWidth="110" />
                                     <DxGridDataColumn FieldName="@nameof(QuickDailyRowVm.WorkOrderNo)" Caption="Work Order" Width="135px" MinWidth="120" />
                                     <DxGridDataColumn Caption="Product / Item" Width="190px" MinWidth="160">
                                         <CellDisplayTemplate Context="cell">
@@ -762,6 +763,11 @@
                                 <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.SequenceNo)" Caption="#" Width="55px" MinWidth="50" />
                                 <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.WorkOrderNo)" Caption="Work Order" Width="130px" MinWidth="115" />
                                 <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.OperationCode)" Caption="Op / Group" Width="140px" MinWidth="120" />
+                                @if (SelectedBatch.BatchKind == ProductionQuickEntryDocumentKinds.DailyOutput)
+                                {
+                                    <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.PlannedMachineCode)" Caption="Planned machine" Width="135px" MinWidth="110" />
+                                    <DxGridDataColumn FieldName="@nameof(QuickEntryActionResult.ActualMachineCode)" Caption="Confirmed actual machine" Width="170px" MinWidth="145" />
+                                }
                                 <DxGridDataColumn Caption="Document" Width="145px" MinWidth="130">
                                     <CellDisplayTemplate Context="cell">
                                         @{
@@ -889,6 +895,7 @@
                     </div>
                     <div class="iv-field">
                         <label class="iv-field__label">Actual Machine (Process-valid)</label>
+                        <div class="small text-muted">Planned machine @(EditingDetailRow.PlannedMachineCode ?? "—")</div>
                         <DxComboBox Data="@DetailLookups.Machines"
                                     Value="@EditingDetailRow.ActualMachineCode"
                                     ValueChanged="@((string? v) => OnDetailActualMachineChanged(v))"
@@ -899,6 +906,10 @@
                                     ClearButtonDisplayMode="DataEditorClearButtonDisplayMode.Auto"
                                     SearchMode="ListSearchMode.AutoSearch"
                                     CssClass="w-100" />
+                        @if (WorkOrderEntryText.RecordedMachineNotice(EditingDetailRow.PlannedMachineCode, EditingDetailRow.ActualMachineCode) is { } machineNotice)
+                        {
+                            <small class="text-muted" role="status">@machineNotice</small>
+                        }
                     </div>
                     <div class="iv-field">
                         <label class="iv-field__label">Actual Operator</label>
@@ -1003,13 +1014,34 @@
              ShowCloseButton="true"
              ShowFooter="true"
              Width="520px"
-             Closed="@(() => DailyConfirmPopupVisible = false)">
+             Closed="@CloseDailyConfirmPopup">
         <BodyContentTemplate>
             <p>@DailyConfirmBody</p>
             <p class="pr-qe-count">Scope: <strong>@DailyConfirmScopeSummary</strong>. Each document executes atomically in sequence; partial failures leave safe drafts or unsubmitted rows without rolling back independent successes.</p>
+            <div class="table-responsive">
+                <table class="table table-sm" aria-label="Machines in the confirmed run entries">
+                    <thead><tr><th scope="col">Work Order / step</th><th scope="col">Planned machine</th><th scope="col">Actual machine</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in DailyConfirmMachines)
+                        {
+                            <tr>
+                                <th scope="row">@row.WorkOrder / @row.Operation</th>
+                                <td>@(row.PlannedMachine ?? "—")</td>
+                                <td>
+                                    @(row.ActualMachine ?? "—")
+                                    @if (WorkOrderEntryText.RecordedMachineNotice(row.PlannedMachine, row.ActualMachine) is { } machineNotice)
+                                    {
+                                        <small class="text-muted d-block">@machineNotice</small>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
         </BodyContentTemplate>
         <FooterContentTemplate>
-            <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@(() => DailyConfirmPopupVisible = false)" Enabled="@(!IsSubmitting)" />
+            <DxButton Text="Cancel" RenderStyle="ButtonRenderStyle.Secondary" Click="@CloseDailyConfirmPopup" Enabled="@(!IsSubmitting)" />
             <DxButton Text="Confirm &amp; Run" RenderStyle="@(PendingDailyMode == ProductionQuickEntryModes.SaveOnly ? ButtonRenderStyle.Primary : ButtonRenderStyle.Success)" Click="@ExecuteConfirmedDailyBatchAsync" Enabled="@(!IsSubmitting)" />
         </FooterContentTemplate>
     </DxPopup>

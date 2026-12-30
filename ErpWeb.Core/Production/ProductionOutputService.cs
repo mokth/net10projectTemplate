@@ -808,20 +808,8 @@ public sealed partial class ProductionOutputService : IProductionOutputService
                 x.CompCode == scope.CompanyCode && x.ShiftCd == shift, ct))
             return $"Shift {shift} was not found in the company master.";
 
-        var machine = Normalize(actualMachineCode);
-        if (machine is not null)
-        {
-            var machineRow = await db.PrMachines.AsNoTracking()
-                .Where(x => x.CompCode == scope.CompanyCode && x.MachineCd == machine)
-                .Select(x => new { x.Active, x.ProcessCd })
-                .SingleOrDefaultAsync(ct);
-            if (machineRow is null)
-                return $"Machine {machine} was not found in the company master.";
-            if (!machineRow.Active)
-                return $"Machine {machine} is inactive.";
-            if (!string.Equals(machineRow.ProcessCd, operation.OperationCode, StringComparison.OrdinalIgnoreCase))
-                return $"Machine {machine} does not belong to process {operation.OperationCode}.";
-        }
+        if (await ValidateActualMachineAsync(db, scope, operation, actualMachineCode, ct) is { } machineError)
+            return machineError;
 
         var operatorValue = Normalize(operatorCode);
         if (operatorValue is not null)
@@ -844,6 +832,27 @@ public sealed partial class ProductionOutputService : IProductionOutputService
         }
 
         return null;
+    }
+
+    private static async Task<string?> ValidateActualMachineAsync(
+        AppDbContext db, InventoryTenantScope scope, ProductionWorkOrderOperation operation,
+        string? actualMachineCode, CancellationToken ct, bool holdForPosting = false)
+    {
+        var machine = Normalize(actualMachineCode);
+        if (machine is null) return null;
+
+        // A physical machine code can be registered for several processes. At posting,
+        // keep the validated master stable until the existing posting transaction finishes.
+        var rows = holdForPosting && db.Database.IsSqlServer()
+            ? db.PrMachines.FromSqlInterpolated($"SELECT * FROM dbo.PrMachine WITH (HOLDLOCK) WHERE CompCode = {scope.CompanyCode} AND Machine_Cd = {machine}")
+            : db.PrMachines.Where(x => x.CompCode == scope.CompanyCode && x.MachineCd == machine);
+        var matches = await rows.AsNoTracking().Select(x => new { x.ProcessCd, x.Active }).ToListAsync(ct);
+        if (matches.Count == 0) return $"Machine {machine} was not found in the company master.";
+
+        var forProcess = matches.Where(x => CodesEqual(x.ProcessCd, operation.OperationCode)).Take(2).ToList();
+        if (forProcess.Count == 0) return $"Machine {machine} does not belong to process {operation.OperationCode}.";
+        if (forProcess.Count > 1) return $"Machine {machine} has ambiguous master entries for process {operation.OperationCode}.";
+        return forProcess[0].Active ? null : $"Machine {machine} is inactive.";
     }
 
     private async Task<string?> ValidateReferenceChangesAsync(

@@ -16,4 +16,13 @@ public interface IProductionMaterialIssueDraftReservationReader
         DateTime issueDate,
         int? excludeInventoryBatchNo = null,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyDictionary<int, decimal>> GetReservedBaseQtyForBalancesAsync(
+        AppDbContext db,
+        string companyCode,
+        string branchCode,
+        IReadOnlyCollection<int> balanceIds,
+        DateTime issueDate,
+        int? excludeInventoryBatchNo = null,
+        CancellationToken cancellationToken = default);
 }

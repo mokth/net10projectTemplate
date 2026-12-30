@@ -378,16 +378,18 @@ public sealed partial class ProductionOutputService
             expression, parameter));
     }
 
-    private static bool IsEligibleDailyProductionOperation(ProductionWorkOrderOperation? operation) =>
-        operation?.WorkOrder is not null
-        && operation.RouteStep is not null
-        && (operation.WorkOrder.Status is ProductionWorkOrderStatuses.Released or ProductionWorkOrderStatuses.InProgress)
-        && ProductionSnapshotHashVersions.SupportsDailyProduction(operation.WorkOrder.SnapshotHashVersion)
+    internal static bool IsEligibleDailyProductionOperation(ProductionWorkOrderOperation? operation, ProductionWorkOrder? order = null)
+    {
+        order ??= operation?.WorkOrder;
+        return order is not null && operation?.RouteStep is not null
+        && (order.Status is ProductionWorkOrderStatuses.Released or ProductionWorkOrderStatuses.InProgress)
+        && ProductionSnapshotHashVersions.SupportsDailyProduction(order.SnapshotHashVersion)
         && !string.IsNullOrWhiteSpace(operation.RouteStep.OutputType)
         && (operation.RouteStep.YieldPercent is null || operation.RouteStep.YieldPercent == 100m)
         && operation.RouteStep.StageSequence > 0
         && operation.ProcessSequence > 0
         && IvQty.Round(operation.PlannedOutputQty - operation.GoodQty) > 0m;
+    }
 
     private static async Task<(
         List<ProductionWorkOrderRouteStep> RouteSteps,
@@ -423,9 +425,13 @@ public sealed partial class ProductionOutputService
     {
         var processed = processedOverride
             ?? 0m;
+        var requirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, operation.Materials.ToArray(), cancellationToken);
         var materials = new List<ProductionOutputMaterialLine>();
         foreach (var material in operation.Materials.OrderBy(x => x.MaterialSequence))
         {
+            var saved = savedFacts?.FirstOrDefault(x => x.WorkOrderMaterialId == material.Uid);
+            if (historical && saved is null && requirements.IsReplacement(material.Uid))
+                continue;
             var blocking = ProductionOutputMaterialSupport.BlockingReason(material);
             var available = blocking is null
                 ? string.Equals(material.SupplySource, PrMaterialSupplySources.InternalRouteWip, StringComparison.OrdinalIgnoreCase)
@@ -434,11 +440,9 @@ public sealed partial class ProductionOutputService
                             db, scope, operation.RouteStep!, material, productionDate, cancellationToken)
                         : await AvailableQtyAsync(db, scope, material, productionDate, cancellationToken)
                 : 0m;
-            var saved = savedFacts?.FirstOrDefault(x => x.WorkOrderMaterialId == material.Uid);
             var standard = historical && saved is not null
                 ? saved.StandardQty
-                : ProductionMaterialExecutionCalc.DailyProductionStandardQty(
-                    material.RequiredQty, operation.PlannedOutputQty, processed);
+                : requirements.StandardQty(material, operation, operation.ProcessedQty, processed);
             var consume = saved is not null ? saved.ConsumeQty : standard;
             var reasonCode = historical || saved is not null ? saved?.VarianceReasonCode : null;
             var reasonText = historical || saved is not null ? saved?.VarianceReasonText : null;
@@ -448,7 +452,8 @@ public sealed partial class ProductionOutputService
                 standard = saved.StandardQty;
             }
 
-            materials.Add(ToLine(material, standard, consume, reasonCode, reasonText, available, blocking));
+            materials.Add(ToLine(material, historical ? saved?.WoBomRequiredQty ?? material.RequiredQty : requirements.EffectiveQty(material),
+                standard, consume, reasonCode, reasonText, available, blocking));
         }
 
         if (operation.RouteStepId is long routeStepId)

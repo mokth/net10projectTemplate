@@ -281,6 +281,11 @@ public sealed class MachineScheduleAllocationBackfillService : IMachineScheduleA
         var verifiedInScope = 0;
         var missingInScope = 0;
         var unverifiedInScope = 0;
+        var remainingMachineCodes = schedules.Where(row => row.UsesRemainingSegments)
+            .Select(row => row.MachineCode).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var remainingEvidence = remainingMachineCodes.Count == 0 ? null
+            : await new ProductionMachineCapacityService(_dbFactory).LoadAsync(
+                db, scope.CompanyCode, remainingMachineCodes, cancellationToken: cancellationToken);
 
         foreach (var schedule in schedules.OrderBy(x => Normalize(x.MachineCode), StringComparer.Ordinal)
                      .ThenBy(x => x.PlannedStart).ThenBy(x => x.WorkOrderId).ThenBy(x => x.MachineId))
@@ -289,7 +294,9 @@ public sealed class MachineScheduleAllocationBackfillService : IMachineScheduleA
                 ? savedForMachine
                 : [];
 
-            var reconstructed = await ReconstructAsync(schedule, cancellationToken);
+            var reconstructed = schedule.UsesRemainingSegments
+                ? ReadRemainingSchedule(schedule, machineAllocations, remainingEvidence!)
+                : await ReconstructAsync(schedule, cancellationToken);
             if (reconstructed.Intervals is null)
             {
                 if (SameBranch(schedule.BranchCode, scope.BranchCode))
@@ -424,15 +431,15 @@ public sealed class MachineScheduleAllocationBackfillService : IMachineScheduleA
     private async Task<List<ScheduleRow>> LoadActiveSchedulesAsync(
         AppDbContext db,
         string companyCode,
-        CancellationToken cancellationToken) => await db.ProductionWorkOrderMachines.AsNoTracking()
-        .Where(machine => machine.IsSelected
-            && machine.Operation != null
+        CancellationToken cancellationToken) => await db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+        .Where(machine => machine.Operation != null
             && machine.Operation.WorkOrder != null
             && machine.Operation.WorkOrder.CompanyCode == companyCode
             && (machine.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.Released
                 || machine.Operation.WorkOrder.Status == ProductionWorkOrderStatuses.InProgress)
-            && (machine.SetupSeconds + machine.ConversionSeconds + machine.QueueSeconds
-                + machine.PlannedRunMinutes * 60m) > 0m)
+            && (machine.Operation.RemainingScheduleMachineId != null
+                || (machine.SetupSeconds + machine.ConversionSeconds + machine.QueueSeconds
+                    + machine.PlannedRunMinutes * 60m) > 0m))
         .Select(machine => new ScheduleRow
         {
             CompanyCode = machine.Operation!.WorkOrder!.CompanyCode,
@@ -445,6 +452,9 @@ public sealed class MachineScheduleAllocationBackfillService : IMachineScheduleA
             MachineId = machine.Uid,
             MachineCode = machine.MachineCode,
             OperationId = machine.OperationId,
+            UsesRemainingSegments = machine.Operation.RemainingScheduleMachineId != null
+                || db.ProductionMachineScheduleSegmentSets.Any(set => set.WorkOrderMachineId == machine.Uid
+                    && set.IsCurrent && set.Mode == ProductionMachineScheduleSegmentSetModes.RemainingOnly),
             OperationCode = machine.Operation.OperationCode,
             OperationStart = machine.Operation.PlannedStartDateTime,
             OperationCompletion = machine.Operation.PlannedCompletionDateTime,
@@ -464,6 +474,21 @@ public sealed class MachineScheduleAllocationBackfillService : IMachineScheduleA
         })
         .OrderBy(x => x.MachineCode).ThenBy(x => x.PlannedStart).ThenBy(x => x.WorkOrderId)
         .ToListAsync(cancellationToken);
+
+    private static Reconstruction ReadRemainingSchedule(ScheduleRow schedule,
+        IReadOnlyList<ProductionMachineScheduleAllocation> allocations, ProductionMachineCapacityEvidence evidence)
+    {
+        var blocker = evidence.Findings.FirstOrDefault(finding => finding.IsBlocking
+            && string.Equals(finding.MachineCode, schedule.MachineCode, StringComparison.OrdinalIgnoreCase));
+        if (blocker is not null)
+            return Reconstruction.Failed(blocker.Message);
+
+        var saved = allocations.Where(allocation => allocation.ScheduleRevision == schedule.ScheduleRevision)
+            .OrderBy(allocation => allocation.FragmentNo)
+            .Select(allocation => new TimeInterval(allocation.StartDateTime, allocation.EndDateTime)).ToList();
+        return saved.Count > 0 ? new Reconstruction(saved, null)
+            : Reconstruction.Failed("A remaining schedule has no verified allocation to backfill. Review the current planner segments.");
+    }
 
     private async Task<Reconstruction> ReconstructAsync(ScheduleRow schedule, CancellationToken cancellationToken)
     {
@@ -619,6 +644,7 @@ public sealed class MachineScheduleAllocationBackfillService : IMachineScheduleA
         public long MachineId { get; init; }
         public string MachineCode { get; init; } = string.Empty;
         public long OperationId { get; init; }
+        public bool UsesRemainingSegments { get; init; }
         public string OperationCode { get; init; } = string.Empty;
         public DateTime? OperationStart { get; init; }
         public DateTime? OperationCompletion { get; init; }

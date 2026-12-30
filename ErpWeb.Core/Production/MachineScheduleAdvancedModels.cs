@@ -6,7 +6,8 @@ public enum MachineScheduleAdvancedAction
     Hold = 1,
     ReleaseHold = 2,
     ReplanRemaining = 3,
-    MaintenanceReplan = 4
+    MaintenanceReplan = 4,
+    MoveRemaining = 5
 }
 
 public sealed record MachineScheduleAdvancedRequest
@@ -22,6 +23,9 @@ public sealed record MachineScheduleAdvancedRequest
     public byte[] ExpectedWorkOrderRowVersion { get; init; } = [];
     public int ExpectedMachineScheduleRevision { get; init; }
     public byte[] ExpectedMachineRowVersion { get; init; } = [];
+    public long? DestinationMachineId { get; init; }
+    public int? ExpectedDestinationScheduleRevision { get; init; }
+    public byte[] ExpectedDestinationRowVersion { get; init; } = [];
 
     /// <summary>Machine-local requested start. The scheduler computes the completion.</summary>
     public DateTime? RequestedStart { get; init; }
@@ -109,6 +113,8 @@ public sealed class MachineScheduleAdvancedPreview
     public long TargetOperationId { get; init; }
     public string TargetOperationCode { get; init; } = string.Empty;
     public string MachineCode { get; init; } = string.Empty;
+    public string? DestinationMachineCode { get; init; }
+    public IReadOnlyList<MachineScheduleAdvancedInterval> CurrentIntervals { get; init; } = [];
 
     public DateTime CurrentStart { get; init; }
     public DateTime CurrentCompletion { get; init; }
@@ -152,8 +158,18 @@ public sealed class MachineScheduleAdvancedCommitResult
     public string Message { get; init; } = string.Empty;
 }
 
+public sealed record MachineScheduleMoveDestination(long MachineId, string MachineCode,
+    int ScheduleRevision, byte[] RowVersion);
+
 public interface IMachineScheduleAdvancedPlanningService
 {
+    Task<Inventory.IvMasterOperationResult<IReadOnlyList<MachineScheduleMoveDestination>>> GetMoveDestinationsAsync(
+        long workOrderId, long operationId, long sourceMachineId, CancellationToken cancellationToken = default);
+    Task<Inventory.IvMasterOperationResult<MachineScheduleAdvancedPreview>> PreviewMoveRemainingAsync(
+        MachineScheduleAdvancedRequest request, CancellationToken cancellationToken = default);
+    Task<Inventory.IvMasterOperationResult<MachineScheduleAdvancedCommitResult>> CommitMoveRemainingAsync(
+        MachineScheduleAdvancedRequest request, CancellationToken cancellationToken = default);
+
     Task<Inventory.IvMasterOperationResult<MachineScheduleAdvancedPreview>> PreviewInsertAsync(
         MachineScheduleAdvancedRequest request, CancellationToken cancellationToken = default);
     Task<Inventory.IvMasterOperationResult<MachineScheduleAdvancedCommitResult>> CommitInsertAsync(

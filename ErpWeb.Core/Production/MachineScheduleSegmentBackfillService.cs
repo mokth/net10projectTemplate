@@ -225,9 +225,8 @@ public sealed class MachineScheduleSegmentBackfillService : IMachineScheduleSegm
         InventoryTenantScope scope,
         CancellationToken cancellationToken)
     {
-        var rows = await db.ProductionWorkOrderMachines.AsNoTracking()
-            .Where(x => x.IsSelected
-                && x.Operation != null
+        var rows = await db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+            .Where(x => x.Operation != null
                 && x.Operation.WorkOrder != null
                 && x.Operation.WorkOrder.CompanyCode == scope.CompanyCode
                 && x.Operation.WorkOrder.BranchCode == scope.BranchCode
@@ -238,6 +237,7 @@ public sealed class MachineScheduleSegmentBackfillService : IMachineScheduleSegm
                 WorkOrderId = x.Operation!.WorkOrder!.Uid,
                 WorkOrderNo = x.Operation.WorkOrder.WorkOrderNo,
                 OperationId = x.OperationId,
+                HasReassignedSchedule = x.Operation.RemainingScheduleMachineId != null,
                 MachineId = x.Uid,
                 MachineCode = x.MachineCode,
                 ScheduleRevision = x.ScheduleRevision,
@@ -330,6 +330,11 @@ public sealed class MachineScheduleSegmentBackfillService : IMachineScheduleSegm
                     continue;
                 }
                 findings.Add($"Work Order {row.WorkOrderNo}, machine {row.MachineCode} has a current SegmentSet without segments; repair its plan before backfill.");
+                continue;
+            }
+            if (row.HasReassignedSchedule)
+            {
+                findings.Add($"Work Order {row.WorkOrderNo} has a reassigned remaining schedule. Repair its current segments through the planner.");
                 continue;
             }
             if (row.MachineStart is null || row.MachineCompletion is null
@@ -426,6 +431,7 @@ public sealed class MachineScheduleSegmentBackfillService : IMachineScheduleSegm
         public long WorkOrderId { get; init; }
         public string WorkOrderNo { get; init; } = string.Empty;
         public long OperationId { get; init; }
+        public bool HasReassignedSchedule { get; init; }
         public long MachineId { get; init; }
         public string MachineCode { get; init; } = string.Empty;
         public int ScheduleRevision { get; init; }

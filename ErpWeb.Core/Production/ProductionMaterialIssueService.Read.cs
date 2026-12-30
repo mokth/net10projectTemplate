@@ -232,7 +232,8 @@ public sealed partial class ProductionMaterialIssueService
                 {
                     WorkOrderMaterialId = x.WorkOrderMaterialId, InventoryLineNo = x.InventoryTrxLineNo,
                     FromBalLocId = detail.FromBalLocId ?? 0,
-                    ItemCode = material.ComponentCode, IssueQty = x.IssueQty, Uom = material.RequiredUom ?? string.Empty,
+                    ItemCode = material.ComponentCode, ItemDescription = detail.IDesc,
+                    IssueQty = x.IssueQty, Uom = material.RequiredUom ?? string.Empty,
                     BaseQty = x.BaseQty, BaseUom = material.BaseUom ?? string.Empty,
                     Warehouse = detail.FrWarehouse ?? string.Empty, Location = detail.FrLocation ?? string.Empty,
                     LotNo = detail.FrLotNo ?? string.Empty, ItemStatus = detail.IStatus ?? string.Empty,

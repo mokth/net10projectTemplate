@@ -113,7 +113,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
         if (versionError is not null)
             return IvMasterOperationResult<MachineScheduleAdvancedPreview>.Fail(IvMasterErrorCode.Concurrency, versionError);
 
-        var writeCheck = await CheckWritesAsync(cancellationToken);
+        var writeCheck = await CheckActionWritesAsync(request.Action, cancellationToken);
         var builder = new MachineScheduleAdvancedPlanBuilder(
             db, authorization.Scope!, _capacity, _uom,
             new MachineScheduleAdvancedPlacementEngine(_machineCalendars, _calendarProvider),
@@ -139,7 +139,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
         if (invalid is not null)
             return IvMasterOperationResult<MachineScheduleAdvancedCommitResult>.Fail(IvMasterErrorCode.Validation, invalid);
 
-        var writeCheck = await CheckWritesAsync(cancellationToken);
+        var writeCheck = await CheckActionWritesAsync(request.Action, cancellationToken);
         if (writeCheck.Error is not null)
             return IvMasterOperationResult<MachineScheduleAdvancedCommitResult>.Fail(
                 IvMasterErrorCode.Validation, writeCheck.Error);
@@ -209,17 +209,20 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
                 .Select(x => x.WorkOrderId)
                 .Distinct()
                 .ToList();
+            if (request.Action == MachineScheduleAdvancedAction.MoveRemaining)
+                victimIds.Clear();
             var machineCodes = seed.RouteSteps.SelectMany(x => x.Operations)
-                .SelectMany(x => x.Machines.Where(m => m.IsSelected).Select(m => m.MachineCode))
+                .Select(x => x.GetSchedulingMachine()).OfType<ProductionWorkOrderMachine>().Select(x => x.MachineCode)
                 .Append(seedTarget.Machine.MachineCode)
                 .ToList();
+            if (request.Action == MachineScheduleAdvancedAction.MoveRemaining)
+                machineCodes.Add(seedTarget.Operation!.Machines.Single(x => x.Uid == request.DestinationMachineId).MachineCode);
             if (!string.IsNullOrWhiteSpace(request.MachineCode))
                 machineCodes.Add(request.MachineCode);
             if (victimIds.Count > 0)
             {
-                var victimMachineCodes = await db.ProductionWorkOrderMachines.AsNoTracking()
-                    .Where(x => x.IsSelected
-                        && x.Operation != null && x.Operation.WorkOrderId != null
+                var victimMachineCodes = await db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+                    .Where(x => x.Operation != null && x.Operation.WorkOrderId != null
                         && victimIds.Contains(x.Operation.WorkOrderId.Value))
                     .Select(x => x.MachineCode)
                     .ToListAsync(cancellationToken);
@@ -258,7 +261,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
                     IvMasterErrorCode.Concurrency, lockedVersionError);
             }
 
-            var currentWriteCheck = await CheckWritesAsync(cancellationToken);
+            var currentWriteCheck = await CheckActionWritesAsync(request.Action, cancellationToken);
             if (currentWriteCheck.Error is not null)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -398,6 +401,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
             case MachineScheduleAdvancedAction.Hold:
             case MachineScheduleAdvancedAction.ReleaseHold:
             case MachineScheduleAdvancedAction.ReplanRemaining:
+            case MachineScheduleAdvancedAction.MoveRemaining:
                 if (request.RequestedStart is null)
                     return "A requested start date and time is required.";
                 break;
@@ -412,6 +416,13 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
             return "Choose a valid hold type.";
         if (request.PartialQuantity is decimal partial && partial < 0m)
             return "Partial quantity cannot be negative.";
+        if (request.Action == MachineScheduleAdvancedAction.MoveRemaining
+            && (request.DestinationMachineId is null or <= 0
+                || request.DestinationMachineId == request.WorkOrderMachineId
+                || request.ExpectedDestinationScheduleRevision is null or < 0
+                || request.ExpectedDestinationRowVersion.Length == 0
+                || request.PartialQuantity is not null))
+            return "Choose another machine from the Work Order and move the entire remaining quantity.";
         return null;
     }
 
@@ -427,6 +438,13 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
         if (target.Machine.ScheduleRevision != request.ExpectedMachineScheduleRevision
             || !target.Machine.RowVersion.AsSpan().SequenceEqual(request.ExpectedMachineRowVersion))
             return "Machine schedule changed since the board was loaded. Refresh and preview again.";
+        if (request.Action == MachineScheduleAdvancedAction.MoveRemaining)
+        {
+            var destination = target.Operation!.Machines.SingleOrDefault(x => x.Uid == request.DestinationMachineId);
+            if (destination is null || destination.ScheduleRevision != request.ExpectedDestinationScheduleRevision
+                || !destination.RowVersion.AsSpan().SequenceEqual(request.ExpectedDestinationRowVersion))
+                return "The destination machine option changed. Refresh the available machines and preview again.";
+        }
         return null;
     }
 
@@ -436,7 +454,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
     {
         var operation = order.RouteSteps.SelectMany(x => x.Operations)
             .SingleOrDefault(x => x.Uid == request.OperationId);
-        var machine = operation?.Machines.SingleOrDefault(x => x.Uid == request.WorkOrderMachineId && x.IsSelected);
+        var machine = operation?.GetSchedulingMachine(request.WorkOrderMachineId);
         var step = order.RouteSteps.SingleOrDefault(x => x.Uid == operation?.RouteStepId);
         if (operation is null || machine is null || step is null)
             return (null, null, null, "The selected operation or machine no longer belongs to this Work Order.");
@@ -471,7 +489,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
         var machineIds = plan.AffectedMachineIds
             .Concat(plan.Orders.SelectMany(order => order.Order.RouteSteps)
                 .SelectMany(step => step.Operations)
-                .SelectMany(operation => operation.Machines.Where(m => m.IsSelected).Select(m => m.Uid)))
+                .Select(operation => operation.GetSchedulingMachine()).OfType<ProductionWorkOrderMachine>().Select(m => m.Uid))
             .Distinct()
             .ToList();
         var segments = machineIds.Count == 0
@@ -565,6 +583,9 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
                 plan.Request.WorkOrderId,
                 plan.Request.OperationId,
                 plan.Request.WorkOrderMachineId,
+                plan.Request.DestinationMachineId,
+                plan.Request.ExpectedDestinationScheduleRevision,
+                DestinationRowVersion = Convert.ToBase64String(plan.Request.ExpectedDestinationRowVersion),
                 MachineCode = MachineScheduleAdvancedPlacementEngine.Normalize(plan.Request.MachineCode),
                 plan.Request.RequestedStart,
                 plan.Request.PartialQuantity,
@@ -602,6 +623,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
             Allocations = allocations,
             AllocationSegments = allocationSegments,
             Holds = holds,
+            plan.MoveRequiredDate,
             Unscheduled = plan.HasUnscheduledRemaining
         };
         return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(payload)));
@@ -621,7 +643,7 @@ public sealed partial class MachineScheduleAdvancedPlanningService : IMachineSch
 
         var plannedMachines = plan.Orders.SelectMany(x => x.Order.RouteSteps)
             .SelectMany(x => x.Operations)
-            .SelectMany(x => x.Machines.Where(m => m.IsSelected).Select(m => m.MachineCode))
+            .Select(x => x.GetSchedulingMachine()).OfType<ProductionWorkOrderMachine>().Select(m => m.MachineCode)
             .Concat(plan.AllSegments.Select(x => x.MachineCode))
             .Concat(plan.SegmentsToSupersede.Select(x => x.MachineCode))
             .Where(x => !string.IsNullOrWhiteSpace(x))

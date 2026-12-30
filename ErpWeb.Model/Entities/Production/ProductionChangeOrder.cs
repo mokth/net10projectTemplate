@@ -37,6 +37,10 @@ public class ProductionChangeOrderLine
     public string ChangeType { get; set; } = string.Empty;
     public string TargetType { get; set; } = string.Empty;
     public long? TargetUid { get; set; }
+    public long? ReplacementMaterialId { get; set; }
+    public decimal? RetainedRequiredQty { get; set; }
+    public decimal? ReplacementRequiredQty { get; set; }
+    public decimal? CutoverOutputQty { get; set; }
     public string? FieldName { get; set; }
     public string? BeforeValue { get; set; }
     public string? AfterValue { get; set; }

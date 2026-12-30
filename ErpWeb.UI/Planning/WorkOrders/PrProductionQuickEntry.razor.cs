@@ -58,6 +58,9 @@ public partial class PrProductionQuickEntry : PageBase
     protected string DailyConfirmTitle = string.Empty;
     protected string DailyConfirmBody = string.Empty;
     protected string DailyConfirmScopeSummary = string.Empty;
+    protected IReadOnlyList<DailyMachineConfirmation> DailyConfirmMachines { get; private set; } = [];
+    private QuickEntryDailyBatchRequest? _confirmedDailyRequest;
+    protected sealed record DailyMachineConfirmation(string WorkOrder, string Operation, string? PlannedMachine, string? ActualMachine);
 
     // ── FG Receipt tab state ──────────────────────────────────────────────────
     protected DateTime FgEffectiveDate = DateTime.Now;
@@ -355,6 +358,16 @@ public partial class PrProductionQuickEntry : PageBase
         EditingDetailRow = row;
         var lookups = await Outputs.GetEntryLookupsAsync(row.WorkOrderOperationId);
         DetailLookups = lookups.Succeeded && lookups.Data is not null ? lookups.Data : new();
+        if (row.SavedDocumentId.HasValue && row.ActualMachineCode is { Length: > 0 } savedMachine
+            && !DetailLookups.Machines.Any(x => string.Equals(x.Code, savedMachine, StringComparison.OrdinalIgnoreCase)))
+        {
+            DetailLookups = new ProductionOutputEntryLookups
+            {
+                Shifts = DetailLookups.Shifts,
+                Machines = [.. DetailLookups.Machines, new(savedMachine, savedMachine)],
+                Operators = DetailLookups.Operators
+            };
+        }
         if (!row.UseStandardMaterials && row.MaterialEdits.Count == 0)
             await LoadRowMaterialsFromWorkspaceAsync(row);
         DetailPopupVisible = true;
@@ -493,8 +506,9 @@ public partial class PrProductionQuickEntry : PageBase
         StatusMessage = "Working draft abandoned.";
     }
 
-    protected void OpenDailyConfirmPopup(string mode)
+    protected async Task OpenDailyConfirmPopupAsync(string mode)
     {
+        if (IsSubmitting) return;
         PendingDailyMode = mode;
         var targetRows = mode == ProductionQuickEntryModes.PostOnly
             ? DailyRows.Where(x => x.Selected && x.SavedDocumentId.HasValue && x.ActionStatus == ProductionQuickEntryActionStatuses.DraftSaved).ToList()
@@ -512,66 +526,104 @@ public partial class PrProductionQuickEntry : PageBase
         DailyConfirmBody = mode == ProductionQuickEntryModes.SaveOnly
             ? "Create or update individual standard Daily Production NEW drafts for every entered row?"
             : "Post confirmed Daily Production documents to WIP/material balances using guarded version checks?";
-        DailyConfirmPopupVisible = true;
+        IsSubmitting = true;
+        ErrorMessage = null;
+        try
+        {
+            // Working drafts saved before machine details were stored need the saved document
+            // values for Post Selected. Unsaved row edits are not part of that posting mode.
+            if (mode == ProductionQuickEntryModes.PostOnly)
+            {
+                foreach (var row in targetRows.Where(x => !x.HasSavedMachineDetails))
+                {
+                    var loaded = await Outputs.GetAsync(row.SavedDocumentId!.Value);
+                    if (!loaded.Succeeded || loaded.Data is not { } document
+                        || document.DocumentRevision != row.DocumentRevision || row.RowVersion is null
+                        || !document.RowVersion.SequenceEqual(row.RowVersion))
+                    {
+                        ErrorMessage = $"Daily Production draft {row.SavedDocumentNo ?? row.WorkOrderNo} changed. Reload it before confirming.";
+                        return;
+                    }
+
+                    row.PlannedMachineCode = document.PlannedMachineCode;
+                    row.SavedActualMachineCode = document.ActualMachineCode;
+                    row.HasSavedMachineDetails = true;
+                }
+            }
+
+            _confirmedDailyRequest = BuildDailyBatchRequest(mode, targetRows);
+            DailyConfirmMachines = targetRows.Zip(_confirmedDailyRequest.Rows, (row, command) => new DailyMachineConfirmation(
+                row.WorkOrderNo, row.OperationCode, row.PlannedMachineCode, command.ActualMachineCode)).ToList();
+            DailyConfirmPopupVisible = true;
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
     }
+
+    protected void CloseDailyConfirmPopup()
+    {
+        DailyConfirmPopupVisible = false;
+        _confirmedDailyRequest = null;
+        DailyConfirmMachines = [];
+    }
+
+    private QuickEntryDailyBatchRequest BuildDailyBatchRequest(string mode, IReadOnlyList<QuickDailyRowVm> rows) => new()
+    {
+        RequestedMode = mode,
+        SessionEffectiveDate = DailyEffectiveDate,
+        ShiftCode = DailyDefaultShift,
+        WorkCentreCode = DailyFilterWorkCentre,
+        DefaultOperatorCode = DailyDefaultOperator,
+        Rows = rows.Select(r => new QuickEntryDailyRowCommand
+        {
+            ClientRowKey = r.ClientRowKey,
+            CreateRequestId = r.CreateRequestId,
+            WorkOrderId = r.WorkOrderId,
+            WorkOrderNo = r.WorkOrderNo,
+            WorkOrderOperationId = r.WorkOrderOperationId,
+            OperationCode = r.OperationCode,
+            WorkCentreCode = r.WorkCentreCode,
+            StageSequence = r.StageSequence,
+            ProcessSequence = r.ProcessSequence,
+            ProductionDate = r.ProductionDate,
+            ShiftCode = r.ShiftCode,
+            ActualMachineCode = mode == ProductionQuickEntryModes.PostOnly ? r.SavedActualMachineCode : r.ActualMachineCode,
+            OperatorCode = r.OperatorCode,
+            GoodQty = r.GoodQty ?? 0m,
+            ScrapQty = r.ScrapQty ?? 0m,
+            RejectQty = r.RejectQty ?? 0m,
+            HoldQty = r.HoldQty ?? 0m,
+            OutputLotNo = r.OutputLotNo,
+            UseStandardMaterials = r.UseStandardMaterials,
+            Materials = r.UseStandardMaterials
+                ? []
+                : r.MaterialEdits.Where(m => !m.IsHandoff).Select(m => new ProductionOutputMaterialInput
+                {
+                    WorkOrderMaterialId = m.WorkOrderMaterialId,
+                    ConsumeQty = m.ConsumeQty,
+                    VarianceReasonCode = m.VarianceReasonCode,
+                    VarianceReasonText = m.VarianceReasonText,
+                }).ToList(),
+            ExistingOutputId = r.SavedDocumentId,
+            ExpectedRowVersion = r.RowVersion?.ToArray(),
+            ExpectedDocumentRevision = r.DocumentRevision,
+            EditedAfterSave = r.EditedAfterSave,
+        }).ToList(),
+    };
 
     protected async Task ExecuteConfirmedDailyBatchAsync()
     {
-        DailyConfirmPopupVisible = false;
+        if (IsSubmitting || _confirmedDailyRequest is not { } request) return;
+
+        CloseDailyConfirmPopup();
         IsSubmitting = true;
         ErrorMessage = null;
         StatusMessage = null;
         using var _ = BeginBlockingWork("Running Daily Output Quick Entry batch...");
         try
         {
-            var selectedRows = PendingDailyMode == ProductionQuickEntryModes.PostOnly
-                ? DailyRows.Where(x => x.Selected && x.SavedDocumentId.HasValue && x.ActionStatus == ProductionQuickEntryActionStatuses.DraftSaved).ToList()
-                : DailyRows.Where(x => x.IsEntered).ToList();
-
-            var request = new QuickEntryDailyBatchRequest
-            {
-                RequestedMode = PendingDailyMode,
-                SessionEffectiveDate = DailyEffectiveDate,
-                ShiftCode = DailyDefaultShift,
-                WorkCentreCode = DailyFilterWorkCentre,
-                DefaultOperatorCode = DailyDefaultOperator,
-                Rows = selectedRows.Select(r => new QuickEntryDailyRowCommand
-                {
-                    ClientRowKey = r.ClientRowKey,
-                    CreateRequestId = r.CreateRequestId,
-                    WorkOrderId = r.WorkOrderId,
-                    WorkOrderNo = r.WorkOrderNo,
-                    WorkOrderOperationId = r.WorkOrderOperationId,
-                    OperationCode = r.OperationCode,
-                    WorkCentreCode = r.WorkCentreCode,
-                    StageSequence = r.StageSequence,
-                    ProcessSequence = r.ProcessSequence,
-                    ProductionDate = r.ProductionDate,
-                    ShiftCode = r.ShiftCode,
-                    ActualMachineCode = r.ActualMachineCode,
-                    OperatorCode = r.OperatorCode,
-                    GoodQty = r.GoodQty ?? 0m,
-                    ScrapQty = r.ScrapQty ?? 0m,
-                    RejectQty = r.RejectQty ?? 0m,
-                    HoldQty = r.HoldQty ?? 0m,
-                    OutputLotNo = r.OutputLotNo,
-                    UseStandardMaterials = r.UseStandardMaterials,
-                    Materials = r.UseStandardMaterials
-                        ? []
-                        : r.MaterialEdits.Where(m => !m.IsHandoff).Select(m => new ProductionOutputMaterialInput
-                        {
-                            WorkOrderMaterialId = m.WorkOrderMaterialId,
-                            ConsumeQty = m.ConsumeQty,
-                            VarianceReasonCode = m.VarianceReasonCode,
-                            VarianceReasonText = m.VarianceReasonText,
-                        }).ToList(),
-                    ExistingOutputId = r.SavedDocumentId,
-                    ExpectedRowVersion = r.RowVersion,
-                    ExpectedDocumentRevision = r.DocumentRevision,
-                    EditedAfterSave = r.EditedAfterSave,
-                }).ToList(),
-            };
-
             var res = await QuickEntry.ExecuteDailyOutputBatchAsync(request);
             if (!res.Succeeded || res.Data is null)
             {
@@ -601,8 +653,17 @@ public partial class PrProductionQuickEntry : PageBase
             row.RowVersion = action.CurrentRowVersion;
             row.OpenDocumentUrl = action.OpenDocumentUrl;
             row.LastError = action.LastError;
+            row.HasSavedMachineDetails = action.HasSavedMachineDetails;
+            row.SavedActualMachineCode = action.SavedActualMachineCode;
             if (action.Status is ProductionQuickEntryActionStatuses.DraftSaved or ProductionQuickEntryActionStatuses.Posted)
+            {
                 row.EditedAfterSave = false;
+                if (action.HasSavedMachineDetails)
+                {
+                    row.PlannedMachineCode = action.PlannedMachineCode;
+                    row.ActualMachineCode = action.SavedActualMachineCode;
+                }
+            }
         }
 
         SelectedBatch = batch;
@@ -1017,6 +1078,8 @@ public partial class PrProductionQuickEntry : PageBase
         public DateTime ProductionDate { get; set; }
         public string? ShiftCode { get; set; }
         public string? ActualMachineCode { get; set; }
+        public string? SavedActualMachineCode { get; set; }
+        public bool HasSavedMachineDetails { get; set; }
         public string? OperatorCode { get; set; }
         public string OutputLotNo { get; set; } = string.Empty;
         public decimal? GoodQty { get; set; }

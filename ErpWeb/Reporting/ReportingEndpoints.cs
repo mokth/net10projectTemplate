@@ -282,6 +282,7 @@ public static class ReportingEndpoints
 
         // 1. Prefer support-maintained SQL view (dbo.vw_Rpt_{Module}_{DocType}) when present in SQL Server.
         var dataResult = await sqlViewLoader.TryLoadFromViewAsync(dataRequest, ct);
+        var loadedFromView = dataResult is not null;
         if (dataResult is not null)
         {
             providerFallback?.DataSet?.Dispose();
@@ -313,6 +314,34 @@ public static class ReportingEndpoints
                 ReportFailureKind.NotConfigured => Results.Problem(detail: dataResult.ErrorMessage, statusCode: StatusCodes.Status501NotImplemented),
                 _ => Results.NotFound(dataResult.ErrorMessage ?? "Document not found.")
             };
+        }
+
+        if (loadedFromView && ProductionReportDataConsistency.AppliesTo(descriptor))
+        {
+            if (provider is null)
+            {
+                dataResult.DataSet.Dispose();
+                return Results.Problem(detail: "The production document reader is not configured.", statusCode: StatusCodes.Status501NotImplemented);
+            }
+
+            var authorized = await provider.LoadAsync(dataRequest, ct);
+            using var document = authorized.DataSet;
+            if (!authorized.Succeeded || document is null)
+            {
+                dataResult.DataSet.Dispose();
+                return authorized.FailureKind == ReportFailureKind.Forbidden
+                    ? Results.StatusCode(StatusCodes.Status403Forbidden)
+                    : Results.NotFound(authorized.ErrorMessage ?? "Document not found.");
+            }
+            try
+            {
+                ProductionReportDataConsistency.Verify(descriptor, document, dataResult.DataSet);
+            }
+            catch (InvalidDataException ex)
+            {
+                dataResult.DataSet.Dispose();
+                return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
+            }
         }
 
         try

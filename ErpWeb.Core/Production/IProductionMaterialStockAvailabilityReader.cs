@@ -19,6 +19,7 @@ public interface IProductionMaterialStockAvailabilityReader
 
 public sealed class ProductionMaterialStockAvailability
 {
+    public bool HasMaterialCutover { get; init; }
     public long WorkOrderMaterialId { get; init; }
     public long WorkOrderId { get; init; }
     public string ComponentCode { get; init; } = string.Empty;

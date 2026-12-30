@@ -68,16 +68,38 @@ public sealed class ProductionWorkOrderDraftRequest
     public IReadOnlyList<ProductionWorkOrderInitialMaterialOverride> MaterialOverrides { get; set; } = [];
 }
 
+public sealed record ProductionWorkOrderOperationSource(
+    long SourceBomHdrId,
+    long? SourceDefinitionRevisionId,
+    string? DefinitionSourceHash,
+    long? SourceRouteStepId,
+    long? SourceOperationId,
+    int SequenceNo);
+
+public sealed record ProductionWorkOrderMaterialSource(
+    ProductionWorkOrderOperationSource Operation,
+    long? SourceBomHdrId,
+    long? SourceBomLineId,
+    int LineNo,
+    int MaterialSequence,
+    string ComponentCode,
+    string? AlternateGroupCode);
+
 public sealed class ProductionWorkOrderInitialMachineOverride
 {
+    private string? _reason;
+    public ProductionWorkOrderOperationSource? Source { get; set; }
     public string OperationCode { get; set; } = string.Empty;
     public string TargetMachineCode { get; set; } = string.Empty;
     public decimal? CycleSeconds { get; set; }
     public decimal? OutputPerCycle { get; set; }
+    public string? Reason { get => _reason; set => _reason = value?.Trim(); }
 }
 
 public sealed class ProductionWorkOrderInitialMaterialOverride
 {
+    private string? _reason;
+    public ProductionWorkOrderMaterialSource? Source { get; set; }
     public string ConsumingOperationCode { get; set; } = string.Empty;
     public int MaterialSequence { get; set; }
     public string OriginalComponentCode { get; set; } = string.Empty;
@@ -86,11 +108,13 @@ public sealed class ProductionWorkOrderInitialMaterialOverride
     public decimal? ComponentQtyPerParent { get; set; }
     public string? StandardUom { get; set; }
     public string? WarehouseCode { get; set; }
+    public string? Reason { get => _reason; set => _reason = value?.Trim(); }
 }
 
 public sealed class ProductionWorkOrderMaterialVm
 {
     public long Uid { get; init; }
+    public ProductionWorkOrderMaterialSource? OverrideSource { get; init; }
     public int LineNo { get; init; }
     public long? SourceBomHdrId { get; init; }
     public int? SourceBomVersion { get; init; }
@@ -128,8 +152,10 @@ public sealed class ProductionWorkOrderMaterialVm
     public decimal ConsumedQty { get; init; }
     public decimal VarianceQty { get; init; }
     public decimal OpenRequirementQty { get; init; }
-    /// <summary>Live current usable stock in the material's warehouse (expressed in RequiredUom); never a historical posting fact.</summary>
+    /// <summary>Advisory usable stock in RequiredUom at StockAvailabilityAsOf.</summary>
     public decimal? CurrentAvailableQty { get; init; }
+    public DateTime? StockAvailabilityAsOf { get; init; }
+    public bool SharesAvailableStock { get; init; }
 }
 
 public sealed class ProductionWorkOrderResourceVm
@@ -150,6 +176,9 @@ public sealed class ProductionWorkOrderResourceVm
 public sealed class ProductionWorkOrderOperationVm
 {
     public long Uid { get; init; }
+    public bool CanRecordRun { get; init; }
+    public long? RemainingScheduleMachineId { get; init; }
+    public ProductionWorkOrderOperationSource? OverrideSource { get; init; }
     public int SequenceNo { get; init; }
     public string? WorkCentreCode { get; init; }
     public string? WorkCentreDescription { get; init; }
@@ -226,6 +255,8 @@ public sealed class ProductionWorkOrderPreview
 
 public sealed class ProductionWorkOrderDetail
 {
+    public bool CanViewCost { get; init; }
+    public IReadOnlyList<long> AppliedRemainingMaterialSourceIds { get; init; } = [];
     public long? DeliveryRequestId { get; init; }
     public string? DeliveryRequestNo { get; init; }
     public decimal? DemandAllocatedQty { get; init; }
@@ -368,11 +399,13 @@ public sealed class ProductionWorkOrderRouteStepVm
 public sealed class ProductionWorkOrderMachineVm
 {
     public long Uid { get; init; }
+    public ProductionWorkOrderOperationSource? OverrideSource { get; init; }
     public long WorkOrderOperationId { get; init; }
     public string? OperationCode { get; init; }
     public int Priority { get; init; }
     public string MachineCode { get; init; } = string.Empty;
     public string? MachineDescription { get; init; }
+    public bool IsInSetup { get; init; }
     public bool IsDefault { get; init; }
     public bool IsSelected { get; init; }
     public int ParallelMachineCount { get; init; }
@@ -599,9 +632,36 @@ public sealed class ProductionWorkOrderMaterialAlternateVm
     public string SupplySource { get; init; } = string.Empty;
     public string? ComponentDefinitionCode { get; init; }
     public string? WarehouseCode { get; init; }
-    /// <summary>Live current usable stock in the material's warehouse (expressed in StandardUom); never a historical posting fact.</summary>
+    /// <summary>Advisory usable stock in StandardUom at StockAvailabilityAsOf.</summary>
     public decimal? CurrentAvailableQty { get; init; }
+    public DateTime? StockAvailabilityAsOf { get; init; }
 }
+
+public sealed record ProductionWorkOrderRemainingMaterialPreviewRequest(
+    string WorkOrderNo, long WorkOrderMaterialId, long ReplacementSourceBomLineId);
+
+public sealed record ProductionWorkOrderRemainingMaterialPreview(
+    long WorkOrderId, long OperationId, long WorkOrderMaterialId, long ReplacementSourceBomLineId,
+    string OriginalComponent, string OriginalUom, string ReplacementComponent, string ReplacementUom,
+    string? OutputUom, decimal PlannedOutputQty, decimal ProcessedOutputQty, decimal CutoverOutputQty,
+    decimal OriginalRequiredQty, decimal RetainedRequiredQty, decimal RetainedRequiredBaseQty,
+    decimal OriginalQtyOnFloor, decimal OutstandingOriginalQty, decimal ReplacementRequiredQty,
+    decimal ReplacementRequiredBaseQty, byte[] WorkOrderRowVersion, int SnapshotRevision, string SnapshotHash,
+    string ReviewToken, bool CanRequestChange);
+
+public sealed record ProductionWorkOrderRemainingMaterialCommand(Guid CommandId,
+    ProductionWorkOrderRemainingMaterialPreviewRequest Target, string ReviewToken, string Reason);
+
+public sealed record ProductionWorkOrderRemainingMaterialChange(long ChangeOrderId, string ChangeOrderNo, string Status);
+
+public sealed record ProductionWorkOrderRemainingMaterialPending(ProductionWorkOrderRemainingMaterialChange Change,
+    ProductionWorkOrderRemainingMaterialCommand Command, ProductionWorkOrderRemainingMaterialPreview Preview);
+
+public sealed record ProductionWorkOrderRestoreMaterialCommand(Guid CommandId, long AppliedChangeOrderId,
+    byte[] ExpectedWorkOrderRowVersion, string Reason);
+
+public sealed record ProductionWorkOrderStockEstimate(
+    string WarehouseCode, string Uom, decimal? AvailableQty, DateTime AsOf);
 
 public sealed class ProductionWorkOrderMachineCandidateVm
 {
@@ -632,7 +692,24 @@ public sealed class ProductionWorkOrderMachineSwitchRequest
     public decimal? CycleSeconds { get; set; }
     public decimal? OutputPerCycle { get; set; }
     public string? Reason { get; set; }
+    public string? ReviewedSchedule { get; set; }
 }
+
+public sealed record ProductionWorkOrderMachineSwitchPreview(
+    string ReviewToken,
+    long ChangedOperationId,
+    TimeInterval CurrentOrderWindow,
+    TimeInterval ProposedOrderWindow,
+    IReadOnlyList<ProductionWorkOrderMachineSwitchStep> Steps);
+
+public sealed record ProductionWorkOrderMachineSwitchStep(
+    long OperationId, int SequenceNo, string OperationCode,
+    ProductionWorkOrderSwitchPlacement Current, ProductionWorkOrderSwitchPlacement Proposed);
+
+public sealed record ProductionWorkOrderSwitchPlacement(
+    string? MachineCode, DateTime? Start, DateTime? Completion,
+    decimal OutputQty, string? OutputUom, decimal? CycleSeconds, decimal? OutputPerCycle,
+    string? CycleOutputUom, decimal? RunMinutes, IReadOnlyList<TimeInterval> Capacity);
 
 public sealed class ProductionWorkOrderMaterialReplaceRequest
 {
@@ -782,6 +859,10 @@ public interface IProductionWorkOrderService
         string operationCode,
         CancellationToken cancellationToken = default);
 
+    Task<IvMasterOperationResult<ProductionWorkOrderMachineSwitchPreview>> PreviewReleasedMachineSwitchAsync(
+        ProductionWorkOrderMachineSwitchRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<IvMasterOperationResult<ProductionWorkOrderDetail>> SwitchMachineAsync(
         ProductionWorkOrderMachineSwitchRequest request,
         CancellationToken cancellationToken = default);
@@ -791,11 +872,30 @@ public interface IProductionWorkOrderService
         long workOrderMaterialId,
         CancellationToken cancellationToken = default);
 
+    Task<IvMasterOperationResult<ProductionWorkOrderRemainingMaterialPreview>> PreviewRemainingMaterialAsync(
+        ProductionWorkOrderRemainingMaterialPreviewRequest request, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<ProductionWorkOrderRemainingMaterialChange>> RequestRemainingMaterialAsync(
+        ProductionWorkOrderRemainingMaterialCommand request, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<ProductionWorkOrderRemainingMaterialChange>> ApproveRemainingMaterialAsync(
+        ProductionWorkOrderRemainingMaterialCommand request, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<ProductionWorkOrderRemainingMaterialPending?>> GetPendingRemainingMaterialAsync(
+        string workOrderNo, long materialId, CancellationToken cancellationToken = default, bool includeApplied = false);
+    Task<IvMasterOperationResult<ProductionWorkOrderRemainingMaterialChange>> CloseRemainingMaterialRequestAsync(
+        long changeOrderId, bool reject, string reason, CancellationToken cancellationToken = default);
+    Task<IvMasterOperationResult<ProductionWorkOrderRemainingMaterialChange>> RestoreRemainingMaterialAsync(
+        ProductionWorkOrderRestoreMaterialCommand request, CancellationToken cancellationToken = default);
+
     Task<IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>> GetPreviewMaterialAlternatesAsync(
         long sourceBomHdrId,
         string operationCode,
         long? sourceBomLineId,
         string? alternateGroupCode,
+        string? warehouseCode,
+        CancellationToken cancellationToken = default);
+
+    Task<IvMasterOperationResult<ProductionWorkOrderStockEstimate>> GetReplacementStockEstimateAsync(
+        string? itemCode,
+        string? uom,
         string? warehouseCode,
         CancellationToken cancellationToken = default);
 

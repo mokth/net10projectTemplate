@@ -60,6 +60,9 @@ internal sealed class MachineScheduleAdvancedPlan
     public ProductionWorkOrder TargetOrder { get; set; } = new();
     public ProductionWorkOrderOperation TargetOperation { get; set; } = new();
     public ProductionWorkOrderMachine TargetMachine { get; set; } = new();
+    public ProductionWorkOrderMachine? DestinationMachine { get; set; }
+    public IReadOnlyList<MachineScheduleAdvancedInterval> CurrentIntervals { get; set; } = [];
+    public DateTime? MoveRequiredDate { get; set; }
     public ProductionWorkOrderRouteStep TargetStep { get; set; } = new();
 
     public Dictionary<long, List<PlannedSegment>> SegmentsByMachine { get; } = [];

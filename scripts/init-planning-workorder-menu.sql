@@ -69,11 +69,27 @@ BEGIN
     WHERE MenuCode = N'PLN_WORK_ORDER';
 END;
 
+IF OBJECT_ID(N'dbo.RoleMenuPermission', N'U') IS NOT NULL
+   AND EXISTS
+   (
+       SELECT 1
+       FROM dbo.Menu m
+       INNER JOIN dbo.Permission p ON p.PermissionCode = N'VIEW_COST'
+       INNER JOIN dbo.RoleMenuPermission r ON r.MenuId = m.MenuId AND r.PermissionId = p.PermissionId
+       WHERE m.MenuCode = N'PLN_WORK_ORDER' AND r.IsAllowed = 1
+         AND NOT EXISTS
+         (
+             SELECT 1 FROM dbo.MenuPermission mp
+             WHERE mp.MenuId = m.MenuId AND mp.PermissionId = p.PermissionId
+         )
+   )
+    THROW 51671, N'An existing Work Order cost grant would become active. Review role permissions before adding VIEW_COST applicability.', 1;
+
 INSERT INTO dbo.MenuPermission (MenuId, PermissionId, SortOrder, IsActive)
 SELECT m.MenuId, p.PermissionId, p.SortOrder, 1
 FROM dbo.Menu m
 INNER JOIN dbo.Permission p
-    ON p.PermissionCode IN (N'ACCESS', N'ADD', N'EDIT', N'DELETE', N'APPROVE', N'CANCEL', N'REOPEN')
+    ON p.PermissionCode IN (N'ACCESS', N'ADD', N'EDIT', N'DELETE', N'APPROVE', N'CANCEL', N'REOPEN', N'VIEW_COST')
 WHERE m.MenuCode = N'PLN_WORK_ORDER'
   AND NOT EXISTS
   (
@@ -97,6 +113,6 @@ BEGIN
     VALUES (N'DEMO', N'PR_WORK_ORDER', 0);
 END;
 
-PRINT N'PLN_WORK_ORDER menu and ACCESS/ADD/EDIT/DELETE/APPROVE/CANCEL/REOPEN permissions ensured.';
+PRINT N'PLN_WORK_ORDER menu and ACCESS/ADD/EDIT/DELETE/APPROVE/CANCEL/REOPEN/VIEW_COST permissions ensured.';
 GO
 

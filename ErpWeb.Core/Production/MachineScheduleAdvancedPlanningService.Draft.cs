@@ -106,7 +106,8 @@ public sealed partial class MachineScheduleAdvancedPlanningService
                 .ToList();
 
             var seedMachineCodes = seedOrders
-                .SelectMany(o => o.RouteSteps.SelectMany(s => s.Operations.SelectMany(op => op.Machines.Where(m => m.IsSelected).Select(m => m.MachineCode))))
+                .SelectMany(o => o.RouteSteps).SelectMany(s => s.Operations)
+                .Select(op => op.GetSchedulingMachine()).OfType<ProductionWorkOrderMachine>().Select(m => m.MachineCode)
                 .Concat(request.Commands.Select(c => c.MachineCode))
                 .Where(c => !string.IsNullOrWhiteSpace(c))
                 .Select(MachineScheduleAdvancedPlacementEngine.Normalize)
@@ -120,8 +121,8 @@ public sealed partial class MachineScheduleAdvancedPlanningService
 
             if (victimIds.Count > 0)
             {
-                var victimMachineCodes = await db.ProductionWorkOrderMachines.AsNoTracking()
-                    .Where(m => m.IsSelected && m.Operation != null && m.Operation.WorkOrderId != null
+                var victimMachineCodes = await db.ProductionWorkOrderMachines.AsNoTracking().EffectiveSchedulingMachines()
+                    .Where(m => m.Operation != null && m.Operation.WorkOrderId != null
                         && victimIds.Contains(m.Operation.WorkOrderId.Value))
                     .Select(m => m.MachineCode)
                     .ToListAsync(cancellationToken);

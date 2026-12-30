@@ -22,6 +22,7 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
     [Inject] private IMachineScheduleAllocationBackfillService AllocationBackfill { get; set; } = default!;
     [Inject] private IMachineSchedulePlannerReadinessService Readiness { get; set; } = default!;
     [Inject] private IAccessRightService AccessRights { get; set; } = default!;
+    [SupplyParameterFromQuery(Name = "workOrder")] public string? LinkedWorkOrder { get; set; }
 
     private MachineSchedulePlannerBoard? Board;
     private DxSchedulerDataStorage DataStorage = new();
@@ -63,6 +64,8 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
     private string AdvancedDowntimeEndTimeText = string.Empty;
     private string AdvancedMaintenanceType = string.Empty;
     private bool AdvancedIncludeRestartSetup = true;
+    private IReadOnlyList<MachineScheduleMoveDestination> MoveDestinations = [];
+    private long? MoveDestinationId;
     private string? AdvancedDemandAdvisory => AdvancedPreview?.AffectedWorkOrders
         .Select(x => x.DrAdvisory)
         .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
@@ -156,6 +159,10 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         && (job.RemainingQuantity > 0m || job.FuturePlannedQty > 0m)
         && (!job.IsLocked || job.NeedsRemainingReplan || job.RemainingQuantity == 0m);
     private bool CanReplanMaintenance => CanUseAdvancedActions && SelectedJob is { HasActiveHold: false, NeedsRemainingReplan: false, HasPinnedSlots: false };
+    private bool CanMoveRemaining => CanUseAdvancedActions && Board?.Readiness.MoveRemainingEnabled == true
+        && !DraftWorkspace.IsActive && !IsAdvancedBusy
+        && SelectedJob is { WorkOrderStatus: ProductionWorkOrderStatuses.InProgress, HasActiveHold: false,
+            NeedsRemainingReplan: false, HasPinnedSlots: false, RemainingQuantity: > 0m };
 
     private const string PinnedOperationGuidance =
         "This operation has pinned schedule slot(s). Use Plan Slots to edit or release pinned windows.";
@@ -167,6 +174,7 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         MachineScheduleAdvancedAction.ReleaseHold => "Resume held work",
         MachineScheduleAdvancedAction.ReplanRemaining => "Replan remaining quantity",
         MachineScheduleAdvancedAction.MaintenanceReplan => "Replan after maintenance",
+        MachineScheduleAdvancedAction.MoveRemaining => "Move remaining work",
         _ => "Advanced schedule change"
     };
 
@@ -177,10 +185,12 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         MachineScheduleAdvancedAction.ReleaseHold => "Resume held segment",
         MachineScheduleAdvancedAction.ReplanRemaining => "Partial execution · replan remaining",
         MachineScheduleAdvancedAction.MaintenanceReplan => "Breakdown / repair / service",
+        MachineScheduleAdvancedAction.MoveRemaining => "Machine schedule",
         _ => "Advanced scheduling"
     };
 
-    private bool AdvancedNeedsStart => AdvancedAction is MachineScheduleAdvancedAction.InsertSplit;
+    private bool AdvancedNeedsStart => AdvancedAction is MachineScheduleAdvancedAction.InsertSplit
+        or MachineScheduleAdvancedAction.ReplanRemaining or MachineScheduleAdvancedAction.MoveRemaining;
     private bool AdvancedNeedsQuantity => AdvancedAction is MachineScheduleAdvancedAction.InsertSplit;
     private bool AdvancedNeedsHoldType => AdvancedAction is MachineScheduleAdvancedAction.Hold;
     private bool AdvancedNeedsResumeNotBefore => AdvancedAction is MachineScheduleAdvancedAction.Hold;
@@ -327,7 +337,13 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         var adminSettingsEdit = await AccessRights.CanAsync(MenuCodes.AdminSettings, PermissionCodes.Edit);
         CanRefreshReadinessEvidence = plannerAccess && adminSettingsEdit;
         CanManageAllocationBackfill = CanEditSchedule && adminSettingsEdit;
-        await ReloadAsync();
+        if (!string.IsNullOrWhiteSpace(LinkedWorkOrder))
+        {
+            SelectedWorkOrder = LinkedWorkOrder.Trim();
+            await OnWorkOrderSelectionChangedAsync();
+        }
+        else
+            await ReloadAsync();
     }
 
     private async Task RefreshReadinessEvidenceAsync()
@@ -682,6 +698,7 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         MachineScheduleAdvancedAction.ReleaseHold => CanResumeJob,
         MachineScheduleAdvancedAction.ReplanRemaining => CanReplanRemaining,
         MachineScheduleAdvancedAction.MaintenanceReplan => CanReplanMaintenance,
+        MachineScheduleAdvancedAction.MoveRemaining => CanMoveRemaining,
         _ => false
     };
 
@@ -722,6 +739,41 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         IsAdvancedDialogOpen = false;
         AdvancedDialogJob = null;
         AdvancedPreview = null;
+    }
+
+    private async Task OpenMoveRemainingDialogAsync()
+    {
+        if (!CanMoveRemaining || SelectedJob is not { } job)
+            return;
+        OpenAdvancedDialog(MachineScheduleAdvancedAction.MoveRemaining);
+        MoveDestinations = [];
+        MoveDestinationId = null;
+        var start = DateTime.Now > job.PlannedStart ? DateTime.Now : job.PlannedStart;
+        AdvancedDateText = start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        AdvancedTimeText = start.ToString("HH:mm", CultureInfo.InvariantCulture);
+        IsAdvancedBusy = true;
+        try
+        {
+            var result = await AdvancedPlanner.GetMoveDestinationsAsync(job.WorkOrderId, job.OperationId, job.WorkOrderMachineId);
+            if (result.Succeeded && result.Data is { } destinations)
+                MoveDestinations = destinations;
+            else
+                ErrorMessage = result.Message ?? "Could not load the destination machines.";
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Could not load the destination machines. {ex.Message}";
+        }
+        finally
+        {
+            IsAdvancedBusy = false;
+        }
+    }
+
+    private void OnMoveDestinationChanged(ChangeEventArgs args)
+    {
+        MoveDestinationId = long.TryParse(args.Value?.ToString(), out var value) ? value : null;
+        InvalidateAdvancedPreview();
     }
 
     private void InvalidateAdvancedPreview()
@@ -869,6 +921,15 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
         if (reason.Length > 500)
             reason = reason[..500];
 
+        var destination = AdvancedAction == MachineScheduleAdvancedAction.MoveRemaining
+            ? MoveDestinations.SingleOrDefault(machine => machine.MachineId == MoveDestinationId)
+            : null;
+        if (AdvancedAction == MachineScheduleAdvancedAction.MoveRemaining && destination is null)
+        {
+            ErrorMessage = "Choose a destination machine.";
+            return false;
+        }
+
         request = new MachineScheduleAdvancedRequest
         {
             Action = AdvancedAction,
@@ -880,6 +941,9 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
             ExpectedWorkOrderRowVersion = job.WorkOrderRowVersion,
             ExpectedMachineScheduleRevision = job.MachineScheduleRevision,
             ExpectedMachineRowVersion = job.MachineRowVersion,
+            DestinationMachineId = destination?.MachineId,
+            ExpectedDestinationScheduleRevision = destination?.ScheduleRevision,
+            ExpectedDestinationRowVersion = destination?.RowVersion ?? [],
             RequestedStart = requestedStart,
             PartialQuantity = partialQuantity,
             IncludeRestartSetup = AdvancedIncludeRestartSetup,
@@ -909,6 +973,7 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
             MachineScheduleAdvancedAction.ReleaseHold => await AdvancedPlanner.PreviewReleaseHoldAsync(request),
             MachineScheduleAdvancedAction.ReplanRemaining => await AdvancedPlanner.PreviewReplanRemainingAsync(request),
             MachineScheduleAdvancedAction.MaintenanceReplan => await AdvancedPlanner.PreviewMaintenanceReplanAsync(request),
+            MachineScheduleAdvancedAction.MoveRemaining => await AdvancedPlanner.PreviewMoveRemainingAsync(request),
             _ => null
         };
     }
@@ -923,6 +988,7 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
             MachineScheduleAdvancedAction.ReleaseHold => await AdvancedPlanner.CommitReleaseHoldAsync(request),
             MachineScheduleAdvancedAction.ReplanRemaining => await AdvancedPlanner.CommitReplanRemainingAsync(request),
             MachineScheduleAdvancedAction.MaintenanceReplan => await AdvancedPlanner.CommitMaintenanceReplanAsync(request),
+            MachineScheduleAdvancedAction.MoveRemaining => await AdvancedPlanner.CommitMoveRemainingAsync(request),
             _ => null
         };
     }
@@ -987,6 +1053,7 @@ public partial class PrMachineSchedulePlanner : PageBase, IDisposable
 
             var successMessage = result.Data.Message;
             var hasUnscheduled = result.Data.HasUnscheduledRemaining;
+            IsAdvancedBusy = false;
             CloseAdvancedDialog();
             await ReloadAsync();
             StatusMessage = hasUnscheduled

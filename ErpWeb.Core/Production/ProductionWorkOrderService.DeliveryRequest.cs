@@ -234,7 +234,7 @@ public sealed partial class ProductionWorkOrderService
                 reconciledUnplannedQty);
             if (prepared.Error is not null)
             {
-                return IvMasterOperationResult<ProductionWorkOrderPreview>.Fail(IvMasterErrorCode.Validation, prepared.Error);
+                return IvMasterOperationResult<ProductionWorkOrderPreview>.Fail(prepared.ErrorCode, prepared.Error);
             }
 
             return IvMasterOperationResult<ProductionWorkOrderPreview>.Ok(
@@ -336,7 +336,7 @@ public sealed partial class ProductionWorkOrderService
             if (prepared.Error is not null || prepared.Snapshot?.WorkOrder is null)
             {
                 throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation,
+                    prepared.ErrorCode,
                     prepared.Error ?? "The Work Order snapshot could not be built.");
             }
 
@@ -362,7 +362,9 @@ public sealed partial class ProductionWorkOrderService
                     entity.SourceBomVersion,
                     DeliveryRequestId = deliveryRequest.Uid,
                     DeliveryRequestNo = deliveryRequest.DeliveryRequestNo,
-                    AllocatedQty = plannedQty
+                    AllocatedQty = plannedQty,
+                    request.MachineOverrides,
+                    request.MaterialOverrides
                 }),
                 OccurredDate = now,
                 ActorUserId = scope.UserId
@@ -524,7 +526,7 @@ public sealed partial class ProductionWorkOrderService
             cancellationToken);
         if (snapshot.WorkOrder is null)
         {
-            return DeliveryRequestSnapshotBuild.Fail(snapshot.Error ?? "The Work Order snapshot could not be built.");
+            return DeliveryRequestSnapshotBuild.Fail(snapshot.Error ?? "The Work Order snapshot could not be built.", snapshot.ErrorCode);
         }
 
         if (!string.Equals(
@@ -550,7 +552,9 @@ public sealed partial class ProductionWorkOrderService
         DeliveryRequestSnapshotBuild prepared,
         CancellationToken cancellationToken)
     {
-        var detail = await MapDetailWithLiveStockAsync(db, scope, prepared.Snapshot!.WorkOrder!, cancellationToken);
+        var snapshot = prepared.Snapshot!;
+        var detail = await MapDetailWithLiveStockAsync(
+            db, scope, snapshot.WorkOrder!, cancellationToken, overrideSources: snapshot.OverrideSources);
         return new ProductionWorkOrderPreview
         {
             DeliveryRequestId = prepared.DeliveryRequest!.Uid,
@@ -576,7 +580,7 @@ public sealed partial class ProductionWorkOrderService
             RouteSteps = detail.RouteSteps,
             Materials = detail.Materials,
             Operations = detail.Operations,
-            Warnings = prepared.Snapshot.Warnings
+            Warnings = snapshot.Warnings
         };
     }
 
@@ -591,7 +595,9 @@ public sealed partial class ProductionWorkOrderService
             PlannedCompletionDate = request.PlannedCompletionDate,
             SchedulingDirection = request.SchedulingDirection,
             Remark = request.Remark,
-            DeliveryRequestRowVersion = request.DeliveryRequestRowVersion
+            DeliveryRequestRowVersion = request.DeliveryRequestRowVersion,
+            MachineOverrides = request.MachineOverrides,
+            MaterialOverrides = request.MaterialOverrides
         };
 
     private async Task<long> AdjustDeliveryRequestAllocationAsync(
@@ -995,9 +1001,10 @@ ORDER BY WorkOrderID")
         decimal ActiveAllocatedQty,
         decimal UnplannedQty,
         BuiltSnapshot? Snapshot,
-        string? Error)
+        string? Error,
+        IvMasterErrorCode ErrorCode = IvMasterErrorCode.Validation)
     {
-        public static DeliveryRequestSnapshotBuild Fail(string message) =>
-            new(null, 0m, 0m, null, message);
+        public static DeliveryRequestSnapshotBuild Fail(string message, IvMasterErrorCode errorCode = IvMasterErrorCode.Validation) =>
+            new(null, 0m, 0m, null, message, errorCode);
     }
 }

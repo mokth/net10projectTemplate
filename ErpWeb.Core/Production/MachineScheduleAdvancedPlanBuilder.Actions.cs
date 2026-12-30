@@ -151,7 +151,7 @@ internal sealed partial class MachineScheduleAdvancedPlanBuilder
                 continue;
             var operation = order.RouteSteps.SelectMany(x => x.Operations)
                 .FirstOrDefault(x => x.Uid == first.WorkOrderOperationId);
-            var machine = operation?.Machines.FirstOrDefault(x => x.Uid == first.WorkOrderMachineId && x.IsSelected);
+            var machine = operation?.GetSchedulingMachine(first.WorkOrderMachineId);
             var step = order.RouteSteps.FirstOrDefault(x => x.Uid == operation?.RouteStepId);
             if (operation is null || machine is null || step is null)
             {

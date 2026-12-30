@@ -270,6 +270,8 @@ public sealed class PoPrCreateFromWorkOrderMaterialRequest
 {
     public long WorkOrderMaterialId { get; init; }
     public decimal RequestedBaseQty { get; init; }
+    public string? ExpectedComponentCode { get; init; }
+    public string? ExpectedBaseUom { get; init; }
 }
 
 public sealed class PoPrCancelRequest

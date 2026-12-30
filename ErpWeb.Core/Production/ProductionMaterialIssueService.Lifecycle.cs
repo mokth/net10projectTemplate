@@ -193,6 +193,13 @@ public sealed partial class ProductionMaterialIssueService
                 return "Persisted Desired Output is invalid for the selected operation planned output.";
             var activeBasis = await LoadActiveBasisByOperationAsync(db, company, branch, order.Uid, batchNo, ct);
             var basis = activeBasis.GetValueOrDefault(workOrderOperationId, OperationBasisTotals.Empty);
+            var requirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, ct);
+            if (requirements.HasChanges && basis.OpenDraft > 0m)
+                return "An overlapping material issue draft exists on this operation. Resolve it before posting.";
+            if (requirements.IsBeforeCutover(batch.TrxDtTime))
+                return "The issue date is before the approved material cutover.";
+            if (requirements.HasActiveCutover && await HasLaterActiveIssueAsync(db, operation.Uid, batch.TrxDtTime, ct))
+                return "The issue date precedes an active issue on this operation. Use a date at or after the latest posted issue.";
             if (IvQty.Round(basis.SupplyAdjustedPosted + basis.OpenDraft + storedDesired) > IvQty.Round(operation.PlannedOutputQty))
                 return $"Material Requirement Basis Qty exceeds the remaining operation planning basis of "
                     + $"{Math.Max(operation.PlannedOutputQty - basis.SupplyAdjustedPosted - basis.OpenDraft, 0m):n4}.";
@@ -219,9 +226,8 @@ public sealed partial class ProductionMaterialIssueService
                 var execution = facts.GetValueOrDefault(group.Key, ProductionMaterialExecutionTotals.Empty);
                 var other = otherDrafts.Where(x => x.WorkOrderMaterialId == group.Key).Sum(x => x.IssueQty);
                 var issueQty = IvQty.Round(group.Sum(x => x.IssueQty));
-                var remainingWo = IvQty.Round(Math.Max(ProductionMaterialExecutionCalc.MaxAllowedNetIssue(material.RequiredQty, material.Tolerance) - execution.EffectiveSupplyQty - other, 0m));
-                var standardForDesired = ProductionMaterialExecutionCalc.RequestedForProductionQty(
-                    material.RequiredQty, operation.PlannedOutputQty, storedDesired);
+                var remainingWo = IvQty.Round(Math.Max(requirements.IssueCap(material) - execution.EffectiveSupplyQty - other, 0m));
+                var standardForDesired = requirements.IssueStandardQty(material, operation, basis.SupplyAdjustedPosted, storedDesired);
                 var desiredMax = ProductionMaterialExecutionCalc.MaxForProductionQty(standardForDesired, material.Tolerance);
                 if (issueQty > desiredMax)
                     return $"Material {material.ComponentCode} exceeds its Desired Output maximum of {desiredMax:n4}.";

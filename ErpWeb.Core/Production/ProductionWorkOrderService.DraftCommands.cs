@@ -36,7 +36,7 @@ public sealed partial class ProductionWorkOrderService
         if (built.WorkOrder is null)
         {
             return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
-                IvMasterErrorCode.Validation,
+                built.ErrorCode,
                 built.Error ?? "The snapshot could not be built.",
                 built.ValidationErrors);
         }
@@ -57,7 +57,11 @@ public sealed partial class ProductionWorkOrderService
                 EventType = ProductionAuditEventTypes.Created,
                 ToStatus = ProductionWorkOrderStatuses.Draft,
                 SnapshotRevision = entity.SnapshotRevision,
-                DetailsJson = JsonSerializer.Serialize(new { entity.ProductCode, entity.SnapshotHash, entity.SourceBomVersion }),
+                DetailsJson = JsonSerializer.Serialize(new
+                {
+                    entity.ProductCode, entity.SnapshotHash, entity.SourceBomVersion,
+                    request.MachineOverrides, request.MaterialOverrides
+                }),
                 OccurredDate = now,
                 ActorUserId = scope.UserId
             });
@@ -107,7 +111,7 @@ public sealed partial class ProductionWorkOrderService
         if (built.WorkOrder is null)
         {
             return IvMasterOperationResult<ProductionWorkOrderDetail>.Fail(
-                IvMasterErrorCode.Validation,
+                built.ErrorCode,
                 built.Error ?? "The snapshot could not be built.",
                 built.ValidationErrors);
         }
@@ -128,7 +132,11 @@ public sealed partial class ProductionWorkOrderService
                 EventType = ProductionAuditEventTypes.Created,
                 ToStatus = ProductionWorkOrderStatuses.Draft,
                 SnapshotRevision = entity.SnapshotRevision,
-                DetailsJson = JsonSerializer.Serialize(new { entity.ProductCode, entity.SnapshotHash, entity.SourceBomVersion }),
+                DetailsJson = JsonSerializer.Serialize(new
+                {
+                    entity.ProductCode, entity.SnapshotHash, entity.SourceBomVersion,
+                    request.MachineOverrides, request.MaterialOverrides
+                }),
                 OccurredDate = now,
                 ActorUserId = scope.UserId
             });
@@ -814,8 +822,19 @@ public sealed partial class ProductionWorkOrderService
             if (target.IsSelected)
             {
                 await tx.RollbackAsync(cancellationToken);
-                return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(await MapDetailForUserAsync(entity, cancellationToken));
             }
+
+            if (!PrProcessTypes.SupportsMachine(operation.ProcessType))
+            {
+                throw new WorkOrderCommandException(IvMasterErrorCode.Validation,
+                    $"Operation {operation.OperationCode} does not use a machine.");
+            }
+            await RequireCurrentMachineMasterAsync(db, auth.Scope!.CompanyCode, operation.OperationCode,
+                Normalize(target.MachineCode), cancellationToken);
+            RequireValidMachineTiming(target);
+            await RequireQuickChangeReasonAsync(request.Reason, isReleased: false,
+                offList: target.SourceMachineOptionId is null, cancellationToken);
 
             var previous = operation.Machines.FirstOrDefault(m => m.IsSelected);
             foreach (var machine in operation.Machines.Where(m => m.IsSelected))
@@ -855,7 +874,7 @@ public sealed partial class ProductionWorkOrderService
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(await MapDetailForUserAsync(entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -927,37 +946,9 @@ public sealed partial class ProductionWorkOrderService
             return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Ok([]);
         }
 
-        var candidates = await db.PrDefBOMs.AsNoTracking()
-            .Where(x => x.BomHdrId == material.SourceBomHdrId
-                        && x.OperationId == material.SourceOperationId
-                        && x.Uid != material.SourceBomLineId)
-            .OrderByDescending(x => x.BomDefault)
-            .ThenBy(x => x.SeqNo)
-            .ThenBy(x => x.ICode)
-            .ToListAsync(cancellationToken);
-
-        var alternates = candidates
-            .Where(x => string.Equals(
-                PrBomAlternateGroups.Normalize(x.AlternateGroupCode),
-                group,
-                StringComparison.Ordinal))
-            .Select(x => new ProductionWorkOrderMaterialAlternateVm
-            {
-                SourceBomLineId = x.Uid,
-                ComponentCode = x.ICode,
-                ComponentDescription = x.IName,
-                BomDefault = x.BomDefault,
-                AlternateGroupCode = PrBomAlternateGroups.Normalize(x.AlternateGroupCode),
-                ComponentQtyPerParent = x.StdQty,
-                StandardUom = x.StdUom,
-                SupplySource = x.SupplySource,
-                ComponentDefinitionCode = string.IsNullOrWhiteSpace(x.ComponentDefinitionCode)
-                    ? null
-                    : PrProductDefinitionCodes.Normalize(x.ComponentDefinitionCode)
-            })
-            .ToList();
-
-        return IvMasterOperationResult<IReadOnlyList<ProductionWorkOrderMaterialAlternateVm>>.Ok(alternates);
+        return await LoadBomMaterialAlternatesAsync(
+            db, auth.Scope!, material.SourceBomHdrId, material.SourceOperationId, material.SourceBomLineId,
+            group, cancellationToken);
     }
 
     public async Task<IvMasterOperationResult<ProductionWorkOrderDetail>> SubstituteDraftMaterialAsync(
@@ -1017,9 +1008,10 @@ public sealed partial class ProductionWorkOrderService
             if (replacement.Uid == material.SourceBomLineId)
             {
                 await tx.RollbackAsync(cancellationToken);
-                return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+                return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(await MapDetailForUserAsync(entity, cancellationToken));
             }
 
+            await RequireQuickChangeReasonAsync(request.Reason, isReleased: false, offList: false, cancellationToken);
             var componentCode = (replacement.ICode ?? string.Empty).Trim().ToUpperInvariant();
             var duplicate = entity.Materials.Any(m =>
                 m.Uid != material.Uid
@@ -1105,7 +1097,7 @@ public sealed partial class ProductionWorkOrderService
             TouchSqliteRowVersions(db, entity);
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(MapDetail(entity));
+            return IvMasterOperationResult<ProductionWorkOrderDetail>.Ok(await MapDetailForUserAsync(entity, cancellationToken));
         }
         catch (WorkOrderSchedulingLockException ex)
         {
@@ -1320,7 +1312,8 @@ public sealed partial class ProductionWorkOrderService
         AppDbContext db,
         ProductionWorkOrder entity,
         InventoryTenantScope scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? reviewedSwitchPlacementHash = null)
     {
         var selectedMachines = entity.RouteSteps
             .SelectMany(step => step.Operations)
@@ -1378,6 +1371,12 @@ public sealed partial class ProductionWorkOrderService
                 scheduled.FailureCode + ": " + scheduled.FailureMessage);
         }
 
+        if (reviewedSwitchPlacementHash is not null
+            && reviewedSwitchPlacementHash != HashReleasedSwitchPlacement(entity, scheduled))
+        {
+            throw ReleasedSwitchScheduleChanged();
+        }
+
         foreach (var (operation, machine) in selectedMachines)
         {
             var before = prior[machine];
@@ -1398,15 +1397,7 @@ public sealed partial class ProductionWorkOrderService
             IReadOnlyList<TimeInterval> Fragments)>();
         foreach (var (operation, machine) in selectedMachines)
         {
-            if (!scheduled.ConsumedByOperation.TryGetValue(operation, out var fragments) || fragments.Count == 0)
-            {
-                throw new WorkOrderCommandException(
-                    IvMasterErrorCode.Validation,
-                    ProductionReleaseErrorCodes.MachineCapacityStale
-                    + $": Machine {machine.MachineCode} produced no capacity fragments. Recalculate the Draft.");
-            }
-
-            pending.Add((operation, machine, fragments));
+            pending.Add((operation, machine, RequireReleaseCapacityFragments(scheduled, operation, machine)));
         }
 
         var fragmentCount = 0;
@@ -1522,6 +1513,16 @@ public sealed partial class ProductionWorkOrderService
         return fragmentCount;
     }
 
+    private static IReadOnlyList<TimeInterval> RequireReleaseCapacityFragments(
+        WorkOrderScheduleResult schedule, ProductionWorkOrderOperation operation, ProductionWorkOrderMachine machine)
+    {
+        if (schedule.ConsumedByOperation.TryGetValue(operation, out var fragments) && fragments.Count > 0)
+            return fragments;
+
+        throw new WorkOrderCommandException(IvMasterErrorCode.Validation, ProductionReleaseErrorCodes.MachineCapacityStale
+            + $": Machine {machine.MachineCode} produced no capacity fragments. Review its timing and calendar.");
+    }
+
     private sealed record DraftHeaderMutationResult(
         bool Changed,
         long? DeliveryRequestIdToReconcile = null);
@@ -1626,8 +1627,10 @@ public sealed partial class ProductionWorkOrderService
     private sealed class BuiltSnapshot
     {
         public ProductionWorkOrder? WorkOrder { get; init; }
+        public InitialOverrideSources? OverrideSources { get; init; }
         public IReadOnlyList<string> Warnings { get; init; } = [];
         public string? Error { get; init; }
+        public IvMasterErrorCode ErrorCode { get; init; } = IvMasterErrorCode.Validation;
         public IReadOnlyDictionary<string, string> ValidationErrors { get; init; } =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
@@ -1700,11 +1703,12 @@ public sealed partial class ProductionWorkOrderService
             return new BuiltSnapshot { Error = message, Warnings = built.Warnings };
         }
 
+        var overrideSources = GetInitialOverrideSources(built.WorkOrder);
         var overrideError = await ApplyInitialOverridesAsync(
-            scope, built.WorkOrder, request.MachineOverrides, request.MaterialOverrides, cancellationToken);
-        if (overrideError is not null)
+            scope, built.WorkOrder, overrideSources, request.MachineOverrides, request.MaterialOverrides, cancellationToken);
+        if (overrideError is { } error)
         {
-            return new BuiltSnapshot { Error = overrideError, Warnings = built.Warnings };
+            return new BuiltSnapshot { Error = error.Message, ErrorCode = error.Code, Warnings = built.Warnings };
         }
 
         var scheduled = await _scheduler.ScheduleAsync(built.WorkOrder, cancellationToken);
@@ -1731,7 +1735,7 @@ public sealed partial class ProductionWorkOrderService
             return new BuiltSnapshot { Error = lifecycleError, Warnings = built.Warnings };
         }
 
-        return new BuiltSnapshot { WorkOrder = built.WorkOrder, Warnings = built.Warnings };
+        return new BuiltSnapshot { WorkOrder = built.WorkOrder, OverrideSources = overrideSources, Warnings = built.Warnings };
     }
 
     /// <summary>

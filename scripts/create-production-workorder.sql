@@ -766,6 +766,28 @@ BEGIN
 END;
 GO
 
+IF COL_LENGTH(N'dbo.PrWorkOrderOperation', N'RemainingScheduleMachineID') IS NULL
+    ALTER TABLE dbo.PrWorkOrderOperation ADD RemainingScheduleMachineID bigint NULL;
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'dbo.PrWorkOrderMachine') AND name = N'UX_PrWorkOrderMachine_Operation_UID')
+    CREATE UNIQUE INDEX UX_PrWorkOrderMachine_Operation_UID
+        ON dbo.PrWorkOrderMachine (OperationID, UID);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'dbo.PrWorkOrderOperation') AND name = N'IX_PrWorkOrderOperation_RemainingScheduleMachine')
+    CREATE INDEX IX_PrWorkOrderOperation_RemainingScheduleMachine
+        ON dbo.PrWorkOrderOperation (RemainingScheduleMachineID) WHERE RemainingScheduleMachineID IS NOT NULL;
+
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys
+    WHERE parent_object_id = OBJECT_ID(N'dbo.PrWorkOrderOperation') AND name = N'FK_PrWorkOrderOperation_RemainingScheduleMachine')
+    ALTER TABLE dbo.PrWorkOrderOperation WITH CHECK
+        ADD CONSTRAINT FK_PrWorkOrderOperation_RemainingScheduleMachine
+        FOREIGN KEY (UID, RemainingScheduleMachineID)
+        REFERENCES dbo.PrWorkOrderMachine (OperationID, UID) ON DELETE NO ACTION;
+GO
+
 /* ══════════════════════════════════════════════════════════════════════════════════════════════
    PrWorkOrderLabour  (Option A1 — exclusive owner, single cascade path)
    ══════════════════════════════════════════════════════════════════════════════════════════════ */
@@ -919,15 +941,28 @@ BEGIN
         ChangeType nvarchar(30) NOT NULL,
         TargetType nvarchar(30) NOT NULL,
         TargetUID bigint NULL,
+        ReplacementMaterialID bigint NULL,
+        RetainedRequiredQty decimal(18,4) NULL,
+        ReplacementRequiredQty decimal(18,4) NULL,
+        CutoverOutputQty decimal(18,4) NULL,
         FieldName nvarchar(100) NULL,
         BeforeValue nvarchar(2000) NULL,
         AfterValue nvarchar(2000) NULL,
         DetailJson nvarchar(max) NULL,
         CONSTRAINT FK_PrWorkOrderChangeLine_PrWorkOrderChange
-            FOREIGN KEY (ChangeOrderID) REFERENCES dbo.PrWorkOrderChange (UID) ON DELETE CASCADE
+            FOREIGN KEY (ChangeOrderID) REFERENCES dbo.PrWorkOrderChange (UID) ON DELETE CASCADE,
+        CONSTRAINT FK_PrWorkOrderChangeLine_ReplacementMaterial
+            FOREIGN KEY (ReplacementMaterialID) REFERENCES dbo.PrWorkOrderMaterial (UID) ON DELETE NO ACTION,
+        CONSTRAINT CK_PrWorkOrderChangeLine_RemainingMaterial
+            CHECK (ReplacementMaterialID IS NULL OR (TargetUID IS NOT NULL AND ReplacementMaterialID <> TargetUID
+                AND RetainedRequiredQty IS NOT NULL AND RetainedRequiredQty >= 0
+                AND ReplacementRequiredQty IS NOT NULL AND ReplacementRequiredQty > 0
+                AND CutoverOutputQty IS NOT NULL AND CutoverOutputQty > 0))
     );
     CREATE UNIQUE INDEX UQ_PrWorkOrderChangeLine_Change_Line
         ON dbo.PrWorkOrderChangeLine (ChangeOrderID, [LineNo]);
+    CREATE UNIQUE INDEX UX_PrWorkOrderChangeLine_ReplacementMaterial
+        ON dbo.PrWorkOrderChangeLine (ReplacementMaterialID) WHERE ReplacementMaterialID IS NOT NULL;
 END;
 GO
 

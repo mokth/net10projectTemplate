@@ -14,6 +14,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using System.Data.Common;
 
@@ -96,7 +97,8 @@ internal static class ProductionLedgerTestFixture
         IDbContextFactory<AppDbContext> factory,
         string company = "DEMO",
         string branch = "HQ",
-        IInventoryValuationService? valuation = null)
+        IInventoryValuationService? valuation = null,
+        bool enableBackdatedReplay = false)
     {
         var tenant = InventoryTenantTestHelper.CreateTenantContext(company: company, branch: branch);
         var access = Allow(MenuCodes.PlanningMaterialIssue);
@@ -111,7 +113,11 @@ internal static class ProductionLedgerTestFixture
             currentDate: new FixedCurrentDateService(DateTime.MaxValue.Date),
             approval: TestDisabledProcurementApprovalGuard.Instance,
             historyWriter: new IvInventoryHistoryWriter(),
-            coordinator: CreateCoordinator(factory, company, branch, valuation));
+            coordinator: CreateCoordinator(factory, company, branch, valuation),
+            configuration: enableBackdatedReplay
+                ? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                    { ["OpenPeriodBackdatedReplayEnabled"] = "true" }).Build()
+                : null);
     }
 
     public static ProductionOutputService CreateProductionOutputService(

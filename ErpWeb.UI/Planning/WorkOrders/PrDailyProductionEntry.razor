@@ -163,6 +163,10 @@
                     <div class="pr-dp-meta__item">
                         <span class="iv-field__label">Actual machine / operator</span>
                         <strong>@(Document.ActualMachineCode ?? "—") / @(Document.OperatorCode ?? "—")</strong>
+                        @if (WorkOrderEntryText.RecordedMachineNotice(Document.PlannedMachineCode, Document.ActualMachineCode) is { } machineNotice)
+                        {
+                            <small>@machineNotice</small>
+                        }
                     </div>
                     <div class="pr-dp-meta__item">
                         <span class="iv-field__label">Output</span>
@@ -549,6 +553,10 @@
                                         SearchFilterCondition="ListSearchFilterCondition.Contains"
                                         Enabled="@CanEditFields"
                                         CssClass="erp-form-control--md" />
+                            @if (WorkOrderEntryText.RecordedMachineNotice(PlannedMachineCode, ActualMachineCode) is { } machineNotice)
+                            {
+                                <small class="text-muted d-block" role="status">@machineNotice</small>
+                            }
                         </Template>
                     </DxFormLayoutItem>
                     <DxFormLayoutItem Caption="Operator" ColSpanMd="3">

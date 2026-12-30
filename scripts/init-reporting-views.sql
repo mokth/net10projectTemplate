@@ -1182,13 +1182,38 @@ SELECT
     ISNULL(m.ComponentDescription, N'')                       AS IDesc,
     ISNULL(m.WarehouseCode, N'')                              AS Warehouse,
     ISNULL(m.RequiredUOM, N'')                                AS Uom,
-    ISNULL(m.RequiredQty, 0)                                  AS RequiredQty,
+    ISNULL(effective.RequiredQty, ISNULL(m.RequiredQty, 0))     AS RequiredQty,
     ISNULL(m.IssuedQty, 0)                                    AS IssuedQty,
     ISNULL(m.ConsumedQty, 0)                                  AS ConsumedQty,
     ISNULL(m.IssueMethod, N'')                                AS IssueMethod
 FROM dbo.PrWorkOrder h
 LEFT JOIN dbo.Company c ON c.CompanyCode = h.CompanyCode
-LEFT JOIN dbo.PrWorkOrderMaterial m ON m.WorkOrderID = h.UID;
+LEFT JOIN dbo.PrWorkOrderMaterial m ON m.WorkOrderID = h.UID
+OUTER APPLY
+(
+    SELECT TOP (1)
+        CASE
+            WHEN changeLine.TargetUID = m.UID AND restoration.TargetUID IS NULL
+                THEN changeLine.RetainedRequiredQty
+            WHEN changeLine.ReplacementMaterialID = m.UID AND restoration.TargetUID IS NOT NULL
+                THEN CONVERT(decimal(18,4), 0)
+            ELSE m.RequiredQty
+        END AS RequiredQty
+    FROM dbo.PrWorkOrderChangeLine changeLine
+    INNER JOIN dbo.PrWorkOrderChange changeHeader ON changeHeader.UID = changeLine.ChangeOrderID
+    OUTER APPLY
+    (
+        SELECT TOP (1) restoreLine.TargetUID
+        FROM dbo.PrWorkOrderChangeLine restoreLine
+        INNER JOIN dbo.PrWorkOrderChange restoreHeader ON restoreHeader.UID = restoreLine.ChangeOrderID
+        WHERE restoreHeader.WorkOrderID = h.UID AND restoreHeader.Status = N'APPLIED'
+          AND restoreLine.ChangeType = N'RESTORE_MATERIAL' AND restoreLine.TargetUID = changeLine.TargetUID
+    ) restoration
+    WHERE changeHeader.WorkOrderID = h.UID AND changeHeader.Status = N'APPLIED'
+      AND changeLine.ChangeType = N'REMAINING_MATERIAL'
+      AND (changeLine.TargetUID = m.UID OR changeLine.ReplacementMaterialID = m.UID)
+    ORDER BY changeLine.UID DESC
+) effective;
 GO
 
 -- ----------------------------------------------------------------------------
@@ -1229,7 +1254,12 @@ SELECT
 FROM dbo.IvTrxBatch h
 LEFT JOIN dbo.Company c ON c.CompanyCode = h.CompanyCode
 LEFT JOIN dbo.IvTrxBatchDetail d ON d.BatchId = h.ID
+    AND d.DocumentRevision = (SELECT MAX(currentDetail.DocumentRevision)
+        FROM dbo.IvTrxBatchDetail currentDetail
+        WHERE currentDetail.BatchId = h.ID AND currentDetail.CompanyCode = h.CompanyCode
+          AND currentDetail.BranchCode = h.BranchCode AND currentDetail.TrxType = h.TrxType)
 LEFT JOIN dbo.PrMaterialIssueLine ml ON ml.InventoryBatchDetailID = d.ID
+    AND ml.DocumentRevision = d.DocumentRevision
 LEFT JOIN dbo.PrWorkOrder wo ON wo.UID = ml.WorkOrderID
 WHERE h.TrxType = N'IP'
   AND h.DeletedAtUtc IS NULL;
@@ -1279,6 +1309,8 @@ FROM dbo.PrProductionOutput h
 LEFT JOIN dbo.Company c ON c.CompanyCode = h.CompanyCode
 LEFT JOIN dbo.PrWorkOrder wo ON wo.UID = h.WorkOrderID
 LEFT JOIN dbo.PrProductionOutputMaterial m ON m.ProductionOutputID = h.UID
+    AND m.CompanyCode = h.CompanyCode AND m.BranchCode = h.BranchCode
+    AND m.DocumentRevision = h.DocumentRevision
 WHERE h.DeletedAtUtc IS NULL;
 GO
 

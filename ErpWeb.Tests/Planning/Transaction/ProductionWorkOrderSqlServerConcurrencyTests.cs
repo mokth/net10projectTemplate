@@ -1,21 +1,28 @@
+using System.Data.Common;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
 using ErpWeb.Core.Numbering;
 using ErpWeb.Core.Planning;
 using ErpWeb.Core.Production;
+using ErpWeb.Core.Purchase;
 using ErpWeb.Core.Sales;
 using ErpWeb.Core.Settings;
+using ErpWeb.Core.Services;
 using ErpWeb.Model.Data;
 using ErpWeb.Tests.Production.Transaction;
+using ErpWeb.Tests.Procurement.Transaction;
 using ErpWeb.Model.Entities.Inventory;
 using ErpWeb.Model.Entities.Planning;
 using ErpWeb.Model.Entities.Production;
 using ErpWeb.Model.Entities.Sales;
+using ErpWeb.Model.Repositories.Inventory;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace ErpWeb.Tests.Planning.Transaction;
@@ -28,7 +35,7 @@ namespace ErpWeb.Tests.Planning.Transaction;
 /// </summary>
 [Trait(TestCategories.Name, TestCategories.Planning)]
 [Trait(TestCategories.Name, TestCategories.SqlServer)]
-public sealed class ProductionWorkOrderSqlServerConcurrencyTests
+public sealed partial class ProductionWorkOrderSqlServerConcurrencyTests
 {
     private const string Company = "DEMO";
     private const string Branch = "HQ";
@@ -756,6 +763,213 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
                 && order.Status == ProductionWorkOrderStatuses.Released
                 && draftLinks.Count == 1),
             $"Unexpected race outcome. Reopen={reopen.ErrorCode}:{reopen.Message}; MI={(mi.Succeeded ? "ok" : mi.Message)}; Status={order.Status}; DraftLinks={draftLinks.Count}");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Released_quick_edit_and_new_issue_draft_cannot_both_change_the_order(bool switchMachine)
+    {
+        var cs = TryResolveScratch();
+        if (cs is null) return;
+
+        await using var host = await Host.CreateAsync(cs);
+        var machineCode = $"M{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+        var backupCode = $"B{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+        await host.EnableMachineRouteAsync(machineCode);
+        var date = new DateTime(2026, 10, 1);
+        int balanceId;
+        await using (var db = await host.Factory.CreateDbContextAsync())
+        {
+            var componentCode = await db.PrDefBOMs.Where(x => x.BomHdrId == host.BomHdrId).Select(x => x.ICode).SingleAsync();
+            var item = await db.IvStockMasters.SingleAsync(x => x.CompanyCode == Company && x.ICode == componentCode);
+            item.StockControl = true;
+            db.PrMachines.Add(new PrMachine { CompCode = Company, BranchCode = Branch, MachineCd = backupCode, ProcessCd = "FIN", Active = true });
+            var balance = new IvBalLoc
+            {
+                CompanyCode = Company, BranchCode = Branch, ICode = componentCode, WhCode = "WH01", LocCode = "SITE",
+                IStatus = IvItemStatuses.Active, StdQty = 120m, StdUom = "PCS", LotNo = string.Empty,
+                TransDate = date.AddDays(-1)
+            };
+            db.IvBalLocs.Add(balance);
+            await db.SaveChangesAsync();
+            balanceId = balance.Id;
+        }
+
+        var workOrders = host.CreateService();
+        var created = await workOrders.CreateAndReleaseAsync(host.DraftRequest());
+        Assert.True(created.Succeeded, created.Message);
+        var order = created.Data!;
+        var operation = Assert.Single(order.Operations);
+        var material = Assert.Single(order.Materials);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(branch: Branch, location: "SITE");
+        var clock = new FixedCurrentDateService(date);
+        var access = ProductionLedgerTestFixture.Allow(MenuCodes.PlanningMaterialIssue);
+        var issues = new ProductionMaterialIssueService(host.Factory, tenant, access, clock,
+            new ProductionMaterialAllocationService(host.Factory, tenant, access, clock), new RunningNumberService(),
+            new IvStockPostingRepository(), ProductionLedgerTestFixture.CreateInventoryPosting(host.Factory));
+        var issueRequest = new ProductionMaterialIssueSaveRequest
+        {
+            WorkOrderNo = order.WorkOrderNo, WorkOrderOperationId = operation.Uid,
+            SnapshotRevision = order.SnapshotRevision, SnapshotHash = order.SnapshotHash,
+            ProductionQtyThisIssue = operation.PlannedOutputQty, TrxDateTime = date, RefNo = "AUTO",
+            Lines =
+            [
+                new ProductionMaterialIssueLineRequest
+                {
+                    WorkOrderMaterialId = material.Uid,
+                    IssueQty = material.RequiredQty,
+                    Allocations = [new ProductionMaterialIssueAllocationRequest { FromBalLocId = balanceId, BaseQty = material.RequiredBaseQty }]
+                }
+            ]
+        };
+        var switchRequest = new ProductionWorkOrderMachineSwitchRequest
+        {
+            WorkOrderNo = order.WorkOrderNo, RowVersion = order.RowVersion, SnapshotRevision = order.SnapshotRevision,
+            SnapshotHash = order.SnapshotHash, WorkOrderOperationId = operation.Uid, TargetMachineCode = backupCode,
+            Reason = "Verify the issue and machine switch serialize"
+        };
+        var replaceRequest = new ProductionWorkOrderMaterialReplaceRequest
+        {
+            WorkOrderNo = order.WorkOrderNo, RowVersion = order.RowVersion, SnapshotRevision = order.SnapshotRevision,
+            SnapshotHash = order.SnapshotHash, WorkOrderMaterialId = material.Uid,
+            ReplacementComponentCode = material.ComponentCode, ComponentQtyPerParent = material.ComponentQtyPerParent + 1m,
+            Reason = "Verify the issue and material replacement serialize"
+        };
+        if (switchMachine)
+        {
+            var preview = await workOrders.PreviewReleasedMachineSwitchAsync(switchRequest);
+            Assert.True(preview.Succeeded, preview.Message);
+            switchRequest.ReviewedSchedule = preview.Data!.ReviewToken;
+        }
+
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var change = Task.Run(async () =>
+        {
+            await start.Task;
+            return switchMachine ? await workOrders.SwitchMachineAsync(switchRequest) : await workOrders.ReplaceMaterialAsync(replaceRequest);
+        });
+        var save = Task.Run(async () => { await start.Task; return await issues.CreateAsync(issueRequest); });
+        start.SetResult();
+        await Task.WhenAll(change, save).WaitAsync(TimeSpan.FromSeconds(45));
+
+        var changed = await change;
+        var issue = await save;
+        Assert.True(changed.Succeeded != issue.Succeeded,
+            $"Exactly one command should succeed. Quick edit: {changed.Message}, issue: {issue.Message}");
+        await using var verify = await host.Factory.CreateDbContextAsync();
+        var live = await verify.ProductionWorkOrders.SingleAsync(x => x.Uid == order.Uid);
+        var selectedMachine = await verify.ProductionWorkOrderMachines.SingleAsync(x => x.OperationId == operation.Uid && x.IsSelected);
+        var liveMaterial = await verify.ProductionWorkOrderMaterials.SingleAsync(x => x.Uid == material.Uid);
+        var draftLinks = await verify.ProductionPostingLinks.Where(x =>
+            x.WorkOrderId == order.Uid && x.Status == ProductionPostingLinkStatuses.Draft).ToListAsync();
+        if (issue.Succeeded)
+        {
+            Assert.Equal(IvMasterErrorCode.InUse, changed.ErrorCode);
+            Assert.Equal(order.SnapshotRevision, live.SnapshotRevision);
+            Assert.Equal(order.SnapshotHash, live.SnapshotHash);
+            Assert.Equal(machineCode, selectedMachine.MachineCode);
+            Assert.Equal(material.ComponentQtyPerParent, liveMaterial.ComponentQtyPerParent);
+            Assert.Equal(live.SnapshotHash, Assert.Single(draftLinks).SnapshotHash);
+        }
+        else
+        {
+            Assert.Equal(IvMasterErrorCode.Concurrency, issue.ErrorCode);
+            Assert.Equal(order.SnapshotRevision + 1, live.SnapshotRevision);
+            Assert.Equal(switchMachine ? backupCode : machineCode, selectedMachine.MachineCode);
+            Assert.Equal(switchMachine ? material.ComponentQtyPerParent : replaceRequest.ComponentQtyPerParent,
+                liveMaterial.ComponentQtyPerParent);
+            Assert.Empty(draftLinks);
+        }
+        Assert.Equal(ProductionWorkOrderStatuses.Released, live.Status);
+        Assert.Equal(120m, (await verify.IvBalLocs.SingleAsync(x => x.Id == balanceId)).StdQty);
+        Assert.False(await verify.ProductionMaterialMovements.AnyAsync(x => x.WorkOrderId == order.Uid));
+    }
+
+    [Fact]
+    public async Task Released_material_replacement_does_not_redirect_a_competing_purchase_request()
+    {
+        var cs = TryResolveScratch();
+        if (cs is null) return;
+
+        await using var host = await Host.CreateAsync(cs);
+        var replacement = $"RR{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+        await using (var db = await host.Factory.CreateDbContextAsync())
+        {
+            db.IvStockMasters.Add(new IvStockMaster
+            {
+                CompanyCode = Company, ICode = replacement, IDesc = "Replacement stock", StdUom = "PCS",
+                StockControl = true, IsActive = true, MfgType = PrMfgTypes.Buy, DefWarehouse = "WH01"
+            });
+            await db.SaveChangesAsync();
+        }
+        var workOrders = host.CreateService();
+        var released = await workOrders.CreateAndReleaseAsync(host.DraftRequest());
+        Assert.True(released.Succeeded, released.Message);
+        var order = released.Data!;
+        var material = Assert.Single(order.Materials);
+
+        var gate = new ProcurementWorkOrderLockGate();
+        var factory = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlServer(cs).AddInterceptors(gate).Options);
+        var tenant = InventoryTenantTestHelper.CreateTenantContext(branch: Branch, location: "SITE");
+        var clock = new FixedCurrentDateService(new DateTime(2026, 10, 1));
+        var availability = new Mock<IProductionMaterialStockAvailabilityReader>(MockBehavior.Strict);
+        var purchasing = new PoPrService(factory, tenant, ProductionLedgerTestFixture.Allow(MenuCodes.PurchaseRequisition),
+            Mock.Of<IDocumentNumberingService>(), clock, new PoPrRepository(), Options.Create(new PoPrOptions()),
+            Mock.Of<IPoPrAttachmentService>(), NullLogger<PoPrService>.Instance, TestDisabledProcurementApprovalGuard.Instance,
+            materialAvailability: availability.Object);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var pr = purchasing.CreateFromWorkOrderMaterialAsync(new PoPrCreateFromWorkOrderMaterialRequest
+        {
+            WorkOrderMaterialId = material.Uid, RequestedBaseQty = material.RequiredBaseQty,
+            ExpectedComponentCode = material.ComponentCode, ExpectedBaseUom = material.BaseUom
+        }, deadline.Token);
+
+        try
+        {
+            // Stop PR creation just before its parent lock. The replacement must be free to obtain
+            // the material row while PR is waiting, then the PR must reject the stale shortage.
+            await gate.WorkOrderLockRequested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using var editDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var changed = await workOrders.ReplaceMaterialAsync(new ProductionWorkOrderMaterialReplaceRequest
+            {
+                WorkOrderNo = order.WorkOrderNo, RowVersion = order.RowVersion, SnapshotRevision = order.SnapshotRevision,
+                SnapshotHash = order.SnapshotHash, WorkOrderMaterialId = material.Uid, ReplacementComponentCode = replacement,
+                Reason = "Verify the material change wins before the PR lock"
+            }, editDeadline.Token);
+            Assert.True(changed.Succeeded, changed.Message);
+        }
+        finally
+        {
+            gate.Resume.TrySetResult();
+        }
+
+        var rejected = await pr;
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(PoPrErrorKind.Concurrency, rejected.ErrorKind);
+        Assert.Contains("Refresh the shortage", rejected.ErrorMessage, StringComparison.Ordinal);
+        await using var verify = await host.Factory.CreateDbContextAsync();
+        Assert.False(await verify.PoPrDetails.AnyAsync(x => x.WorkOrderMaterialId == material.Uid));
+        Assert.Equal(replacement, (await verify.ProductionWorkOrderMaterials.SingleAsync(x => x.Uid == material.Uid)).ComponentCode);
+    }
+
+    private sealed class ProcurementWorkOrderLockGate : DbCommandInterceptor
+    {
+        public TaskCompletionSource WorkOrderLockRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("dbo.PrWorkOrder WITH (UPDLOCK,HOLDLOCK)", StringComparison.Ordinal))
+            {
+                WorkOrderLockRequested.TrySetResult();
+                await Resume.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
     }
 
     [Fact]
@@ -1989,7 +2203,8 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
             return (request.Uid, request.RowVersion.ToArray());
         }
 
-        public ProductionWorkOrderService CreateService(bool releaseEnabled = true)
+        public ProductionWorkOrderService CreateService(bool releaseEnabled = true, bool remainingMaterialEnabled = false,
+            bool canViewCost = true)
         {
             var access = new Mock<IAccessRightService>();
             access.Setup(x => x.CanAsync(
@@ -1997,6 +2212,8 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
                     It.IsAny<string>(),
                     It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
+            access.Setup(x => x.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.ViewCost, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(canViewCost);
 
             var productAccess = new Mock<IAccessRightService>();
             productAccess.Setup(x => x.CanAsync(
@@ -2018,7 +2235,11 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
                 quantities,
                 new WorkOrderScheduleCalculator(new AlwaysOpenWorkOrderCalendarProvider()),
                 new WorkOrderReadinessValidator(),
-                Options.Create(new ProductionWorkOrderOptions { ReleaseEnabled = releaseEnabled }));
+                Options.Create(new ProductionWorkOrderOptions
+                {
+                    ReleaseEnabled = releaseEnabled, RemainingMaterialChangesEnabled = remainingMaterialEnabled
+                }),
+                new FixedCurrentDateService(new DateTime(2026, 10, 1), new DateTime(2026, 10, 1, 12, 0, 0)));
         }
 
         public Task<IvMasterOperationResult<ProductionWorkOrderDetail>> CreateDraftAsync() =>
@@ -2028,7 +2249,7 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
         /// Converts the seeded definition's only operation into a machine operation with one
         /// positive-duration option, so Release must reserve physical capacity on that machine.
         /// </summary>
-        public async Task EnableMachineRouteAsync(string machineCode)
+        public async Task EnableMachineRouteAsync(string machineCode, string? alternateMachineCode = null)
         {
             await using var db = await Factory.CreateDbContextAsync();
             var header = await db.PrBomHdrs
@@ -2046,9 +2267,25 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
                 Priority = 1,
                 CycleSeconds = 30m,
                 OutputPerCycle = 1m,
+                MachineRatePerHour = alternateMachineCode is null ? 0m : 120m,
                 ParallelMachineCount = 1,
                 RowVersion = [1]
             });
+            if (alternateMachineCode is not null)
+            {
+                operation.Machines.Add(new PrBomMachineOption
+                {
+                    MachineCode = alternateMachineCode,
+                    MachineDescription = "SQL capacity alternate",
+                    IsPrimary = false,
+                    Priority = 2,
+                    CycleSeconds = 60m,
+                    OutputPerCycle = 1m,
+                    MachineRatePerHour = 240m,
+                    ParallelMachineCount = 1,
+                    RowVersion = [1]
+                });
+            }
             await db.SaveChangesAsync();
         }
 
@@ -2098,7 +2335,8 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
                 readiness.Object);
         }
 
-        public MachineScheduleAdvancedPlanningService CreateAdvancedPlanningService()
+        public MachineScheduleAdvancedPlanningService CreateAdvancedPlanningService(bool moveRemainingEnabled = false,
+            IProductionCalendarScheduleDataLoader? calendars = null, string branch = Branch)
         {
             var access = new Mock<IAccessRightService>();
             access.Setup(x => x.CanAsync(
@@ -2112,6 +2350,9 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
                     AppSettingCatalogue.PlanningKeys.MachineScheduleSegmentWriteEnabled,
                     It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
+            settings.Setup(x => x.GetFlagAsync(AppSettingModules.Planning,
+                    AppSettingCatalogue.PlanningKeys.MachineScheduleMoveRemainingEnabled, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(moveRemainingEnabled);
             var readiness = new Mock<IMachineSchedulePlannerReadinessService>();
             readiness.Setup(x => x.GetReadinessAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new MachineSchedulePlannerReadiness
@@ -2123,11 +2364,11 @@ public sealed class ProductionWorkOrderSqlServerConcurrencyTests
                 });
             return new MachineScheduleAdvancedPlanningService(
                 Factory,
-                InventoryTenantTestHelper.CreateTenantContext(branch: Branch, location: "SITE"),
+                InventoryTenantTestHelper.CreateTenantContext(branch: branch, location: "SITE"),
                 access.Object,
                 settings.Object,
                 readiness.Object,
-                new FakeProductionCalendarScheduleDataLoader(),
+                calendars ?? new FakeProductionCalendarScheduleDataLoader(),
                 new AlwaysOpenWorkOrderCalendarProvider(),
                 new ProductionMachineCapacityService(Factory),
                 new IvUomConversionService(Factory));

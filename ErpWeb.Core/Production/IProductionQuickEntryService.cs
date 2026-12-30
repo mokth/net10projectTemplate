@@ -253,6 +253,10 @@ public sealed class QuickEntryActionResult
     public string WorkOrderNo { get; init; } = string.Empty;
     public long? WorkOrderOperationId { get; init; }
     public string? OperationCode { get; init; }
+    public string? PlannedMachineCode { get; init; }
+    public string? ActualMachineCode { get; init; }
+    public string? SavedActualMachineCode { get; init; }
+    public bool HasSavedMachineDetails { get; init; }
     public string? WorkCentreCode { get; init; }
     public DateTime EffectiveDate { get; init; }
     public string Status { get; init; } = string.Empty;

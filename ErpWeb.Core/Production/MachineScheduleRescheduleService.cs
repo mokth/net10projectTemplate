@@ -378,6 +378,11 @@ public sealed class MachineScheduleRescheduleService : IMachineScheduleReschedul
             blockers.Add("Work Order execution quantities show that production has started.");
 
         var affected = GetAffectedOperations(order, target.Step, target.Operation);
+        if (affected.Any(x => x.RemainingScheduleMachineId.HasValue))
+        {
+            blockers.Add("This action cannot change an operation with a reassigned remaining schedule.");
+            return ScheduleProposal.Blocked(EmptyPreview(order, request, blockers));
+        }
         var workOrderStartBefore = order.PlannedStartDateTime;
         var workOrderCompletionBefore = order.PlannedCompletionDateTime;
         if (affected.Count == 0)

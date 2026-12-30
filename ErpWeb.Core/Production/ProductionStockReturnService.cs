@@ -197,6 +197,8 @@ public sealed partial class ProductionStockReturnService(
             || pool.OriginalIssueMovementId is not long issueId || pool.WorkOrderMaterialId is not long materialId
             || pool.SourceIvBalLocId is not int sourceBalanceId)
             throw new ReturnException($"Production pool {pool.Uid} is not a valid MATERIAL_IN source.");
+        if (await WorkOrderMaterialRequirementResolver.WouldAffectCutoverAsync(db, pool.WorkOrderId, materialId, ct))
+            throw new ReturnException("This return would change an applied material cutover. Resolve the material change first.", IvMasterErrorCode.InUse);
         if (await ProductionCostReadiness.PoolValuationError(db, pool, ct) is { } poolError)
             throw new ReturnException(poolError);
         if (IvQty.Round(pool.BaseQty / pool.ConversionFactorToBase) != pool.Qty

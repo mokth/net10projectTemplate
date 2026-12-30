@@ -55,7 +55,6 @@ public sealed class WorkOrderMaterialProcurementTraceService : IWorkOrderMateria
                 ComponentCode = x.ComponentCode,
                 ComponentDescription = x.ComponentDescription,
                 BaseUom = x.BaseUom,
-                RequiredBaseQty = x.RequiredBaseQty,
                 SupplySource = x.SupplySource
             })
             .SingleOrDefaultAsync(cancellationToken);
@@ -220,7 +219,15 @@ public sealed class WorkOrderMaterialProcurementTraceService : IWorkOrderMateria
         }
 
         var available = IvQty.Round(availability.Data.Candidates.Sum(x => x.AvailableToAllocateBaseQty));
-        var physicalShort = IvQty.Round(Math.Max(material.RequiredBaseQty - available, 0m));
+        var outstandingBase = availability.Data.RequiredBaseQty;
+        if (availability.Data.HasMaterialCutover)
+        {
+            var execution = await ProductionMaterialExecutionFacts.ReadAsync(db, scope.CompanyCode, scope.BranchCode!,
+                [workOrderMaterialId], cancellationToken);
+            outstandingBase = IvQty.Round(Math.Max(outstandingBase
+                - execution.GetValueOrDefault(workOrderMaterialId, ProductionMaterialExecutionTotals.Empty).EffectiveSupplyBaseQty, 0m));
+        }
+        var physicalShort = IvQty.Round(Math.Max(outstandingBase - available, 0m));
         var open = IvQty.Round(Math.Max(openProcurement, 0m));
         var net = consistent
             ? IvQty.Round(Math.Max(physicalShort - open, 0m))
@@ -234,7 +241,7 @@ public sealed class WorkOrderMaterialProcurementTraceService : IWorkOrderMateria
             ComponentDescription = material.ComponentDescription,
             BaseUom = material.BaseUom,
             SupplySource = material.SupplySource,
-            RequiredBaseQty = material.RequiredBaseQty,
+            RequiredBaseQty = availability.Data.RequiredBaseQty,
             AvailableBaseQty = available,
             PhysicalShortBaseQty = physicalShort,
             OpenProcurementBaseQty = open,
@@ -251,7 +258,6 @@ public sealed class WorkOrderMaterialProcurementTraceService : IWorkOrderMateria
         public string ComponentCode { get; init; } = string.Empty;
         public string? ComponentDescription { get; init; }
         public string? BaseUom { get; init; }
-        public decimal RequiredBaseQty { get; init; }
         public string SupplySource { get; init; } = string.Empty;
     }
 

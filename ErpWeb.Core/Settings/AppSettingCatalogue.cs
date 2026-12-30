@@ -52,6 +52,7 @@ public static class AppSettingCatalogue
         public const string AllowCapacityOverride = "ALLOW_CAPACITY_OVERRIDE";
         public const string MachineSchedulePlannerWriteEnabled = "MACHINE_SCHEDULE_PLANNER_WRITE_ENABLED";
         public const string MachineScheduleSegmentWriteEnabled = "MACHINE_SCHEDULE_SEGMENT_WRITE_ENABLED";
+        public const string MachineScheduleMoveRemainingEnabled = "MACHINE_SCHEDULE_MOVE_REMAINING_ENABLED";
     }
 
     public static class ProductionKeys
@@ -189,6 +190,11 @@ public static class AppSettingCatalogue
         "false",
         Description: "Allow advanced segment writes (insert/split, hold, replan remaining, maintenance replan). Segment-aware reads remain available when disabled.");
 
+    public static readonly AppSettingDefinition PlanningMachineScheduleMoveRemainingEnabled = new(
+        AppSettingModules.Planning, PlanningKeys.MachineScheduleMoveRemainingEnabled,
+        AppSettingType.Flag, AppSettingScope.Company, "false",
+        Description: "Allow the Move remaining work action after the cross-machine scheduling acceptance gate passes.");
+
     public static readonly AppSettingDefinition ProductionAllowPartialCompletion = new(
         AppSettingModules.Production,
         ProductionKeys.AllowPartialCompletion,
@@ -245,6 +251,7 @@ public static class AppSettingCatalogue
         PlanningAllowCapacityOverride,
         PlanningMachineSchedulePlannerWriteEnabled,
         PlanningMachineScheduleSegmentWriteEnabled,
+        PlanningMachineScheduleMoveRemainingEnabled,
         ProductionAllowPartialCompletion,
         ProductionWipConsumptionPolicy,
         ProductionQuickEntryEnabled,

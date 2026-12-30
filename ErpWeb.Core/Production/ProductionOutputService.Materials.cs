@@ -21,6 +21,16 @@ public sealed partial class ProductionOutputService
         var processed = ProductionMaterialExecutionCalc.ProcessedThisPost(
             output.GoodQty, output.ScrapQty, output.RejectQty, output.HoldQty);
         var woMaterials = operation.Materials.OrderBy(x => x.Uid).ToList();
+        var requirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, woMaterials, cancellationToken);
+        if (requirements.IsBeforeCutover(output.ProductionDate))
+            return "The production date is before the approved material cutover.";
+        if (requirements.HasActiveCutover && IvQty.Round(operation.ProcessedQty + processed) > operation.PlannedOutputQty)
+            return "Processed output would exceed the approved material cutover basis. Resolve scrap, rejects or holds before continuing.";
+        if (requirements.HasActiveCutover && await HasLaterCutoverOutputAsync(db, output, cancellationToken))
+            return "The production date precedes an active run on this operation. Use a date at or after the latest posted run.";
+        if (requirements.HasChanges && await db.ProductionOutputs.AnyAsync(other => other.WorkOrderOperationId == operation.Uid
+            && other.Uid != output.Uid && other.Status == ProductionOutputStatuses.New && other.DeletedAtUtc == null, cancellationToken))
+            return "Resolve the existing Daily Production draft before starting another run on this operation.";
         var expectedIds = woMaterials.Select(x => x.Uid).ToHashSet();
         var submitted = (inputs ?? []).Where(x => x.WorkOrderMaterialId != 0).ToList();
         if (submitted.Any(x => x.WorkOrderMaterialId <= 0))
@@ -33,8 +43,7 @@ public sealed partial class ProductionOutputService
             submitted = woMaterials.Select(m => new ProductionOutputMaterialInput
             {
                 WorkOrderMaterialId = m.Uid,
-                ConsumeQty = ProductionMaterialExecutionCalc.DailyProductionStandardQty(
-                    m.RequiredQty, operation.PlannedOutputQty, processed),
+                ConsumeQty = requirements.StandardQty(m, operation, operation.ProcessedQty, processed),
             }).ToList();
         }
 
@@ -56,10 +65,11 @@ public sealed partial class ProductionOutputService
         foreach (var material in woMaterials)
         {
             var input = byId[material.Uid];
-            var standard = ProductionMaterialExecutionCalc.DailyProductionStandardQty(
-                material.RequiredQty, operation.PlannedOutputQty, processed);
+            var standard = requirements.StandardQty(material, operation, operation.ProcessedQty, processed);
             var max = ProductionMaterialExecutionCalc.DailyProductionMaxQty(standard, material.Tolerance);
             var consume = IvQty.Round(input.ConsumeQty);
+            if (requirements.IsAffected(material.Uid) && standard <= 0m && consume > 0m)
+                return $"{material.ComponentCode} is outside the material cutover for this production run.";
             var blocking = ProductionOutputMaterialSupport.BlockingReason(material);
             if (standard > 0m && blocking is not null)
                 return blocking;
@@ -100,7 +110,7 @@ public sealed partial class ProductionOutputService
             row.SupplySource = material.SupplySource;
             row.IssueMethod = material.IssueMethod;
             row.TolerancePercent = material.Tolerance;
-            row.WoBomRequiredQty = material.RequiredQty;
+            row.WoBomRequiredQty = requirements.EffectiveQty(material);
             row.ConversionFactorToBase = material.ConversionFactorToBase <= 0m ? 1m : material.ConversionFactorToBase;
             row.BaseUom = material.BaseUom;
             row.StandardQty = standard;
@@ -320,6 +330,7 @@ public sealed partial class ProductionOutputService
 
     private static ProductionOutputMaterialLine ToLine(
         ProductionWorkOrderMaterial material,
+        decimal requiredQty,
         decimal standard,
         decimal consume,
         string? reasonCode,
@@ -337,8 +348,8 @@ public sealed partial class ProductionOutputService
             IssueMethod = material.IssueMethod,
             SupplySource = material.SupplySource,
             TolerancePercent = material.Tolerance,
-            RequiredQty = material.RequiredQty,
-            WoBomRequiredQty = material.RequiredQty,
+            RequiredQty = requiredQty,
+            WoBomRequiredQty = requiredQty,
             RequiredUom = material.RequiredUom ?? string.Empty,
             StandardQty = standard,
             ConsumeQty = consume,

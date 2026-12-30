@@ -209,6 +209,8 @@ public sealed class ProductionStockAdjustmentService(
         if (pool.Kind != ProductionBalLotKinds.MaterialIn) return null;
         if (pool.WorkOrderMaterialId is not long materialId || pool.OriginalIssueMovementId is not long issueId)
             throw new AdjustmentException("MATERIAL_IN pool has no exact Work Order material and source ISSUE lineage.");
+        if (await WorkOrderMaterialRequirementResolver.WouldAffectCutoverAsync(db, pool.WorkOrderId, materialId, ct))
+            throw new AdjustmentException("This adjustment would change an applied material cutover. Resolve the material change first.");
         var material = await db.ProductionWorkOrderMaterials.AsNoTracking().SingleOrDefaultAsync(x => x.Uid == materialId
             && x.WorkOrderId == pool.WorkOrderId, ct) ?? throw new AdjustmentException("MATERIAL_IN Work Order material is missing.");
         if (material.ComponentCode != pool.ItemCode || material.RequiredUom != pool.Uom || material.BaseUom != pool.BaseUom

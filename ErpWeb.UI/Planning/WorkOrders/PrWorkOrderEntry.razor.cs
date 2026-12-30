@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using DevExpress.Blazor;
 using ErpWeb.Core.Inventory;
 using ErpWeb.Core.Menus;
@@ -29,6 +30,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
     private string? _selectedProductUom;
     private string? _savedInputFingerprint;
     private string? _previewInputFingerprint;
+    private bool _failedOverridePreview;
     private Timer? _autoPreviewTimer;
     private int _autoPreviewVersion;
     private bool _disposed;
@@ -73,13 +75,19 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
     protected string? ReplacementStockUom;
     protected decimal ReplacementQtyPerParent = 1m;
     protected string? ReplacementWarehouseCode;
+    protected ProductionWorkOrderStockEstimate? ReplacementStockEstimate;
+    protected bool LoadingReplacementStockEstimate;
+    private int _replacementStockEstimateVersion;
     protected string ReplaceMaterialReason = string.Empty;
+    protected string? MaterialChangeRefreshNotice;
+    protected ProductionWorkOrderRemainingMaterialPreview? RemainingMaterialPreview;
+    protected ProductionWorkOrderRemainingMaterialPending? PendingRemainingMaterial;
+    protected string RemainingMaterialDecisionReason = string.Empty;
+    private Guid _remainingMaterialCommandId;
 
     // Pending initial overrides for New mode (before first save)
-    protected Dictionary<string, ProductionWorkOrderInitialMachineOverride> PendingMachineOverrides { get; } =
-        new(StringComparer.OrdinalIgnoreCase);
-    protected Dictionary<string, ProductionWorkOrderInitialMaterialOverride> PendingMaterialOverrides { get; } =
-        new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<ProductionWorkOrderOperationSource, ProductionWorkOrderInitialMachineOverride> PendingMachineOverrides { get; } = [];
+    private Dictionary<ProductionWorkOrderMaterialSource, ProductionWorkOrderInitialMaterialOverride> PendingMaterialOverrides { get; } = [];
 
     protected IReadOnlyList<DefinitionOption> DefinitionOptions { get; set; } = [];
     protected IReadOnlyList<DefinitionOption> ChangeDefinitionOptions { get; set; } = [];
@@ -88,11 +96,15 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
     protected bool CanAdd;
     protected bool CanEdit;
     protected bool CanRelease;
+    protected bool CanApproveMaterialChange;
+    protected bool CanViewWorkOrderCost;
     protected bool CanCancel;
     protected bool CanDelete;
     protected bool CanReopen;
     protected bool CanAccessMaterialIssue;
     protected bool CanAddMaterialIssue;
+    protected bool CanAddDailyProduction;
+    protected bool CanEditMachineSchedule;
     protected int ActiveTabIndex;
     protected bool InputsExpanded = true;
     protected bool ShowMaterialDetails;
@@ -154,7 +166,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         && !IsSubmitting
         && CanRelease
         && (
-            (IsNewMode && CanAdd)
+            (IsNewMode && CanAdd && !RequiresOverridePreview)
             || (DetailModel is { Status: ProductionWorkOrderStatuses.Draft }
                 && IsCurrentSnapshot
                 && (!HasUnsavedInputChanges || CanEdit))
@@ -172,7 +184,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         && DetailModel.Status is ProductionWorkOrderStatuses.Released or ProductionWorkOrderStatuses.InProgress
         && CanAccessMaterialIssue;
     protected bool CanStartMaterialIssue => CanIssueMaterials && CanAddMaterialIssue && !IsSubmitting;
-    protected bool CanSaveDraft => CanEditInputs && !IsSubmitting;
+    protected bool CanSaveDraft => CanEditInputs && !IsSubmitting && !RequiresOverridePreview;
     protected bool CanRefreshDefinition => CanEditFields
         && DetailModel is not null
         && !IsSubmitting;
@@ -233,6 +245,9 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         && !string.Equals(_savedInputFingerprint, InputFingerprint(), StringComparison.Ordinal);
     protected bool IsPreviewCurrent => PreviewModel is not null
         && string.Equals(_previewInputFingerprint, InputFingerprint(), StringComparison.Ordinal);
+    private bool RequiresOverridePreview => IsNewMode && !IsPreviewCurrent
+        && (PendingMachineOverrides.Count > 0 || PendingMaterialOverrides.Count > 0
+            || (_failedOverridePreview && PreviewModel is not null));
     protected bool RequestMatchesSavedProduct => DetailModel is not null
         && string.Equals(Request.ProductCode?.Trim(), DetailModel.ProductCode, StringComparison.OrdinalIgnoreCase);
     protected bool RequestMatchesSavedIdentity => RequestMatchesSavedProduct
@@ -302,23 +317,26 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
             foreach (var op in OperationRows)
             {
                 var label = string.IsNullOrWhiteSpace(op.OperationDescription)
-                    ? $"{op.ProcessSequence}. {op.OperationCode}"
-                    : $"{op.ProcessSequence}. {op.OperationCode} — {op.OperationDescription}";
-                list.Add(new Option(op.OperationCode, label));
+                    ? $"{op.SequenceNo}. {op.OperationCode}"
+                    : $"{op.SequenceNo}. {op.OperationCode} — {op.OperationDescription}";
+                list.Add(new Option(op.SequenceNo.ToString(CultureInfo.InvariantCulture), label));
             }
             return list;
         }
     }
 
+    private ProductionWorkOrderOperationVm? FilteredOperation =>
+        int.TryParse(SelectedStepFilter, NumberStyles.None, CultureInfo.InvariantCulture, out var sequence)
+            ? OperationRows.FirstOrDefault(x => x.SequenceNo == sequence)
+            : null;
+
     protected IReadOnlyList<ProductionWorkOrderOperationVm> VisibleOperationRows =>
-        string.IsNullOrWhiteSpace(SelectedStepFilter)
-            ? OperationRows
-            : OperationRows.Where(x => string.Equals(x.OperationCode, SelectedStepFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        FilteredOperation is { } operation ? [operation] : OperationRows;
 
     protected IReadOnlyList<ProductionWorkOrderMaterialVm> VisibleMaterialRows =>
-        string.IsNullOrWhiteSpace(SelectedStepFilter)
-            ? MaterialRows
-            : MaterialRows.Where(x => string.Equals(x.ConsumingOperationCode, SelectedStepFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        FilteredOperation is not { } operation ? MaterialRows : MaterialRows.Where(x => operation.Uid > 0
+            ? x.WorkOrderOperationId == operation.Uid
+            : x.OverrideSource?.Operation == operation.OverrideSource).ToList();
 
     protected IReadOnlyList<ProductionWorkOrderMachineVm> VisibleMachineRows =>
         VisibleOperationRows.SelectMany(o => o.Machines).ToList();
@@ -349,6 +367,21 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
     protected bool IsSelectedSwitchMachineAdHoc =>
         SelectedSwitchMachineCandidate is { IsInSetup: false, WorkOrderMachineId: null };
+
+    protected bool SwitchMachineRequiresReason => IsReleased || SelectedSwitchMachineCandidate is { IsInSetup: false };
+    protected bool ReplaceMaterialRequiresReason => IsReleased || ReplaceMode == "stock";
+
+    protected bool CanConfirmMachineSwitch => !IsSubmitting
+        && MachineSwitchOperation is not null
+        && SelectedSwitchMachineCandidate is { IsSelected: false } selected
+        && (selected.IsInSetup || CanRelease)
+        && IsQuickChangeReasonValid(SwitchMachineReason, SwitchMachineRequiresReason);
+
+    private static bool IsQuickChangeReasonValid(string? reason, bool required)
+    {
+        var length = reason?.Trim().Length ?? 0;
+        return (!required || length > 0) && length <= ProductionWorkOrderRules.QuickChangeReasonMaxLength;
+    }
 
     protected IReadOnlyList<CostingRow> CostingRows => OperationRows.Select(operation =>
     {
@@ -437,11 +470,30 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         && material.OpenRequirementQty > 0m
         && avail < material.OpenRequirementQty;
 
+    protected DateTime? MaterialStockEstimateAsOf => VisibleMaterialRows
+        .Select(x => x.StockAvailabilityAsOf).FirstOrDefault(x => x.HasValue);
+
+    protected ProductionWorkOrderMaterialAlternateVm? SelectedMaterialAlternate =>
+        MaterialAlternates.FirstOrDefault(x => x.SourceBomLineId == SelectedAlternateBomLineId);
+
+    protected static string FormatStockEstimate(decimal? available, string? uom, string? warehouse)
+    {
+        var qty = available is decimal value ? $"{value:N4} {uom}".TrimEnd() : "Unknown";
+        return string.IsNullOrWhiteSpace(warehouse) ? qty : $"{qty} · {warehouse}";
+    }
+
+    protected bool HasCompetingMaterialDemand(string? item, string? warehouse) =>
+        !string.IsNullOrWhiteSpace(warehouse) && MaterialRows.Any(x => !ReferenceEquals(x, MaterialChangeSource)
+            && x.OpenRequirementQty > 0m
+            && (x.SupplySource is PrMaterialSupplySources.Purchased or PrMaterialSupplySources.ExternalSupply)
+            && string.Equals(x.ComponentCode, item, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.WarehouseCode, warehouse, StringComparison.OrdinalIgnoreCase));
+
     protected static string FormatAlternateOption(ProductionWorkOrderMaterialAlternateVm alt)
     {
         var desc = string.IsNullOrWhiteSpace(alt.ComponentDescription) ? string.Empty : $" — {alt.ComponentDescription}";
         var qty = $"{alt.ComponentQtyPerParent:0.####} {alt.StandardUom}".Trim();
-        var stock = alt.CurrentAvailableQty is decimal avail ? $" · Avail: {avail:N4}" : string.Empty;
+        var stock = $" · {FormatStockEstimate(alt.CurrentAvailableQty, alt.StandardUom, alt.WarehouseCode)}";
         return $"{alt.ComponentCode}{desc} ({qty}){stock}";
     }
 
@@ -452,8 +504,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
             : candidate.IsDefault ? " [Usual]"
             : candidate.IsInSetup ? " [Setup]"
             : " [Other process machine]";
-        var rate = candidate.MachineRatePerHour > 0m ? $" · {candidate.MachineRatePerHour:N2}/hr" : string.Empty;
-        return $"{candidate.MachineCode}{desc}{rate}{tag}";
+        return $"{candidate.MachineCode}{desc}{tag}";
     }
 
     protected static string DurationLabel(DateTime? start, DateTime? end)
@@ -522,11 +573,17 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         CanAdd = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.Add);
         CanEdit = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.Edit);
         CanRelease = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, ProductionPermissionCodes.Release);
+        CanApproveMaterialChange = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.Approve);
+        CanViewWorkOrderCost = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.ViewCost);
         CanCancel = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.Cancel);
         CanDelete = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.Delete);
         CanReopen = await AccessRights.CanAsync(MenuCodes.PlanningWorkOrder, PermissionCodes.Reopen);
         CanAccessMaterialIssue = await AccessRights.CanAsync(MenuCodes.PlanningMaterialIssue, PermissionCodes.Access);
         CanAddMaterialIssue = await AccessRights.CanAsync(MenuCodes.PlanningMaterialIssue, PermissionCodes.Add);
+        CanAddDailyProduction = await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Access)
+            && await AccessRights.CanAsync(MenuCodes.PlanningDailyProduction, PermissionCodes.Add);
+        CanEditMachineSchedule = await AccessRights.CanAsync(MenuCodes.PlanningMachineSchedulePlanner, PermissionCodes.Access)
+            && await AccessRights.CanAsync(MenuCodes.PlanningMachineSchedulePlanner, PermissionCodes.Edit);
 
         var key = $"{Mode}|{WorkOrderNo}";
         if (string.Equals(key, _loadedKey, StringComparison.OrdinalIgnoreCase) && !IsLoading)
@@ -541,6 +598,10 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
     private async Task LoadAsync()
     {
         CancelAutoPreview();
+        SetMachineSwitchVisibility(false);
+        MaterialChangeVisible = false;
+        MaterialChangeRefreshNotice = null;
+        ClearReplacementStockEstimate();
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
@@ -822,11 +883,11 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
     protected Task ProcessPreviewAsync() => RunPreviewAsync(silent: false, switchTab: false);
 
-    private async Task RunPreviewAsync(bool silent, bool switchTab)
+    private async Task<bool> RunPreviewAsync(bool silent, bool switchTab)
     {
         if (IsSubmitting)
         {
-            return;
+            return false;
         }
 
         if (!IsNewDeliveryRequestMode && IsDeliveryRequestSource)
@@ -836,7 +897,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
                 ClearFeedback();
                 StatusMessage = "This delivery-request order uses its saved plan. Save draft to update its materials and dates.";
             }
-            return;
+            return false;
         }
 
         IsAutoPreviewing = silent;
@@ -869,7 +930,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
                 {
                     ErrorMessage = result.Message;
                 }
-                return;
+                return false;
             }
 
             ErrorMessage = null;
@@ -884,6 +945,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
                 Request.DefinitionCode = result.Data.SourceDefinitionCode;
             }
             _previewInputFingerprint = InputFingerprint();
+            _failedOverridePreview = false;
             _selectedProductDescription = result.Data.ProductDescription;
             _selectedProductUom = result.Data.OutputUom;
 
@@ -898,6 +960,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
             {
                 ActiveTabIndex = 1;
             }
+            return true;
         }
         finally
         {
@@ -908,6 +971,33 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
             }
             await InvokeAsync(StateHasChanged);
         }
+    }
+
+    private async Task<bool> PreviewOverrideAsync<TSource, TOverride>(
+        Dictionary<TSource, TOverride> pending, TSource source, TOverride choice)
+        where TSource : notnull
+        where TOverride : class
+    {
+        CancelAutoPreview();
+        pending.TryGetValue(source, out var previous);
+        pending[source] = choice;
+        IsSubmitting = false;
+        if (await RunPreviewAsync(silent: false, switchTab: false))
+        {
+            return true;
+        }
+
+        if (previous is null)
+        {
+            pending.Remove(source);
+        }
+        else
+        {
+            pending[source] = previous;
+        }
+        _failedOverridePreview = true;
+        _previewInputFingerprint = null;
+        return false;
     }
 
     protected async Task SaveDraftAsync()
@@ -938,6 +1028,11 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
     private async Task<bool> PersistDraftHeaderOrCreateAsync(bool silentSuccess = false)
     {
+        if (RequiresOverridePreview)
+        {
+            ErrorMessage = "Preview the current Work Order choices before saving.";
+            return false;
+        }
         PrepareRequestIdentity();
         var wasNew = IsNewMode;
         IvMasterOperationResult<ProductionWorkOrderDetail> result;
@@ -1252,7 +1347,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
         if (IsNewMode)
         {
-            return CanAdd && PreviewModel is not null;
+            return CanAdd && IsPreviewCurrent && !IsAutoPreviewing && operation.OverrideSource is not null;
         }
 
         if (DetailModel is null || !IsCurrentSnapshot)
@@ -1261,6 +1356,15 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         }
 
         return CanEditInputs || CanQuickEditReleased;
+    }
+
+    protected bool CanRecordRun(ProductionWorkOrderOperationVm operation) =>
+        !IsLoading && !IsSubmitting && !IsNewMode && CanAddDailyProduction && operation.CanRecordRun;
+
+    protected void RecordRun(ProductionWorkOrderOperationVm operation)
+    {
+        if (CanRecordRun(operation))
+            Navigation.NavigateTo($"/planning/daily-production/new/{operation.Uid.ToString(CultureInfo.InvariantCulture)}");
     }
 
     protected async Task OpenMachineSwitchAsync(ProductionWorkOrderOperationVm operation)
@@ -1300,7 +1404,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
                         WorkOrderMachineId = null,
                         MachineCode = m.MachineCode,
                         MachineDescription = m.MachineDescription,
-                        IsInSetup = true,
+                        IsInSetup = m.IsInSetup,
                         IsDefault = m.IsDefault,
                         IsSelected = m.IsSelected,
                         CycleSeconds = m.CycleSeconds,
@@ -1308,8 +1412,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
                         OutputPerCycleUom = m.OutputPerCycleUom ?? operation.PlannedOutputUom,
                         SetupSeconds = m.SetupSeconds,
                         ConversionSeconds = m.ConversionSeconds,
-                        QueueSeconds = m.QueueSeconds,
-                        MachineRatePerHour = m.MachineRatePerHour
+                        QueueSeconds = m.QueueSeconds
                     })
                     .ToList();
 
@@ -1329,8 +1432,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
                         OutputPerCycleUom = current?.OutputPerCycleUom ?? operation.PlannedOutputUom,
                         SetupSeconds = pm.SetupSeconds > 0m ? pm.SetupSeconds : current?.SetupSeconds ?? 0m,
                         ConversionSeconds = pm.ConversionSeconds > 0m ? pm.ConversionSeconds : current?.ConversionSeconds ?? 0m,
-                        QueueSeconds = pm.QueueSeconds > 0m ? pm.QueueSeconds : current?.QueueSeconds ?? 0m,
-                        MachineRatePerHour = pm.MachineRatePerHour
+                        QueueSeconds = pm.QueueSeconds > 0m ? pm.QueueSeconds : current?.QueueSeconds ?? 0m
                     });
                 }
             }
@@ -1347,8 +1449,9 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
             }
 
             MachineSwitchOperation = operation;
-            MachineCandidates = candidates;
-            var defaultTarget = candidates.FirstOrDefault(c => !c.IsSelected) ?? candidates.FirstOrDefault();
+            ClearMachineSwitchReview();
+            MachineCandidates = CanRelease ? candidates : candidates.Where(c => c.IsInSetup || c.IsSelected).ToList();
+            var defaultTarget = MachineCandidates.FirstOrDefault(c => !c.IsSelected) ?? MachineCandidates.FirstOrDefault();
             SelectedSwitchMachineCode = defaultTarget?.MachineCode;
             SyncSwitchMachineDefaults(defaultTarget, current);
             SwitchMachineReason = string.Empty;
@@ -1362,6 +1465,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
     protected void OnSwitchMachineCandidateChanged(string? code)
     {
+        ClearMachineSwitchReview();
         SelectedSwitchMachineCode = code;
         PopupErrorMessage = null;
         var candidate = SelectedSwitchMachineCandidate;
@@ -1383,9 +1487,10 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
     protected async Task ConfirmMachineSwitchAsync()
     {
-        if (MachineSwitchOperation is null || string.IsNullOrWhiteSpace(SelectedSwitchMachineCode))
+        if (IsSubmitting || MachineSwitchOperation is null || !CanConfirmMachineSwitch)
         {
-            PopupErrorMessage = "Choose a machine first.";
+            if (!IsSubmitting)
+                PopupErrorMessage = "Choose an eligible machine and enter any required reason.";
             return;
         }
 
@@ -1408,55 +1513,75 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         {
             if (IsNewMode)
             {
-                var opCode = MachineSwitchOperation.OperationCode;
-                PendingMachineOverrides[opCode] = new ProductionWorkOrderInitialMachineOverride
+                if (MachineSwitchOperation.OverrideSource is not { } source || !IsPreviewCurrent || IsAutoPreviewing)
                 {
-                    OperationCode = opCode,
+                    PopupErrorMessage = "Preview the Work Order again before switching machines.";
+                    return;
+                }
+                var choice = new ProductionWorkOrderInitialMachineOverride
+                {
+                    Source = source,
+                    OperationCode = MachineSwitchOperation.OperationCode,
                     TargetMachineCode = candidate.MachineCode,
                     CycleSeconds = IsSelectedSwitchMachineAdHoc && SwitchCycleSeconds > 0m ? SwitchCycleSeconds : null,
-                    OutputPerCycle = IsSelectedSwitchMachineAdHoc && SwitchOutputPerCycle > 0m ? SwitchOutputPerCycle : null
+                    OutputPerCycle = IsSelectedSwitchMachineAdHoc && SwitchOutputPerCycle > 0m ? SwitchOutputPerCycle : null,
+                    Reason = SwitchMachineReason
                 };
-                MachineSwitchVisible = false;
-                IsSubmitting = false;
-                await RunPreviewAsync(silent: false, switchTab: false);
-                if (ErrorMessage is null)
+                if (await PreviewOverrideAsync(PendingMachineOverrides, source, choice))
                 {
-                    StatusMessage = $"Machine {candidate.MachineCode} selected for {opCode}. Save draft or Send to production to keep this choice.";
+                    MachineSwitchVisible = false;
+                    StatusMessage = $"Machine {candidate.MachineCode} selected for {choice.OperationCode}. Save draft or Send to production to keep this choice.";
+                }
+                else
+                {
+                    PopupErrorMessage = ErrorMessage;
                 }
                 return;
             }
 
-            if (IsDraft && !await EnsurePendingDraftHeaderSavedAsync())
+            if (!await SaveDraftHeaderBeforeQuickEditAsync()) return;
+            var currentOperation = DetailModel!.Operations.FirstOrDefault(x => x.Uid == MachineSwitchOperation.Uid);
+            if (currentOperation is null)
             {
-                PopupErrorMessage = ErrorMessage;
+                MachineSwitchOperation = null;
+                PopupErrorMessage = "The work step has changed. Reopen Switch machine from the updated Work Order.";
+                return;
+            }
+            if (!ReferenceEquals(currentOperation, MachineSwitchOperation))
+            {
+                var before = MachineSwitchOperation;
+                MachineSwitchOperation = currentOperation;
+                if (before.PlannedOutputQty != currentOperation.PlannedOutputQty
+                    || before.PlannedOutputUom != currentOperation.PlannedOutputUom
+                    || before.PlannedStartDate != currentOperation.PlannedStartDate
+                    || before.PlannedCompletionDate != currentOperation.PlannedCompletionDate)
+                {
+                    PopupErrorMessage = "Draft header saved. Review the updated work step quantity and schedule, then confirm the switch again.";
+                    return;
+                }
+            }
+
+            if (IsReleased && MachineSwitchPreview is null)
+            {
+                await ReviewReleasedMachineSwitchAsync(candidate);
                 return;
             }
 
-            var result = await WorkOrders.SwitchMachineAsync(new ProductionWorkOrderMachineSwitchRequest
-            {
-                WorkOrderNo = DetailModel!.WorkOrderNo,
-                RowVersion = DetailModel.RowVersion,
-                SnapshotRevision = DetailModel.SnapshotRevision,
-                SnapshotHash = DetailModel.SnapshotHash,
-                WorkOrderOperationId = MachineSwitchOperation.Uid,
-                WorkOrderMachineId = candidate.WorkOrderMachineId,
-                TargetMachineCode = candidate.MachineCode,
-                CycleSeconds = IsSelectedSwitchMachineAdHoc && SwitchCycleSeconds > 0m ? SwitchCycleSeconds : null,
-                OutputPerCycle = IsSelectedSwitchMachineAdHoc && SwitchOutputPerCycle > 0m ? SwitchOutputPerCycle : null,
-                Reason = SwitchMachineReason
-            });
+            var result = await WorkOrders.SwitchMachineAsync(MakeMachineSwitchRequest(candidate));
 
             if (!result.Succeeded || result.Data is null)
             {
-                ApplyPopupFailure(result);
+                if (IsReleased && result.ErrorCode == IvMasterErrorCode.Concurrency)
+                    await RefreshStaleMachineSwitchAsync(candidate, result);
+                else
+                    ApplyPopupFailure(result);
                 return;
             }
 
             var opCodeSaved = MachineSwitchOperation.OperationCode;
             ApplyDetail(result.Data);
             PreviewModel = null;
-            MachineSwitchVisible = false;
-            PopupErrorMessage = null;
+            SetMachineSwitchVisibility(false);
             StatusMessage = $"Switched machine for {opCodeSaved} to {candidate.MachineCode}.";
         }
         finally
@@ -1469,7 +1594,8 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         !IsLoading
         && !IsSubmitting
         && !machine.IsSelected
-        && ((IsNewMode && CanAdd && PreviewModel is not null)
+        && (machine.IsInSetup || CanRelease)
+        && ((IsNewMode && CanAdd && IsPreviewCurrent && !IsAutoPreviewing && machine.OverrideSource is not null)
             || (DetailModel is not null && IsCurrentSnapshot && (CanEditInputs || CanQuickEditReleased)));
 
     protected async Task QuickSelectMachineRowAsync(ProductionWorkOrderMachineVm machine)
@@ -1479,23 +1605,37 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
             return;
         }
 
+        if (IsReleased || !machine.IsInSetup || (IsDraft && HasUnsavedInputChanges))
+        {
+            var operation = OperationRows.FirstOrDefault(x => x.Machines.Contains(machine));
+            if (operation is not null)
+            {
+                await OpenMachineSwitchAsync(operation);
+                if (MachineSwitchVisible)
+                {
+                    var selected = MachineCandidates.FirstOrDefault(x => string.Equals(
+                        x.MachineCode, machine.MachineCode, StringComparison.OrdinalIgnoreCase));
+                    OnSwitchMachineCandidateChanged(selected?.MachineCode);
+                    if (selected is null)
+                        PopupErrorMessage = "This machine is no longer eligible. Review the current choices.";
+                }
+            }
+            return;
+        }
+
         IsSubmitting = true;
         ClearFeedback();
         try
         {
             if (IsNewMode)
             {
-                var opCode = machine.OperationCode ?? string.Empty;
-                if (!string.IsNullOrWhiteSpace(opCode))
+                var source = machine.OverrideSource!;
+                await PreviewOverrideAsync(PendingMachineOverrides, source, new ProductionWorkOrderInitialMachineOverride
                 {
-                    PendingMachineOverrides[opCode] = new ProductionWorkOrderInitialMachineOverride
-                    {
-                        OperationCode = opCode,
-                        TargetMachineCode = machine.MachineCode
-                    };
-                }
-                IsSubmitting = false;
-                await RunPreviewAsync(silent: false, switchTab: false);
+                    Source = source,
+                    OperationCode = machine.OperationCode ?? string.Empty,
+                    TargetMachineCode = machine.MachineCode
+                });
                 return;
             }
 
@@ -1546,7 +1686,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
         if (IsNewMode)
         {
-            return CanAdd && PreviewModel is not null;
+            return CanAdd && IsPreviewCurrent && !IsAutoPreviewing && material.OverrideSource is not null;
         }
 
         if (DetailModel is null || !IsCurrentSnapshot)
@@ -1557,6 +1697,13 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         if (CanEditInputs)
         {
             return true;
+        }
+
+        if (IsInProgress)
+        {
+            return CanEdit && material.Uid > 0 && (DetailModel.AppliedRemainingMaterialSourceIds.Contains(material.Uid)
+                || material.OpenRequirementQty > 0m && (material.IssuedQty > 0m || material.ConsumedQty > 0m)
+                    && !string.IsNullOrWhiteSpace(material.AlternateGroupCode));
         }
 
         if (CanQuickEditReleased)
@@ -1583,14 +1730,16 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         try
         {
             IReadOnlyList<ProductionWorkOrderMaterialAlternateVm> alternates = [];
-            if (!string.IsNullOrWhiteSpace(material.AlternateGroupCode))
+            var original = IsNewMode ? material.OverrideSource : null;
+            var alternateGroup = original?.AlternateGroupCode ?? material.AlternateGroupCode;
+            if (!string.IsNullOrWhiteSpace(alternateGroup))
             {
                 var altResult = IsNewMode
                     ? await WorkOrders.GetPreviewMaterialAlternatesAsync(
-                        material.SourceBomHdrId ?? PreviewModel?.SourceBomHdrId ?? 0,
+                        original?.SourceBomHdrId ?? material.SourceBomHdrId ?? 0,
                         material.ConsumingOperationCode ?? string.Empty,
-                        material.SourceBomLineId,
-                        material.AlternateGroupCode,
+                        material.SourceBomLineId ?? original?.SourceBomLineId,
+                        alternateGroup,
                         material.WarehouseCode)
                     : await WorkOrders.GetMaterialAlternatesAsync(DetailModel!.WorkOrderNo, material.Uid);
                 if (altResult.Succeeded && altResult.Data is not null)
@@ -1600,15 +1749,33 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
             }
 
             MaterialChangeSource = material;
+            RemainingMaterialPreview = null;
+            PendingRemainingMaterial = null;
+            RemainingMaterialDecisionReason = string.Empty;
+            MaterialChangeRefreshNotice = null;
             MaterialAlternates = alternates;
             SelectedAlternateBomLineId = alternates.FirstOrDefault()?.SourceBomLineId;
-            ReplaceMode = alternates.Count > 0 ? "alternate" : "stock";
+            ReplaceMode = IsInProgress || alternates.Count > 0 ? "alternate" : "stock";
             ReplacementStockCode = null;
             ReplacementStockDescription = null;
             ReplacementStockUom = material.StandardUom ?? material.BaseUom;
             ReplacementQtyPerParent = material.ComponentQtyPerParent > 0m ? material.ComponentQtyPerParent : 1m;
             ReplacementWarehouseCode = material.WarehouseCode;
+            ClearReplacementStockEstimate();
             ReplaceMaterialReason = string.Empty;
+            if (IsInProgress && DetailModel is { } order)
+            {
+                var pending = await WorkOrders.GetPendingRemainingMaterialAsync(order.WorkOrderNo, material.Uid, includeApplied: true);
+                if (!pending.Succeeded)
+                    PopupErrorMessage = pending.Message;
+                else if (pending.Data is { } pendingChange)
+                {
+                    PendingRemainingMaterial = pendingChange;
+                    RemainingMaterialPreview = pendingChange.Preview;
+                    SelectedAlternateBomLineId = pendingChange.Command.Target.ReplacementSourceBomLineId;
+                    _remainingMaterialCommandId = Guid.NewGuid();
+                }
+            }
             MaterialChangeVisible = true;
         }
         finally
@@ -1620,6 +1787,7 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
     protected Task OnReplacementStockCodeChanged(string? code)
     {
         ReplacementStockCode = code;
+        ClearReplacementStockEstimate();
         PopupErrorMessage = null;
         if (string.IsNullOrWhiteSpace(code))
         {
@@ -1639,19 +1807,178 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         }
         ReplaceMode = "stock";
         PopupErrorMessage = null;
-        return InvokeAsync(StateHasChanged);
+        return RefreshReplacementStockEstimateAsync();
+    }
+
+    protected Task OnReplacementStockUomChangedAsync(string? unit)
+    {
+        ReplacementStockUom = unit;
+        return RefreshReplacementStockEstimateAsync();
+    }
+
+    protected Task OnReplacementWarehouseChangedAsync(string? warehouse)
+    {
+        ReplacementWarehouseCode = warehouse;
+        return RefreshReplacementStockEstimateAsync();
+    }
+
+    private void ClearReplacementStockEstimate()
+    {
+        _replacementStockEstimateVersion++;
+        ReplacementStockEstimate = null;
+        LoadingReplacementStockEstimate = false;
+    }
+
+    private async Task RefreshReplacementStockEstimateAsync()
+    {
+        ClearReplacementStockEstimate();
+        if (string.IsNullOrWhiteSpace(ReplacementStockCode)) return;
+
+        var version = _replacementStockEstimateVersion;
+        LoadingReplacementStockEstimate = true;
+        try
+        {
+            var warehouse = string.IsNullOrWhiteSpace(ReplacementWarehouseCode)
+                ? MaterialChangeSource?.WarehouseCode : ReplacementWarehouseCode;
+            var result = await WorkOrders.GetReplacementStockEstimateAsync(ReplacementStockCode, ReplacementStockUom, warehouse);
+            if (version == _replacementStockEstimateVersion && MaterialChangeVisible)
+                ReplacementStockEstimate = result.Data;
+        }
+        finally
+        {
+            if (version == _replacementStockEstimateVersion)
+                LoadingReplacementStockEstimate = false;
+        }
     }
 
     protected bool CanConfirmMaterialChange =>
         !IsSubmitting
+        && !IsInProgress
+        && MaterialChangeSource is not null
+        && IsQuickChangeReasonValid(ReplaceMaterialReason, ReplaceMaterialRequiresReason)
         && ((ReplaceMode == "alternate" && SelectedAlternateBomLineId is > 0)
-            || (ReplaceMode == "stock" && !string.IsNullOrWhiteSpace(ReplacementStockCode) && ReplacementQtyPerParent > 0m));
+            || (ReplaceMode == "stock" && CanRelease && !string.IsNullOrWhiteSpace(ReplacementStockCode) && ReplacementQtyPerParent > 0m));
+
+    protected void InvalidateRemainingMaterialPreview()
+    {
+        RemainingMaterialPreview = null;
+        _remainingMaterialCommandId = Guid.Empty;
+        if (IsInProgress)
+            PopupErrorMessage = null;
+    }
+
+    protected async Task PreviewRemainingMaterialAsync()
+    {
+        if (!IsInProgress || !CanEdit || IsSubmitting || MaterialChangeSource is not { } material
+            || DetailModel is not { } order || SelectedAlternateBomLineId is not > 0)
+            return;
+
+        IsSubmitting = true;
+        InvalidateRemainingMaterialPreview();
+        try
+        {
+            var result = await WorkOrders.PreviewRemainingMaterialAsync(new(
+                order.WorkOrderNo, material.Uid, SelectedAlternateBomLineId.Value));
+            if (result.Succeeded)
+            {
+                RemainingMaterialPreview = result.Data;
+                _remainingMaterialCommandId = Guid.NewGuid();
+            }
+            else
+                PopupErrorMessage = result.Message;
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    protected async Task SaveRemainingMaterialChangeAsync(bool apply)
+    {
+        if (!IsInProgress || !CanEdit || IsSubmitting || apply && !CanApproveMaterialChange
+            || RemainingMaterialPreview is not { CanRequestChange: true } preview || DetailModel is not { } order)
+            return;
+
+        var command = PendingRemainingMaterial?.Command ?? new ProductionWorkOrderRemainingMaterialCommand(
+            _remainingMaterialCommandId, new(order.WorkOrderNo, preview.WorkOrderMaterialId, preview.ReplacementSourceBomLineId),
+            preview.ReviewToken, ReplaceMaterialReason);
+        IsSubmitting = true;
+        PopupErrorMessage = null;
+        try
+        {
+            var result = apply ? await WorkOrders.ApproveRemainingMaterialAsync(command)
+                : await WorkOrders.RequestRemainingMaterialAsync(command);
+            if (!result.Succeeded || result.Data is not { } change)
+            {
+                PopupErrorMessage = result.Message;
+                return;
+            }
+            await LoadAsync();
+            StatusMessage = apply ? $"Material change {change.ChangeOrderNo} was applied."
+                : $"Material change {change.ChangeOrderNo} is awaiting approval.";
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    protected async Task CloseRemainingMaterialRequestAsync(bool reject)
+    {
+        if (PendingRemainingMaterial is not { } pending || IsSubmitting || reject && !CanApproveMaterialChange)
+            return;
+
+        IsSubmitting = true;
+        PopupErrorMessage = null;
+        try
+        {
+            var result = await WorkOrders.CloseRemainingMaterialRequestAsync(pending.Change.ChangeOrderId,
+                reject, RemainingMaterialDecisionReason);
+            if (!result.Succeeded)
+            {
+                PopupErrorMessage = result.Message;
+                return;
+            }
+            await LoadAsync();
+            StatusMessage = reject ? "Material replacement request rejected." : "Material replacement request cancelled.";
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    protected async Task RestoreRemainingMaterialAsync()
+    {
+        if (!CanEdit || !CanApproveMaterialChange || IsSubmitting || DetailModel is not { } order
+            || PendingRemainingMaterial is not { Change.Status: ProductionChangeOrderStatuses.Applied, Preview.CanRequestChange: true } prior)
+            return;
+        IsSubmitting = true;
+        PopupErrorMessage = null;
+        try
+        {
+            var result = await WorkOrders.RestoreRemainingMaterialAsync(new(_remainingMaterialCommandId,
+                prior.Change.ChangeOrderId, order.RowVersion, RemainingMaterialDecisionReason));
+            if (!result.Succeeded)
+            {
+                PopupErrorMessage = result.Message;
+                return;
+            }
+            await LoadAsync();
+            StatusMessage = "The original material requirement was restored.";
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
 
     protected async Task ConfirmMaterialChangeAsync()
     {
         if (MaterialChangeSource is null || !CanConfirmMaterialChange)
         {
-            PopupErrorMessage = "Choose a substitute material or replacement stock item.";
+            if (!IsSubmitting)
+                PopupErrorMessage = "Choose an eligible replacement and enter any required reason.";
             return;
         }
 
@@ -1664,35 +1991,58 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
             if (IsNewMode)
             {
-                var key = $"{MaterialChangeSource.ConsumingOperationCode}|{MaterialChangeSource.MaterialSequence}";
-                PendingMaterialOverrides[key] = new ProductionWorkOrderInitialMaterialOverride
+                if (MaterialChangeSource.OverrideSource is not { } source || !IsPreviewCurrent || IsAutoPreviewing)
                 {
+                    PopupErrorMessage = "Preview the Work Order again before replacing materials.";
+                    return;
+                }
+                var choice = new ProductionWorkOrderInitialMaterialOverride
+                {
+                    Source = source,
                     ConsumingOperationCode = MaterialChangeSource.ConsumingOperationCode ?? string.Empty,
-                    MaterialSequence = MaterialChangeSource.MaterialSequence,
-                    OriginalComponentCode = oldCode,
                     ReplacementSourceBomLineId = useAlternate ? SelectedAlternateBomLineId : null,
                     ReplacementComponentCode = useAlternate ? null : ReplacementStockCode,
                     ComponentQtyPerParent = useAlternate ? null : ReplacementQtyPerParent,
                     StandardUom = useAlternate ? null : ReplacementStockUom,
-                    WarehouseCode = useAlternate ? null : ReplacementWarehouseCode
+                    WarehouseCode = useAlternate ? null : ReplacementWarehouseCode,
+                    Reason = ReplaceMaterialReason
                 };
-                MaterialChangeVisible = false;
-                IsSubmitting = false;
-                await RunPreviewAsync(silent: false, switchTab: false);
-                if (ErrorMessage is null)
+                if (await PreviewOverrideAsync(PendingMaterialOverrides, source, choice))
                 {
+                    MaterialChangeVisible = false;
                     var nextCode = useAlternate
                         ? MaterialAlternates.FirstOrDefault(x => x.SourceBomLineId == SelectedAlternateBomLineId)?.ComponentCode ?? "substitute"
                         : ReplacementStockCode;
                     StatusMessage = $"Material {oldCode} → {nextCode}. Save draft or Send to production to keep this replacement.";
                 }
+                else
+                {
+                    PopupErrorMessage = ErrorMessage;
+                }
                 return;
             }
 
-            if (IsDraft && !await EnsurePendingDraftHeaderSavedAsync())
+            if (!await SaveDraftHeaderBeforeQuickEditAsync()) return;
+            var currentMaterial = DetailModel!.Materials.FirstOrDefault(x => x.Uid == MaterialChangeSource.Uid);
+            if (currentMaterial is null)
             {
-                PopupErrorMessage = ErrorMessage;
+                MaterialChangeSource = null;
+                PopupErrorMessage = "The material line has changed. Reopen Replace material from the updated Work Order.";
                 return;
+            }
+            if (!ReferenceEquals(currentMaterial, MaterialChangeSource))
+            {
+                var before = MaterialChangeSource;
+                MaterialChangeSource = currentMaterial;
+                if (before.OpenRequirementQty != currentMaterial.OpenRequirementQty
+                    || before.RequiredUom != currentMaterial.RequiredUom
+                    || before.ComponentCode != currentMaterial.ComponentCode
+                    || before.WarehouseCode != currentMaterial.WarehouseCode
+                    || before.CurrentAvailableQty != currentMaterial.CurrentAvailableQty)
+                {
+                    PopupErrorMessage = $"Draft header saved. Outstanding material is now {currentMaterial.OpenRequirementQty:n4} {currentMaterial.RequiredUom}. Review the updated stock estimate and confirm again.";
+                    return;
+                }
             }
 
             var result = await WorkOrders.ReplaceMaterialAsync(new ProductionWorkOrderMaterialReplaceRequest
@@ -1712,7 +2062,10 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
             if (!result.Succeeded || result.Data is null)
             {
-                ApplyPopupFailure(result);
+                if (result.ErrorCode == IvMasterErrorCode.Concurrency)
+                    await RefreshStaleMaterialChangeAsync(result);
+                else
+                    ApplyPopupFailure(result);
                 return;
             }
 
@@ -1733,6 +2086,74 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         {
             IsSubmitting = false;
         }
+    }
+
+    private async Task RefreshStaleMaterialChangeAsync(IvMasterOperationResult<ProductionWorkOrderDetail> stale)
+    {
+        var before = MaterialChangeSource!;
+        var latest = await WorkOrders.GetAsync(DetailModel!.WorkOrderNo);
+        if (!latest.Succeeded || latest.Data is null)
+        {
+            ApplyPopupFailure(stale);
+            return;
+        }
+
+        ApplyDetail(latest.Data);
+        PreviewModel = null;
+        var current = latest.Data.Materials.FirstOrDefault(x => x.Uid == before.Uid);
+        MaterialAlternates = [];
+        if (current is null)
+        {
+            MaterialChangeSource = null;
+            PopupErrorMessage = $"The earlier material line for {before.ComponentCode} no longer exists. Choose a line from the reloaded Work Order.";
+            return;
+        }
+
+        MaterialChangeRefreshNotice = $"Earlier requirement {before.ComponentCode} · {before.OpenRequirementQty:n4} {before.RequiredUom} · {before.WarehouseCode ?? "—"}. "
+            + $"Current requirement {current.ComponentCode} · {current.OpenRequirementQty:n4} {current.RequiredUom} · {current.WarehouseCode ?? "—"}.";
+        if (!IsCurrentSnapshot || !CanEdit || (!IsDraft && (!IsReleased || !CanRelease))
+            || current.SupplySource == PrMaterialSupplySources.InternalRouteWip
+            || (IsReleased && (current.IssuedQty != 0m || current.ConsumedQty != 0m || current.ReservedQty != 0m || current.PickedQty != 0m)))
+        {
+            MaterialChangeSource = null;
+            PopupErrorMessage = "The reloaded material line is no longer eligible for replacement.";
+            return;
+        }
+
+        MaterialChangeSource = current;
+        if (!string.IsNullOrWhiteSpace(current.AlternateGroupCode))
+        {
+            var options = await WorkOrders.GetMaterialAlternatesAsync(latest.Data.WorkOrderNo, current.Uid);
+            if (options.Succeeded && options.Data is not null)
+                MaterialAlternates = options.Data;
+        }
+
+        if (ReplaceMode == "stock")
+        {
+            await RefreshReplacementStockEstimateAsync();
+        }
+        else if (SelectedMaterialAlternate is null)
+        {
+            SelectedAlternateBomLineId = null;
+            if (MaterialAlternates.Count == 0) ReplaceMode = "stock";
+        }
+
+        MaterialChangeRefreshNotice += " Review the updated line and confirm the replacement again.";
+        PopupErrorMessage = null;
+    }
+
+    private async Task<bool> SaveDraftHeaderBeforeQuickEditAsync()
+    {
+        if (!IsDraft || !HasUnsavedInputChanges) return true;
+
+        if (!await EnsurePendingDraftHeaderSavedAsync())
+        {
+            PopupErrorMessage = ErrorMessage;
+            return false;
+        }
+
+        StatusMessage = "Draft header saved.";
+        return true;
     }
 
     // ── Release / Reopen / Cancel / Delete ────────────────────────────────────────────────────
@@ -1789,6 +2210,11 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
 
     private async Task CreateAndReleaseAsync()
     {
+        if (RequiresOverridePreview)
+        {
+            ErrorMessage = "Preview the current Work Order choices before sending the order to production.";
+            return;
+        }
         IsSubmitting = true;
         ClearFeedback();
         PopupErrorMessage = null;
@@ -2255,8 +2681,8 @@ public partial class PrWorkOrderEntry : PageBase, IDisposable
         SelectedDeliveryRequest is null
             ? string.Empty
             : Convert.ToBase64String(SelectedDeliveryRequest.RowVersion),
-        string.Join('|', PendingMachineOverrides.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value.TargetMachineCode}:{x.Value.CycleSeconds}:{x.Value.OutputPerCycle}")),
-        string.Join('|', PendingMaterialOverrides.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value.ReplacementSourceBomLineId}:{x.Value.ReplacementComponentCode}:{x.Value.ComponentQtyPerParent}:{x.Value.StandardUom}:{x.Value.WarehouseCode}")));
+        JsonSerializer.Serialize(PendingMachineOverrides.Values.OrderBy(x => x.Source!.SequenceNo)),
+        JsonSerializer.Serialize(PendingMaterialOverrides.Values.OrderBy(x => x.Source!.LineNo)));
 
     public void Dispose()
     {

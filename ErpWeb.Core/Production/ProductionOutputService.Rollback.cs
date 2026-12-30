@@ -14,6 +14,13 @@ namespace ErpWeb.Core.Production;
 
 public sealed partial class ProductionOutputService
 {
+    private static Task<bool> HasLaterCutoverOutputAsync(AppDbContext db, ProductionOutput output,
+        CancellationToken cancellationToken, bool includeSameDate = false) =>
+        db.ProductionOutputs.AnyAsync(later => later.WorkOrderOperationId == output.WorkOrderOperationId
+            && later.Status == ProductionOutputStatuses.Posted && later.DeletedAtUtc == null
+            && (later.ProductionDate > output.ProductionDate || includeSameDate
+                && later.ProductionDate == output.ProductionDate && later.Uid > output.Uid), cancellationToken);
+
     public async Task<IvMasterOperationResult<ProductionOutputDetail>> RollbackAsync(
         ProductionOutputRollbackRequest request, CancellationToken cancellationToken = default)
     {
@@ -95,6 +102,12 @@ public sealed partial class ProductionOutputService
             var operation = await LockOperationAsync(db, output.WorkOrderOperationId, cancellationToken);
             if (routeStep is null || operation is null)
                 return Fail("Route step or operation was not found.");
+
+            var materialRequirements = await WorkOrderMaterialRequirementResolver.LoadAsync(db, operation, cancellationToken);
+            if (materialRequirements.IsBeforeCutover(output.ProductionDate))
+                return Fail("This reversal crosses an applied material cutover. Resolve that material change before reversing the original run.", IvMasterErrorCode.InUse);
+            if (materialRequirements.HasChanges && await HasLaterCutoverOutputAsync(db, output, cancellationToken, includeSameDate: true))
+                return Fail("Reverse the later posted production first to preserve the material cutover interval.", IvMasterErrorCode.InUse);
 
             // Match PostAsync lock ordering after the Work Order serialization root. The complete
             // graph remains stable while this rollback decides whether it would break a posted

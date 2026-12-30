@@ -957,7 +957,9 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
         await RefreshBatchSummaryAsync(scope, snapshot.BatchId, cancellationToken);
 
         var updated = await LoadActionNoTrackingAsync(scope, actionId, cancellationToken);
-        return IvMasterOperationResult<QuickEntryActionResult>.Ok(MapActionResult(updated!, []));
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var machines = await ReadDailyDocumentMachinesAsync(db, scope, [updated!], cancellationToken);
+        return IvMasterOperationResult<QuickEntryActionResult>.Ok(MapActionResult(updated!, [], machines));
     }
 
     public async Task<IvMasterOperationResult<QuickEntryBatchResult>> RetryBatchActionsAsync(
@@ -1858,9 +1860,10 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
             .SingleOrDefaultAsync(x => x.Uid == batchId && x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode, ct);
         if (batch is null) return null;
 
+        var documentMachines = await ReadDailyDocumentMachinesAsync(db, scope, batch.Actions, ct);
         var actions = batch.Actions
             .OrderBy(x => x.SequenceNo)
-            .Select(x => MapActionResult(x, warningsByAction.TryGetValue(x.Uid, out var w) ? w : []))
+            .Select(x => MapActionResult(x, warningsByAction.TryGetValue(x.Uid, out var w) ? w : [], documentMachines))
             .ToList();
 
         return new QuickEntryBatchResult
@@ -1885,16 +1888,57 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
         };
     }
 
-    private static QuickEntryActionResult MapActionResult(ProductionQuickEntryAction action, IReadOnlyList<string> warnings)
+    private sealed record DailyDocumentMachines(
+        long DocumentId, long OperationId, int Revision, string? Planned, string? Actual, byte[] RowVersion);
+
+    private static async Task<Dictionary<long, DailyDocumentMachines>> ReadDailyDocumentMachinesAsync(
+        AppDbContext db, InventoryTenantScope scope, IEnumerable<ProductionQuickEntryAction> actions, CancellationToken ct)
+    {
+        var ids = actions.Where(x => x.DocumentKind == ProductionQuickEntryDocumentKinds.DailyOutput
+                && x.AuthoritativeDocumentId.HasValue)
+            .Select(x => x.AuthoritativeDocumentId!.Value).Distinct().ToArray();
+        if (ids.Length == 0) return [];
+
+        return await db.ProductionOutputs.AsNoTracking()
+            .Where(x => ids.Contains(x.Uid) && x.CompanyCode == scope.CompanyCode && x.BranchCode == scope.BranchCode)
+            .Select(x => new DailyDocumentMachines(x.Uid, x.WorkOrderOperationId, x.DocumentRevision,
+                x.PlannedMachineCode, x.ActualMachineCode, x.RowVersion))
+            .ToDictionaryAsync(x => x.DocumentId, ct);
+    }
+
+    private static string? ReadConfirmedDailyMachine(ProductionQuickEntryAction action)
+    {
+        if (action.DocumentKind != ProductionQuickEntryDocumentKinds.DailyOutput) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<FrozenDailyOutputPayload>(action.FrozenPayloadJson, JsonOptions)?.ActualMachineCode;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static QuickEntryActionResult MapActionResult(ProductionQuickEntryAction action, IReadOnlyList<string> warnings,
+        IReadOnlyDictionary<long, DailyDocumentMachines> machines)
     {
         string? url = null;
+        DailyDocumentMachines? documentMachines = null;
         if (action.AuthoritativeDocumentId is long docId)
         {
             var isNew = string.Equals(action.CurrentDocumentStatus, "NEW", StringComparison.OrdinalIgnoreCase);
             url = action.DocumentKind == ProductionQuickEntryDocumentKinds.DailyOutput
                 ? $"/planning/daily-production/{(isNew ? "edit" : "view")}/{docId}"
                 : $"/planning/finished-good-receipts/{docId}/{(isNew ? "edit" : "view")}";
+            if (action.DocumentKind == ProductionQuickEntryDocumentKinds.DailyOutput
+                && machines.TryGetValue(docId, out var document) && document.OperationId == action.WorkOrderOperationId)
+                documentMachines = document;
         }
+
+        var hasSavedMachines = documentMachines is not null && action.CurrentRowVersion is { Length: > 0 } currentVersion
+            && documentMachines.RowVersion.SequenceEqual(currentVersion);
+        var isConfirmedRevision = hasSavedMachines && documentMachines!.Revision == action.ConfirmedDocumentRevision
+            && action.Status is ProductionQuickEntryActionStatuses.DraftSaved or ProductionQuickEntryActionStatuses.Posted;
 
         return new QuickEntryActionResult
         {
@@ -1909,6 +1953,10 @@ public sealed class ProductionQuickEntryService : IProductionQuickEntryService
             WorkOrderNo = action.WorkOrderNo,
             WorkOrderOperationId = action.WorkOrderOperationId,
             OperationCode = action.OperationCode,
+            PlannedMachineCode = documentMachines?.Planned,
+            ActualMachineCode = isConfirmedRevision ? documentMachines!.Actual : ReadConfirmedDailyMachine(action),
+            SavedActualMachineCode = hasSavedMachines ? documentMachines?.Actual : null,
+            HasSavedMachineDetails = hasSavedMachines,
             WorkCentreCode = action.WorkCentreCode,
             EffectiveDate = action.EffectiveDate,
             Status = action.Status,

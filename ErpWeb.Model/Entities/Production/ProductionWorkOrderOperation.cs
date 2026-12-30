@@ -100,6 +100,9 @@ public class ProductionWorkOrderOperation
     /// <summary>Plant-local planned completion (plan §6.5).</summary>
     public DateTime? PlannedCompletionDateTime { get; set; }
 
+    /// <summary>Optional machine option for the remaining reservation on this operation.</summary>
+    public long? RemainingScheduleMachineId { get; set; }
+
     // Execution projections. May only be updated from posted source facts.
     public decimal InputQty { get; set; }
     public decimal ProcessedQty { get; set; }

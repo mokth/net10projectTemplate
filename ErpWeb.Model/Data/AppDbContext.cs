@@ -1,3 +1,4 @@
+using ErpWeb.Model.Configurations.Production;
 using ErpWeb.Model.Entities;
 using ErpWeb.Model.Entities.CustomerProfile;
 using ErpWeb.Model.Entities.Inventory;
@@ -416,6 +417,8 @@ public class AppDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+        if (Database.IsSqlServer())
+            ProductionWorkOrderOperationConfiguration.ConfigureSqlServerSchedulingReference(modelBuilder);
 
         // SQL Server rowversion is DB-generated. SQLite (tests) has no equivalent — send CLR value.
         // Also strip SQL Server-specific filtered index expressions that are invalid in SQLite.

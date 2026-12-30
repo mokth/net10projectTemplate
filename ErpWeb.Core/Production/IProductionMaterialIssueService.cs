@@ -163,6 +163,7 @@ public sealed class ProductionMaterialIssueDocumentLine
     public long WorkOrderMaterialId { get; init; }
     public short InventoryLineNo { get; init; }
     public string ItemCode { get; init; } = string.Empty;
+    public string? ItemDescription { get; init; }
     public decimal IssueQty { get; init; }
     public string Uom { get; init; } = string.Empty;
     public decimal BaseQty { get; init; }
