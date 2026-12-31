@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using ErpWeb.Core.Menus;
 using ErpWeb.Core.Purchase;
 using ErpWeb.Model.Entities.Purchase;
 using ErpWeb.UI.Components.Pages;
@@ -13,6 +14,7 @@ namespace ErpWeb.UI.Purchase.Transactions;
 public partial class PoSourcingWorkbench : PageBase
 {
     [Inject] private IPoSourcingService SourcingService { get; set; } = default!;
+    [Inject] private IAccessRightService AccessRights { get; set; } = default!;
     [Inject] private EntryPostSaveNoticeService PostSaveNotices { get; set; } = default!;
 
     [Parameter] public string Mode { get; set; } = "new";
@@ -32,6 +34,8 @@ public partial class PoSourcingWorkbench : PageBase
     protected PoSourcingLookupsDto Lookups { get; set; } = new();
     protected PoSourcingDocumentDto? Document { get; set; }
     protected PoSourcingComparisonDto? Comparison { get; set; }
+    protected bool CanOpenSupplierPerformance;
+    protected PoSupplierPerformanceQuery? SupplierPerformanceQuery;
 
     protected string SourceType { get; set; } = PoSourcingSourceTypes.Direct;
     protected DateTime RequestDate { get; set; } = DateTime.Today;
@@ -95,12 +99,41 @@ public partial class PoSourcingWorkbench : PageBase
     protected PoSourcingAwardDto? LatestApprovedAward =>
         Awards.FirstOrDefault(a => a.Status == PoSourcingAwardStatuses.Approved);
 
+    protected bool CanCompareSupplierLine(string? item, bool oneTime) =>
+        CanOpenSupplierPerformance && !oneTime && !string.IsNullOrWhiteSpace(item);
+
+    protected void OpenSupplierPerformance(string? item, bool oneTime, long lineId)
+    {
+        if (IsDirty && Lines.FirstOrDefault(line => line.SourcingLineId == lineId && lineId > 0) is { } draftLine)
+        {
+            item = draftLine.ItemCode;
+            oneTime = draftLine.OneTimeItemYn;
+        }
+        if (!CanCompareSupplierLine(item, oneTime)) return;
+        var saved = !IsDirty && !IsNew && lineId > 0 && SourcingId is > 0;
+        SupplierPerformanceQuery = new()
+        {
+            Mode = PoSupplierPerformanceMode.ByItem,
+            Origin = PoSupplierPerformanceOrigin.Rfq,
+            ItemCode = item,
+            SourcingId = saved ? SourcingId : null,
+            SourcingLineId = saved ? lineId : null
+        };
+    }
+
+    protected void OnSupplierPerformanceVisibilityChanged(bool visible)
+    {
+        if (!visible) SupplierPerformanceQuery = null;
+    }
+
     protected override async Task OnParametersSetAsync()
     {
         IsLoading = true;
         ErrorMessage = null;
         StatusMessage = null;
         ConfirmDiscardVisible = false;
+        SupplierPerformanceQuery = null;
+        CanOpenSupplierPerformance = false;
         _openedFromPostSave = false;
         ValidationErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -113,6 +146,7 @@ public partial class PoSourcingWorkbench : PageBase
         }
 
         Lookups = lookupRes.Lookups;
+        CanOpenSupplierPerformance = await AccessRights.CanAccessAsync(MenuCodes.PurchaseSupplierTransaction);
         BaseCurrency = Lookups.BaseCurrency;
 
         if (!IsNew && SourcingId is long id && id > 0)

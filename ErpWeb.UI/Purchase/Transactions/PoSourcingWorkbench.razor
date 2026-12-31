@@ -2,6 +2,7 @@
 @page "/purchase/sourcing/{Mode:regex(^(new|edit|view)$)}/{SourcingId:long}"
 
 @using ErpWeb.Model.Entities.Purchase
+@using ErpWeb.UI.Purchase.Inquiry
 @inherits PageBase
 
 <PageTitle>@PageHeading</PageTitle>
@@ -260,6 +261,19 @@
                             <DxGridDataColumn FieldName="@nameof(PoSourcingLineDto.LineNo)" Caption="#" Width="65px" />
                             <DxGridDataColumn FieldName="@nameof(PoSourcingLineDto.SourcePrNo)" Caption="Source PR" Width="130px" />
                             <DxGridDataColumn FieldName="@nameof(PoSourcingLineDto.ItemCode)" Caption="Item Code" Width="150px" />
+                            @if (CanOpenSupplierPerformance && (IsNew || IsDirty))
+                            {
+                                <DxGridDataColumn Caption="Supplier evidence" Width="145px" AllowSort="false">
+                                    <CellDisplayTemplate>
+                                        @{ var item = (PoSourcingLineDto)context.DataItem; }
+                                        @if (CanCompareSupplierLine(item.ItemCode, item.OneTimeItemYn))
+                                        {
+                                            <button type="button" class="btn btn-link p-0"
+                                                    @onclick="() => OpenSupplierPerformance(item.ItemCode, item.OneTimeItemYn, item.SourcingLineId)">Performance</button>
+                                        }
+                                    </CellDisplayTemplate>
+                                </DxGridDataColumn>
+                            }
                             <DxGridDataColumn FieldName="@nameof(PoSourcingLineDto.ItemDescription)" Caption="Description" MinWidth="220" />
                             <DxGridDataColumn FieldName="@nameof(PoSourcingLineDto.RequestedPurchaseQty)" Caption="Req Qty" DisplayFormat="n4" Width="120px" />
                             <DxGridDataColumn FieldName="@nameof(PoSourcingLineDto.RequestedPurchaseUom)" Caption="UOM" Width="90px" />
@@ -441,6 +455,11 @@
                                             <td>
                                                 <strong>#@lineRow.LineNo @(lineRow.ICode ?? "FREE-TEXT")</strong>
                                                 <div>@lineRow.Description</div>
+                                                @if (CanCompareSupplierLine(lineRow.ICode, lineRow.OneTimeItemYn))
+                                                {
+                                                    <button type="button" class="btn btn-link p-0"
+                                                            @onclick="() => OpenSupplierPerformance(lineRow.ICode, lineRow.OneTimeItemYn, lineRow.SourcingLineId)">Performance</button>
+                                                }
                                                 @if (lineRow.OnlyOneSupplierQuoted)
                                                 {
                                                     <span class="posrc-badge posrc-badge--warn">Single Quote</span>
@@ -636,6 +655,18 @@
                 </FooterContentTemplate>
             </DxPopup>
         }
+
+        <DxPopup HeaderText="Supplier performance and prices"
+                 CloseOnOutsideClick="false"
+                 Width="92vw" CssClass="common-popup"
+                 Visible="@(SupplierPerformanceQuery is not null)" VisibleChanged="OnSupplierPerformanceVisibilityChanged">
+            <Content>
+                @if (SupplierPerformanceQuery is { } performance)
+                {
+                    <PoSupplierComparison InitialQuery="@performance" Embedded="true" />
+                }
+            </Content>
+        </DxPopup>
 
         <DxPopup HeaderText="RFQ Item Line"
                  CloseOnOutsideClick="false"

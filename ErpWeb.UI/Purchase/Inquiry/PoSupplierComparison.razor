@@ -1,0 +1,416 @@
+@using ErpWeb.Core.Purchase
+@using ErpWeb.UI.Purchase.Lookups
+@using static ErpWeb.Core.Purchase.PoSupplierPerformanceMetric
+
+<div class="supplier-comparison" aria-busy="@_busy.ToString().ToLowerInvariant()">
+    <div class="supplier-comparison__criteria">
+        @if (!Embedded)
+        {
+            <label>
+                View
+                <select class="form-select" value="@(IsByItem ? "item" : "supplier")" @onchange="ChangeModeAsync">
+                    <option value="item">By item</option>
+                    <option value="supplier">By supplier</option>
+                </select>
+            </label>
+            @if (!IsByItem)
+            {
+                <label>
+                    Find a supplier
+                    <input class="form-control" type="search" placeholder="Code or name" @onchange="SearchSuppliersAsync" />
+                </label>
+                <div class="supplier-comparison__field">
+                    <span>Supplier</span>
+                    <IvCodeComboBox Data="@_supplierOptions" Value="@_criteria.SupplierCode" NullText="Select a supplier"
+                                    ValueChanged="@((string? value) => SetCriteria(_criteria with { SupplierCode = value }))" />
+                </div>
+            }
+            <div class="supplier-comparison__field">
+                <span>@(IsByItem ? "Purchasing item" : "Item filter")</span>
+                <button type="button" class="btn btn-outline-secondary" @onclick="() => _itemSearchOpen = true">
+                    @(_criteria.ItemCode ?? "Find an item")
+                </button>
+            </div>
+        }
+        else
+        {
+            <div class="supplier-comparison__field">
+                <span>@(IsByItem ? "Purchasing item" : "Supplier")</span>
+                <strong>@(IsByItem ? _criteria.ItemCode : _criteria.SupplierCode)</strong>
+            </div>
+        }
+        <label>
+            From
+            <input class="form-control" type="date" value="@DateValue(_criteria.DateFrom)"
+                   @onchange="args => SetCriteria(_criteria with { DateFrom = ReadDate(args) })" />
+        </label>
+        <label>
+            Through
+            <input class="form-control" type="date" value="@DateValue(_criteria.DateTo)"
+                   @onchange="args => SetCriteria(_criteria with { DateTo = ReadDate(args) })" />
+        </label>
+        @if (IsByItem && !IsSavedRfq)
+        {
+            <label>
+                Quantity
+                <input class="form-control" type="number" min="0.0001" step="0.0001" value="@_criteria.RequestedQty"
+                       @onchange="args => SetCriteria(_criteria with { RequestedQty = ReadQuantity(args) })" />
+            </label>
+            <label>
+                Purchase UOM
+                <input class="form-control" value="@_criteria.RequestedUom" maxlength="24"
+                       @onchange="args => SetCriteria(_criteria with { RequestedUom = args.Value?.ToString() })" />
+            </label>
+            <label>
+                Required by
+                <input class="form-control" type="date" value="@DateValue(_criteria.RequiredDate)"
+                       @onchange="args => SetCriteria(_criteria with { RequiredDate = ReadDate(args) })" />
+            </label>
+            <label>
+                Comparison currency
+                <input class="form-control" value="@_criteria.Currency" maxlength="12"
+                       @onchange="args => SetCriteria(_criteria with { Currency = args.Value?.ToString() })" />
+            </label>
+            <label>
+                Preferred term code
+                <input class="form-control" value="@_criteria.PreferredTerm" maxlength="30"
+                       @onchange="args => SetCriteria(_criteria with { PreferredTerm = args.Value?.ToString() })" />
+            </label>
+        }
+    </div>
+
+    <div class="supplier-comparison__actions">
+        <div role="group" aria-label="Date presets" class="supplier-comparison__actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ChooseRange(3)">3 months</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ChooseRange(6)">6 months</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ChooseRange(12)">12 months</button>
+        </div>
+        <button type="button" class="btn btn-primary" disabled="@(!HasSelection || _busy)" @onclick="LoadAsync">
+            @(_summary is null ? "Run inquiry" : "Refresh")
+        </button>
+        @if (!Embedded)
+        {
+            <button type="button" class="btn btn-outline-secondary" @onclick="ClearCriteria">Clear</button>
+            @if (_canOpenRfq)
+            {
+                <a href="@(Navigation.Resolve("/purchase/sourcing"))">Find an RFQ</a>
+            }
+        }
+        @if (!IsByItem && !string.IsNullOrWhiteSpace(_criteria.ItemCode))
+        {
+            <button type="button" class="btn btn-outline-primary" disabled="@_busy" @onclick="ShowPeersAsync">Compare this item</button>
+        }
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-warning mt-3" role="alert">@_error</div>
+    }
+    @if (_busy)
+    {
+        <p role="status" class="supplier-comparison__context">Reading supplier evidence…</p>
+    }
+    else if (!HasSelection)
+    {
+        <p class="supplier-comparison__context">@(IsByItem ? "Select a purchasing item to compare suppliers." : "Select a supplier to view its evidence.")</p>
+    }
+
+    @if (_summary is { } summary)
+    {
+        <p class="supplier-comparison__context">
+            Branch <strong>@summary.Branch</strong> · @summary.Query.DateFrom?.ToString("dd MMM yyyy") to @summary.Query.DateTo?.ToString("dd MMM yyyy")
+            · refreshed @summary.CapturedAt.ToLocalTime().ToString("HH:mm")
+            @if (summary.EffectiveScenario is { } scenario)
+            {
+                <span> · saved RFQ quantity @scenario.RequestedQty @scenario.RequestedUom</span>
+            }
+        </p>
+        @if (_criteria.Origin == PoSupplierPerformanceOrigin.Rfq && !IsSavedRfq)
+        {
+            <p class="supplier-comparison__context">The draft RFQ shows purchase and supplier history.</p>
+        }
+        @if (summary.ExcelSections.Count > 0 || summary.PdfSections.Count > 0)
+        {
+            <div class="supplier-comparison__actions mb-3" aria-label="Export supplier evidence">
+                @foreach (var format in ExportFormats)
+                {
+                    var allowed = AllowedSections(summary, format);
+                    if (allowed.Count == 0)
+                        continue;
+
+                    var exportSelection = _exportSections[format];
+                    var label = format == PoSupplierPerformanceFileType.Excel ? "Excel" : "PDF";
+                    var extension = format == PoSupplierPerformanceFileType.Excel ? "xlsx" : "pdf";
+                    var formId = $"{_exportFormId}-{extension}";
+                    <details @key="format">
+                        <summary>Export @label</summary>
+                        <form id="@formId" method="post" action="@Navigation.Resolve($"/purchase/inquiry/supplier-performance/export/{extension}")"
+                              @onsubmit="() => DownloadAsync(formId)" @onsubmit:preventDefault>
+                            <AntiforgeryToken />
+                            <input type="hidden" name="payload" value="@ExportPayload(summary, format, exportSelection)" />
+                            <fieldset disabled="@(_busy || _exportBusy)">
+                                <legend class="small">Sections for @label</legend>
+                                @foreach (var section in allowed)
+                                {
+                                    <label class="d-block small">
+                                        <input type="checkbox" checked="@exportSelection.Contains(section)"
+                                               @onchange="args => SelectExportSection(exportSelection, section, args)" />
+                                        @SectionLabel(section)
+                                    </label>
+                                }
+                                <button class="btn btn-sm btn-outline-primary mt-2" type="submit" disabled="@(exportSelection.Count == 0)">
+                                    Download @label
+                                </button>
+                            </fieldset>
+                        </form>
+                    </details>
+                }
+            </div>
+        }
+        @if (_exportBusy)
+        {
+            <p role="status">Preparing supplier evidence download…</p>
+        }
+        @if (summary.Suppliers.Count == 0)
+        {
+            <p role="status">No authorized evidence matches this selection.</p>
+        }
+        else if (IsByItem)
+        {
+            <div class="supplier-comparison__grid" tabindex="0" aria-label="Supplier comparison">
+                <DxGrid Data="@summary.Suppliers" KeyFieldName="@nameof(PoSupplierPerformanceCandidate.Key)"
+                        PageSize="15" ShowGroupPanel="false" AllowSort="false" TextWrapEnabled="true">
+                    <Columns>
+                        <DxGridDataColumn Caption="Supplier" FieldName="@nameof(PoSupplierPerformanceCandidate.Name)"
+                                          Width="195px" FixedPosition="GridColumnFixedPosition.Left">
+                            <CellDisplayTemplate>
+                                @{ var supplier = (PoSupplierPerformanceCandidate)context.DataItem; }
+                                <button class="btn btn-link p-0 text-start" type="button" @onclick="() => SelectSupplier(supplier)">
+                                    @supplier.Name
+                                </button>
+                                @if (!string.IsNullOrWhiteSpace(supplier.SupplierCode) && supplier.Name != supplier.SupplierCode)
+                                {
+                                    <div class="small text-muted">@supplier.SupplierCode</div>
+                                }
+                                @if (supplier.SupplierCode is not null && string.Equals(supplier.SupplierCode, _criteria.SupplierCode, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <div class="small text-muted">Current supplier</div>
+                                }
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn Caption="Price evidence" Width="190px">
+                            <CellDisplayTemplate>
+                                @{ var price = PriceSection((PoSupplierPerformanceCandidate)context.DataItem); }
+                                <strong>@ResultText(price, ComparableUnitPrice, LatestPrice, ListedPrice)</strong>
+                                @if (price is not null)
+                                {
+                                    <div class="small text-muted">@SectionLabel(price.Section)</div>
+                                }
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn Caption="Estimated total" Width="145px">
+                            <CellDisplayTemplate>@ResultText(PriceSection((PoSupplierPerformanceCandidate)context.DataItem), LandedTotal)</CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn Caption="Expected date" Width="145px">
+                            <CellDisplayTemplate>@ResultText(PriceSection((PoSupplierPerformanceCandidate)context.DataItem), ExpectedDate)</CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn Caption="OTIF" Width="135px">
+                            <CellDisplayTemplate>
+                                @{ var delivery = Section((PoSupplierPerformanceCandidate)context.DataItem, PoSupplierPerformanceSection.Delivery); }
+                                @ResultText(delivery, Otif)
+                                @if (delivery?.Figures.FirstOrDefault(figure => figure.Metric == Otif)?.Denominator is int count)
+                                {
+                                    <div class="small text-muted">@count due lines</div>
+                                }
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn Caption="Incoming QA" Width="145px">
+                            <CellDisplayTemplate>@ResultText(Section((PoSupplierPerformanceCandidate)context.DataItem, PoSupplierPerformanceSection.Quality), CleanCases)</CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn Caption="Return incidence" Width="145px">
+                            <CellDisplayTemplate>@ResultText(Section((PoSupplierPerformanceCandidate)context.DataItem, PoSupplierPerformanceSection.Returns), ReturnIncidence)</CellDisplayTemplate>
+                        </DxGridDataColumn>
+                        <DxGridDataColumn Caption="Purchase fit" Width="150px">
+                            <CellDisplayTemplate>
+                                @(Section((PoSupplierPerformanceCandidate)context.DataItem, PoSupplierPerformanceSection.PurchaseFit)?.Grade?.Letter ?? "Insufficient evidence")
+                            </CellDisplayTemplate>
+                        </DxGridDataColumn>
+                    </Columns>
+                </DxGrid>
+            </div>
+        }
+    }
+
+    @if (_selected is { } selected)
+    {
+        <section class="supplier-comparison__supplier" aria-label="Supplier evidence">
+            <h2>@selected.Name</h2>
+            <div class="supplier-comparison__cards">
+                @foreach (var section in selected.Sections.Where(value => value.State != PoSupplierPerformanceState.NotApplicable))
+                {
+                    <article class="supplier-comparison__measure">
+                        <h3>@SectionLabel(section.Section)</h3>
+                        @if (section.Grade is { } grade)
+                        {
+                            @if (grade.Letter is not null)
+                            {
+                                <strong>@grade.Letter · @grade.Score?.ToString("0.00")</strong>
+                                <details>
+                                    <summary>How calculated</summary>
+                                    <ul>
+                                        @foreach (var component in grade.Components)
+                                        {
+                                            <li>@component.Name · @component.Value.ToString("0.##")% · weight @component.Weight · @component.SampleCount samples</li>
+                                        }
+                                    </ul>
+                                </details>
+                            }
+                            else
+                            {
+                                <span class="text-muted">@grade.Reason</span>
+                            }
+                        }
+                        else if (section.Figures.Count == 0)
+                        {
+                            <span class="text-muted">@StateText(section.State)</span>
+                        }
+                        @if (section.Grade is null)
+                        {
+                            <div class="supplier-comparison__figures">
+                                @foreach (var figure in section.Figures)
+                                {
+                                    <button type="button" class="supplier-comparison__figure"
+                                            disabled="@(section.EvidenceCount == 0 || _busy)"
+                                            @onclick="() => OpenDetailsAsync(section, figure.Metric)">
+                                        <span>@MetricLabel(figure.Metric)</span>
+                                        <strong>@FigureText(figure)</strong>
+                                        @if (figure.Denominator is int denominator && figure.Numerator is int numerator)
+                                        {
+                                            <span>@numerator of @denominator</span>
+                                        }
+                                    </button>
+                                }
+                            </div>
+                        }
+                        @if (section.Note is not null && section.Note != section.Grade?.Reason)
+                        {
+                            <p class="small text-muted mb-0">@section.Note</p>
+                        }
+                        @if (section.EvidenceCount > 0 && section.State != PoSupplierPerformanceState.Restricted)
+                        {
+                            <button type="button" class="btn btn-sm btn-link px-0" disabled="@_busy"
+                                    @onclick="() => OpenDetailsAsync(section)">View evidence (@section.EvidenceCount)</button>
+                        }
+                    </article>
+                }
+            </div>
+            @if (_trendSeries.Length > 0)
+            {
+                <section class="supplier-comparison__trends">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" aria-expanded="@_showTrends.ToString().ToLowerInvariant()"
+                            @onclick="() => _showTrends = !_showTrends">Monthly trends</button>
+                    @if (_showTrends)
+                    {
+                        var series = _trendSeries[_trendIndex];
+                        var section = Section(selected, series.Section);
+                        <label class="d-block mt-2">
+                            Monthly measure
+                            <select class="form-select" @bind="_trendIndex">
+                                @for (var index = 0; index < _trendSeries.Length; index++)
+                                {
+                                    <option value="@index">@_trendSeries[index].Label</option>
+                                }
+                            </select>
+                        </label>
+                        <div aria-label="@series.Label" class="my-2">
+                            <DxChart @key="series" T="TrendPoint" Data="@series.Points" Width="100%" Height="240px"
+                                     LabelOverlap="ChartLabelOverlap.Hide">
+                                <DxChartLineSeries T="TrendPoint" TArgument="DateTime" TValue="decimal"
+                                                   ArgumentField="@((TrendPoint point) => point.Month)"
+                                                   ValueField="@((TrendPoint point) => point.Value)" Name="@series.Label">
+                                    <DxChartSeriesPoint Visible="true" />
+                                </DxChartLineSeries>
+                                <DxChartLegend Visible="false" />
+                                <DxChartTooltip Enabled="true" />
+                            </DxChart>
+                        </div>
+                        <div class="supplier-comparison__months">
+                            @if (section is not null)
+                            {
+                                @foreach (var point in series.Points)
+                                {
+                                    <button type="button" class="supplier-comparison__figure" disabled="@_busy"
+                                            @onclick="() => OpenDetailsAsync(section, series.Metric, point.Month, trendUnit: series.DetailUnit)">
+                                        <span>@point.Month.ToString("MMM yyyy")</span>
+                                        <strong>@FigureText(point.Figure)</strong>
+                                    </button>
+                                }
+                            }
+                        </div>
+                    }
+                </section>
+            }
+        </section>
+    }
+
+    @if (_section is { } current && _detail is { } detail)
+    {
+        <section class="supplier-comparison__detail" aria-label="Supporting documents">
+            <h3>@SectionLabel(current.Section) · @(_detailMetric.HasValue ? MetricLabel(_detailMetric.Value) : "Evidence")</h3>
+            @if (_detailMonth is DateTime selectedMonth)
+            {
+                <p class="small text-muted">@selectedMonth.ToString("MMMM yyyy")</p>
+            }
+            @if (detail.TotalCount == 0)
+            {
+                <p role="status">No supporting rows match this measure.</p>
+            }
+            else
+            {
+                <div class="supplier-comparison__grid" tabindex="0" aria-label="Supporting evidence grid">
+                    <DxGrid Data="@detail.Rows" PageSize="@EvidencePageSize" AllowSort="false" PagerVisible="false" TextWrapEnabled="true">
+                        <Columns>
+                            <DxGridDataColumn Caption="Document" Width="175px" FixedPosition="GridColumnFixedPosition.Left">
+                                <CellDisplayTemplate>
+                                    @{ var row = (PoSupplierPerformanceEvidence)context.DataItem; }
+                                    @if (DocumentHref(row) is { } href)
+                                    {
+                                        <a href="@href" target="_blank" rel="noopener">@row.DocumentType @row.DocumentNo</a>
+                                    }
+                                    else if (row.DocumentNo is not null)
+                                    {
+                                        <span title="Document view unavailable">@row.DocumentType @row.DocumentNo</span>
+                                    }
+                                    else
+                                    {
+                                        <span>@row.Key</span>
+                                    }
+                                </CellDisplayTemplate>
+                            </DxGridDataColumn>
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.Date)" DisplayFormat="dd MMM yyyy" Width="120px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.ItemCode)" Caption="Item" Width="115px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.Quantity)" DisplayFormat="0.####" Width="105px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.Uom)" Caption="UOM" Width="75px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.Amount)" DisplayFormat="0.####" Width="115px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.Currency)" Width="90px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.UnitPrice)" Caption="Unit price" DisplayFormat="0.######" Width="115px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.Note)" Caption="Evidence note" Width="210px" />
+                            <DxGridDataColumn FieldName="@nameof(PoSupplierPerformanceEvidence.Basis)" Width="200px" />
+                        </Columns>
+                    </DxGrid>
+                </div>
+                <div class="supplier-comparison__actions" aria-label="Evidence paging">
+                    <button class="btn btn-sm btn-outline-secondary" type="button" disabled="@(_busy || _detailOffset == 0)"
+                            @onclick="() => MovePageAsync(-1)">Previous</button>
+                    <span>@(_detailOffset + 1)–@(_detailOffset + detail.Rows.Count) of @detail.TotalCount</span>
+                    <button class="btn btn-sm btn-outline-secondary" type="button"
+                            disabled="@(_busy || _detailOffset + EvidencePageSize >= detail.TotalCount)"
+                            @onclick="() => MovePageAsync(1)">Next</button>
+                </div>
+            }
+        </section>
+    }
+</div>
+
+<PoPurchasingItemSearchPopup @bind-Visible="_itemSearchOpen" Selected="PickItem" IncludeIndirect="false"
+                            ShowUnitPrice="false" InitialSearchText="@_criteria.ItemCode" MenuCode="@MenuCodes.PurchaseSupplierTransaction" />

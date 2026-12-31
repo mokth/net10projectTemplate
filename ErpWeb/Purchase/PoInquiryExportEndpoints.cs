@@ -44,6 +44,7 @@ public static class PoInquiryExportEndpoints
         endpoints.MapGet("/purchase/inquiry/workbench/overdue-export", ExportWorkbenchOverdueAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/inquiry/workbench/due-export", ExportWorkbenchDueSoonAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
         endpoints.MapGet("/purchase/inquiry/workbench/rni-export", ExportWorkbenchRniAsync).RequireAuthorization(ErpAuthPolicies.ErpAccess);
+        PoSupplierPerformanceExportEndpoints.Map(endpoints);
         return endpoints;
     }
 

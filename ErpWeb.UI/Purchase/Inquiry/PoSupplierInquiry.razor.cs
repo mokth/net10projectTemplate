@@ -11,6 +11,10 @@ namespace ErpWeb.UI.Purchase.Inquiry;
 /// </summary>
 public partial class PoSupplierInquiry : PoInquiryPageBase
 {
+    protected string PerformanceHref => Navigation.Resolve(string.IsNullOrWhiteSpace(SuppCode)
+        ? "/purchase/inquiry/supplier-performance"
+        : $"/purchase/inquiry/supplier-performance?supplier={Uri.EscapeDataString(SuppCode.Trim())}");
+
     protected PoInquiryGridDataSource<PoSupplierTransactionRow> DataSource { get; private set; } = default!;
 
     protected IReadOnlyList<PoSupplierPurchaseHistoryRow> HistoryRows { get; set; } = [];

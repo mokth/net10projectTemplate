@@ -1,0 +1,48 @@
+.supplier-comparison { min-width: 0; }
+.supplier-comparison__criteria {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: .75rem 1rem;
+    align-items: end;
+}
+.supplier-comparison__criteria label,
+.supplier-comparison__field { display: grid; gap: .25rem; align-content: end; font-size: .875rem; }
+.supplier-comparison__actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .6rem; }
+.supplier-comparison__actions .supplier-comparison__actions { margin: 0; }
+.supplier-comparison__context { margin: 1rem 0 .65rem; color: var(--bs-secondary-color, #536174); }
+.supplier-comparison__grid { width: 100%; overflow-x: auto; }
+.supplier-comparison__supplier, .supplier-comparison__detail { margin-top: 1.25rem; }
+.supplier-comparison__supplier h2 { font-size: 1.2rem; }
+.supplier-comparison h3 { font-size: 1rem; margin: 0 0 .4rem; }
+.supplier-comparison__cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: .75rem;
+}
+.supplier-comparison__measure, .supplier-comparison__trends {
+    border: 1px solid var(--bs-border-color, #d7e0ea);
+    border-radius: .55rem;
+    padding: .75rem;
+}
+.supplier-comparison__trends { margin-top: .75rem; }
+.supplier-comparison__trends h3 { margin-top: .75rem; }
+.supplier-comparison__figures, .supplier-comparison__months { display: flex; flex-wrap: wrap; gap: .4rem; }
+.supplier-comparison__figure {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: .15rem;
+    background: var(--bs-tertiary-bg, #f3f6fa);
+    color: inherit;
+    border: 1px solid transparent;
+    padding: .35rem .5rem;
+    border-radius: .35rem;
+    text-align: left;
+    font-size: .8rem;
+}
+.supplier-comparison__figure:not(:disabled):hover,
+.supplier-comparison__figure:focus-visible { border-color: var(--bs-primary, #0d6efd); }
+.supplier-comparison__figure strong { font-size: .95rem; }
+@media (max-width: 480px) {
+    .supplier-comparison__criteria { grid-template-columns: minmax(0, 1fr); }
+}

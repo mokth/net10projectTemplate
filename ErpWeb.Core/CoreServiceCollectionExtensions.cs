@@ -421,6 +421,8 @@ public static class CoreServiceCollectionExtensions
 
         // Purchase Inquiry — read-only operational grids (plans/Procurement-Inquiry-Assessment.md Phase 1).
         services.AddScoped<IPoPurchaseInquiryService, PoPurchaseInquiryService>();
+        services.AddDataProtection();
+        services.AddScoped<IPoSupplierPerformanceService, PoSupplierPerformanceService>();
         services.AddScoped<IPoPriceBenchmarkService, PoPriceBenchmarkService>();
         services.AddScoped<IPoDeliveryFollowUpService, PoDeliveryFollowUpService>();
         services.AddScoped<IPoProcurementKpiService, PoProcurementKpiService>();

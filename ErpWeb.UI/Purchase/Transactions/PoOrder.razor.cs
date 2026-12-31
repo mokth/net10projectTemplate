@@ -37,6 +37,8 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
     protected bool OptionalHeaderExpanded;
     protected bool IsUploadingAttachment;
     protected bool PopupVisible;
+    protected bool CanOpenSupplierPerformance;
+    protected PoSupplierPerformanceQuery? SupplierPerformanceQuery;
     protected bool PrPickerVisible;
     protected bool ConfirmDiscardVisible;
     protected bool ConfirmSupplierChangeVisible;
@@ -322,8 +324,41 @@ public partial class PoOrder : CommercialPageBase, IAsyncDisposable
         }
 
         _loadedKey = key;
+        SupplierPerformanceQuery = null;
+        CanOpenSupplierPerformance = await AccessRights.CanAccessAsync(MenuCodes.PurchaseSupplierTransaction, _cts.Token);
         LoadAntiforgeryToken();
         await LoadAsync();
+    }
+
+    protected bool CanCompareSupplierLine(PoOrderLineVm line) =>
+        CanOpenSupplierPerformance && !IsSubconPo && line.OneTime != true
+        && !PoOrderCalc.IsServiceIType(line.IType) && !string.IsNullOrWhiteSpace(line.ICode);
+
+    protected void OpenSupplierPerformance()
+    {
+        if (!CanOpenSupplierPerformance || string.IsNullOrWhiteSpace(VendCode)) return;
+        SupplierPerformanceQuery = new()
+        {
+            Mode = PoSupplierPerformanceMode.BySupplier, Origin = PoSupplierPerformanceOrigin.PurchaseOrder,
+            SupplierCode = VendCode
+        };
+    }
+
+    protected void CompareSupplierLine(PoOrderLineVm line)
+    {
+        if (!CanCompareSupplierLine(line)) return;
+        SupplierPerformanceQuery = new()
+        {
+            Mode = PoSupplierPerformanceMode.ByItem, Origin = PoSupplierPerformanceOrigin.PurchaseOrder,
+            SupplierCode = VendCode, ItemCode = line.ICode, RequestedUom = line.PurchaseUom,
+            RequestedQty = line.PoPurQty > 0m && !string.IsNullOrWhiteSpace(line.PurchaseUom) ? line.PoPurQty : null,
+            RequiredDate = line.EtaDate, Currency = line.CurCode
+        };
+    }
+
+    protected void OnSupplierPerformanceVisibilityChanged(bool visible)
+    {
+        if (!visible) SupplierPerformanceQuery = null;
     }
 
     public async ValueTask DisposeAsync()

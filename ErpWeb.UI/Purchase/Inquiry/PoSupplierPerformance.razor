@@ -1,0 +1,18 @@
+@page "/purchase/inquiry/supplier-performance"
+@inherits PoInquiryPageBase
+
+<PageTitle>Supplier Performance &amp; Prices</PageTitle>
+
+<MenuAuthorize MenuCode="@MenuCodes.PurchaseSupplierTransaction">
+    <main class="iv-page">
+        <header class="iv-hero">
+            <div class="iv-hero__copy">
+                <h1 class="iv-title">Supplier Performance &amp; Prices</h1>
+                <a href="@Navigation.Resolve("/purchase/inquiry/supplier")">Back to Supplier Transactions</a>
+            </div>
+        </header>
+        <section class="iv-card">
+            <PoSupplierComparison InitialQuery="@InitialQuery" />
+        </section>
+    </main>
+</MenuAuthorize>

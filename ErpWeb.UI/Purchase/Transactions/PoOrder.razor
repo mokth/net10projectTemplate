@@ -3,6 +3,7 @@
 @page "/purchase/orders/view/{PoNo}/{PoRelNo:int}"
 
 @inherits CommercialPageBase
+@using ErpWeb.UI.Purchase.Inquiry
 
 <PageTitle>@PageHeading</PageTitle>
 
@@ -45,6 +46,11 @@ else
                     <span>Total</span>
                     <strong>@Total.ToString("n2")</strong>
                 </div>
+                @if (CanOpenSupplierPerformance && !string.IsNullOrWhiteSpace(VendCode))
+                {
+                    <button type="button" class="btn btn-outline-secondary btn-sm"
+                            @onclick="OpenSupplierPerformance">View performance</button>
+                }
             </header>
 
             @if (Revisions.Count > 0)
@@ -563,6 +569,11 @@ else
                                 <div class="sdoc-cell-stack">
                                     <span class="sdoc-cell-stack__primary">@itemLine.ICode</span>
                                     <span class="sdoc-cell-stack__secondary">@itemLine.IDesc</span>
+                                    @if (CanCompareSupplierLine(itemLine))
+                                    {
+                                        <button type="button" class="btn btn-link p-0 text-start"
+                                                @onclick="() => CompareSupplierLine(itemLine)">Compare suppliers</button>
+                                    }
                                     @{
                                         var priceEval = GetLinePriceEvaluation(itemLine.Line);
                                     }
@@ -1061,6 +1072,11 @@ else
                 </div>
                 <div class="sdoc-popup-footer">
                     <div class="sdoc-popup-footer__actions">
+                        @if (CanCompareSupplierLine(Popup))
+                        {
+                            <button type="button" class="btn btn-outline-secondary"
+                                    @onclick="() => CompareSupplierLine(Popup)">Compare suppliers</button>
+                        }
                         <DxButton RenderStyle="ButtonRenderStyle.Secondary" Text="Close" Click="@(() => PopupVisible = false)" />
                         @if (CanEditDocument)
                         {
@@ -1068,6 +1084,18 @@ else
                         }
                     </div>
                 </div>
+            </Content>
+        </DxPopup>
+
+        <DxPopup HeaderText="Supplier performance and prices"
+                 CloseOnOutsideClick="false"
+                 Width="92vw" CssClass="common-popup"
+                 Visible="@(SupplierPerformanceQuery is not null)" VisibleChanged="OnSupplierPerformanceVisibilityChanged">
+            <Content>
+                @if (SupplierPerformanceQuery is { } performance)
+                {
+                    <PoSupplierComparison InitialQuery="@performance" Embedded="true" />
+                }
             </Content>
         </DxPopup>
 
